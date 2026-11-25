@@ -235,6 +235,22 @@ const MACH_SUBS: [(MachSub, &str); 4] = [
     (MachSub::Current, "CURRENT COMMANDS"),
 ];
 
+/// Vues de MEMORY.
+#[derive(Clone, Copy, PartialEq)]
+enum MemView {
+    Program,
+    Graphics,
+    Check,
+}
+
+/// Graphique à dessiner : plein écran de MEMORY, vue PROGRAM CHECK ou programme MDI.
+#[derive(Clone, Copy, PartialEq)]
+enum GView {
+    Full,
+    Check,
+    Mdi,
+}
+
 /// Sections de la page VPS.
 #[derive(Clone, Copy, PartialEq)]
 enum VpsTab {
@@ -769,6 +785,11 @@ pub struct App {
     continuous: bool,
     gfx: Gfx,
     mem_gfx: Gfx,
+    mdi_gfx: Gfx,
+    mem_view: MemView,
+    mdi_graphics: bool,
+    /// Parcours du programme MDI (texte analysé, analyse)
+    mdi_an: Option<(String, Analysis)>,
     jog_held: Option<(usize, f64)>,
 
     // Suivi du bloc réellement exécuté (d'après la position de l'outil)
@@ -851,6 +872,10 @@ impl App {
             continuous: false,
             gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
             mem_gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
+            mdi_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
+            mem_view: MemView::Program,
+            mdi_graphics: false,
+            mdi_an: None,
             jog_held: None,
             exec_seg: 0,
             exec_line: None,
@@ -2458,14 +2483,8 @@ impl App {
                 a.ui.push(UiAct::Reload);
             }
             vsep(ui, 44.0);
-            if tc::lamp(ui, "SINGLE BLOCK", self.sb, vec2(148.0, 44.0)).on_hover_text("Une ligne à la fois").clicked() {
-                a.ui.push(UiAct::ToggleSB);
-            }
-            if tc::lamp(ui, "OPTION STOP", self.opt, vec2(142.0, 44.0)).on_hover_text("Arrêt aux M01").clicked() {
-                a.ui.push(UiAct::ToggleOpt);
-            }
-            if tc::lamp(ui, "BLOCK DELETE", self.bd, vec2(148.0, 44.0)).on_hover_text("Saute les lignes /").clicked() {
-                a.ui.push(UiAct::ToggleBD);
+            for (v, t) in [(MemView::Program, "PROGRAM"), (MemView::Graphics, "GRAPHICS"), (MemView::Check, "PROGRAM CHECK")] {
+                tc::choice(ui, &mut self.mem_view, v, t, vec2(if v == MemView::Check { 160.0 } else { 120.0 }, 44.0));
             }
             vsep(ui, 44.0);
             let total = self.prog.as_ref().map_or(1, |p| p.raw.len().max(1));
@@ -2490,21 +2509,35 @@ impl App {
             ui.label(RichText::new("Contient des G53 (coordonnées machine) : non dessinés.").color(DIM));
         }
 
-        // --- Écran séparé : programme à gauche, GRAPHICS à droite
         let rest = ui.available_rect_before_wrap();
-        let gap = 10.0;
-        let lw = (rest.width() * 0.5).floor();
-        let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
-        let right = Rect::from_min_max(pos2(left.max.x + gap, rest.min.y), rest.max);
-        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| self.memory_listing(ui));
-        ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                Self::view_buttons(ui, &mut self.mem_gfx, vec2(72.0, 36.0));
-            });
-            let sz = ui.available_size();
-            self.path_view(ui, sz, true);
-        });
+        match self.mem_view {
+            MemView::Program => {
+                ui.allocate_new_ui(UiBuilder::new().max_rect(rest), |ui| self.memory_listing(ui));
+            }
+            MemView::Graphics => {
+                ui.allocate_new_ui(UiBuilder::new().max_rect(rest), |ui| self.memory_graphics(ui));
+            }
+            MemView::Check => {
+                // PROGRAM CHECK : programme + distance to go à gauche, graphique à droite
+                let gap = 10.0;
+                let lw = (rest.width() * 0.5).floor();
+                let dtg_h = 178.0;
+                let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
+                let list_r = Rect::from_min_size(left.min, vec2(lw, (left.height() - dtg_h - gap).max(120.0)));
+                let dtg_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
+                let right = Rect::from_min_max(pos2(left.max.x + gap, rest.min.y), rest.max);
+                ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| self.memory_listing(ui));
+                ui.allocate_new_ui(UiBuilder::new().max_rect(dtg_r), |ui| self.dtg_card(ui));
+                ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        Self::view_buttons(ui, &mut self.mem_gfx, vec2(72.0, 36.0));
+                    });
+                    let sz = ui.available_size();
+                    self.path_view(ui, sz, GView::Check);
+                });
+            }
+        }
         ui.allocate_rect(rest, Sense::hover());
     }
 
@@ -2632,14 +2665,17 @@ impl App {
     }
 
     fn mem_data(&mut self, ui: &mut egui::Ui) {
-        let inch = self.settings.inch;
-        let u = unit_f(inch);
-        let run = self.streaming;
-        let pos = self.st.wpos;
-        let ov = self.st.ov;
         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
 
-        // --- Distance restante + position
+        self.dtg_card(ui);
+        self.mem_tiles(ui);
+    }
+
+    /// DISTANCE TO GO et position pièce.
+    fn dtg_card(&self, ui: &mut egui::Ui) {
+        let inch = self.settings.inch;
+        let run = self.streaming && !self.mdi_running;
+        let pos = self.st.wpos;
         let mv = if run { self.active_move() } else { None };
         let wcs = self.modal.wcs();
         tc::card(ui, "", |ui| {
@@ -2673,6 +2709,15 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Tuiles broche, avance, outil, temps et codes actifs.
+    fn mem_tiles(&mut self, ui: &mut egui::Ui) {
+        let inch = self.settings.inch;
+        let u = unit_f(inch);
+        let run = self.streaming;
+        let ov = self.st.ov;
+        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
 
         // --- Valeurs du bloc
         let line = if run { self.active_line() } else { self.restart_line };
@@ -2786,8 +2831,12 @@ impl App {
 
     // ---- Parcours (GRAPHICS et aperçu MEM) ----------------------------------------------
 
-    fn path_view(&mut self, ui: &mut egui::Ui, size: Vec2, mem: bool) {
-        let mut g = if mem { self.mem_gfx } else { self.gfx };
+    fn path_view(&mut self, ui: &mut egui::Ui, size: Vec2, view: GView) {
+        let mut g = match view {
+            GView::Full => self.gfx,
+            GView::Check => self.mem_gfx,
+            GView::Mdi => self.mdi_gfx,
+        };
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
         painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
@@ -2817,16 +2866,22 @@ impl App {
             g.zoom = 1.0;
             g.pan = Vec2::ZERO;
         }
-        if mem {
-            self.mem_gfx = g;
-        } else {
-            self.gfx = g;
+        match view {
+            GView::Full => self.gfx = g,
+            GView::Check => self.mem_gfx = g,
+            GView::Mdi => self.mdi_gfx = g,
         }
-        let Some(p) = &self.prog else {
-            painter.text(rect.center(), Align2::CENTER_CENTER, "Aucun programme chargé", FontId::proportional(18.0), Color32::GRAY);
+        let mdi = view == GView::Mdi;
+        let (an, name) = if mdi {
+            (self.mdi_an.as_ref().map(|x| &x.1), "MDI".to_string())
+        } else {
+            (self.prog.as_ref().map(|p| &p.an), self.prog.as_ref().map_or(String::new(), |p| p.name.clone()))
+        };
+        let Some(an) = an.filter(|a| a.has_motion) else {
+            let t = if mdi { "Pas de mouvement dans le programme MDI" } else { "Aucun programme chargé" };
+            painter.text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(18.0), Color32::GRAY);
             return;
         };
-        let an = &p.an;
         let (sy, cy) = g.yaw.sin_cos();
         let (sp, cp) = g.pitch.sin_cos();
         let proj = |v: [f32; 3]| -> (f32, f32) {
@@ -2881,9 +2936,10 @@ impl App {
             painter.text(pe, Align2::LEFT_BOTTOM, AXES[k], FontId::proportional(14.0), AXIS_COL[k]);
         }
         // Parcours : fait / bloc en cours / à faire
-        let progress = self.streaming || self.acked > 0;
-        let done = if self.streaming { self.active_line() } else { self.acked } as u32;
-        let cur_line = self.streaming.then(|| self.active_line() as u32);
+        let mem_run = self.streaming && !self.mdi_running;
+        let progress = !mdi && (mem_run || self.acked > 0);
+        let done = if mem_run { self.active_line() } else { self.acked } as u32;
+        let cur_line = (mem_run && !mdi).then(|| self.active_line() as u32);
         for s in &an.segs {
             let (a, b) = (to_s(s.a), to_s(s.b));
             if Some(s.line) == cur_line {
@@ -2903,14 +2959,14 @@ impl App {
         painter.circle_filled(t, 5.0, Color32::from_rgb(255, 70, 70));
         painter.circle_stroke(t, 11.0, Stroke::new(1.5_f32, Color32::from_rgb(255, 70, 70)));
         let inch = self.settings.inch;
-        if mem {
+        if view == GView::Check {
             painter.text(rect.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, "PARCOURS", FontId::proportional(12.5), DIM);
             painter.text(rect.right_bottom() + vec2(-12.0, -8.0), Align2::RIGHT_BOTTOM, "glisser : tourner · 2 doigts : zoom · double-toucher : recadrer", FontId::proportional(11.5), DIM);
         } else {
             painter.text(
                 rect.left_top() + vec2(12.0, 10.0),
                 Align2::LEFT_TOP,
-                format!("{}   outil X{} Y{} Z{}", p.name, fmt_len(self.st.wpos[0], inch), fmt_len(self.st.wpos[1], inch), fmt_len(self.st.wpos[2], inch)),
+                format!("{}   outil X{} Y{} Z{}", name, fmt_len(self.st.wpos[0], inch), fmt_len(self.st.wpos[1], inch), fmt_len(self.st.wpos[2], inch)),
                 FontId::monospace(14.0),
                 Color32::LIGHT_GRAY,
             );
@@ -2919,9 +2975,10 @@ impl App {
 
     // ---- Écrans ---------------------------------------------------------------------------
 
-    fn screen_graphics(&mut self, ui: &mut egui::Ui) {
+    fn memory_graphics(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            Self::view_buttons(ui, &mut self.gfx, vec2(110.0, 44.0));
+            ui.spacing_mut().item_spacing.x = 4.0;
+            Self::view_buttons(ui, &mut self.gfx, vec2(96.0, 38.0));
         });
         ui.horizontal(|ui| {
             ui.colored_label(Color32::from_rgb(210, 160, 40), "— rapide");
@@ -2933,7 +2990,7 @@ impl App {
             ui.label(RichText::new("· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer").color(DIM));
         });
         let sz = ui.available_size();
-        self.path_view(ui, sz, false);
+        self.path_view(ui, sz, GView::Full);
     }
 
     fn screen_current(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
