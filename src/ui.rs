@@ -8,6 +8,7 @@ use crate::gcode::{self, Analysis};
 use crate::link::{self, Cmd, Event, Pause, Target, SIM_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::routines::{self, PCtx, Routine, Step, Wait};
+use crate::vps::{self, Anchor, Side, Template};
 use crate::touch::{self as tc, NumSpec, ACCENT, CARD, CARD_HI, DIM, FIELD, LINE, TEXT};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -15,6 +16,8 @@ use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
+
+mod vps_page;
 
 const GREEN: Color32 = Color32::from_rgb(30, 150, 60);
 const AMBER: Color32 = Color32::from_rgb(205, 145, 20);
@@ -629,6 +632,8 @@ enum ConfirmAct {
     EditNew,
     /// ... ou ouvrir ce fichier dans EDIT
     EditOpen(PathBuf),
+    /// ... ou remplacer EDIT par un programme généré (VPS)
+    EditReplace { name: String, text: String },
     /// Remplacer un fichier existant (ENREGISTRER SOUS)
     Overwrite(PathBuf),
     Restart { start: usize, pre: Vec<String>, tool: u32 },
@@ -655,6 +660,9 @@ enum UiAct {
     EditOpen(PathBuf),
     EditSave,
     SaveAsPath(PathBuf),
+    /// Programme VPS : (nom, texte)
+    VpsToEdit(String, String),
+    VpsToMemory(String, String),
     Reload,
     PrepareRestart,
     Confirm(bool),
@@ -740,6 +748,12 @@ pub struct App {
 
     screen: Screen,
     vps_tab: VpsTab,
+    /// Gabarit choisi (index dans vps_tpls), un gabarit modifiable par type.
+    vps_kind: usize,
+    vps_tpls: Vec<Template>,
+    vps_c: vps::Common,
+    vps_cache: Option<(String, Result<vps::Generated, String>, Option<Analysis>)>,
+    vps_gfx: Gfx,
     step_idx: usize,
     h_axis: usize,
     h_acc: f32,
@@ -816,6 +830,11 @@ impl App {
             bd: false,
             screen: Screen::Memory,
             vps_tab: VpsTab::Probe,
+            vps_kind: 1,
+            vps_tpls: Template::defaults(),
+            vps_c: vps::Common::default(),
+            vps_cache: None,
+            vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
             step_idx: 2,
             h_axis: 0,
             h_acc: 0.0,
@@ -843,6 +862,16 @@ impl App {
             confirm: None,
             last_offsets_req: Instant::now(),
         };
+        // VPS : outil dans la broche (ou le premier de la table), unités de l'affichage
+        app.vps_c.tool = if app.tools.iter().any(|t| t.num == app.settings.current_tool) {
+            app.settings.current_tool
+        } else {
+            app.tools.first().map_or(0, |t| t.num)
+        };
+        app.vps_c.rpm = app.settings.rpm;
+        if app.settings.inch {
+            app.vps_set_inch(true);
+        }
         app.refresh_ports();
         app.log("Bienvenue. Choisis un port (ou SIMULATION) puis Connecter.");
         app
@@ -1706,6 +1735,21 @@ impl App {
                     Some(p) => self.edit_write(&p),
                     None => self.browse(BrowseFor::SaveAs),
                 },
+                UiAct::VpsToEdit(name, text) => {
+                    if self.edit.dirty {
+                        self.discard_confirm(ConfirmAct::EditReplace { name, text });
+                    } else {
+                        self.edit.set_doc(name, None, text, false);
+                        self.edit.status = "Programme généré par VPS (pas encore enregistré)".into();
+                        self.screen = Screen::Edit;
+                    }
+                }
+                UiAct::VpsToMemory(name, text) => {
+                    if !self.streaming {
+                        self.load_text(name, None, &text, true);
+                        self.screen = Screen::Memory;
+                    }
+                }
                 UiAct::SaveAsPath(p) => {
                     self.browser = None;
                     if p.exists() && Some(&p) != self.edit.path.as_ref() {
@@ -1735,6 +1779,10 @@ impl App {
                                 ConfirmAct::Restart { start, pre, tool } => self.start_file(start, pre, tool),
                                 ConfirmAct::EditNew => self.edit.set_doc("nouveau.nc".into(), None, String::new(), true),
                                 ConfirmAct::EditOpen(p) => self.edit_open(&p),
+                                ConfirmAct::EditReplace { name, text } => {
+                                    self.edit.set_doc(name, None, text, false);
+                                    self.screen = Screen::Edit;
+                                }
                                 ConfirmAct::Overwrite(p) => self.edit_write(&p),
                             }
                         }
@@ -3317,9 +3365,7 @@ impl App {
         ui.separator();
         match self.vps_tab {
             VpsTab::Probe => self.screen_probe(ui, a),
-            VpsTab::Paths => {
-                ui.label("Parcours : à venir.");
-            }
+            VpsTab::Paths => self.screen_vps_paths(ui, a),
         }
     }
 

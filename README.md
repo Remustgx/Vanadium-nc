@@ -14,41 +14,55 @@ Pour essayer sans machine, choisis le port **SIMULATION** puis **Connecter**. Le
 ```
 src/
 ├── main.rs      démarrage
-├── ui.rs        interface (écran MEM, écrans, panneau, manivelle)
+├── ui.rs        interface (pages, panneau, manivelle)
+├── ui/vps_page.rs  page VPS « Parcours » : formulaire, schéma coté, aperçu
+├── vps.rs       générateurs de parcours VPS (sans egui, testés)
 ├── touch.rs     composants tactiles : pavé numérique, boutons, cartes, coloration G-code
 ├── link.rs      fil série : tampon GRBL, envoi de programme, SB / M01 / / / M6
 ├── sim.rs       simulateur GRBL
-├── gcode.rs     analyse G-code : graphique, étendue, temps, reprise
+├── gcode.rs     analyse G-code : graphique, étendue, temps, reprise, vérification GRBL
 ├── routines.rs  changement d'outil et palpage type palpage 2 passes
 ├── protocol.rs  messages GRBL, alarmes et erreurs en français
 └── config.rs    réglages et table d'outils (~/.config/grbl-sender/)
 ```
 
-## Fonctions
+## Pages
+Rangée principale, comme les touches de mode de une commande industrielle (raccourci écrit sous chaque onglet) :
+
+| Page | Raccourci | Contenu |
+|---|---|---|
+| EDIT | Ctrl+1 | Éditeur : numéros de ligne, couleurs (G bleu, M orange, commentaires gris, / violet), Nouveau, Ouvrir, Enregistrer, Enregistrer sous, Annuler / Rétablir, Chercher / Remplacer, aller à la ligne N, **Vérifier** (ce que GRBL ne supporte pas, avec le numéro de ligne). Enregistrer recharge le programme dans MEMORY. Lecture seule pendant qu'un programme roule. |
+| MEMORY | Ctrl+2 | Exécution : liste du programme avec ligne active et GRAPHICS côte à côte, progression, temps restant, SINGLE BLOCK / OPTION STOP / BLOCK DELETE, reprise à la ligne N |
+| MDI | Ctrl+3 | Petit programme de plusieurs lignes exécuté par CYCLE START (ou Ctrl+Entrée), historique, boutons $$ $# $G $I $C, console |
+| OFFSET | Ctrl+4 | G54 à G59 éditables (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
+| TOOL | Ctrl+5 | Table d'outils (diamètre, nombre de dents, matériau, longueur H) et TOOL OFFSET MEASURE |
+| VPS | Ctrl+6 | a) Palpage : cycles type palpage 2 passes. b) Parcours : gabarits qui génèrent du G-code pour GRBL |
+
+Écrans secondaires (2e rangée) : GRAPHICS (Alt+1), CURRENT COMMANDS (Alt+2, avec le bloc en cours : distance restante, broche, avance, outil, temps), ALARMS (Alt+3), SETTING LOGICIEL (Alt+4), PARAMÈTRES MACHINE (Alt+5).
+
+## VPS : parcours
+Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de coin), poche circulaire (entrée en hélice), contour rectangle et cercle (intérieur / extérieur), rainure A → B, perçage en grille et cercle de trous (simple ou débourrage).
+
+- Paramètres communs : outil choisi dans TOOL (diamètre repris automatiquement), broche, avance, plongée, profondeur totale, passe en Z, Z sécuritaire, repère G54 à G59, avalant / opposition, mm / po.
+- GRBL n'a ni G41/G42 ni cycles G81-G83 : tout est développé en G0/G1/G2/G3 et la compensation de rayon est calculée par le logiciel.
+- Programme : entête commentée, `T M6`, `S M3`, parcours, `M5`, `M30`. Z0 = dessus de la pièce.
+- Chaque gabarit montre un schéma coté et un aperçu du parcours ; « Générer vers EDIT » ou « Générer et charger dans MEMORY ».
+
+## Correspondance industrielle
 | industrielle | Ici |
 |---|---|
-| MEM (exécution) | Écran par défaut : code en lecture centré sur le bloc **réellement exécuté** (coloré), **distance restante** par axe avec jauge, position pièce, broche (réelle / programmée / correcteur), avance, outil et outil suivant, temps restant, codes actifs, aperçu 3D du parcours avec le bloc en cours en blanc |
 | SINGLE BLOCK | Une ligne à la fois ; CYCLE START pour la suivante (attend la fin du mouvement) |
 | OPTION STOP | M01 devient M0 quand c'est actif ; sinon il est ignoré |
 | BLOCK DELETE | Les lignes qui commencent par `/` sont sautées quand c'est actif |
-| PROGRAM | Liste du G-code, ligne active, progression, temps restant |
-| GRAPHICS | Parcours 3D (dessus, face, côté, iso), rapides en pointillé, outil en direct |
-| CURRENT COMMANDS | Codes modaux ($G), minuteries, compteur de pièces, broche, arrosage |
-| OFFSET | G54 à G59 éditables (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
-| TOOL OFFSET MEASURE | Table d'outils ; la longueur H est appliquée par G43.1 à chaque changement |
 | NEXT TOOL / M6 | Arrêt de la broche, va à la position de changement, attend CYCLE START, applique H |
 | palpage 2 passes | Surface Z, arête X±/Y±, coin extérieur, centre d'alésage, centre de bossage (2 touches : rapide puis lente) |
-| ALARMS / MESSAGES | Historique, codes ALARM et error expliqués en français |
 | HANDLE JOG | Manivelle (tourner du doigt ou molette), pas .001 à 10 mm ou .0001 à 1 po ; jog CONTINU « homme mort » : bouge tant que le bouton est maintenu |
 | SPINDLE / COOLANT | FWD (M3), REV (M4), STOP (M5), M8, M7, M9 |
-| Reprise de programme | Démarrer à la ligne N : dégagement Z, modes, outil, broche, arrosage, approche |
-| SETTING | Page SETTING LOGICIEL : unités, course, position de changement d'outil, avances, raccourcis |
-| PARAMETERS | Page PARAMÈTRES MACHINE : tous les $$ de GRBL expliqués, modifiables, avec export d'une copie |
 | Setting 9 | Affichage en mm ou en pouces |
 
 ## Écran tactile
 - Toucher un champ numérique ouvre un **pavé** (OK, ANNULER, + AJOUTER pour ajouter à la valeur actuelle). Une valeur ne change jamais par un glisser accidentel.
-- MDI : clavier G-code à l'écran (lettres, chiffres, effacer, envoyer).
+- MDI : clavier G-code à l'écran (lettres, chiffres, retour à la ligne, effacer).
 - GRAPHIQUE : un doigt tourne, deux doigts zooment et déplacent, double-toucher recadre.
 - Tout l'affichage peut être agrandi ou réduit avec Ctrl + / Ctrl − si l'écran est petit.
 
@@ -62,7 +76,8 @@ Aucune touche F. Avec un clavier branché :
 | Flèches, Page Haut / Bas | Jog X Y, jog Z (par pas, ou continu si CONTINU est actif) |
 | + / − | Pas de jog |
 | X / Y / Z | Axe de la manivelle |
-| Ctrl + 1 à 0 | Écrans MEM à SETTING |
+| Ctrl + 1 à 6 | EDIT, MEMORY, MDI, OFFSET, TOOL, VPS |
+| Alt + 1 à 5 | GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING LOGICIEL, PARAMÈTRES MACHINE |
 
 ## Notes importantes
 - **GRBL n'a pas de table d'outils.** Le programme garde la table et envoie `G43.1 Z<H>`. Après un reset, GRBL efface la correction ; le programme la réapplique dès que la machine est au repos (Idle).

@@ -1,0 +1,680 @@
+//! Page VPS, section b) PARCOURS : formulaire du gabarit, schéma coté,
+//! aperçu du parcours et génération vers EDIT ou MEMORY.
+//! Les parcours eux-mêmes sont calculés par `crate::vps` (sans egui).
+
+use super::*;
+
+const PART: Color32 = Color32::from_rgb(52, 60, 74);
+const CUT: Color32 = Color32::from_rgb(0, 84, 135);
+const EDGE: Color32 = Color32::from_rgb(0, 168, 255);
+const DIMC: Color32 = Color32::from_rgb(200, 206, 216);
+const VAL: Color32 = Color32::from_rgb(235, 178, 30);
+const TOOLC: Color32 = Color32::from_rgb(255, 110, 110);
+
+/// Cote affichée : décimales selon les unités, zéros inutiles retirés.
+fn vnum(v: f64, inch: bool) -> String {
+    let mut s = format!("{:.*}", if inch { 4 } else { 3 }, v);
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "-0" {
+        "0".into()
+    } else {
+        s
+    }
+}
+
+fn row_len(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
+    ui.label(label);
+    let spec = NumSpec::new(label, if inch { 4 } else { 3 }).suffix(ulabel(inch)).width(150.0);
+    tc::num_field(ui, v, &spec);
+    ui.end_row();
+}
+
+fn row_pos(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
+    ui.label(label);
+    let spec = NumSpec::new(label, if inch { 4 } else { 3 }).suffix(ulabel(inch)).range(0.0, 1e6).width(150.0);
+    tc::num_field(ui, v, &spec);
+    ui.end_row();
+}
+
+fn row_feed(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
+    ui.label(label);
+    let spec = NumSpec::new(label, 1).suffix(if inch { "po/min" } else { "mm/min" }).range(0.0, 1e6).width(150.0);
+    tc::num_field(ui, v, &spec);
+    ui.end_row();
+}
+
+fn row_pct(ui: &mut egui::Ui, label: &str, v: &mut f64) {
+    ui.label(label);
+    tc::num_field(ui, v, &NumSpec::new(label, 0).suffix("%").range(5.0, 90.0).width(150.0));
+    ui.end_row();
+}
+
+fn row_count(ui: &mut egui::Ui, label: &str, v: &mut u32, max: f64) {
+    ui.label(label);
+    tc::int_field(ui, v, &NumSpec::new(label, 0).range(1.0, max).width(150.0));
+    ui.end_row();
+}
+
+fn row_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, v: &mut T, opts: &[(T, &str)]) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (val, t) in opts {
+            tc::choice(ui, v, *val, t, vec2(120.0, 40.0));
+        }
+    });
+    ui.end_row();
+}
+
+// ---------------------------------------------------------------------------
+// Schéma coté
+// ---------------------------------------------------------------------------
+
+/// Passage des cotes du gabarit (Y vers le haut) à l'écran.
+struct Map {
+    min: [f64; 2],
+    s: f32,
+    o: egui::Pos2,
+}
+
+impl Map {
+    fn fit(rect: Rect, mut min: [f64; 2], mut max: [f64; 2], pad: f32) -> Self {
+        for k in 0..2 {
+            if max[k] - min[k] < 1e-9 {
+                min[k] -= 1.0;
+                max[k] += 1.0;
+            }
+        }
+        let inner = rect.shrink(pad);
+        let w = (max[0] - min[0]) as f32;
+        let h = (max[1] - min[1]) as f32;
+        let s = (inner.width() / w).min(inner.height() / h);
+        let o = pos2(inner.center().x - w * s / 2.0, inner.center().y + h * s / 2.0);
+        Self { min, s, o }
+    }
+    fn p(&self, x: f64, y: f64) -> egui::Pos2 {
+        pos2(self.o.x + (x - self.min[0]) as f32 * self.s, self.o.y - (y - self.min[1]) as f32 * self.s)
+    }
+    fn len(&self, v: f64) -> f32 {
+        v as f32 * self.s
+    }
+}
+
+fn arrow(p: &egui::Painter, tip: egui::Pos2, dir: Vec2, col: Color32) {
+    let d = dir.normalized() * 9.0;
+    let n = vec2(-d.y, d.x) * 0.45;
+    p.add(egui::Shape::convex_polygon(vec![tip, tip - d + n, tip - d - n], col, Stroke::NONE));
+}
+
+/// Cote entre a et b, décalée de `off` (pixels), avec lignes de rappel et texte.
+fn dim(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, off: Vec2, text: &str) {
+    let (a2, b2) = (a + off, b + off);
+    let thin = Stroke::new(1.0_f32, DIMC.gamma_multiply(0.6));
+    if off.length() > 0.5 {
+        let e = off.normalized() * 5.0;
+        p.line_segment([a, a2 + e], thin);
+        p.line_segment([b, b2 + e], thin);
+    }
+    p.line_segment([a2, b2], Stroke::new(1.2_f32, DIMC));
+    if (b2 - a2).length() > 22.0 {
+        arrow(p, a2, a2 - b2, DIMC);
+        arrow(p, b2, b2 - a2, DIMC);
+    }
+    let mid = a2 + (b2 - a2) / 2.0;
+    let n = if off.length() > 0.5 { off.normalized() } else { vec2(0.0, -1.0) };
+    let align = if n.y > 0.5 {
+        Align2::CENTER_TOP
+    } else if n.y < -0.5 {
+        Align2::CENTER_BOTTOM
+    } else if n.x < 0.0 {
+        Align2::RIGHT_CENTER
+    } else {
+        Align2::LEFT_CENTER
+    };
+    label(p, mid + n * 4.0, align, text);
+}
+
+fn label(p: &egui::Painter, at: egui::Pos2, align: Align2, text: &str) {
+    let g = p.layout_no_wrap(text.to_string(), FontId::proportional(14.0), VAL);
+    let r = align.anchor_size(at, g.size()).expand(2.0);
+    p.rect_filled(r, 3.0, Color32::from_rgb(12, 15, 20).gamma_multiply(0.85));
+    p.galley(r.min + vec2(2.0, 2.0), g, VAL);
+}
+
+fn cross(p: &egui::Painter, at: egui::Pos2, text: &str) {
+    let st = Stroke::new(1.5_f32, Color32::WHITE);
+    p.line_segment([at - vec2(9.0, 0.0), at + vec2(9.0, 0.0)], st);
+    p.line_segment([at - vec2(0.0, 9.0), at + vec2(0.0, 9.0)], st);
+    p.circle_stroke(at, 4.0, st);
+    if !text.is_empty() {
+        p.text(at + vec2(8.0, 8.0), Align2::LEFT_TOP, text, FontId::proportional(13.0), Color32::WHITE);
+    }
+}
+
+fn rrect(m: &Map, x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
+    Rect::from_two_pos(m.p(x0, y0), m.p(x1, y1))
+}
+
+fn tool_mark(p: &egui::Painter, c: egui::Pos2, r: f32) {
+    p.circle_filled(c, r.max(3.0), TOOLC.gamma_multiply(0.35));
+    p.circle_stroke(c, r.max(3.0), Stroke::new(1.5_f32, TOOLC));
+}
+
+/// Dessine le schéma du gabarit avec ses cotes.
+fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
+    let (resp, p) = ui.allocate_painter(size, Sense::hover());
+    let rect = resp.rect;
+    p.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+    p.text(rect.left_top() + vec2(12.0, 8.0), Align2::LEFT_TOP, format!("SCHÉMA · {}", t.name().to_uppercase()), FontId::proportional(12.5), DIM);
+    let p = p.with_clip_rect(rect.shrink(1.0));
+    let inch = c.inch;
+    let n = |v: f64| vnum(v, inch);
+    let r = c.tool_dia / 2.0;
+    let pad = 58.0;
+    match *t {
+        Template::Face { x, y, len, wid, .. } => {
+            let m = Map::fit(rect, [x, y], [x + len, y + wid], pad);
+            let rr = rrect(&m, x, y, x + len, y + wid);
+            p.rect_filled(rr, 2.0, CUT.gamma_multiply(0.7));
+            p.rect_stroke(rr, 2.0, Stroke::new(1.5_f32, EDGE));
+            // zigzag indicatif
+            let rows = 6;
+            let mut pts = vec![];
+            for k in 0..=rows {
+                let yy = y + wid * k as f64 / rows as f64;
+                let (a, b) = if k % 2 == 0 { (x, x + len) } else { (x + len, x) };
+                pts.push(m.p(a, yy));
+                pts.push(m.p(b, yy));
+            }
+            p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, Color32::WHITE.gamma_multiply(0.35))));
+            dim(&p, m.p(x, y), m.p(x + len, y), vec2(0.0, 26.0), &format!("Longueur {}", n(len)));
+            dim(&p, m.p(x, y), m.p(x, y + wid), vec2(-26.0, 0.0), &format!("Largeur {}", n(wid)));
+            cross(&p, m.p(x, y), &format!("départ X{} Y{}", n(x), n(y)));
+        }
+        Template::RectPocket { anchor, x, y, len, wid, corner_r, .. } | Template::RectContour { anchor, x, y, len, wid, corner_r, .. } => {
+            let (x0, y0) = match anchor {
+                Anchor::Corner => (x, y),
+                Anchor::Center => (x - len / 2.0, y - wid / 2.0),
+            };
+            let contour = matches!(t, Template::RectContour { .. });
+            let outside = matches!(t, Template::RectContour { side: Side::Outside, .. });
+            let m = Map::fit(rect, [x0 - r * 2.0, y0 - r * 2.0], [x0 + len + r * 2.0, y0 + wid + r * 2.0], pad);
+            let rr = rrect(&m, x0, y0, x0 + len, y0 + wid);
+            let rad = m.len(corner_r).min(rr.width() / 2.0).min(rr.height() / 2.0);
+            if contour {
+                if outside {
+                    p.rect_filled(rr, rad, PART);
+                } else {
+                    p.rect_filled(rr.expand(m.len(r * 2.0)), 4.0, PART);
+                    p.rect_filled(rr, rad, Color32::from_rgb(9, 12, 17));
+                }
+                p.rect_stroke(rr, rad, Stroke::new(2.0_f32, EDGE));
+                // outil du bon côté, au milieu du bas
+                let off = if outside { -r } else { r };
+                tool_mark(&p, m.p(x0 + len / 2.0, y0 + off), m.len(r));
+            } else {
+                p.rect_filled(rr, rad, CUT.gamma_multiply(0.75));
+                p.rect_stroke(rr, rad, Stroke::new(1.5_f32, EDGE));
+            }
+            dim(&p, m.p(x0, y0), m.p(x0 + len, y0), vec2(0.0, 30.0), &format!("Longueur {}", n(len)));
+            dim(&p, m.p(x0, y0), m.p(x0, y0 + wid), vec2(-30.0, 0.0), &format!("Largeur {}", n(wid)));
+            if corner_r > 0.0 {
+                let cc = m.p(x0 + len - corner_r, y0 + wid - corner_r);
+                let d = vec2(0.7071, -0.7071) * m.len(corner_r);
+                p.line_segment([cc, cc + d], Stroke::new(1.2_f32, DIMC));
+                arrow(&p, cc + d, d, DIMC);
+                label(&p, cc + d + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, &format!("R {}", n(corner_r)));
+            }
+            let at = match anchor {
+                Anchor::Corner => m.p(x0, y0),
+                Anchor::Center => m.p(x0 + len / 2.0, y0 + wid / 2.0),
+            };
+            cross(&p, at, &format!("X{} Y{}", n(x), n(y)));
+        }
+        Template::CircPocket { x, y, dia, .. } | Template::CircContour { x, y, dia, .. } => {
+            let helix = matches!(t, Template::CircPocket { helix: true, .. });
+            let contour = matches!(t, Template::CircContour { .. });
+            let outside = matches!(t, Template::CircContour { side: Side::Outside, .. });
+            let rad = dia / 2.0;
+            let ext = rad + r * 2.5;
+            let m = Map::fit(rect, [x - ext, y - ext], [x + ext, y + ext], pad);
+            let cc = m.p(x, y);
+            let rs = m.len(rad);
+            if contour {
+                if outside {
+                    p.circle_filled(cc, rs, PART);
+                } else {
+                    p.rect_filled(Rect::from_center_size(cc, Vec2::splat(m.len(2.0 * ext - r))), 4.0, PART);
+                    p.circle_filled(cc, rs, Color32::from_rgb(9, 12, 17));
+                }
+                p.circle_stroke(cc, rs, Stroke::new(2.0_f32, EDGE));
+                let off = if outside { rad + r } else { rad - r };
+                tool_mark(&p, m.p(x + off, y), m.len(r));
+            } else {
+                p.circle_filled(cc, rs, CUT.gamma_multiply(0.75));
+                p.circle_stroke(cc, rs, Stroke::new(1.5_f32, EDGE));
+                if helix {
+                    let rh = (rad - r).min(0.5 * r).max(0.0);
+                    p.circle_stroke(cc, m.len(rh).max(3.0), Stroke::new(1.5_f32, TOOLC));
+                    label(&p, cc + vec2(m.len(rh) + 6.0, -6.0), Align2::LEFT_BOTTOM, "hélice");
+                }
+            }
+            dim(&p, m.p(x - rad, y), m.p(x + rad, y), vec2(0.0, rs + 24.0), &format!("Ø {}", n(dia)));
+            cross(&p, cc, &format!("centre X{} Y{}", n(x), n(y)));
+        }
+        Template::Slot { ax, ay, bx, by } => {
+            let m = Map::fit(rect, [ax.min(bx) - r * 2.0, ay.min(by) - r * 2.0], [ax.max(bx) + r * 2.0, ay.max(by) + r * 2.0], pad);
+            let (a, b) = (m.p(ax, ay), m.p(bx, by));
+            p.line_segment([a, b], Stroke::new(m.len(c.tool_dia).max(4.0), CUT.gamma_multiply(0.85)));
+            p.circle_filled(a, m.len(r).max(2.0), CUT.gamma_multiply(0.85));
+            p.circle_filled(b, m.len(r).max(2.0), CUT.gamma_multiply(0.85));
+            p.line_segment([a, b], Stroke::new(1.0_f32, EDGE));
+            cross(&p, a, &format!("A  X{} Y{}", n(ax), n(ay)));
+            cross(&p, b, &format!("B  X{} Y{}", n(bx), n(by)));
+            let d = b - a;
+            let nrm = if d.length() > 1.0 { vec2(-d.y, d.x).normalized() } else { vec2(0.0, -1.0) };
+            let w = m.len(r);
+            let mid = a + d / 2.0;
+            dim(&p, mid - nrm * w, mid + nrm * w, Vec2::ZERO, "");
+            label(&p, mid + nrm * (w + 6.0), Align2::CENTER_BOTTOM, &format!("largeur = Ø outil {}", n(c.tool_dia)));
+        }
+        Template::DrillGrid { x, y, nx, ny, dx, dy, .. } => {
+            let (x1, y1) = (x + dx * (nx.max(1) - 1) as f64, y + dy * (ny.max(1) - 1) as f64);
+            let mg = dx.abs().max(dy.abs()).max(1.0) * 0.5;
+            let m = Map::fit(rect, [x.min(x1) - mg, y.min(y1) - mg], [x.max(x1) + mg, y.max(y1) + mg], pad);
+            p.rect_filled(Rect::from_two_pos(m.p(x.min(x1) - mg, y.min(y1) - mg), m.p(x.max(x1) + mg, y.max(y1) + mg)), 4.0, PART);
+            for j in 0..ny.min(60) {
+                for i in 0..nx.min(60) {
+                    let c = m.p(x + i as f64 * dx, y + j as f64 * dy);
+                    p.circle_filled(c, 6.0, Color32::from_rgb(9, 12, 17));
+                    p.circle_stroke(c, 6.0, Stroke::new(1.5_f32, EDGE));
+                }
+            }
+            if nx > 1 {
+                dim(&p, m.p(x, y), m.p(x + dx, y), vec2(0.0, 24.0), &format!("Pas X {}", n(dx)));
+            }
+            if ny > 1 {
+                dim(&p, m.p(x, y), m.p(x, y + dy), vec2(-24.0, 0.0), &format!("Pas Y {}", n(dy)));
+            }
+            label(&p, rect.right_top() + vec2(-12.0, 28.0), Align2::RIGHT_TOP, &format!("{nx} × {ny} trous"));
+            cross(&p, m.p(x, y), &format!("1er trou X{} Y{}", n(x), n(y)));
+        }
+        Template::BoltCircle { x, y, dia, n: nh, start_deg, .. } => {
+            let rad = dia / 2.0;
+            let ext = rad * 1.35;
+            let m = Map::fit(rect, [x - ext, y - ext], [x + ext, y + ext], pad);
+            let cc = m.p(x, y);
+            p.circle_filled(cc, m.len(ext), PART);
+            p.add(egui::Shape::dashed_line(
+                &(0..=96).map(|k| cc + Vec2::angled(k as f32 / 96.0 * TAU) * m.len(rad)).collect::<Vec<_>>(),
+                Stroke::new(1.0_f32, DIMC),
+                6.0,
+                4.0,
+            ));
+            for k in 0..nh.min(360) {
+                let a = (start_deg + 360.0 * k as f64 / nh.max(1) as f64).to_radians();
+                let h = m.p(x + rad * a.cos(), y + rad * a.sin());
+                p.circle_filled(h, 6.0, Color32::from_rgb(9, 12, 17));
+                p.circle_stroke(h, 6.0, Stroke::new(1.5_f32, if k == 0 { VAL } else { EDGE }));
+            }
+            let a0 = start_deg.to_radians();
+            let h0 = m.p(x + rad * a0.cos(), y + rad * a0.sin());
+            p.line_segment([cc, h0], Stroke::new(1.0_f32, VAL));
+            label(&p, h0 + (h0 - cc).normalized() * 10.0, Align2::CENTER_CENTER, &format!("1er trou {}°", vnum(start_deg, false)));
+            dim(&p, m.p(x - rad, y), m.p(x + rad, y), vec2(0.0, m.len(ext) + 8.0), &format!("Ø {} · {nh} trous", n(dia)));
+            cross(&p, cc, &format!("centre X{} Y{}", n(x), n(y)));
+        }
+    }
+    let note = match t {
+        Template::RectContour { side: Side::Outside, .. } | Template::CircContour { side: Side::Outside, .. } => "outil à l'extérieur (rouge)",
+        Template::RectContour { side: Side::Inside, .. } | Template::CircContour { side: Side::Inside, .. } => "outil à l'intérieur (rouge)",
+        _ => "",
+    };
+    if !note.is_empty() {
+        p.text(rect.left_bottom() + vec2(12.0, -8.0), Align2::LEFT_BOTTOM, note, FontId::proportional(12.5), DIM);
+    }
+    p.text(rect.right_bottom() + vec2(-12.0, -8.0), Align2::RIGHT_BOTTOM, format!("cotes en {}", ulabel(inch)), FontId::proportional(12.5), DIM);
+}
+
+// ---------------------------------------------------------------------------
+// Aperçu du parcours
+// ---------------------------------------------------------------------------
+
+fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx) {
+    let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
+    let rect = resp.rect;
+    painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
+    painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+    if resp.dragged_by(egui::PointerButton::Primary) {
+        let d = resp.drag_delta();
+        g.yaw += d.x * 0.01;
+        g.pitch = (g.pitch + d.y * 0.01).clamp(-1.5708, 1.5708);
+    }
+    if resp.dragged_by(egui::PointerButton::Secondary) {
+        g.pan += resp.drag_delta();
+    }
+    if let Some(m) = ui.input(|i| i.multi_touch()).filter(|_| resp.contains_pointer()) {
+        g.zoom = (g.zoom * m.zoom_delta).clamp(0.05, 80.0);
+        g.pan += m.translation_delta;
+    }
+    if resp.hovered() {
+        let s = ui.input(|i| i.raw_scroll_delta.y);
+        if s != 0.0 {
+            g.zoom = (g.zoom * (s * 0.002).exp()).clamp(0.05, 80.0);
+        }
+    }
+    if resp.double_clicked() {
+        g.zoom = 1.0;
+        g.pan = Vec2::ZERO;
+    }
+    painter.text(rect.left_top() + vec2(12.0, 8.0), Align2::LEFT_TOP, "APERÇU DU PARCOURS", FontId::proportional(12.5), DIM);
+    let Some(an) = an.filter(|a| a.has_motion) else {
+        painter.text(rect.center(), Align2::CENTER_CENTER, "Pas de parcours (voir le message)", FontId::proportional(16.0), DIM);
+        return;
+    };
+    let (sy, cy) = g.yaw.sin_cos();
+    let (sp, cp) = g.pitch.sin_cos();
+    let proj = |v: [f32; 3]| -> (f32, f32) {
+        let x = cy * v[0] - sy * v[1];
+        let yy = sy * v[0] + cy * v[1];
+        (x, sp * yy + cp * v[2])
+    };
+    let mn = an.min.map(|v| v as f32);
+    let mx = an.max.map(|v| v as f32);
+    let mut bx = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for i in 0..8 {
+        let c = [if i & 1 == 0 { mn[0] } else { mx[0] }, if i & 2 == 0 { mn[1] } else { mx[1] }, if i & 4 == 0 { mn[2] } else { mx[2] }];
+        let (x, y) = proj(c);
+        bx = (bx.0.min(x), bx.1.max(x), bx.2.min(y), bx.3.max(y));
+    }
+    let w = (bx.1 - bx.0).max(1.0);
+    let h = (bx.3 - bx.2).max(1.0);
+    let scale = ((rect.width() - 30.0) / w).min((rect.height() - 40.0) / h) * 0.9 * g.zoom;
+    let mid = ((bx.0 + bx.1) / 2.0, (bx.2 + bx.3) / 2.0);
+    let center = rect.center() + vec2(0.0, 8.0) + g.pan;
+    let to_s = |v: [f32; 3]| {
+        let (x, y) = proj(v);
+        pos2(center.x + (x - mid.0) * scale, center.y - (y - mid.1) * scale)
+    };
+    let p = painter.with_clip_rect(rect.shrink(1.0));
+    let zr = (mx[2] - mn[2]).max(1e-3);
+    for s in &an.segs {
+        let (a, b) = (to_s(s.a), to_s(s.b));
+        if s.rapid {
+            p.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)), 5.0, 4.0));
+        } else {
+            // plus profond = plus clair
+            let t = ((mx[2] - (s.a[2] + s.b[2]) / 2.0) / zr).clamp(0.0, 1.0);
+            let col = Color32::from_rgb((60.0 + 60.0 * t) as u8, (120.0 + 100.0 * t) as u8, 255);
+            p.line_segment([a, b], Stroke::new(1.5_f32, col));
+        }
+    }
+    let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(1.0) * 0.12;
+    let o = to_s([0.0; 3]);
+    for k in 0..3 {
+        let mut e = [0.0f32; 3];
+        e[k] = len;
+        let pe = to_s(e);
+        p.line_segment([o, pe], Stroke::new(2.0_f32, AXIS_COL[k]));
+        p.text(pe, Align2::LEFT_BOTTOM, AXES[k], FontId::proportional(13.0), AXIS_COL[k]);
+    }
+    p.text(
+        rect.right_bottom() + vec2(-12.0, -8.0),
+        Align2::RIGHT_BOTTOM,
+        "pointillé : rapide · bleu : avance (plus clair = plus profond) · glisser : tourner",
+        FontId::proportional(11.5),
+        DIM,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+const KINDS: [&str; 8] = [
+    "Surfaçage",
+    "Poche rect.",
+    "Poche circ.",
+    "Contour rect.",
+    "Contour cercle",
+    "Rainure",
+    "Perçage grille",
+    "Cercle de trous",
+];
+
+impl App {
+    /// Change les unités du gabarit (toutes les cotes et avances sont converties).
+    pub(super) fn vps_set_inch(&mut self, inch: bool) {
+        if self.vps_c.inch == inch {
+            return;
+        }
+        let k = if inch { 1.0 / 25.4 } else { 25.4 };
+        self.vps_tpls = self.vps_tpls.iter().map(|t| t.scaled(k)).collect();
+        self.vps_c = vps::Common { inch, ..self.vps_c.scaled(k) };
+        self.vps_cache = None;
+    }
+
+    pub(super) fn screen_vps_paths(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        // Outil : diamètre et description repris de la table TOOL
+        if let Some(t) = self.tools.iter().find(|t| t.num == self.vps_c.tool) {
+            self.vps_c.tool_dia = t.dia / if self.vps_c.inch { 25.4 } else { 1.0 };
+            self.vps_c.tool_desc = t.desc.clone();
+        } else {
+            self.vps_c.tool = self.tools.first().map_or(0, |t| t.num);
+        }
+
+        // --- Choix du gabarit
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (i, k) in KINDS.iter().enumerate() {
+                tc::choice(ui, &mut self.vps_kind, i, k, vec2(134.0, 42.0));
+            }
+        });
+        ui.add_space(4.0);
+
+        let rest = ui.available_rect_before_wrap();
+        let lw = (rest.width() * 0.42).floor().max(420.0);
+        let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
+        let right = Rect::from_min_max(pos2(left.max.x + 10.0, rest.min.y), rest.max);
+        let mut new_inch = self.vps_c.inch;
+
+        // --- Formulaire
+        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
+            egui::ScrollArea::vertical().id_salt("vps-form").auto_shrink([false; 2]).show(ui, |ui| {
+                let inch = self.vps_c.inch;
+                let tools: Vec<(u32, String)> = self.tools.iter().map(|t| (t.num, format!("T{}  Ø{} {}  {}", t.num, fmt_len(t.dia, self.settings.inch), ulabel(self.settings.inch), t.desc))).collect();
+                let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
+                let t = &mut self.vps_tpls[kind];
+                let c = &mut self.vps_c;
+                tc::section(ui, &format!("COTES · {}", t.name().to_uppercase()));
+                egui::Grid::new(("vps-cotes", kind)).num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| match t {
+                    Template::Face { x, y, len, wid, overlap } => {
+                        row_len(ui, "X de départ", x, inch);
+                        row_len(ui, "Y de départ", y, inch);
+                        row_pos(ui, "Longueur (X)", len, inch);
+                        row_pos(ui, "Largeur (Y)", wid, inch);
+                        row_pct(ui, "Recouvrement", overlap);
+                    }
+                    Template::RectPocket { anchor, x, y, len, wid, corner_r, overlap } => {
+                        row_choice(ui, "Référence X Y", anchor, &[(Anchor::Corner, "Coin bas-gauche"), (Anchor::Center, "Centre")]);
+                        row_len(ui, "X", x, inch);
+                        row_len(ui, "Y", y, inch);
+                        row_pos(ui, "Longueur (X)", len, inch);
+                        row_pos(ui, "Largeur (Y)", wid, inch);
+                        row_pos(ui, "Rayon de coin", corner_r, inch);
+                        row_pct(ui, "Recouvrement", overlap);
+                    }
+                    Template::CircPocket { x, y, dia, helix, overlap } => {
+                        row_len(ui, "X du centre", x, inch);
+                        row_len(ui, "Y du centre", y, inch);
+                        row_pos(ui, "Diamètre", dia, inch);
+                        row_choice(ui, "Entrée", helix, &[(true, "En hélice"), (false, "En plongée")]);
+                        row_pct(ui, "Recouvrement", overlap);
+                    }
+                    Template::RectContour { anchor, x, y, len, wid, corner_r, side } => {
+                        row_choice(ui, "Référence X Y", anchor, &[(Anchor::Corner, "Coin bas-gauche"), (Anchor::Center, "Centre")]);
+                        row_len(ui, "X", x, inch);
+                        row_len(ui, "Y", y, inch);
+                        row_pos(ui, "Longueur (X)", len, inch);
+                        row_pos(ui, "Largeur (Y)", wid, inch);
+                        row_pos(ui, "Rayon de coin", corner_r, inch);
+                        row_choice(ui, "Outil", side, &[(Side::Outside, "À l'extérieur"), (Side::Inside, "À l'intérieur")]);
+                    }
+                    Template::CircContour { x, y, dia, side } => {
+                        row_len(ui, "X du centre", x, inch);
+                        row_len(ui, "Y du centre", y, inch);
+                        row_pos(ui, "Diamètre", dia, inch);
+                        row_choice(ui, "Outil", side, &[(Side::Outside, "À l'extérieur"), (Side::Inside, "À l'intérieur")]);
+                    }
+                    Template::Slot { ax, ay, bx, by } => {
+                        row_len(ui, "Point A : X", ax, inch);
+                        row_len(ui, "Point A : Y", ay, inch);
+                        row_len(ui, "Point B : X", bx, inch);
+                        row_len(ui, "Point B : Y", by, inch);
+                        ui.label("Largeur");
+                        ui.label(RichText::new(format!("= Ø de l'outil ({} {})", vnum(c.tool_dia, inch), ulabel(inch))).color(DIM));
+                        ui.end_row();
+                    }
+                    Template::DrillGrid { x, y, nx, ny, dx, dy, peck } => {
+                        row_len(ui, "X du 1er trou", x, inch);
+                        row_len(ui, "Y du 1er trou", y, inch);
+                        row_count(ui, "Trous en X", nx, 200.0);
+                        row_count(ui, "Trous en Y", ny, 200.0);
+                        row_len(ui, "Pas en X", dx, inch);
+                        row_len(ui, "Pas en Y", dy, inch);
+                        row_choice(ui, "Perçage", peck, &[(false, "Simple"), (true, "Débourrage")]);
+                    }
+                    Template::BoltCircle { x, y, dia, n, start_deg, peck } => {
+                        row_len(ui, "X du centre", x, inch);
+                        row_len(ui, "Y du centre", y, inch);
+                        row_pos(ui, "Diamètre du cercle", dia, inch);
+                        row_count(ui, "Nombre de trous", n, 360.0);
+                        ui.label("Angle du 1er trou");
+                        tc::num_field(ui, start_deg, &NumSpec::new("Angle du 1er trou", 2).suffix("°").range(-360.0, 360.0).width(150.0));
+                        ui.end_row();
+                        row_choice(ui, "Perçage", peck, &[(false, "Simple"), (true, "Débourrage")]);
+                    }
+                });
+                let drill = t.is_drill();
+                let dir_matters = !matches!(t, Template::Face { .. } | Template::Slot { .. }) && !drill;
+
+                ui.add_space(8.0);
+                tc::section(ui, "PARAMÈTRES COMMUNS");
+                egui::Grid::new("vps-common").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label("Outil (table TOOL)");
+                    let cur = tools.iter().find(|(n, _)| *n == c.tool).map_or("(aucun outil)".to_string(), |(_, d)| d.clone());
+                    egui::ComboBox::from_id_salt("vps-tool").width(250.0).selected_text(RichText::new(cur).size(15.0)).show_ui(ui, |ui| {
+                        for (n, d) in &tools {
+                            ui.selectable_value(&mut c.tool, *n, RichText::new(d).size(17.0));
+                        }
+                    });
+                    ui.end_row();
+                    if !drill {
+                        ui.label("Diamètre d'outil");
+                        ui.label(RichText::new(format!("{} {}  (repris de TOOL)", vnum(c.tool_dia, inch), ulabel(inch))).color(CYAN));
+                        ui.end_row();
+                    }
+                    ui.label("Vitesse de broche");
+                    tc::num_field(ui, &mut c.rpm, &NumSpec::new("Vitesse de broche", 0).suffix("tr/min").range(1.0, 100000.0).width(150.0));
+                    ui.end_row();
+                    if !drill {
+                        row_feed(ui, "Avance", &mut c.feed, inch);
+                    }
+                    row_feed(ui, if drill { "Avance de perçage" } else { "Avance de plongée" }, &mut c.plunge, inch);
+                    row_pos(ui, "Profondeur totale", &mut c.depth, inch);
+                    row_pos(ui, if drill { "Débourrage (par coup)" } else { "Passe en Z" }, &mut c.step_z, inch);
+                    row_pos(ui, "Z sécuritaire", &mut c.safe_z, inch);
+                    ui.label("Repère pièce");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for n in 1..=6usize {
+                            tc::choice(ui, &mut c.wcs, n, &format!("G{}", 53 + n), vec2(54.0, 40.0));
+                        }
+                    });
+                    ui.end_row();
+                    if dir_matters {
+                        row_choice(ui, "Sens d'usinage", &mut c.climb, &[(true, "Avalant"), (false, "Opposition")]);
+                    }
+                    ui.label("Unités du programme");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        tc::choice(ui, &mut new_inch, false, "mm (G21)", vec2(120.0, 40.0));
+                        tc::choice(ui, &mut new_inch, true, "po (G20)", vec2(120.0, 40.0));
+                    });
+                    ui.end_row();
+                });
+                ui.label(RichText::new("Z0 = dessus de la pièce. Broche horaire (M3) : avalant = poche/intérieur en G3, extérieur en G2.").color(DIM));
+            });
+        });
+        if new_inch != self.vps_c.inch {
+            self.vps_set_inch(new_inch);
+        }
+
+        // --- Génération (mise en cache tant que rien ne change)
+        let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
+        let key = format!("{:?}|{:?}", self.vps_tpls[kind], self.vps_c);
+        if self.vps_cache.as_ref().map_or(true, |(k, _, _)| *k != key) {
+            let res = vps::generate(&self.vps_tpls[kind], &self.vps_c);
+            let an = res.as_ref().ok().map(|g| {
+                let clean: Vec<String> = g.lines.iter().map(|l| gcode::clean_line(l)).collect();
+                gcode::analyze(&clean, self.settings.rapid)
+            });
+            self.vps_cache = Some((key, res, an));
+        }
+
+        // --- Schéma, aperçu, boutons
+        let run = self.streaming;
+        ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+            let Some((_, res, an)) = &self.vps_cache else { return };
+            let foot = 118.0;
+            let h = (ui.available_height() - foot).max(200.0);
+            let w = ui.available_width();
+            schematic(ui, vec2(w, (h * 0.5).floor()), &self.vps_tpls[kind], &self.vps_c);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                App::view_buttons(ui, &mut self.vps_gfx, vec2(70.0, 32.0));
+                if let Some(an) = an {
+                    ui.label(RichText::new(format!("{} lignes · durée ≈ {}", res.as_ref().map_or(0, |g| g.lines.len()), fmt_secs(an.total))).color(DIM));
+                }
+            });
+            let ph = (ui.available_height() - foot + 10.0).max(120.0);
+            preview(ui, vec2(w, ph), an.as_ref(), &mut self.vps_gfx);
+            match res {
+                Err(e) => {
+                    ui.label(RichText::new(format!("⚠ {e}")).strong().size(17.0).color(Color32::from_rgb(255, 110, 90)));
+                }
+                Ok(g) => {
+                    for wn in &g.warnings {
+                        ui.label(RichText::new(format!("• {wn}")).color(AMBER));
+                    }
+                }
+            }
+            let ok = res.is_ok() && !run;
+            ui.horizontal(|ui| {
+                let name = self.vps_tpls[kind].file_name().to_string();
+                if tc::big(ui, "GÉNÉRER VERS EDIT", vec2(250.0, 52.0), tc::ACCENT_BG, ok).on_hover_text("Nouveau programme dans EDIT").clicked() {
+                    if let Ok(g) = res {
+                        a.ui.push(UiAct::VpsToEdit(name.clone(), g.text()));
+                    }
+                }
+                if tc::big(ui, "GÉNÉRER ET CHARGER DANS MEMORY", vec2(360.0, 52.0), GREEN, ok).clicked() {
+                    if let Ok(g) = res {
+                        a.ui.push(UiAct::VpsToMemory(name, g.text()));
+                    }
+                }
+                if run {
+                    ui.label(RichText::new("Programme en cours").color(AMBER));
+                }
+            });
+        });
+        ui.allocate_rect(rest, Sense::hover());
+    }
+}
