@@ -668,7 +668,6 @@ enum UiAct {
     AbortRoutine,
     ReadEnvelope,
     TakeTc,
-    Mdi(String),
     Jog(usize, f64),
     ResetZref,
     ResetParts,
@@ -716,6 +715,11 @@ pub struct App {
 
     console: VecDeque<String>,
     mdi: String,
+    /// Programmes MDI déjà exécutés (le plus récent à la fin).
+    mdi_hist: Vec<String>,
+    /// Un programme MDI est envoyé (au lieu de MEMORY).
+    mdi_running: bool,
+    mdi_lines: Vec<String>,
     history: Vec<Hist>,
     t0: Instant,
 
@@ -792,6 +796,9 @@ impl App {
             alarm: None,
             console: VecDeque::new(),
             mdi: String::new(),
+            mdi_hist: vec![],
+            mdi_running: false,
+            mdi_lines: vec![],
             history: vec![],
             t0: Instant::now(),
             prog: None,
@@ -1076,6 +1083,12 @@ impl App {
             self.send(Cmd::Realtime(rt::CYCLE_START));
             return;
         }
+        if self.screen == Screen::Mdi {
+            if !self.streaming && self.routine.is_none() {
+                self.run_mdi();
+            }
+            return;
+        }
         if !self.streaming && self.routine.is_none() && self.prog.is_some() && self.st.state == "Idle" {
             if let Some(w) = self.limit_check() {
                 self.confirm = Some(Confirm {
@@ -1144,7 +1157,11 @@ impl App {
             self.send(Cmd::ResumeFile);
             return;
         }
-        let inch = self.prog.as_ref().map_or(false, |p| gcode::scan_to(&p.clean, line).inch);
+        let inch = if self.mdi_running {
+            gcode::scan_to(&self.mdi_lines, line).inch
+        } else {
+            self.prog.as_ref().map_or(false, |p| gcode::scan_to(&p.clean, line).inch)
+        };
         self.tool_change(tool, true, Some(inch));
     }
 
@@ -1264,22 +1281,45 @@ impl App {
         }
     }
 
-    fn mdi_line(&mut self, s: String) {
-        let s = s.trim().to_string();
-        if s.is_empty() {
+    /// CYCLE START en MDI : le petit programme est envoyé comme un fichier
+    /// (SINGLE BLOCK, M6 et fin de mouvement gérés), sans toucher à MEMORY.
+    /// Les commandes système ($) sont envoyées directement.
+    fn run_mdi(&mut self) {
+        let raw: Vec<String> = self.mdi.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        if raw.is_empty() {
             return;
         }
-        let cl = gcode::clean_line(&s);
-        if gcode::has_m(&cl, 6.0) {
-            let t = gcode::t_word(&cl).unwrap_or(self.settings.current_tool);
-            let rest = gcode::remove_m(&cl, 6.0);
-            if !rest.is_empty() {
-                self.send(Cmd::Line(rest));
+        let text = raw.join("\n");
+        if self.mdi_hist.last() != Some(&text) {
+            self.mdi_hist.push(text);
+            if self.mdi_hist.len() > 60 {
+                self.mdi_hist.remove(0);
             }
-            self.tool_change(t, false, None);
-        } else {
-            self.send(Cmd::Line(s));
         }
+        let sys = raw.iter().filter(|l| l.starts_with('$')).count();
+        if sys == raw.len() {
+            for l in raw {
+                self.send(Cmd::Line(l));
+            }
+            return;
+        }
+        if sys > 0 {
+            self.log("[MDI : les commandes $ doivent être seules (sans G-code dans le même programme)]");
+            return;
+        }
+        if self.st.state != "Idle" {
+            self.log(format!("[MDI : la machine doit être au repos (Idle), état actuel : {}]", self.st.state));
+            return;
+        }
+        let lines: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+        self.mdi_lines = lines.clone();
+        self.send_opts();
+        let tool = self.settings.current_tool;
+        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool });
+        self.streaming = true;
+        self.paused = false;
+        self.mdi_running = true;
+        self.log(format!("[MDI : CYCLE START, {} ligne(s)]", raw.len()));
     }
 
     fn key_jog(&mut self, axis: usize, dir: f64) {
@@ -1341,7 +1381,7 @@ impl App {
                 }
                 let idle = s.state == "Idle";
                 self.st = s;
-                if self.streaming {
+                if self.streaming && !self.mdi_running {
                     self.track_exec();
                 }
                 if idle && self.need_tlo {
@@ -1381,13 +1421,24 @@ impl App {
             }
             Event::Synced(id) => self.on_synced(id),
             Event::Progress { sent, acked } => {
-                self.sent = sent;
-                self.acked = acked;
+                if !self.mdi_running {
+                    self.sent = sent;
+                    self.acked = acked;
+                }
             }
             Event::Paused(p) => match p {
                 Pause::SingleBlock => self.paused = true,
                 Pause::ToolChange { tool, line } => self.on_m6(tool, line),
             },
+            Event::FileEnd { ok, msg } if self.mdi_running => {
+                self.streaming = false;
+                self.paused = false;
+                self.mdi_running = false;
+                self.log(format!("[MDI : {msg}]"));
+                if !ok {
+                    self.hist("MDI", 0, msg);
+                }
+            }
             Event::FileEnd { ok, msg } => {
                 self.streaming = false;
                 self.paused = false;
@@ -1421,6 +1472,7 @@ impl App {
             }
             Event::Reset => {
                 self.exec_line = None;
+                self.mdi_running = false;
                 self.streaming = false;
                 self.paused = false;
                 self.cycle_t = None;
@@ -1436,6 +1488,7 @@ impl App {
             Event::Disconnected => {
                 self.tx = None;
                 self.rx = None;
+                self.mdi_running = false;
                 self.streaming = false;
                 self.paused = false;
                 self.routine = None;
@@ -1726,7 +1779,6 @@ impl App {
                     self.log(if ok { "[Course machine lue de $130 à $132]" } else { "[Réglages $130 à $132 pas encore reçus]" });
                 }
                 UiAct::TakeTc => self.settings.tc_pos = self.st.mpos,
-                UiAct::Mdi(s) => self.mdi_line(s),
                 UiAct::Jog(ax, d) => self.key_jog(ax, d),
                 UiAct::ResetZref => self.settings.z_ref = None,
                 UiAct::ResetParts => self.settings.parts = 0,
@@ -1941,8 +1993,8 @@ impl App {
                     for &(s, label, key) in list {
                         let badge = match s {
                             Screen::Alarms if this.alarm.is_some() => Some(Color32::from_rgb(255, 70, 70)),
-                            Screen::Memory if this.streaming && (this.paused || this.st.state == "Hold") => Some(tc::LAMP),
-                            Screen::Memory if this.streaming => Some(Color32::from_rgb(70, 210, 100)),
+                            Screen::Memory | Screen::Mdi if (s == Screen::Mdi) == this.mdi_running && this.streaming && (this.paused || this.st.state == "Hold") => Some(tc::LAMP),
+                            Screen::Memory | Screen::Mdi if (s == Screen::Mdi) == this.mdi_running && this.streaming => Some(Color32::from_rgb(70, 210, 100)),
                             _ => None,
                         };
                         if tc::tab(ui, label, key, this.screen == s, badge, vec2(w, h)).clicked() {
@@ -2466,7 +2518,9 @@ impl App {
         } else {
             cur as f32 / total as f32
         };
-        let (mode, mcol) = if !run {
+        let (mode, mcol) = if self.mdi_running {
+            ("MDI EN COURS (MEMORY en attente)", tc::LAMP)
+        } else if !run {
             if self.connected() { ("PRÊT", Color32::from_rgb(70, 200, 90)) } else { ("HORS LIGNE", DIM) }
         } else if self.paused {
             ("SINGLE BLOCK", tc::LAMP)
@@ -3395,7 +3449,7 @@ impl App {
                     ui.monospace(fmt_secs(h.t.as_secs_f64()));
                     let col = match h.kind {
                         "ALARME" => Color32::from_rgb(255, 90, 90),
-                        "ERREUR" | "PROGRAMME" | "ROUTINE" | "SYSTÈME" => AMBER,
+                        "ERREUR" | "PROGRAMME" | "ROUTINE" | "SYSTÈME" | "MDI" => AMBER,
                         "MESURE" => Color32::from_rgb(120, 220, 120),
                         _ => Color32::LIGHT_GRAY,
                     };
@@ -3410,50 +3464,121 @@ impl App {
     }
 
     fn screen_mdi(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        let ok = self.connected() && !self.streaming;
-        let mut send = false;
-        ui.horizontal(|ui| {
-            let r = ui.add_enabled(
-                ok,
-                egui::TextEdit::singleline(&mut self.mdi)
-                    .hint_text("MDI : G0 X10, $$, T2 M6…")
-                    .font(FontId::monospace(20.0))
-                    .min_size(vec2(0.0, 46.0))
-                    .vertical_align(egui::Align::Center)
-                    .desired_width(ui.available_width() - 170.0),
-            );
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if tc::btn(ui, "ENVOYER", vec2(160.0, 46.0), GREEN, ok).clicked() || enter {
-                send = true;
-            }
+        let c = self.connected();
+        let ok = c && !self.streaming && self.routine.is_none();
+        let editable = !self.mdi_running;
+        let mut run = false;
+        let full_w = ui.available_width();
+        let hist_w = 300.0;
+
+        // --- Programme MDI (plusieurs lignes) + historique
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(full_w - hist_w - 12.0);
+                ui.horizontal(|ui| {
+                    ui.label(head("MDI : PETIT PROGRAMME, EXÉCUTÉ PAR CYCLE START"));
+                    if self.mdi_running {
+                        ui.label(RichText::new("● en cours").strong().color(Color32::from_rgb(70, 210, 100)));
+                    }
+                });
+                let font = FontId::monospace(19.0);
+                let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| ui.fonts(|f| f.layout_job(tc::gcode_text_job(text, font.clone())));
+                egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(4.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("mdi-text").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
+                        let r = ui.add_enabled(
+                            editable,
+                            egui::TextEdit::multiline(&mut self.mdi)
+                                .id(egui::Id::new("mdi-text-edit"))
+                                .code_editor()
+                                .frame(false)
+                                .hint_text("G0 X10 Y10\nG1 Z-1 F200\n(Ctrl+Entrée ou CYCLE START pour exécuter)")
+                                .desired_rows(6)
+                                .desired_width(f32::INFINITY)
+                                .layouter(&mut layouter),
+                        );
+                        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl) {
+                            run = true;
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if tc::big(ui, "▶ CYCLE START", vec2(200.0, 50.0), GREEN, ok && !self.mdi.trim().is_empty()).on_hover_text("Exécute le programme MDI").clicked() {
+                        run = true;
+                    }
+                    if tc::btn(ui, "EFFACER", vec2(110.0, 50.0), CARD_HI, editable).clicked() {
+                        self.mdi.clear();
+                    }
+                    if tc::btn(ui, "→ EDIT", vec2(110.0, 50.0), CARD_HI, !self.edit.dirty && !self.streaming && !self.mdi.trim().is_empty())
+                        .on_hover_text("Copier ce programme dans EDIT (nouveau programme)")
+                        .clicked()
+                    {
+                        self.edit.set_doc("mdi.nc".into(), None, self.mdi.clone(), false);
+                        self.screen = Screen::Edit;
+                    }
+                    ui.label(RichText::new("SINGLE BLOCK, OPTION STOP, BLOCK DELETE et M6 s'appliquent aussi en MDI.").color(DIM));
+                });
+            });
+            ui.vertical(|ui| {
+                ui.set_width(hist_w);
+                ui.horizontal(|ui| {
+                    ui.label(head("HISTORIQUE"));
+                    if !self.mdi_hist.is_empty() && ui.small_button("vider").clicked() {
+                        self.mdi_hist.clear();
+                    }
+                });
+                egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("mdi-hist").max_height(214.0).auto_shrink([false, false]).show(ui, |ui| {
+                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                            if self.mdi_hist.is_empty() {
+                                ui.label(RichText::new("Les programmes exécutés apparaissent ici ; toucher pour les reprendre.").color(DIM));
+                            }
+                            let mut pick = None;
+                            for (i, h) in self.mdi_hist.iter().enumerate().rev() {
+                                let first = h.lines().next().unwrap_or("");
+                                let n = h.lines().count();
+                                let label = if n > 1 { format!("{first}  (+{} lignes)", n - 1) } else { first.to_string() };
+                                if ui.add(egui::SelectableLabel::new(false, RichText::new(label).monospace().size(15.0))).on_hover_text(h).clicked() {
+                                    pick = Some(i);
+                                }
+                            }
+                            if let Some(i) = pick.filter(|_| editable) {
+                                self.mdi = self.mdi_hist[i].clone();
+                            }
+                        });
+                    });
+                });
+            });
         });
-        // Clavier G-code tactile
+
+        // --- Clavier G-code tactile + commandes rapides
         ui.horizontal(|ui| {
             egui::Grid::new("mdi-keys").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
-                let rows: [[&str; 9]; 4] = [
-                    ["G", "M", "X", "Y", "Z", "", "7", "8", "9"],
-                    ["F", "S", "T", "I", "J", "", "4", "5", "6"],
-                    ["K", "R", "P", "H", "$", "", "1", "2", "3"],
-                    ["#", "=", "ESP", "−", ".", "", "0", "⬅", "EFF."],
+                let rows: [[&str; 10]; 4] = [
+                    ["G", "M", "X", "Y", "Z", "", "7", "8", "9", "⬅"],
+                    ["F", "S", "T", "I", "J", "", "4", "5", "6", "EFF."],
+                    ["K", "R", "P", "H", "$", "", "1", "2", "3", "ESP"],
+                    ["#", "=", "/", "−", ".", "", "0", "(", ")", "↵"],
                 ];
                 for row in rows {
                     for k in row {
                         if k.is_empty() {
-                            ui.allocate_exact_size(vec2(8.0, 50.0), Sense::hover());
+                            ui.allocate_exact_size(vec2(8.0, 46.0), Sense::hover());
                             continue;
                         }
                         let letter = k.len() == 1 && k.chars().all(|c| c.is_ascii_alphabetic());
                         let fill = if letter { Color32::from_rgb(36, 50, 72) } else if k.chars().all(|c| c.is_ascii_digit()) { CARD_HI } else { Color32::from_rgb(60, 52, 40) };
-                        if tc::btn(ui, k, vec2(if k.len() > 2 { 70.0 } else { 58.0 }, 50.0), fill, ok).clicked() {
+                        if tc::btn(ui, k, vec2(if k.len() > 2 { 70.0 } else { 56.0 }, 46.0), fill, editable).clicked() {
                             match k {
                                 "⬅" => {
                                     self.mdi.pop();
                                 }
                                 "EFF." => self.mdi.clear(),
                                 "ESP" => self.mdi.push(' '),
+                                "↵" => self.mdi.push('\n'),
                                 "−" => self.mdi.push('-'),
                                 _ => {
-                                    if letter && !self.mdi.is_empty() && !self.mdi.ends_with(' ') {
+                                    if letter && !self.mdi.is_empty() && !self.mdi.ends_with([' ', '\n']) {
                                         self.mdi.push(' ');
                                     }
                                     self.mdi.push_str(k);
@@ -3466,28 +3591,31 @@ impl App {
             });
             ui.add_space(12.0);
             ui.vertical(|ui| {
-                ui.label(head("COMMANDES RAPIDES"));
+                ui.label(head("COMMANDES GRBL"));
                 egui::Grid::new("mdi-quick").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
-                    for (i, (t, c)) in [("$$ réglages", "$$"), ("$# décalages", "$#"), ("$G modaux", "$G"), ("$I version", "$I"), ("$C vérif.", "$C"), ("G28 retour", "G28")]
+                    for (i, (t, cmd)) in [("$$ réglages", "$$"), ("$# décalages", "$#"), ("$G modaux", "$G"), ("$I version", "$I"), ("$C vérif. on/off", "$C"), ("G28 retour", "G28")]
                         .into_iter()
                         .enumerate()
                     {
-                        if tc::btn(ui, t, vec2(140.0, 46.0), CARD_HI, ok).clicked() {
-                            a.cmds.push(Cmd::Line(c.into()));
+                        if tc::btn(ui, t, vec2(150.0, 46.0), CARD_HI, ok).clicked() {
+                            a.cmds.push(Cmd::Line(cmd.into()));
                         }
                         if i % 2 == 1 {
                             ui.end_row();
                         }
                     }
                 });
+                ui.label(RichText::new("$C : mode vérification (GRBL lit le G-code sans bouger)").color(DIM));
             });
         });
-        if send && ok && !self.mdi.trim().is_empty() {
-            a.ui.push(UiAct::Mdi(std::mem::take(&mut self.mdi)));
+        if run && ok {
+            a.ui.push(UiAct::CycleStart);
         }
+
+        // --- Console
         ui.add_space(4.0);
         egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(8.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false; 2]).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("mdi-console").stick_to_bottom(true).auto_shrink([false; 2]).show(ui, |ui| {
                 for l in &self.console {
                     ui.monospace(l);
                 }
