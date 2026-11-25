@@ -1,5 +1,6 @@
 //! Réglages et table d'outils, enregistrés dans ~/.config/grbl-sender/.
 
+use crate::keys::KeyMap;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -57,6 +58,9 @@ pub struct Settings {
     pub prog_dir: String,
     /// Descriptions en anglais (les boutons sont toujours en anglais).
     pub english: bool,
+    /// Écrire le raccourci clavier sur les boutons.
+    pub show_keys: bool,
+    pub keys: KeyMap,
 }
 
 impl Default for Settings {
@@ -79,6 +83,8 @@ impl Default for Settings {
             probe: ProbeParams::default(),
             prog_dir: default_prog_dir(),
             english: false,
+            show_keys: true,
+            keys: KeyMap::default(),
         }
     }
 }
@@ -128,7 +134,8 @@ impl Settings {
             self.last_dir, self.current_tool, p.tip_d, p.fast, p.slow, p.dist, p.backoff, p.clear,
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
-        s += &format!("prog_dir={}\nenglish={}\n", self.prog_dir, self.english);
+        s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\n", self.prog_dir, self.english, self.show_keys);
+        s += &self.keys.to_text();
         s
     }
 
@@ -154,6 +161,8 @@ impl Settings {
             last_dir: m.get("last_dir").map(|v| v.to_string()).unwrap_or(d.last_dir),
             current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
             english: m.get("english").map(|v| *v == "true").unwrap_or(false),
+            show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
+            keys: KeyMap::from_lines(|k| m.get(k).copied()),
             prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {
                 tip_d: f("p_tip_d", dp.tip_d),
@@ -243,6 +252,8 @@ mod tests {
         s.probe.wcs = 3;
         s.prog_dir = "/tmp/progs".into();
         s.english = true;
+        s.show_keys = false;
+        s.keys.set(crate::keys::Action::CycleStart, 0, crate::keys::Combo::parse("Ctrl+Enter"));
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();
         assert_eq!(tools_from_text(&tools_to_text(&t)), t);

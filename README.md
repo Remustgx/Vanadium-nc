@@ -15,7 +15,10 @@ Pour essayer sans machine, choisis le port **SIMULATION** puis **Connecter**. Le
 src/
 ├── main.rs      démarrage
 ├── ui.rs        interface (pages, panneau, manivelle)
-├── ui/vps_page.rs  page VPS « Parcours » : formulaire, schéma coté, aperçu
+├── ui/vps_page.rs  page VPS « Toolpaths » : formulaire, schéma coté, aperçu
+├── ui/listprog.rs  page LIST PROG
+├── i18n.rs      langue des descriptions (table FR → EN)
+├── keys.rs      raccourcis clavier modifiables
 ├── vps.rs       générateurs de parcours VPS (sans egui, testés)
 ├── touch.rs     composants tactiles : pavé numérique, boutons, cartes, coloration G-code
 ├── link.rs      fil série : tampon GRBL, envoi de programme, SB / M01 / / / M6
@@ -27,18 +30,18 @@ src/
 ```
 
 ## Pages
-Rangée principale, comme les touches de mode de une commande industrielle (raccourci écrit sous chaque onglet) :
+Onglets principaux, comme les touches de mode de une commande industrielle. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
 
-| Page | Raccourci | Contenu |
+| Page | Raccourci par défaut | Contenu |
 |---|---|---|
-| EDIT | Ctrl+1 | Éditeur : numéros de ligne, couleurs (G bleu, M orange, commentaires gris, / violet), Nouveau, Ouvrir, Enregistrer, Enregistrer sous, Annuler / Rétablir, Chercher / Remplacer, aller à la ligne N, **Vérifier** (ce que GRBL ne supporte pas, avec le numéro de ligne). Enregistrer recharge le programme dans MEMORY. Lecture seule pendant qu'un programme roule. |
-| MEMORY | Ctrl+2 | Exécution : liste du programme avec ligne active et GRAPHICS côte à côte, progression, temps restant, SINGLE BLOCK / OPTION STOP / BLOCK DELETE, reprise à la ligne N |
-| MDI | Ctrl+3 | Petit programme de plusieurs lignes exécuté par CYCLE START (ou Ctrl+Entrée), historique, boutons $$ $# $G $I $C, console |
-| OFFSET | Ctrl+4 | G54 à G59 éditables (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
-| TOOL | Ctrl+5 | Table d'outils (diamètre, nombre de dents, matériau, longueur H) et TOOL OFFSET MEASURE |
-| VPS | Ctrl+6 | a) Palpage : cycles type palpage 2 passes. b) Parcours : gabarits qui génèrent du G-code pour GRBL |
-
-Écrans secondaires (2e rangée) : GRAPHICS (Alt+1), CURRENT COMMANDS (Alt+2, avec le bloc en cours : distance restante, broche, avance, outil, temps), ALARMS (Alt+3), SETTING LOGICIEL (Alt+4), PARAMÈTRES MACHINE (Alt+5).
+| EDIT | Ctrl+1 | Éditeur : numéros de ligne, couleurs, NEW, OPEN, SAVE, SAVE AS, UNDO / REDO, FIND / REPLACE, aller à la ligne N, **CHECK** (ce que GRBL ne supporte pas). SAVE recharge le programme dans MEMORY. Lecture seule pendant qu'un programme roule. |
+| MEMORY | Ctrl+2 | Vues PROGRAM, GRAPHICS et PROGRAM CHECK (programme + graphique + distance to go), progression, temps restant, reprise à la ligne N |
+| MDI | Ctrl+3 | Petit programme exécuté par CYCLE START, historique, $$ $# $G $I $C, console, option GRAPHICS |
+| OFFSET | Ctrl+4 | G54 à G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
+| TOOL | Ctrl+5 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
+| VPS | Ctrl+6 | a) Probing (cycles type palpage 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL |
+| LIST PROG | Ctrl+7 | Programmes du dossier de la machine (`~/grbl-programmes`) : COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
+| MACHINE | Ctrl+8 | PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
 
 ## VPS : parcours
 Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de coin), poche circulaire (entrée en hélice), contour rectangle et cercle (intérieur / extérieur), rainure A → B, perçage en grille et cercle de trous (simple ou débourrage).
@@ -67,17 +70,17 @@ Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de co
 - Tout l'affichage peut être agrandi ou réduit avec Ctrl + / Ctrl − si l'écran est petit.
 
 ## Clavier (facultatif)
-Aucune touche F. Avec un clavier branché :
+Aucune touche F. Tous les raccourcis se modifient dans MACHINE → SETTING (2 combinaisons par action, conflits signalés, DEFAULTS pour revenir aux valeurs de départ) ; l'option SHOW / HIDE écrit ou non le raccourci sur les boutons.
 
-| Touche | Action |
+| Par défaut | Action |
 |---|---|
+| Ctrl + 1 à 8 | Onglets EDIT à MACHINE |
 | Espace | FEED HOLD |
 | Échap | RESET |
-| Flèches, Page Haut / Bas | Jog X Y, jog Z (par pas, ou continu si CONTINU est actif) |
+| Flèches, Page Haut / Bas | Jog X Y, jog Z (par pas, ou continu si CONTINUOUS est actif) |
 | + / − | Pas de jog |
 | X / Y / Z | Axe de la manivelle |
-| Ctrl + 1 à 6 | EDIT, MEMORY, MDI, OFFSET, TOOL, VPS |
-| Alt + 1 à 5 | GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING LOGICIEL, PARAMÈTRES MACHINE |
+| (aucun) | CYCLE START |
 
 ## Notes importantes
 - **GRBL n'a pas de table d'outils.** Le programme garde la table et envoie `G43.1 Z<H>`. Après un reset, GRBL efface la correction ; le programme la réapplique dès que la machine est au repos (Idle).

@@ -6,6 +6,7 @@
 use crate::i18n::tr;
 use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
+use crate::keys;
 use crate::link::{self, Cmd, Event, Pause, Target, SIM_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::routines::{self, PCtx, Routine, Step, Wait};
@@ -178,6 +179,28 @@ fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui
         add(ui)
     });
     ui.add_space(4.0);
+}
+
+/// Nom affiché d'une action de raccourci.
+fn action_name(a: keys::Action) -> String {
+    use keys::Action as A;
+    match a {
+        A::Tab(i) => t!("Onglet {}", "Tab {}", MAIN_SCREENS[i as usize].1),
+        A::CycleStart => "CYCLE START".into(),
+        A::FeedHold => "FEED HOLD".into(),
+        A::Reset => "RESET".into(),
+        A::JogXMinus => "Jog X−".into(),
+        A::JogXPlus => "Jog X+".into(),
+        A::JogYMinus => "Jog Y−".into(),
+        A::JogYPlus => "Jog Y+".into(),
+        A::JogZMinus => "Jog Z−".into(),
+        A::JogZPlus => "Jog Z+".into(),
+        A::StepUp => tr("Pas de jog plus grand").into(),
+        A::StepDown => tr("Pas de jog plus petit").into(),
+        A::AxisX => tr("Manivelle sur X").into(),
+        A::AxisY => tr("Manivelle sur Y").into(),
+        A::AxisZ => tr("Manivelle sur Z").into(),
+    }
 }
 
 fn wcs_index(k: &str) -> Option<usize> {
@@ -784,6 +807,8 @@ pub struct App {
     screen: Screen,
     mach_sub: MachSub,
     vps_tab: VpsTab,
+    /// Raccourci en cours de réglage (action, case 0 ou 1).
+    key_capture: Option<(keys::Action, usize)>,
     /// Gabarit choisi (index dans vps_tpls), un gabarit modifiable par type.
     vps_kind: usize,
     vps_tpls: Vec<Template>,
@@ -874,6 +899,7 @@ impl App {
             screen: Screen::Memory,
             mach_sub: MachSub::Current,
             vps_tab: VpsTab::Probe,
+            key_capture: None,
             vps_kind: 1,
             vps_tpls: Template::defaults(),
             vps_c: vps::Common::default(),
@@ -1582,59 +1608,69 @@ impl App {
         if tc::keypad_open(ctx) || self.confirm.is_some() {
             return;
         }
-        use egui::Key as K;
         let events = ctx.input(|i| i.events.clone());
-        // Touches de mode : Ctrl + 1 à 8. Elles marchent aussi pendant une saisie.
-        let digits = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6, K::Num7, K::Num8];
-        for e in &events {
-            let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e else { continue };
-            let Some(i) = digits.iter().position(|k| k == key) else { continue };
-            if modifiers.ctrl && !modifiers.alt {
-                self.screen = MAIN_SCREENS[i].0;
+        // Réglage d'un raccourci (SETTING) : la prochaine touche est enregistrée.
+        if let Some((act, slot)) = self.key_capture {
+            for e in &events {
+                if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e {
+                    self.settings.keys.set(act, slot, Some(keys::Combo::from_event(*key, *modifiers)));
+                    self.key_capture = None;
+                    break;
+                }
             }
-        }
-        // Pas d'autre raccourci pendant une saisie (Échap ferait un RESET).
-        if ctx.wants_keyboard_input() {
             return;
         }
+        let typing = ctx.wants_keyboard_input();
         for e in events {
             let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { continue };
             if repeat {
                 continue;
             }
-            let jog = match key {
-                K::ArrowLeft => Some((0, -1.0)),
-                K::ArrowRight => Some((0, 1.0)),
-                K::ArrowUp => Some((1, 1.0)),
-                K::ArrowDown => Some((1, -1.0)),
-                K::PageUp => Some((2, 1.0)),
-                K::PageDown => Some((2, -1.0)),
-                _ => None,
-            };
-            if let Some((ax, d)) = jog {
-                if pressed {
-                    a.ui.push(UiAct::Jog(ax, d));
-                } else if self.continuous {
+            if !pressed {
+                // fin du jog continu « homme mort »
+                if self.continuous && !typing && self.settings.keys.find_jog_release(key).is_some() {
                     a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
                 }
                 continue;
             }
-            if !pressed {
+            let Some(act) = self.settings.keys.find(key, modifiers) else { continue };
+            // Pendant une saisie, seuls les raccourcis avec Ctrl ou Alt marchent.
+            if typing && !(modifiers.ctrl || modifiers.command || modifiers.alt) {
                 continue;
             }
-            if modifiers.ctrl || modifiers.alt {
+            if let Some((ax, d)) = act.jog() {
+                a.ui.push(UiAct::Jog(ax, d));
                 continue;
             }
-            match key {
-                K::Space => a.cmds.push(Cmd::Realtime(rt::FEED_HOLD)),
-                K::Escape => a.ui.push(UiAct::Reset),
-                K::Plus | K::Equals => self.step_idx = (self.step_idx + 1).min(4),
-                K::Minus => self.step_idx = self.step_idx.saturating_sub(1),
-                K::X => self.h_axis = 0,
-                K::Y => self.h_axis = 1,
-                K::Z => self.h_axis = 2,
+            match act {
+                keys::Action::Tab(i) => self.screen = MAIN_SCREENS[i as usize].0,
+                keys::Action::CycleStart => a.ui.push(UiAct::CycleStart),
+                keys::Action::FeedHold => a.cmds.push(Cmd::Realtime(rt::FEED_HOLD)),
+                keys::Action::Reset => a.ui.push(UiAct::Reset),
+                keys::Action::StepUp => self.step_idx = (self.step_idx + 1).min(4),
+                keys::Action::StepDown => self.step_idx = self.step_idx.saturating_sub(1),
+                keys::Action::AxisX => self.h_axis = 0,
+                keys::Action::AxisY => self.h_axis = 1,
+                keys::Action::AxisZ => self.h_axis = 2,
                 _ => {}
             }
+        }
+    }
+
+    /// Raccourci à écrire sur un bouton (vide si l'option est coupée ou s'il n'y en a pas).
+    fn key_label(&self, act: keys::Action) -> String {
+        if self.settings.show_keys {
+            self.settings.keys.label(act)
+        } else {
+            String::new()
+        }
+    }
+
+    /// Écrit le raccourci en petit au bas d'un bouton.
+    fn key_hint(&self, ui: &egui::Ui, r: &egui::Response, act: keys::Action) {
+        let k = self.key_label(act);
+        if !k.is_empty() {
+            ui.painter().text(r.rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, k, FontId::proportional(10.5), Color32::from_rgb(215, 222, 232));
         }
     }
 
@@ -2098,7 +2134,7 @@ impl App {
                 let w = ((ui.available_width() - 6.0 * (n - 1.0)) / n).floor();
                 for (i, (s, label)) in MAIN_SCREENS.into_iter().enumerate() {
                     let badge = self.tab_badge(s);
-                    let key = format!("Ctrl+{}", i + 1);
+                    let key = self.key_label(keys::Action::Tab(i as u8));
                     if tc::tab(ui, label, &key, self.screen == s, badge, vec2(w, 52.0)).clicked() {
                         self.screen = s;
                     }
@@ -2164,13 +2200,19 @@ impl App {
         egui::TopBottomPanel::bottom("panel").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let bh = 78.0;
-                if tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c).clicked() {
+                let r = tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c);
+                self.key_hint(ui, &r, keys::Action::CycleStart);
+                if r.clicked() {
                     a.ui.push(UiAct::CycleStart);
                 }
-                if tc::big(ui, "⏸ FEED\nHOLD", vec2(120.0, bh), AMBER, c).clicked() {
+                let r = tc::big(ui, "⏸ FEED\nHOLD", vec2(120.0, bh), AMBER, c);
+                self.key_hint(ui, &r, keys::Action::FeedHold);
+                if r.clicked() {
                     a.cmds.push(Cmd::Realtime(rt::FEED_HOLD));
                 }
-                if tc::big(ui, "⏹ RESET", vec2(104.0, bh), RED, c).clicked() {
+                let r = tc::big(ui, "⏹ RESET", vec2(104.0, bh), RED, c);
+                self.key_hint(ui, &r, keys::Action::Reset);
+                if r.clicked() {
                     a.ui.push(UiAct::Reset);
                 }
                 vsep(ui, bh);
@@ -2302,8 +2344,11 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
+                            let acts = [keys::Action::AxisX, keys::Action::AxisY, keys::Action::AxisZ];
                             for (i, ax) in AXES.iter().enumerate() {
-                                tc::choice(ui, &mut self.h_axis, i, ax, vec2(58.0, 40.0));
+                                let k = self.key_label(acts[i]);
+                                let label = if k.is_empty() || k == *ax { ax.to_string() } else { format!("{ax} ({k})") };
+                                tc::choice(ui, &mut self.h_axis, i, &label, vec2(58.0, 40.0));
                             }
                         });
                         self.handle_widget(ui, a, free);
@@ -2321,6 +2366,11 @@ impl App {
         let cont = self.continuous;
         let mut down: Option<(usize, f64)> = None;
         let sz = vec2(((ui.available_width() - 24.0) / 4.0).floor(), 46.0);
+        let hints: Vec<((usize, f64), String)> = keys::actions()
+            .into_iter()
+            .filter_map(|act| act.jog().map(|j| (j, self.key_label(act))))
+            .collect();
+        let hint = |ax: usize, d: f64| hints.iter().find(|(j, _)| j.0 == ax && j.1 == d).map(|(_, l)| l.clone()).unwrap_or_default();
         let layout: [[Option<(&str, usize, f64)>; 4]; 3] = [
             [None, Some(("Y+", 1, 1.0)), None, Some(("Z+", 2, 1.0))],
             [Some(("X−", 0, -1.0)), Some(("■", 9, 0.0)), Some(("X+", 0, 1.0)), None],
@@ -2338,6 +2388,10 @@ impl App {
                         free || ax == 9,
                         egui::Button::new(RichText::new(t).strong().size(19.0).color(TEXT)).fill(fill).rounding(8.0).min_size(sz).sense(Sense::click_and_drag()),
                     );
+                    let k = if ax == 9 { String::new() } else { hint(ax, d) };
+                    if !k.is_empty() {
+                        ui.painter().text(r.rect.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, k, FontId::proportional(10.0), DIM);
+                    }
                     if ax == 9 {
                         if r.clicked() {
                             a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
@@ -3879,25 +3933,87 @@ impl App {
             ui.label(RichText::new(tr("La vitesse des rapides sert au temps estimé : recharge le programme après l'avoir changée.")).color(DIM));
 
             ui.add_space(12.0);
-            tc::section(ui, tr("CLAVIER (FACULTATIF)"));
-            ui.label(RichText::new(tr("Tout se fait au toucher. Ces touches restent disponibles avec un clavier branché ; aucune touche F.")).color(DIM));
-            egui::Grid::new("keys").striped(true).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-                for (k, d) in [
-                    (tr("Espace"), "FEED HOLD"),
-                    (tr("Échap"), "RESET"),
-                    (tr("Flèches"), "Jog X / Y"),
-                    (tr("Page Haut / Bas"), "Jog Z"),
-                    ("+ / −", tr("Pas de jog")),
-                    ("X / Y / Z", tr("Axe de la manivelle")),
-                    ("Ctrl + 1 à 8", "EDIT, MEMORY, MDI, OFFSET, TOOL, VPS, LIST PROG, MACHINE"),
-                    ("Ctrl + / Ctrl −", tr("Agrandir / réduire toute l'interface")),
-                ] {
-                    ui.label(RichText::new(k).monospace().strong());
-                    ui.label(d);
-                    ui.end_row();
+            self.keys_setting(ui);
+        });
+    }
+
+    /// SETTING : raccourcis clavier modifiables et option d'affichage sur les boutons.
+    fn keys_setting(&mut self, ui: &mut egui::Ui) {
+        tc::section(ui, tr("RACCOURCIS CLAVIER"));
+        ui.label(RichText::new(tr("Tout se fait au toucher. Ces touches restent disponibles avec un clavier branché ; aucune touche F.")).color(DIM));
+        ui.horizontal(|ui| {
+            ui.label(tr("Écrire le raccourci sur les boutons"));
+            tc::choice(ui, &mut self.settings.show_keys, true, "SHOW", vec2(90.0, 40.0));
+            tc::choice(ui, &mut self.settings.show_keys, false, "HIDE", vec2(90.0, 40.0));
+            ui.add_space(20.0);
+            if tc::btn(ui, "DEFAULTS", vec2(130.0, 40.0), CARD_HI, true).on_hover_text(tr("Remettre tous les raccourcis par défaut")).clicked() {
+                self.settings.keys = keys::KeyMap::default();
+                self.key_capture = None;
+            }
+        });
+        if self.key_capture.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Appuie sur la touche (avec Ctrl, Alt ou Maj au besoin)…")).strong().color(tc::LAMP));
+                if tc::btn(ui, "CANCEL", vec2(110.0, 40.0), CARD_HI, true).clicked() {
+                    self.key_capture = None;
                 }
             });
+        }
+        let conflicts = self.settings.keys.conflicts();
+        let mut set: Option<(keys::Action, usize, Option<Option<keys::Combo>>)> = None;
+        egui::Grid::new("keys").striped(true).num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(head(tr("ACTION")));
+            ui.label(head(tr("RACCOURCI 1")));
+            ui.label(head(tr("RACCOURCI 2")));
+            ui.label("");
+            ui.end_row();
+            for act in keys::actions() {
+                ui.label(action_name(act));
+                let b = self.settings.keys.get(act);
+                for slot in 0..2 {
+                    let capturing = self.key_capture == Some((act, slot));
+                    let text = if capturing { "…".to_string() } else { b[slot].map(|c| c.text()).unwrap_or_else(|| "—".into()) };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let fill = if capturing { tc::LAMP.gamma_multiply(0.6) } else { FIELD };
+                        if ui
+                            .add(egui::Button::new(RichText::new(&text).monospace().size(15.0).color(TEXT)).fill(fill).stroke(Stroke::new(1.0_f32, LINE)).min_size(vec2(150.0, 38.0)))
+                            .on_hover_text(tr("Toucher puis appuyer sur la nouvelle touche"))
+                            .clicked()
+                        {
+                            set = Some((act, slot, None));
+                        }
+                        if b[slot].is_some() && tc::btn(ui, "✕", vec2(38.0, 38.0), CARD_HI, true).on_hover_text(tr("Retirer ce raccourci")).clicked() {
+                            set = Some((act, slot, Some(None)));
+                        }
+                    });
+                }
+                let clash: Vec<String> = conflicts
+                    .iter()
+                    .filter_map(|(x, y, c)| {
+                        if *x == act {
+                            Some(format!("{} ({})", action_name(*y), c.text()))
+                        } else if *y == act {
+                            Some(format!("{} ({})", action_name(*x), c.text()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if clash.is_empty() {
+                    ui.label("");
+                } else {
+                    ui.label(RichText::new(t!("⚠ aussi utilisé par : {}", "⚠ also used by: {}", clash.join(", "))).color(Color32::from_rgb(255, 110, 90)));
+                }
+                ui.end_row();
+            }
         });
+        match set {
+            Some((act, slot, None)) => self.key_capture = Some((act, slot)),
+            Some((act, slot, Some(c))) => self.settings.keys.set(act, slot, c),
+            None => {}
+        }
+        ui.label(RichText::new(tr("Ctrl + / Ctrl − : agrandir / réduire toute l'interface (fixe). Dans MDI, Ctrl + Entrée exécute le programme.")).color(DIM));
     }
 
     fn screen_params(&mut self, ui: &mut egui::Ui, a: &mut Acts) {

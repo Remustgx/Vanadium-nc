@@ -4,6 +4,7 @@
 mod i18n;
 mod config;
 mod gcode;
+mod keys;
 mod link;
 mod protocol;
 mod routines;

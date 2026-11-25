@@ -37,6 +37,21 @@ macro_rules! t {
 }
 
 const TABLE: &[(&str, &str)] = &[
+    ("RACCOURCIS CLAVIER", "KEYBOARD SHORTCUTS"),
+    ("Écrire le raccourci sur les boutons", "Show the shortcut on buttons"),
+    ("Remettre tous les raccourcis par défaut", "Reset all shortcuts to default"),
+    ("Appuie sur la touche (avec Ctrl, Alt ou Maj au besoin)…", "Press the key (with Ctrl, Alt or Shift if needed)…"),
+    ("ACTION", "ACTION"),
+    ("RACCOURCI 1", "SHORTCUT 1"),
+    ("RACCOURCI 2", "SHORTCUT 2"),
+    ("Toucher puis appuyer sur la nouvelle touche", "Tap, then press the new key"),
+    ("Retirer ce raccourci", "Remove this shortcut"),
+    ("Ctrl + / Ctrl − : agrandir / réduire toute l'interface (fixe). Dans MDI, Ctrl + Entrée exécute le programme.", "Ctrl + / Ctrl −: zoom the whole interface (fixed). In MDI, Ctrl + Enter runs the program."),
+    ("Pas de jog plus grand", "Larger jog increment"),
+    ("Pas de jog plus petit", "Smaller jog increment"),
+    ("Manivelle sur X", "Handle on X"),
+    ("Manivelle sur Y", "Handle on Y"),
+    ("Manivelle sur Z", "Handle on Z"),
     ("TOOL OFFSET MEASURE sans capteur : descends chaque outil sur la même surface de référence (cale ou papier), puis MEASURE. Le 1er outil mesuré fixe la référence (H = 0) ; fais le Z0 de la pièce avec un outil déjà mesuré.", "TOOL OFFSET MEASURE without a sensor: bring each tool down to the same reference surface (gauge block or paper), then MEASURE. The 1st tool measured sets the reference (H = 0); set the part Z0 with a tool already measured."),
     ("outil", "tool"),
     ("po/min", "in/min"),
