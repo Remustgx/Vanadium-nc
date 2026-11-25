@@ -682,8 +682,6 @@ enum ConfirmAct {
     EditNew,
     /// ... ou ouvrir ce fichier dans EDIT
     EditOpen(PathBuf),
-    /// ... ou remplacer EDIT par un programme généré (VPS)
-    EditReplace { name: String, text: String },
     /// Remplacer un fichier existant (ENREGISTRER SOUS)
     Overwrite(PathBuf),
     /// Copier ce fichier dans LIST PROG en remplaçant celui du même nom
@@ -714,8 +712,8 @@ enum UiAct {
     EditOpen(PathBuf),
     EditSave,
     SaveAsPath(PathBuf),
-    /// Programme VPS : (nom, texte)
-    VpsToEdit(String, String),
+    /// Programme VPS : texte vers MDI, ou (nom, texte) vers MEMORY
+    VpsToMdi(String),
     VpsToMemory(String, String),
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
@@ -1830,13 +1828,12 @@ impl App {
                     self.browser = None;
                     self.lp_export(&src, &dir);
                 }
-                UiAct::VpsToEdit(name, text) => {
-                    if self.edit.dirty {
-                        self.discard_confirm(ConfirmAct::EditReplace { name, text });
+                UiAct::VpsToMdi(text) => {
+                    if self.mdi_running {
+                        self.log(tr("[MDI en cours : le programme VPS n'a pas été copié]"));
                     } else {
-                        self.edit.set_doc(name, None, text, false);
-                        self.edit.status = tr("Programme généré par VPS (pas encore enregistré)").into();
-                        self.screen = Screen::Edit;
+                        self.mdi = text.trim_end().to_string();
+                        self.screen = Screen::Mdi;
                     }
                 }
                 UiAct::VpsToMemory(name, text) => {
@@ -1874,10 +1871,6 @@ impl App {
                                 ConfirmAct::Restart { start, pre, tool } => self.start_file(start, pre, tool),
                                 ConfirmAct::EditNew => self.edit.set_doc("nouveau.nc".into(), None, String::new(), true),
                                 ConfirmAct::EditOpen(p) => self.edit_open(&p),
-                                ConfirmAct::EditReplace { name, text } => {
-                                    self.edit.set_doc(name, None, text, false);
-                                    self.screen = Screen::Edit;
-                                }
                                 ConfirmAct::Overwrite(p) => self.edit_write(&p),
                                 ConfirmAct::Import(p) => self.lp_import(&p, true),
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),

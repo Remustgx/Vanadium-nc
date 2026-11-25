@@ -660,9 +660,12 @@ impl App {
             let ok = res.is_ok() && !run;
             ui.horizontal(|ui| {
                 let name = self.vps_tpls[kind].file_name().to_string();
-                if tc::big(ui, "GENERATE TO EDIT", vec2(250.0, 52.0), tc::ACCENT_BG, ok).on_hover_text(tr("Nouveau programme dans EDIT")).clicked() {
+                if tc::big(ui, "GENERATE TO MDI", vec2(250.0, 52.0), tc::ACCENT_BG, !self.mdi_running && res.is_ok())
+                    .on_hover_text(tr("Mettre le programme dans MDI, prêt pour CYCLE START"))
+                    .clicked()
+                {
                     if let Ok(g) = res {
-                        a.ui.push(UiAct::VpsToEdit(name.clone(), g.text()));
+                        a.ui.push(UiAct::VpsToMdi(g.text()));
                     }
                 }
                 if tc::big(ui, "GENERATE + LOAD MEMORY", vec2(360.0, 52.0), GREEN, ok).clicked() {
