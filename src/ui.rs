@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+mod listprog;
 mod vps_page;
 
 const GREEN: Color32 = Color32::from_rgb(30, 150, 60);
@@ -376,8 +377,10 @@ struct Gfx {
 /// Usage de la fenêtre de fichiers.
 #[derive(Clone, Copy, PartialEq)]
 enum BrowseFor {
-    /// Charger dans MEMORY
-    Memory,
+    /// Copier un fichier dans le dossier de la machine (LIST PROG)
+    Import,
+    /// Copier le programme `src` vers le dossier choisi
+    Export,
     /// Ouvrir dans EDIT
     Edit,
     /// Enregistrer sous (EDIT)
@@ -389,6 +392,7 @@ struct Browser {
     entries: Vec<(String, bool)>,
     purpose: BrowseFor,
     name: String,
+    src: Option<PathBuf>,
 }
 
 impl Browser {
@@ -410,7 +414,7 @@ impl Browser {
             })
             .unwrap_or_default();
         entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-        Self { dir, entries, purpose, name }
+        Self { dir, entries, purpose, name, src: None }
     }
 }
 
@@ -658,6 +662,10 @@ enum ConfirmAct {
     EditReplace { name: String, text: String },
     /// Remplacer un fichier existant (ENREGISTRER SOUS)
     Overwrite(PathBuf),
+    /// Copier ce fichier dans LIST PROG en remplaçant celui du même nom
+    Import(PathBuf),
+    /// Supprimer ce programme de LIST PROG
+    Delete(PathBuf),
     Restart { start: usize, pre: Vec<String>, tool: u32 },
 }
 
@@ -685,6 +693,9 @@ enum UiAct {
     /// Programme VPS : (nom, texte)
     VpsToEdit(String, String),
     VpsToMemory(String, String),
+    ImportFile(PathBuf),
+    ExportBrowser(PathBuf),
+    ExportHere(PathBuf, PathBuf),
     Reload,
     PrepareRestart,
     Confirm(bool),
@@ -755,6 +766,7 @@ pub struct App {
 
     prog: Option<Prog>,
     edit: Editor,
+    lp: listprog::ListProg,
     streaming: bool,
     paused: bool,
     sent: usize,
@@ -845,6 +857,7 @@ impl App {
             t0: Instant::now(),
             prog: None,
             edit: Editor::new(),
+            lp: listprog::ListProg::new(),
             streaming: false,
             paused: false,
             sent: 0,
@@ -1067,10 +1080,10 @@ impl App {
     }
 
     fn browse(&mut self, purpose: BrowseFor) {
-        let d = PathBuf::from(&self.settings.last_dir);
-        let d = match (&self.edit.path, purpose) {
-            (Some(p), BrowseFor::SaveAs | BrowseFor::Edit) => p.parent().map(|x| x.to_path_buf()).unwrap_or(d),
-            _ => d,
+        let last = PathBuf::from(&self.settings.last_dir);
+        let d = match purpose {
+            BrowseFor::Import | BrowseFor::Export => last,
+            BrowseFor::SaveAs | BrowseFor::Edit => self.edit.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.prog_dir()),
         };
         let d = if d.is_dir() { d } else { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) };
         let name = if purpose == BrowseFor::SaveAs { self.edit.name.clone() } else { String::new() };
@@ -1765,6 +1778,20 @@ impl App {
                     Some(p) => self.edit_write(&p),
                     None => self.browse(BrowseFor::SaveAs),
                 },
+                UiAct::ImportFile(p) => {
+                    self.browser = None;
+                    self.lp_import(&p, false);
+                }
+                UiAct::ExportBrowser(src) => {
+                    self.browse(BrowseFor::Export);
+                    if let Some(b) = &mut self.browser {
+                        b.src = Some(src);
+                    }
+                }
+                UiAct::ExportHere(src, dir) => {
+                    self.browser = None;
+                    self.lp_export(&src, &dir);
+                }
                 UiAct::VpsToEdit(name, text) => {
                     if self.edit.dirty {
                         self.discard_confirm(ConfirmAct::EditReplace { name, text });
@@ -1814,6 +1841,8 @@ impl App {
                                     self.screen = Screen::Edit;
                                 }
                                 ConfirmAct::Overwrite(p) => self.edit_write(&p),
+                                ConfirmAct::Import(p) => self.lp_import(&p, true),
+                                ConfirmAct::Delete(p) => self.lp_delete(&p),
                             }
                         }
                     }
@@ -2104,10 +2133,6 @@ impl App {
             MachSub::Alarms => self.screen_alarms(ui, a),
             MachSub::Current => self.screen_current(ui, a),
         }
-    }
-
-    fn screen_listprog(&mut self, ui: &mut egui::Ui, _a: &mut Acts) {
-        ui.label("LIST PROG");
     }
 
     fn ov_group(ui: &mut egui::Ui, a: &mut Acts, name: &str, val: u32, codes: [u8; 3], c: bool) {
@@ -2462,8 +2487,8 @@ impl App {
                 ui.label(RichText::new("Aucun programme en mémoire").size(22.0).color(TEXT));
                 ui.label(RichText::new("Ouvre un fichier, ou écris-le dans EDIT (Ctrl+1), ou génère-le dans VPS (Ctrl+6).").color(DIM));
                 ui.add_space(16.0);
-                if tc::btn(ui, "📂  OUVRIR UN PROGRAMME", vec2(320.0, 64.0), tc::ACCENT_BG, !self.streaming).clicked() {
-                    a.ui.push(UiAct::OpenBrowser(BrowseFor::Memory));
+                if tc::btn(ui, "📂  LIST PROG", vec2(320.0, 64.0), tc::ACCENT_BG, !self.streaming).on_hover_text("Choisir un programme dans la machine").clicked() {
+                    self.screen = Screen::ListProg;
                 }
             });
             return;
@@ -2475,8 +2500,8 @@ impl App {
         // --- Commandes : fichier, SINGLE BLOCK / OPTION STOP / BLOCK DELETE, reprise
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if tc::btn(ui, "📂 OUVRIR", vec2(120.0, 44.0), tc::ACCENT_BG, !run).clicked() {
-                a.ui.push(UiAct::OpenBrowser(BrowseFor::Memory));
+            if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, !run).on_hover_text("Choisir un programme dans la machine").clicked() {
+                self.screen = Screen::ListProg;
             }
             let has_path = self.prog.as_ref().is_some_and(|p| p.path.is_some());
             if tc::btn(ui, "↻ RECHARGER", vec2(132.0, 44.0), CARD_HI, !run && has_path).clicked() {
@@ -3815,6 +3840,9 @@ impl App {
                     a.ui.push(UiAct::ReadEnvelope);
                 }
                 ui.end_row();
+                ui.label("Dossier des programmes (LIST PROG)");
+                ui.add(egui::TextEdit::singleline(&mut s.prog_dir).font(FontId::monospace(15.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(420.0));
+                ui.end_row();
                 ui.label("Vitesse des rapides (temps estimé)");
                 feed_edit(ui, "Vitesse des rapides", &mut s.rapid, inch);
                 ui.end_row();
@@ -3961,9 +3989,10 @@ impl App {
             let mut open = true;
             let mut nav: Option<PathBuf> = None;
             let title = match b.purpose {
-                BrowseFor::Memory => "Ouvrir un programme dans MEMORY",
-                BrowseFor::Edit => "Ouvrir un programme dans EDIT",
-                BrowseFor::SaveAs => "Enregistrer sous",
+                BrowseFor::Import => "COPY IN : copier un programme dans la machine".to_string(),
+                BrowseFor::Export => format!("COPY OUT : {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                BrowseFor::Edit => "Ouvrir un programme dans EDIT".to_string(),
+                BrowseFor::SaveAs => "Enregistrer sous".to_string(),
             };
             egui::Window::new(RichText::new(title).size(18.0).strong())
                 .id(egui::Id::new("file-browser"))
@@ -3981,8 +4010,22 @@ impl App {
                         if tc::btn(ui, "🏠 ACCUEIL", vec2(130.0, 44.0), CARD_HI, true).clicked() {
                             nav = Some(PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())));
                         }
+                        let usb = PathBuf::from("/media").join(std::env::var("USER").unwrap_or_default());
+                        if tc::btn(ui, "USB", vec2(80.0, 44.0), CARD_HI, usb.is_dir()).on_hover_text("Clés USB montées dans /media").clicked() {
+                            nav = Some(usb);
+                        }
                         ui.label(RichText::new(b.dir.display().to_string()).monospace().color(DIM));
                     });
+                    if b.purpose == BrowseFor::Export {
+                        ui.horizontal(|ui| {
+                            ui.label("Copier dans ce dossier :");
+                            if let Some(src) = b.src.clone() {
+                                if tc::btn(ui, "COPY HERE", vec2(150.0, 44.0), GREEN, true).clicked() {
+                                    a.ui.push(UiAct::ExportHere(src, b.dir.clone()));
+                                }
+                            }
+                        });
+                    }
                     if b.purpose == BrowseFor::SaveAs {
                         ui.horizontal(|ui| {
                             ui.label("Nom du fichier");
@@ -4017,7 +4060,8 @@ impl App {
                                         nav = Some(p);
                                     } else {
                                         match b.purpose {
-                                            BrowseFor::Memory => a.ui.push(UiAct::OpenFile(p)),
+                                            BrowseFor::Import => a.ui.push(UiAct::ImportFile(p)),
+                                            BrowseFor::Export => {}
                                             BrowseFor::Edit => a.ui.push(UiAct::EditOpen(p)),
                                             BrowseFor::SaveAs => b.name = name.clone(),
                                         }
@@ -4028,7 +4072,9 @@ impl App {
                     });
                 });
             if let Some(n) = nav {
+                let src = b.src.take();
                 *b = Browser::new(n, b.purpose, std::mem::take(&mut b.name));
+                b.src = src;
             }
             close_browser = !open;
         }

@@ -348,7 +348,7 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
 // Aperçu du parcours
 // ---------------------------------------------------------------------------
 
-fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx) {
+pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx) {
     let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = resp.rect;
     painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));

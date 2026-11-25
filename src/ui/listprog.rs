@@ -1,0 +1,420 @@
+//! Page LIST PROG : programmes du dossier de la machine (comme la mémoire
+//! d'une industrielle). Copier dedans (clé USB, autre dossier), charger dans MEMORY,
+//! ouvrir dans EDIT, copier dehors, renommer, supprimer.
+
+use super::*;
+use std::time::SystemTime;
+
+pub(super) struct LpEntry {
+    pub name: String,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// Fichier choisi : lignes et analyse, pour l'aperçu.
+pub(super) struct LpPreview {
+    pub path: PathBuf,
+    pub modified: Option<SystemTime>,
+    pub raw: Vec<String>,
+    pub an: Analysis,
+}
+
+pub(super) struct ListProg {
+    pub entries: Vec<LpEntry>,
+    pub sel: Option<String>,
+    pub rename: String,
+    pub scanned: Option<Instant>,
+    pub preview: Option<LpPreview>,
+    pub gfx: Gfx,
+    pub msg: String,
+}
+
+impl ListProg {
+    pub fn new() -> Self {
+        Self {
+            entries: vec![],
+            sel: None,
+            rename: String::new(),
+            scanned: None,
+            preview: None,
+            gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
+            msg: String::new(),
+        }
+    }
+}
+
+pub(super) const GCODE_EXTS: [&str; 8] = [".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci"];
+
+pub(super) fn is_gcode(name: &str) -> bool {
+    let low = name.to_lowercase();
+    GCODE_EXTS.iter().any(|x| low.ends_with(x))
+}
+
+fn fmt_size(b: u64) -> String {
+    if b < 1024 {
+        format!("{b} o")
+    } else if b < 1024 * 1024 {
+        format!("{:.1} ko", b as f64 / 1024.0)
+    } else {
+        format!("{:.1} Mo", b as f64 / 1024.0 / 1024.0)
+    }
+}
+
+fn fmt_age(t: Option<SystemTime>) -> String {
+    let Some(d) = t.and_then(|t| t.elapsed().ok()) else { return "—".into() };
+    let s = d.as_secs();
+    match s {
+        0..=59 => "à l'instant".into(),
+        60..=3599 => format!("il y a {} min", s / 60),
+        3600..=86_399 => format!("il y a {} h", s / 3600),
+        _ => format!("il y a {} j", s / 86_400),
+    }
+}
+
+impl App {
+    pub(super) fn prog_dir(&self) -> PathBuf {
+        PathBuf::from(&self.settings.prog_dir)
+    }
+
+    /// Relit le dossier de la machine (le crée au besoin).
+    pub(super) fn lp_scan(&mut self) {
+        let dir = self.prog_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.lp.msg = format!("Dossier {} inaccessible : {e}", dir.display());
+        }
+        let mut v: Vec<LpEntry> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_file())
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        if name.starts_with('.') || !is_gcode(&name) {
+                            return None;
+                        }
+                        let md = e.metadata().ok();
+                        Some(LpEntry { name, size: md.as_ref().map_or(0, |m| m.len()), modified: md.and_then(|m| m.modified().ok()) })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort_by_key(|e| e.name.to_lowercase());
+        if let Some(s) = &self.lp.sel {
+            if !v.iter().any(|e| &e.name == s) {
+                self.lp.sel = None;
+                self.lp.preview = None;
+            }
+        }
+        self.lp.entries = v;
+        self.lp.scanned = Some(Instant::now());
+    }
+
+    fn lp_select(&mut self, name: String) {
+        self.lp.rename = name.clone();
+        self.lp.sel = Some(name);
+        self.lp.preview = None;
+    }
+
+    fn lp_path(&self) -> Option<PathBuf> {
+        self.lp.sel.as_ref().map(|n| self.prog_dir().join(n))
+    }
+
+    /// Copie un fichier dans le dossier de la machine.
+    pub(super) fn lp_import(&mut self, src: &Path, overwrite: bool) {
+        let Some(name) = src.file_name() else { return };
+        let dst = self.prog_dir().join(name);
+        if dst == src {
+            self.lp.msg = "Ce fichier est déjà dans le dossier de la machine".into();
+            return;
+        }
+        if dst.exists() && !overwrite {
+            self.confirm = Some(Confirm {
+                title: "Remplacer le programme ?".into(),
+                text: format!("{} existe déjà dans LIST PROG.\n\nLe remplacer par\n{} ?", name.to_string_lossy(), src.display()),
+                action: ConfirmAct::Import(src.to_path_buf()),
+            });
+            return;
+        }
+        let _ = std::fs::create_dir_all(self.prog_dir());
+        match std::fs::copy(src, &dst) {
+            Ok(_) => {
+                if let Some(d) = src.parent() {
+                    self.settings.last_dir = d.to_string_lossy().to_string();
+                }
+                self.lp.msg = format!("Copié dans LIST PROG : {}", name.to_string_lossy());
+                self.lp_scan();
+                self.lp_select(name.to_string_lossy().to_string());
+            }
+            Err(e) => self.lp.msg = format!("Copie impossible : {e}"),
+        }
+    }
+
+    /// Copie le programme choisi vers un autre dossier (clé USB...).
+    pub(super) fn lp_export(&mut self, src: &Path, dir: &Path) {
+        let Some(name) = src.file_name() else { return };
+        let dst = dir.join(name);
+        if dst.exists() {
+            self.lp.msg = format!("{} existe déjà : rien n'a été copié", dst.display());
+            return;
+        }
+        match std::fs::copy(src, &dst) {
+            Ok(_) => self.lp.msg = format!("Copié vers {}", dst.display()),
+            Err(e) => self.lp.msg = format!("Copie impossible : {e}"),
+        }
+    }
+
+    fn lp_rename(&mut self, old: &str, new: &str) {
+        let new = new.trim();
+        let new = if new.contains('.') { new.to_string() } else { format!("{new}.nc") };
+        if new.is_empty() || new.contains('/') || new.starts_with('.') {
+            self.lp.msg = "Nom invalide".into();
+            return;
+        }
+        if !is_gcode(&new) {
+            self.lp.msg = format!("Extension non reconnue (utiliser {})", GCODE_EXTS.join(" "));
+            return;
+        }
+        let (a, b) = (self.prog_dir().join(old), self.prog_dir().join(&new));
+        if b.exists() {
+            self.lp.msg = format!("{new} existe déjà");
+            return;
+        }
+        match std::fs::rename(&a, &b) {
+            Ok(()) => {
+                if let Some(p) = self.prog.as_mut().filter(|p| p.path.as_ref() == Some(&a)) {
+                    p.path = Some(b.clone());
+                    p.name = new.clone();
+                }
+                if self.edit.path.as_ref() == Some(&a) {
+                    self.edit.path = Some(b.clone());
+                    self.edit.name = new.clone();
+                }
+                self.lp.msg = format!("Renommé : {old} → {new}");
+                self.lp_scan();
+                self.lp_select(new);
+            }
+            Err(e) => self.lp.msg = format!("Renommage impossible : {e}"),
+        }
+    }
+
+    /// Supprime (après confirmation) un programme du dossier de la machine.
+    pub(super) fn lp_delete(&mut self, path: &Path) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                if let Some(p) = self.prog.as_mut().filter(|p| p.path.as_deref() == Some(path)) {
+                    p.path = None;
+                }
+                if self.edit.path.as_deref() == Some(path) {
+                    self.edit.path = None;
+                    self.edit.dirty = true;
+                }
+                self.lp.msg = format!("Supprimé : {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                self.lp.sel = None;
+                self.lp.preview = None;
+                self.lp_scan();
+            }
+            Err(e) => self.lp.msg = format!("Suppression impossible : {e}"),
+        }
+    }
+
+    pub(super) fn screen_listprog(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        if self.lp.scanned.map_or(true, |t| t.elapsed() > Duration::from_secs(2)) {
+            self.lp_scan();
+        }
+        let run = self.streaming;
+        let dir = self.prog_dir();
+
+        // --- Barre
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new("LIST PROG").size(22.0).strong().color(ACCENT));
+            ui.label(RichText::new(dir.display().to_string()).monospace().color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if tc::btn(ui, "REFRESH", vec2(110.0, 44.0), CARD_HI, true).clicked() {
+                    self.lp_scan();
+                }
+                if tc::btn(ui, "NEW", vec2(90.0, 44.0), CARD_HI, !run).on_hover_text("Nouveau programme dans EDIT").clicked() {
+                    a.ui.push(UiAct::EditNew);
+                    self.screen = Screen::Edit;
+                }
+                if tc::btn(ui, "COPY IN…", vec2(130.0, 44.0), tc::ACCENT_BG, true).on_hover_text("Copier un fichier (clé USB, autre dossier) dans la machine").clicked() {
+                    a.ui.push(UiAct::OpenBrowser(BrowseFor::Import));
+                }
+            });
+        });
+        if !self.lp.msg.is_empty() {
+            ui.label(RichText::new(&self.lp.msg).color(CYAN));
+        }
+
+        let rest = ui.available_rect_before_wrap();
+        let lw = (rest.width() * 0.48).floor();
+        let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
+        let right = Rect::from_min_max(pos2(left.max.x + 10.0, rest.min.y), rest.max);
+
+        // --- Liste des programmes
+        let mem_path = self.prog.as_ref().and_then(|p| p.path.clone());
+        let edit_path = self.edit.path.clone();
+        let mut pick: Option<String> = None;
+        let mut load: Option<PathBuf> = None;
+        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
+            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                egui::Grid::new("lp-head").num_columns(3).min_col_width(80.0).show(ui, |ui| {
+                    ui.label(head("PROGRAMME"));
+                    ui.label(head("TAILLE"));
+                    ui.label(head("MODIFIÉ"));
+                    ui.end_row();
+                });
+                if self.lp.entries.is_empty() {
+                    ui.add_space(20.0);
+                    ui.label(RichText::new("Aucun programme. COPY IN… pour en ajouter, ou ENREGISTRER depuis EDIT.").color(DIM));
+                }
+                egui::ScrollArea::vertical().id_salt("lp-list").auto_shrink([false; 2]).show_rows(ui, 40.0, self.lp.entries.len(), |ui, range| {
+                    for i in range {
+                        let e = &self.lp.entries[i];
+                        let path = dir.join(&e.name);
+                        let sel = self.lp.sel.as_ref() == Some(&e.name);
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                        let p = ui.painter();
+                        if sel {
+                            p.rect_filled(rect, 6.0, tc::ACCENT_BG);
+                        } else if resp.hovered() {
+                            p.rect_filled(rect, 6.0, CARD);
+                        }
+                        let mut tags = String::new();
+                        if mem_path.as_ref() == Some(&path) {
+                            tags += "  ● MEMORY";
+                        }
+                        if edit_path.as_ref() == Some(&path) {
+                            tags += "  ✎ EDIT";
+                        }
+                        p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, &e.name, FontId::monospace(16.0), TEXT);
+                        let w = rect.width();
+                        p.text(rect.left_center() + vec2(w * 0.58, 0.0), Align2::RIGHT_CENTER, fmt_size(e.size), FontId::proportional(14.0), DIM);
+                        p.text(rect.left_center() + vec2(w * 0.62, 0.0), Align2::LEFT_CENTER, fmt_age(e.modified), FontId::proportional(14.0), DIM);
+                        if !tags.is_empty() {
+                            p.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tags.trim(), FontId::proportional(13.0), Color32::from_rgb(70, 210, 100));
+                        }
+                        if resp.clicked() {
+                            pick = Some(e.name.clone());
+                        }
+                        if resp.double_clicked() {
+                            load = Some(path);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(n) = pick {
+            if self.lp.sel.as_ref() != Some(&n) {
+                self.lp_select(n);
+            }
+        }
+        if let Some(p) = load.filter(|_| !run) {
+            a.ui.push(UiAct::OpenFile(p));
+            self.screen = Screen::Memory;
+        }
+
+        // --- Programme choisi : aperçu et actions
+        let sel_path = self.lp_path();
+        if let Some(path) = &sel_path {
+            let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+            let stale = self.lp.preview.as_ref().map_or(true, |p| &p.path != path || p.modified != modified);
+            if stale {
+                if let Ok(bytes) = std::fs::read(path) {
+                    let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+                    let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
+                    let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+                    let an = gcode::analyze(&clean, self.settings.rapid);
+                    self.lp.preview = Some(LpPreview { path: path.clone(), modified, raw, an });
+                }
+            }
+        }
+        ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+            let (Some(path), Some(pv)) = (sel_path.clone(), self.lp.preview.as_ref()) else {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new("Choisis un programme dans la liste (double-toucher : LOAD MEMORY).").color(DIM)));
+                return;
+            };
+            let inch = self.settings.inch;
+            let an = &pv.an;
+            let name = self.lp.sel.clone().unwrap_or_default();
+            ui.label(RichText::new(&name).size(20.0).strong());
+            ui.label(RichText::new(format!("{} lignes · durée estimée {}", pv.raw.len(), fmt_secs(an.total))).color(DIM));
+            if an.has_motion {
+                ui.label(
+                    RichText::new(format!(
+                        "X {} à {}   Y {} à {}   Z {} à {} {}",
+                        fmt_len(an.min[0], inch),
+                        fmt_len(an.max[0], inch),
+                        fmt_len(an.min[1], inch),
+                        fmt_len(an.max[1], inch),
+                        fmt_len(an.min[2], inch),
+                        fmt_len(an.max[2], inch),
+                        ulabel(inch)
+                    ))
+                    .color(DIM),
+                );
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if tc::big(ui, "LOAD MEMORY", vec2(170.0, 50.0), GREEN, !run).on_hover_text("Charger ce programme dans MEMORY").clicked() {
+                    a.ui.push(UiAct::OpenFile(path.clone()));
+                    self.screen = Screen::Memory;
+                }
+                if tc::btn(ui, "OPEN EDIT", vec2(130.0, 50.0), tc::ACCENT_BG, !run).on_hover_text("Ouvrir dans EDIT").clicked() {
+                    a.ui.push(UiAct::EditOpen(path.clone()));
+                    self.screen = Screen::Edit;
+                }
+                if tc::btn(ui, "COPY OUT…", vec2(130.0, 50.0), CARD_HI, true).on_hover_text("Copier vers un autre dossier (clé USB...)").clicked() {
+                    a.ui.push(UiAct::ExportBrowser(path.clone()));
+                }
+                if tc::btn(ui, "DELETE", vec2(110.0, 50.0), Color32::from_rgb(120, 35, 35), !run).on_hover_text("Supprimer du dossier de la machine").clicked() {
+                    self.confirm = Some(Confirm {
+                        title: "Supprimer le programme ?".into(),
+                        text: format!("{}\n\nCe fichier sera effacé du disque.", path.display()),
+                        action: ConfirmAct::Delete(path.clone()),
+                    });
+                }
+            });
+            let mut do_rename = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label("Nouveau nom");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.lp.rename)
+                        .font(FontId::monospace(16.0))
+                        .min_size(vec2(0.0, 40.0))
+                        .vertical_align(egui::Align::Center)
+                        .desired_width(260.0),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let changed = self.lp.rename.trim() != name && !self.lp.rename.trim().is_empty();
+                if (tc::btn(ui, "RENAME", vec2(110.0, 40.0), CARD_HI, changed && !run).clicked() || enter) && changed && !run {
+                    do_rename = true;
+                }
+            });
+            let h = (ui.available_height() * 0.5).floor().max(120.0);
+            let w = ui.available_width();
+            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(8.0).show(ui, |ui| {
+                ui.set_width(w - 16.0);
+                egui::ScrollArea::vertical().id_salt("lp-text").max_height(h).auto_shrink([false, true]).show_rows(ui, 22.0, pv.raw.len(), |ui, range| {
+                    for i in range {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{:>5}", i + 1)).monospace().color(DIM));
+                            let mut job = tc::gcode_job(&pv.raw[i], FontId::monospace(15.0), false);
+                            job.wrap.max_rows = 1;
+                            ui.label(job);
+                        });
+                    }
+                });
+            });
+            let sz = vec2(w, ui.available_height().max(120.0));
+            vps_page::preview(ui, sz, Some(an), &mut self.lp.gfx);
+            if do_rename {
+                let new = self.lp.rename.clone();
+                self.lp_rename(&name, &new);
+            }
+        });
+        ui.allocate_rect(rest, Sense::hover());
+    }
+}

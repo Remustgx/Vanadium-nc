@@ -53,6 +53,8 @@ pub struct Settings {
     pub last_dir: String,
     pub current_tool: u32,
     pub probe: ProbeParams,
+    /// Dossier de la machine : programmes de LIST PROG.
+    pub prog_dir: String,
 }
 
 impl Default for Settings {
@@ -73,6 +75,7 @@ impl Default for Settings {
             last_dir: std::env::var("HOME").unwrap_or_else(|_| ".".into()),
             current_tool: 0,
             probe: ProbeParams::default(),
+            prog_dir: default_prog_dir(),
         }
     }
 }
@@ -92,6 +95,11 @@ pub struct Tool {
 /// Matériaux proposés dans la table TOOL.
 pub const TOOL_MATERIALS: [&str; 6] = ["Carbure", "Carbure revêtu", "HSS", "HSS-Co (cobalt)", "Diamant (PCD)", "Autre"];
 
+/// Dossier des programmes par défaut : ~/grbl-programmes
+pub fn default_prog_dir() -> String {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join("grbl-programmes").to_string_lossy().to_string()
+}
+
 pub fn dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config/grbl-sender")
 }
@@ -109,14 +117,16 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let p = &self.probe;
         let z_ref = self.z_ref.map(|v| v.to_string()).unwrap_or_default();
-        format!(
+        let mut s = format!(
             "inch={}\njog_feed={}\nhandle_feed={}\ntc_pos={}\nsafe_z={}\nz_ref={}\nenv_min={}\nenv_max={}\nrapid={}\nrpm={}\nrestart_clear={}\nparts={}\nlast_dir={}\ncurrent_tool={}\n\
              p_tip_d={}\np_fast={}\np_slow={}\np_dist={}\np_backoff={}\np_clear={}\np_depth={}\np_out={}\np_plate={}\np_dia_est={}\np_wcs={}\n",
             self.inch, self.jog_feed, self.handle_feed, f3(&self.tc_pos), self.safe_z, z_ref,
             f3(&self.env_min), f3(&self.env_max), self.rapid, self.rpm, self.restart_clear, self.parts,
             self.last_dir, self.current_tool, p.tip_d, p.fast, p.slow, p.dist, p.backoff, p.clear,
             p.depth, p.out, p.plate, p.dia_est, p.wcs
-        )
+        );
+        s += &format!("prog_dir={}\n", self.prog_dir);
+        s
     }
 
     pub fn from_text(t: &str) -> Self {
@@ -140,6 +150,7 @@ impl Settings {
             parts: m.get("parts").and_then(|v| v.parse().ok()).unwrap_or(0),
             last_dir: m.get("last_dir").map(|v| v.to_string()).unwrap_or(d.last_dir),
             current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
+            prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {
                 tip_d: f("p_tip_d", dp.tip_d),
                 fast: f("p_fast", dp.fast),
@@ -226,6 +237,7 @@ mod tests {
         s.z_ref = Some(-12.5);
         s.tc_pos = [-1.0, -2.0, -3.0];
         s.probe.wcs = 3;
+        s.prog_dir = "/tmp/progs".into();
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();
         assert_eq!(tools_from_text(&tools_to_text(&t)), t);
