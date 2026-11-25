@@ -8,6 +8,7 @@ mod routines;
 mod sim;
 mod touch;
 mod ui;
+mod vps;
 
 use eframe::egui;
 

@@ -1,0 +1,911 @@
+//! VPS (Visual Programming System) : gabarits qui génèrent du G-code pour GRBL 1.1.
+//!
+//! GRBL n'a ni compensation de rayon (G41/G42) ni cycles fixes (G81 à G83) :
+//! tout est développé ici en G0/G1/G2/G3 et la compensation de rayon d'outil
+//! est calculée par le logiciel. Aucune dépendance à l'interface (egui).
+//!
+//! Conventions :
+//! - toutes les cotes sont dans les unités du programme (mm, ou pouces si `inch`) ;
+//! - Z0 = dessus de la pièce, la profondeur est donnée en positif ;
+//! - broche horaire (M3) : en avalant, une poche ou un contour intérieur se
+//!   parcourt dans le sens anti-horaire (G3), un contour extérieur dans le
+//!   sens horaire (G2). En opposition, c'est l'inverse.
+
+use std::f64::consts::TAU;
+
+/// Paramètres communs à tous les gabarits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Common {
+    pub tool: u32,
+    /// Diamètre de l'outil (repris de la table TOOL), en unités du programme.
+    pub tool_dia: f64,
+    pub tool_desc: String,
+    /// Vitesse de broche (tr/min).
+    pub rpm: f64,
+    /// Avance de coupe (unités/min).
+    pub feed: f64,
+    /// Avance de plongée et de perçage (unités/min).
+    pub plunge: f64,
+    /// Profondeur totale sous Z0 (positive).
+    pub depth: f64,
+    /// Passe en Z ; pour le perçage avec débourrage, profondeur de chaque coup.
+    pub step_z: f64,
+    /// Z sécuritaire au-dessus de Z0 (positif).
+    pub safe_z: f64,
+    /// Repère pièce : 1 = G54 ... 6 = G59.
+    pub wcs: usize,
+    /// Avalant (vrai) ou opposition (faux).
+    pub climb: bool,
+    /// Programme en pouces (G20) plutôt qu'en mm (G21).
+    pub inch: bool,
+}
+
+impl Default for Common {
+    fn default() -> Self {
+        Self {
+            tool: 1,
+            tool_dia: 6.0,
+            tool_desc: String::new(),
+            rpm: 12000.0,
+            feed: 800.0,
+            plunge: 200.0,
+            depth: 3.0,
+            step_z: 1.0,
+            safe_z: 5.0,
+            wcs: 1,
+            climb: true,
+            inch: false,
+        }
+    }
+}
+
+/// Point de référence d'un rectangle : coin bas-gauche (X min, Y min) ou centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    Corner,
+    Center,
+}
+
+/// Côté de la matière pour un contour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Inside,
+    Outside,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Template {
+    /// Surfaçage en zigzag le long de X, de (x, y) sur len × wid ; recouvrement en %.
+    Face { x: f64, y: f64, len: f64, wid: f64, overlap: f64 },
+    /// Poche rectangulaire len (X) × wid (Y), rayon de coin, recouvrement en %.
+    RectPocket { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, corner_r: f64, overlap: f64 },
+    /// Poche circulaire de centre (x, y), entrée en hélice ou en plongée.
+    CircPocket { x: f64, y: f64, dia: f64, helix: bool, overlap: f64 },
+    /// Contour d'un rectangle, outil à l'intérieur ou à l'extérieur.
+    RectContour { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, corner_r: f64, side: Side },
+    /// Contour d'un cercle, outil à l'intérieur ou à l'extérieur.
+    CircContour { x: f64, y: f64, dia: f64, side: Side },
+    /// Rainure du point A au point B, largeur = diamètre d'outil.
+    Slot { ax: f64, ay: f64, bx: f64, by: f64 },
+    /// Perçage en grille : nx × ny trous espacés de dx, dy à partir de (x, y).
+    DrillGrid { x: f64, y: f64, nx: u32, ny: u32, dx: f64, dy: f64, peck: bool },
+    /// Cercle de trous (bolt circle) : n trous sur le diamètre dia, 1er trou à start_deg.
+    BoltCircle { x: f64, y: f64, dia: f64, n: u32, start_deg: f64, peck: bool },
+}
+
+impl Template {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Template::Face { .. } => "Surfaçage",
+            Template::RectPocket { .. } => "Poche rectangulaire",
+            Template::CircPocket { .. } => "Poche circulaire",
+            Template::RectContour { .. } => "Contour rectangle",
+            Template::CircContour { .. } => "Contour cercle",
+            Template::Slot { .. } => "Rainure",
+            Template::DrillGrid { .. } => "Perçage en grille",
+            Template::BoltCircle { .. } => "Cercle de trous",
+        }
+    }
+
+    /// Nom de fichier proposé.
+    pub fn file_name(&self) -> &'static str {
+        match self {
+            Template::Face { .. } => "vps-surfacage.nc",
+            Template::RectPocket { .. } => "vps-poche-rect.nc",
+            Template::CircPocket { .. } => "vps-poche-circ.nc",
+            Template::RectContour { .. } => "vps-contour-rect.nc",
+            Template::CircContour { .. } => "vps-contour-cercle.nc",
+            Template::Slot { .. } => "vps-rainure.nc",
+            Template::DrillGrid { .. } => "vps-percage-grille.nc",
+            Template::BoltCircle { .. } => "vps-cercle-trous.nc",
+        }
+    }
+
+    pub fn is_drill(&self) -> bool {
+        matches!(self, Template::DrillGrid { .. } | Template::BoltCircle { .. })
+    }
+
+    /// Gabarits par défaut (en mm).
+    pub fn defaults() -> Vec<Template> {
+        vec![
+            Template::Face { x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0 },
+            Template::RectPocket { anchor: Anchor::Corner, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 },
+            Template::CircPocket { x: 0.0, y: 0.0, dia: 30.0, helix: true, overlap: 50.0 },
+            Template::RectContour { anchor: Anchor::Corner, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::Outside },
+            Template::CircContour { x: 0.0, y: 0.0, dia: 40.0, side: Side::Outside },
+            Template::Slot { ax: 0.0, ay: 0.0, bx: 50.0, by: 0.0 },
+            Template::DrillGrid { x: 10.0, y: 10.0, nx: 4, ny: 3, dx: 15.0, dy: 15.0, peck: false },
+            Template::BoltCircle { x: 0.0, y: 0.0, dia: 60.0, n: 6, start_deg: 0.0, peck: true },
+        ]
+    }
+
+    /// Convertit toutes les cotes (mm ↔ pouces).
+    pub fn scaled(&self, k: f64) -> Template {
+        let mut t = self.clone();
+        match &mut t {
+            Template::Face { x, y, len, wid, .. } => [x, y, len, wid].into_iter().for_each(|v| *v *= k),
+            Template::RectPocket { x, y, len, wid, corner_r, .. } | Template::RectContour { x, y, len, wid, corner_r, .. } => {
+                [x, y, len, wid, corner_r].into_iter().for_each(|v| *v *= k)
+            }
+            Template::CircPocket { x, y, dia, .. } | Template::CircContour { x, y, dia, .. } => [x, y, dia].into_iter().for_each(|v| *v *= k),
+            Template::Slot { ax, ay, bx, by } => [ax, ay, bx, by].into_iter().for_each(|v| *v *= k),
+            Template::DrillGrid { x, y, dx, dy, .. } => [x, y, dx, dy].into_iter().for_each(|v| *v *= k),
+            Template::BoltCircle { x, y, dia, .. } => [x, y, dia].into_iter().for_each(|v| *v *= k),
+        }
+        t
+    }
+}
+
+impl Common {
+    /// Convertit les longueurs et avances (mm ↔ pouces).
+    pub fn scaled(&self, k: f64) -> Common {
+        Common {
+            tool_dia: self.tool_dia * k,
+            feed: self.feed * k,
+            plunge: self.plunge * k,
+            depth: self.depth * k,
+            step_z: self.step_z * k,
+            safe_z: self.safe_z * k,
+            ..self.clone()
+        }
+    }
+}
+
+/// Programme généré.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Generated {
+    pub lines: Vec<String>,
+    /// Remarques (aussi écrites en commentaire dans l'entête).
+    pub warnings: Vec<String>,
+}
+
+impl Generated {
+    pub fn text(&self) -> String {
+        let mut s = self.lines.join("\n");
+        s.push('\n');
+        s
+    }
+}
+
+/// Niveaux de Z (négatifs) en passes égales jusqu'à -depth.
+pub fn z_levels(depth: f64, step: f64) -> Vec<f64> {
+    if depth <= 0.0 || step <= 0.0 {
+        return vec![];
+    }
+    let n = ((depth / step) - 1e-9).ceil().max(1.0) as usize;
+    (1..=n).map(|k| -depth * k as f64 / n as f64).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Écriture du G-code
+// ---------------------------------------------------------------------------
+
+struct Out {
+    lines: Vec<String>,
+    inch: bool,
+    pos: [f64; 3],
+    feed: Option<f64>,
+    motion: Option<u8>,
+}
+
+impl Out {
+    fn new(inch: bool) -> Self {
+        Self { lines: vec![], inch, pos: [f64::NAN; 3], feed: None, motion: None }
+    }
+
+    fn num(&self, v: f64) -> String {
+        let d = if self.inch { 4 } else { 3 };
+        let mut s = format!("{:.*}", d, v);
+        if s.contains('.') {
+            while s.ends_with('0') {
+                s.pop();
+            }
+            if s.ends_with('.') {
+                s.pop();
+            }
+        }
+        if s == "-0" {
+            s = "0".into();
+        }
+        s
+    }
+
+    fn feed_num(&self, v: f64) -> String {
+        let mut s = format!("{:.1}", v);
+        if s.ends_with(".0") {
+            s.truncate(s.len() - 2);
+        }
+        s
+    }
+
+    fn raw(&mut self, l: impl Into<String>) {
+        self.lines.push(l.into());
+    }
+
+    fn same(&self, k: usize, v: f64) -> bool {
+        (self.pos[k] - v).abs() < 1e-9
+    }
+
+    /// G0 / G1 : seuls les axes qui changent sont écrits ; un mouvement nul est sauté.
+    fn mv(&mut self, g: u8, x: Option<f64>, y: Option<f64>, z: Option<f64>, f: Option<f64>) {
+        let tgt = [x, y, z];
+        let mut words = String::new();
+        for (k, ax) in ["X", "Y", "Z"].iter().enumerate() {
+            if let Some(v) = tgt[k] {
+                if !self.same(k, v) {
+                    words += &format!(" {ax}{}", self.num(v));
+                }
+            }
+        }
+        if words.is_empty() {
+            return;
+        }
+        let mut l = if self.motion == Some(g) { words.trim_start().to_string() } else { format!("G{g}{words}") };
+        if g != 0 {
+            if let Some(f) = f {
+                if self.feed.map_or(true, |o| (o - f).abs() > 1e-9) {
+                    l += &format!(" F{}", self.feed_num(f));
+                    self.feed = Some(f);
+                }
+            }
+        }
+        self.motion = Some(g);
+        for k in 0..3 {
+            if let Some(v) = tgt[k] {
+                self.pos[k] = v;
+            }
+        }
+        self.lines.push(l);
+    }
+
+    fn g0(&mut self, x: Option<f64>, y: Option<f64>, z: Option<f64>) {
+        self.mv(0, x, y, z, None);
+    }
+
+    fn g1(&mut self, x: Option<f64>, y: Option<f64>, z: Option<f64>, f: f64) {
+        self.mv(1, x, y, z, Some(f));
+    }
+
+    /// Arc dans le plan XY (G17), centre donné en relatif (I, J), Z facultatif (hélice).
+    fn arc(&mut self, ccw: bool, x: f64, y: f64, z: Option<f64>, i: f64, j: f64, f: f64) {
+        let g = if ccw { 3 } else { 2 };
+        let mut l = format!("G{g} X{} Y{}", self.num(x), self.num(y));
+        if let Some(z) = z {
+            if !self.same(2, z) {
+                l += &format!(" Z{}", self.num(z));
+            }
+        }
+        l += &format!(" I{} J{}", self.num(i), self.num(j));
+        if self.feed.map_or(true, |o| (o - f).abs() > 1e-9) {
+            l += &format!(" F{}", self.feed_num(f));
+            self.feed = Some(f);
+        }
+        self.motion = Some(g);
+        self.pos[0] = x;
+        self.pos[1] = y;
+        if let Some(z) = z {
+            self.pos[2] = z;
+        }
+        self.lines.push(l);
+    }
+}
+
+/// Petit dégagement au-dessus d'un fond déjà usiné (1 mm ou 0,04 po), jamais plus que le Z sécuritaire.
+fn clearance(c: &Common) -> f64 {
+    (if c.inch { 0.04f64 } else { 1.0 }).min(c.safe_z)
+}
+
+/// Descend à `z` en approche rapide jusqu'à `from + dégagement`, puis à l'avance de plongée.
+fn plunge_to(o: &mut Out, c: &Common, from: f64, z: f64) {
+    let approach = from + clearance(c);
+    if o.pos[2].is_nan() || o.pos[2] > approach + 1e-9 {
+        o.g0(None, None, Some(approach));
+    }
+    o.g1(None, None, Some(z), c.plunge);
+}
+
+/// Rectangle aux coins arrondis (rayon rc), départ et arrivée au milieu du côté bas (Y = ay).
+fn rounded_rect(o: &mut Out, ax: f64, ay: f64, bx: f64, by: f64, rc: f64, ccw: bool, f: f64) {
+    let xm = (ax + bx) / 2.0;
+    let rc = rc.max(0.0).min((bx - ax) / 2.0).min((by - ay) / 2.0);
+    let arcs = rc > 1e-9;
+    o.g1(Some(xm), Some(ay), None, f);
+    if ccw {
+        o.g1(Some(bx - rc), Some(ay), None, f);
+        if arcs {
+            o.arc(true, bx, ay + rc, None, 0.0, rc, f);
+        }
+        o.g1(Some(bx), Some(by - rc), None, f);
+        if arcs {
+            o.arc(true, bx - rc, by, None, -rc, 0.0, f);
+        }
+        o.g1(Some(ax + rc), Some(by), None, f);
+        if arcs {
+            o.arc(true, ax, by - rc, None, 0.0, -rc, f);
+        }
+        o.g1(Some(ax), Some(ay + rc), None, f);
+        if arcs {
+            o.arc(true, ax + rc, ay, None, rc, 0.0, f);
+        }
+    } else {
+        o.g1(Some(ax + rc), Some(ay), None, f);
+        if arcs {
+            o.arc(false, ax, ay + rc, None, 0.0, rc, f);
+        }
+        o.g1(Some(ax), Some(by - rc), None, f);
+        if arcs {
+            o.arc(false, ax + rc, by, None, rc, 0.0, f);
+        }
+        o.g1(Some(bx - rc), Some(by), None, f);
+        if arcs {
+            o.arc(false, bx, by - rc, None, 0.0, -rc, f);
+        }
+        o.g1(Some(bx), Some(ay + rc), None, f);
+        if arcs {
+            o.arc(false, bx - rc, ay, None, -rc, 0.0, f);
+        }
+    }
+    o.g1(Some(xm), Some(ay), None, f);
+}
+
+/// Cercle complet de rayon r autour de (cx, cy), départ et arrivée à (cx + r, cy).
+fn full_circle(o: &mut Out, cx: f64, cy: f64, r: f64, ccw: bool, z: Option<f64>, f: f64) {
+    o.arc(ccw, cx + r, cy, z, -r, 0.0, f);
+}
+
+fn rect_origin(anchor: Anchor, x: f64, y: f64, len: f64, wid: f64) -> (f64, f64) {
+    match anchor {
+        Anchor::Corner => (x, y),
+        Anchor::Center => (x - len / 2.0, y - wid / 2.0),
+    }
+}
+
+fn step_from_overlap(dia: f64, overlap: f64) -> Result<f64, String> {
+    if !(5.0..=90.0).contains(&overlap) {
+        return Err("le recouvrement doit être entre 5 % et 90 %".into());
+    }
+    Ok(dia * (1.0 - overlap / 100.0))
+}
+
+fn pos(v: f64, what: &str) -> Result<(), String> {
+    if v.is_finite() && v > 0.0 {
+        Ok(())
+    } else {
+        Err(format!("{what} doit être plus grand que 0"))
+    }
+}
+
+fn validate(t: &Template, c: &Common) -> Result<(), String> {
+    if !(1..=6).contains(&c.wcs) {
+        return Err("repère pièce invalide (G54 à G59)".into());
+    }
+    if c.tool == 0 {
+        return Err("choisis un outil dans la table TOOL".into());
+    }
+    if !t.is_drill() {
+        pos(c.tool_dia, "le diamètre d'outil")?;
+        pos(c.feed, "l'avance")?;
+    }
+    pos(c.rpm, "la vitesse de broche")?;
+    pos(c.plunge, "l'avance de plongée")?;
+    pos(c.depth, "la profondeur totale")?;
+    pos(c.step_z, "la passe en Z")?;
+    pos(c.safe_z, "le Z sécuritaire")?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Génération
+// ---------------------------------------------------------------------------
+
+/// Génère le programme complet : entête, T M6, S M3, parcours, M5, M30.
+pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
+    validate(t, c)?;
+    let mut o = Out::new(c.inch);
+    let mut warn: Vec<String> = Vec::new();
+    let r = c.tool_dia / 2.0;
+    let levels = z_levels(c.depth, c.step_z);
+    let u = if c.inch { "po" } else { "mm" };
+    let ccw_inside = c.climb;
+
+    // --- Corps du parcours (écrit d'abord, l'entête est ajoutée devant)
+    let mut body = Out::new(c.inch);
+    body.pos = [f64::NAN, f64::NAN, c.safe_z];
+    match *t {
+        Template::Face { x, y, len, wid, overlap } => {
+            pos(len, "la longueur")?;
+            pos(wid, "la largeur")?;
+            let step = step_from_overlap(c.tool_dia, overlap)?;
+            let over = 0.1 * c.tool_dia;
+            let (lo, hi) = (y + r - over, y + wid - r + over);
+            let rows: Vec<f64> = if hi <= lo {
+                vec![y + wid / 2.0]
+            } else {
+                let n = ((hi - lo) / step - 1e-9).ceil().max(1.0) as usize;
+                (0..=n).map(|k| lo + (hi - lo) * k as f64 / n as f64).collect()
+            };
+            let x0 = x - r - over;
+            let x1 = x + len + r + over;
+            warn.push("zigzag : les passes alternent avalant et opposition".into());
+            let mut prev = 0.0;
+            for &z in &levels {
+                body.g0(None, None, Some(c.safe_z));
+                body.g0(Some(x0), Some(rows[0]), None);
+                plunge_to(&mut body, c, prev, z);
+                for (k, &ry) in rows.iter().enumerate() {
+                    let (from, to) = if k % 2 == 0 { (x0, x1) } else { (x1, x0) };
+                    body.g1(Some(from), Some(ry), None, c.feed);
+                    body.g1(Some(to), None, None, c.feed);
+                }
+                prev = z;
+            }
+        }
+        Template::RectPocket { anchor, x, y, len, wid, corner_r, overlap } => {
+            pos(len, "la longueur")?;
+            pos(wid, "la largeur")?;
+            let step = step_from_overlap(c.tool_dia, overlap)?;
+            let half = len.min(wid) / 2.0;
+            if corner_r < 0.0 || corner_r > half + 1e-9 {
+                return Err(format!("le rayon de coin doit être entre 0 et {} {u}", o.num(half)));
+            }
+            if r > half + 1e-9 {
+                return Err(format!("outil trop gros : Ø {} > {} (plus petit côté de la poche)", o.num(c.tool_dia), o.num(2.0 * half)));
+            }
+            if corner_r + 1e-9 < r {
+                warn.push(format!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", o.num(corner_r), o.num(r)));
+            }
+            warn.push("entrée en plongée au centre : il faut une fraise qui coupe au centre".into());
+            let (x0, y0) = rect_origin(anchor, x, y, len, wid);
+            // Anneaux du centre vers la paroi : décalages de half jusqu'à r.
+            let mut offs: Vec<f64> = Vec::new();
+            let mut d = r;
+            while d < half - 1e-9 {
+                offs.push(d);
+                d += step;
+            }
+            offs.push(half);
+            offs.reverse();
+            let ring = |d: f64| {
+                let (ax, bx) = (x0 + d, x0 + len - d);
+                let (ay, by) = (y0 + d, y0 + wid - d);
+                let (ax, bx) = if bx < ax { ((ax + bx) / 2.0, (ax + bx) / 2.0) } else { (ax, bx) };
+                let (ay, by) = if by < ay { ((ay + by) / 2.0, (ay + by) / 2.0) } else { (ay, by) };
+                (ax, ay, bx, by, (corner_r - d).max(0.0))
+            };
+            let (ax, ay, bx, _, _) = ring(offs[0]);
+            let start = ((ax + bx) / 2.0, ay);
+            let mut prev = 0.0;
+            for &z in &levels {
+                body.g0(None, None, Some(c.safe_z));
+                body.g0(Some(start.0), Some(start.1), None);
+                plunge_to(&mut body, c, prev, z);
+                for &d in &offs {
+                    let (ax, ay, bx, by, rc) = ring(d);
+                    rounded_rect(&mut body, ax, ay, bx, by, rc, ccw_inside, c.feed);
+                }
+                prev = z;
+            }
+        }
+        Template::CircPocket { x, y, dia, helix, overlap } => {
+            pos(dia, "le diamètre")?;
+            let step = step_from_overlap(c.tool_dia, overlap)?;
+            let rmax = dia / 2.0 - r;
+            if rmax <= 1e-6 {
+                return Err(format!("outil trop gros : Ø {} ≥ Ø {} de la poche", o.num(c.tool_dia), o.num(dia)));
+            }
+            let rh = if helix { rmax.min(0.5 * r) } else { 0.0 };
+            // Rayons des anneaux, de l'intérieur vers la paroi.
+            let mut radii: Vec<f64> = Vec::new();
+            let mut rr = rmax;
+            while rr > rh + 1e-9 {
+                radii.push(rr);
+                rr -= step;
+            }
+            radii.reverse();
+            if helix {
+                // Pas de l'hélice : au plus la passe en Z et une pente de 3°.
+                let pitch = c.step_z.min(TAU * rh * 3f64.to_radians().tan());
+                let mut prev = 0.0;
+                for &z in &levels {
+                    body.g0(None, None, Some(c.safe_z));
+                    body.g0(Some(x + rh), Some(y), None);
+                    body.g0(None, None, Some(prev + clearance(c)));
+                    body.g1(None, None, Some(prev), c.plunge);
+                    let turns = ((prev - z) / pitch - 1e-9).ceil().max(1.0) as usize;
+                    for k in 1..=turns {
+                        let zk = prev + (z - prev) * k as f64 / turns as f64;
+                        full_circle(&mut body, x, y, rh, ccw_inside, Some(zk), c.plunge);
+                    }
+                    full_circle(&mut body, x, y, rh, ccw_inside, None, c.feed);
+                    for &rr in &radii {
+                        body.g1(Some(x + rr), Some(y), None, c.feed);
+                        full_circle(&mut body, x, y, rr, ccw_inside, None, c.feed);
+                    }
+                    prev = z;
+                }
+            } else {
+                warn.push("entrée en plongée au centre : il faut une fraise qui coupe au centre".into());
+                let mut prev = 0.0;
+                for &z in &levels {
+                    body.g0(None, None, Some(c.safe_z));
+                    body.g0(Some(x), Some(y), None);
+                    plunge_to(&mut body, c, prev, z);
+                    for &rr in &radii {
+                        body.g1(Some(x + rr), Some(y), None, c.feed);
+                        full_circle(&mut body, x, y, rr, ccw_inside, None, c.feed);
+                    }
+                    prev = z;
+                }
+            }
+        }
+        Template::RectContour { anchor, x, y, len, wid, corner_r, side } => {
+            pos(len, "la longueur")?;
+            pos(wid, "la largeur")?;
+            let half = len.min(wid) / 2.0;
+            if corner_r < 0.0 || corner_r > half + 1e-9 {
+                return Err(format!("le rayon de coin doit être entre 0 et {} {u}", o.num(half)));
+            }
+            let (x0, y0) = rect_origin(anchor, x, y, len, wid);
+            let (ax, ay, bx, by, rc, lead, ccw) = match side {
+                Side::Outside => (x0 - r, y0 - r, x0 + len + r, y0 + wid + r, corner_r + r, -r, !c.climb),
+                Side::Inside => {
+                    if r > half + 1e-9 {
+                        return Err(format!("outil trop gros pour l'intérieur : Ø {} > {}", o.num(c.tool_dia), o.num(2.0 * half)));
+                    }
+                    if corner_r + 1e-9 < r {
+                        warn.push(format!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", o.num(corner_r), o.num(r)));
+                    }
+                    let (ay, by) = (y0 + r, y0 + wid - r);
+                    (x0 + r, ay, x0 + len - r, by, (corner_r - r).max(0.0), r.min((by - ay) / 2.0), c.climb)
+                }
+            };
+            let xm = (ax + bx) / 2.0;
+            let entry = (xm, ay + lead);
+            body.g0(Some(entry.0), Some(entry.1), None);
+            let mut prev = 0.0;
+            for &z in &levels {
+                plunge_to(&mut body, c, prev, z);
+                rounded_rect(&mut body, ax, ay, bx, by, rc, ccw, c.feed);
+                body.g1(Some(entry.0), Some(entry.1), None, c.feed);
+                prev = z;
+            }
+        }
+        Template::CircContour { x, y, dia, side } => {
+            pos(dia, "le diamètre")?;
+            let rp = match side {
+                Side::Outside => dia / 2.0 + r,
+                Side::Inside => dia / 2.0 - r,
+            };
+            if rp <= 1e-6 {
+                return Err(format!("outil trop gros pour l'intérieur : Ø {} ≥ Ø {}", o.num(c.tool_dia), o.num(dia)));
+            }
+            let (lead, ccw) = match side {
+                Side::Outside => (r, !c.climb),
+                Side::Inside => (-r.min(rp), c.climb),
+            };
+            let entry = (x + rp + lead, y);
+            body.g0(Some(entry.0), Some(entry.1), None);
+            let mut prev = 0.0;
+            for &z in &levels {
+                plunge_to(&mut body, c, prev, z);
+                body.g1(Some(x + rp), Some(y), None, c.feed);
+                full_circle(&mut body, x, y, rp, ccw, None, c.feed);
+                body.g1(Some(entry.0), Some(entry.1), None, c.feed);
+                prev = z;
+            }
+        }
+        Template::Slot { ax, ay, bx, by } => {
+            if ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt() < 1e-6 {
+                return Err("les points A et B sont identiques".into());
+            }
+            warn.push("rainure pleine largeur : avance à réduire si l'outil travaille trop".into());
+            body.g0(Some(ax), Some(ay), None);
+            let mut prev = 0.0;
+            for (k, &z) in levels.iter().enumerate() {
+                plunge_to(&mut body, c, prev, z);
+                let (tx, ty) = if k % 2 == 0 { (bx, by) } else { (ax, ay) };
+                body.g1(Some(tx), Some(ty), None, c.feed);
+                prev = z;
+            }
+        }
+        Template::DrillGrid { x, y, nx, ny, dx, dy, peck } => {
+            if nx == 0 || ny == 0 {
+                return Err("il faut au moins 1 trou en X et en Y".into());
+            }
+            if (nx > 1 && dx.abs() < 1e-9) || (ny > 1 && dy.abs() < 1e-9) {
+                return Err("l'espacement entre les trous ne peut pas être 0".into());
+            }
+            let mut pts = Vec::new();
+            for j in 0..ny {
+                for i in 0..nx {
+                    // en serpentin pour raccourcir les déplacements
+                    let ii = if j % 2 == 0 { i } else { nx - 1 - i };
+                    pts.push((x + ii as f64 * dx, y + j as f64 * dy));
+                }
+            }
+            drill(&mut body, c, &pts, peck);
+        }
+        Template::BoltCircle { x, y, dia, n, start_deg, peck } => {
+            pos(dia, "le diamètre du cercle")?;
+            if n == 0 {
+                return Err("il faut au moins 1 trou".into());
+            }
+            let pts: Vec<(f64, f64)> = (0..n)
+                .map(|k| {
+                    let a = (start_deg + 360.0 * k as f64 / n as f64).to_radians();
+                    (x + dia / 2.0 * a.cos(), y + dia / 2.0 * a.sin())
+                })
+                .collect();
+            drill(&mut body, c, &pts, peck);
+        }
+    }
+
+    // --- Entête
+    o.raw(format!("(VPS - {})", t.name()));
+    let desc = if c.tool_desc.trim().is_empty() { String::new() } else { format!(" {}", c.tool_desc.trim().replace(['(', ')'], "")) };
+    if t.is_drill() {
+        o.raw(format!("(T{}{desc})", c.tool));
+    } else {
+        o.raw(format!("(T{} D{} {u}{desc})", c.tool, o.num(c.tool_dia)));
+    }
+    o.raw(format!("(Profondeur {}, passe {}, Z securitaire {} {u})", o.num(c.depth), o.num(c.step_z), o.num(c.safe_z)));
+    if t.is_drill() {
+        o.raw(format!("(Broche {} tr/min, avance de percage {} {u}/min)", c.rpm.round(), o.feed_num(c.plunge)));
+    } else {
+        o.raw(format!(
+            "(Broche {} tr/min, avance {}, plongee {} {u}/min, {})",
+            c.rpm.round(),
+            o.feed_num(c.feed),
+            o.feed_num(c.plunge),
+            if c.climb { "avalant" } else { "opposition" }
+        ));
+    }
+    o.raw("(Genere pour GRBL : G0 G1 G2 G3 seulement, compensation calculee)");
+    for w in &warn {
+        o.raw(format!("(Note : {})", w.replace(['(', ')'], "")));
+    }
+    o.raw(format!("G90 G94 G17 {}", if c.inch { "G20" } else { "G21" }));
+    o.raw(format!("G{}", 53 + c.wcs));
+    o.raw(format!("T{} M6", c.tool));
+    o.raw(format!("S{} M3", c.rpm.round()));
+    o.raw(format!("G0 Z{}", o.num(c.safe_z)));
+    o.lines.extend(body.lines);
+    o.raw(format!("G0 Z{}", o.num(c.safe_z)));
+    o.raw("M5");
+    o.raw("M30");
+    Ok(Generated { lines: o.lines, warnings: warn })
+}
+
+/// Perçage développé en G0/G1 (pas de G81/G83) ; débourrage avec remontée complète.
+fn drill(o: &mut Out, c: &Common, pts: &[(f64, f64)], peck: bool) {
+    let rp = clearance(c);
+    let pecks = if peck { z_levels(c.depth, c.step_z) } else { vec![-c.depth] };
+    for &(x, y) in pts {
+        o.g0(None, None, Some(c.safe_z));
+        o.g0(Some(x), Some(y), None);
+        o.g0(None, None, Some(rp));
+        let mut done = 0.0;
+        for &z in &pecks {
+            if done < 0.0 {
+                o.g0(None, None, Some(done + rp));
+            }
+            o.g1(None, None, Some(z), c.plunge);
+            o.g0(None, None, Some(rp));
+            done = z;
+        }
+    }
+    // la remontée finale au Z sécuritaire est écrite par generate()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gcode;
+
+    fn common() -> Common {
+        Common { tool_dia: 6.0, depth: 3.0, step_z: 1.0, safe_z: 5.0, ..Common::default() }
+    }
+
+    fn clean(g: &Generated) -> Vec<String> {
+        g.lines.iter().map(|l| gcode::clean_line(l)).collect()
+    }
+
+    /// Étendue des mouvements d'avance (mm) au niveau z donné.
+    fn feed_box(g: &Generated, z: f64) -> ([f64; 2], [f64; 2]) {
+        let an = gcode::analyze(&clean(g), 3000.0);
+        let mut mn = [f64::MAX; 2];
+        let mut mx = [f64::MIN; 2];
+        for s in an.segs.iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4) {
+            for p in [s.a, s.b] {
+                for k in 0..2 {
+                    mn[k] = mn[k].min(p[k] as f64);
+                    mx[k] = mx[k].max(p[k] as f64);
+                }
+            }
+        }
+        (mn, mx)
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 2e-3
+    }
+
+    #[test]
+    fn niveaux_z() {
+        assert_eq!(z_levels(2.0, 2.0), vec![-2.0]);
+        assert_eq!(z_levels(1.0, 3.0), vec![-1.0]);
+        let v = z_levels(5.0, 2.0);
+        assert_eq!(v.len(), 3);
+        assert!(close(v[0], -5.0 / 3.0) && close(v[2], -5.0));
+        assert!(z_levels(0.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn tous_les_gabarits_sont_acceptes_par_grbl() {
+        for t in Template::defaults() {
+            let g = generate(&t, &common()).unwrap_or_else(|e| panic!("{} : {e}", t.name()));
+            let txt = g.text();
+            for w in ["T1 M6", "S12000 M3", "G90 G94 G17 G21", "G54"] {
+                assert!(g.lines.iter().any(|l| l == w), "{} : manque {w}", t.name());
+            }
+            assert_eq!(g.lines[g.lines.len() - 2..], ["M5".to_string(), "M30".to_string()], "{}", t.name());
+            for bad in ["G41", "G42", "G81", "G83", "G43 "] {
+                assert!(!txt.contains(bad), "{} contient {bad}", t.name());
+            }
+            let issues = gcode::check(&g.lines);
+            assert!(issues.iter().all(|i| i.level == gcode::Level::Info), "{} : {:?}", t.name(), issues);
+            let an = gcode::analyze(&clean(&g), 3000.0);
+            assert!(close(an.min[2], -3.0), "{} : Z min {}", t.name(), an.min[2]);
+            assert!(close(an.max[2], 5.0), "{} : Z max {}", t.name(), an.max[2]);
+        }
+    }
+
+    #[test]
+    fn poche_rectangulaire_compensee() {
+        let t = Template::RectPocket { anchor: Anchor::Corner, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
+        let g = generate(&t, &common()).unwrap();
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(close(mn[0], 13.0) && close(mx[0], 57.0), "{mn:?} {mx:?}");
+        assert!(close(mn[1], 13.0) && close(mx[1], 37.0), "{mn:?} {mx:?}");
+        // avalant = sens anti-horaire dans une poche
+        assert!(g.lines.iter().any(|l| l.starts_with("G3")) && !g.lines.iter().any(|l| l.starts_with("G2 ")));
+        let c = Common { climb: false, ..common() };
+        let g = generate(&t, &c).unwrap();
+        assert!(g.lines.iter().any(|l| l.starts_with("G2")) && !g.lines.iter().any(|l| l.starts_with("G3")));
+        // centrée : même poche autour de (35, 25)
+        let t2 = Template::RectPocket { anchor: Anchor::Center, x: 35.0, y: 25.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
+        let (mn2, mx2) = feed_box(&generate(&t2, &common()).unwrap(), -3.0);
+        assert!(close(mn2[0], mn[0]) && close(mx2[1], mx[1]));
+    }
+
+    #[test]
+    fn poche_trop_petite_ou_coin_trop_petit() {
+        let t = Template::RectPocket { anchor: Anchor::Corner, x: 0.0, y: 0.0, len: 5.0, wid: 20.0, corner_r: 0.0, overlap: 50.0 };
+        assert!(generate(&t, &common()).unwrap_err().contains("outil trop gros"));
+        let t = Template::RectPocket { anchor: Anchor::Corner, x: 0.0, y: 0.0, len: 40.0, wid: 20.0, corner_r: 1.0, overlap: 50.0 };
+        let g = generate(&t, &common()).unwrap();
+        assert!(g.warnings.iter().any(|w| w.contains("rayon de coin")));
+        let t = Template::CircPocket { x: 0.0, y: 0.0, dia: 6.0, helix: true, overlap: 50.0 };
+        assert!(generate(&t, &common()).is_err());
+        let bad = Common { depth: 0.0, ..common() };
+        assert!(generate(&Template::defaults()[0], &bad).is_err());
+    }
+
+    #[test]
+    fn contours_rectangle() {
+        let t = |side| Template::RectContour { anchor: Anchor::Corner, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side };
+        let g = generate(&t(Side::Outside), &common()).unwrap();
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(close(mn[0], -3.0) && close(mx[0], 83.0) && close(mx[1], 53.0), "{mn:?} {mx:?}");
+        assert!(close(mn[1], -6.0), "entrée par l'extérieur : {mn:?}");
+        // extérieur avalant = horaire, coins vifs → arcs de rayon d'outil
+        assert!(g.lines.iter().any(|l| l.starts_with("G2") && l.contains("I0 J3")));
+        let g = generate(&t(Side::Inside), &common()).unwrap();
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(close(mn[0], 3.0) && close(mx[0], 77.0) && close(mn[1], 3.0) && close(mx[1], 47.0), "{mn:?} {mx:?}");
+        assert!(!g.lines.iter().any(|l| l.starts_with("G2") || l.starts_with("G3")), "intérieur coins vifs : pas d'arc");
+    }
+
+    #[test]
+    fn contours_cercle() {
+        let t = |side| Template::CircContour { x: 10.0, y: 20.0, dia: 40.0, side };
+        let g = generate(&t(Side::Outside), &common()).unwrap();
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(close(mx[1], 43.0) && close(mn[1], -3.0) && close(mn[0], -13.0), "{mn:?} {mx:?}");
+        assert!(close(mx[0], 36.0), "entrée à l'extérieur : {mx:?}");
+        assert!(g.lines.iter().any(|l| l.starts_with("G2 X33 Y20 I-23 J0")));
+        let g = generate(&t(Side::Inside), &common()).unwrap();
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(close(mx[0], 27.0) && close(mn[0], -7.0) && close(mx[1], 37.0), "{mn:?} {mx:?}");
+        assert!(g.lines.iter().any(|l| l.starts_with("G3 X27 Y20 I-17 J0")));
+    }
+
+    #[test]
+    fn poche_circulaire_en_helice() {
+        let t = Template::CircPocket { x: 0.0, y: 0.0, dia: 30.0, helix: true, overlap: 50.0 };
+        let g = generate(&t, &common()).unwrap();
+        assert!(g.lines.iter().any(|l| l.starts_with("G3") && l.contains(" Z-")), "hélice avec Z");
+        let (mn, mx) = feed_box(&g, -3.0);
+        // l'aperçu découpe les arcs en cordes : tolérance un peu plus large
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        assert!(near(mx[0], 12.0) && near(mn[0], -12.0) && near(mx[1], 12.0), "{mn:?} {mx:?}");
+        // la pente de l'hélice ne dépasse pas la passe en Z
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        assert!(an.segs.iter().filter(|s| !s.rapid).all(|s| (s.a[2] - s.b[2]).abs() <= 1.0 + 1e-4));
+    }
+
+    #[test]
+    fn surfacage_couvre_la_zone() {
+        let t = Template::Face { x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0 };
+        let c = Common { depth: 0.5, step_z: 0.5, ..common() };
+        let g = generate(&t, &c).unwrap();
+        let (mn, mx) = feed_box(&g, -0.5);
+        assert!(mn[0] <= -3.0 && mx[0] >= 103.0, "{mn:?} {mx:?}");
+        assert!(mn[1] - 3.0 <= 0.0 && mx[1] + 3.0 >= 60.0, "{mn:?} {mx:?}");
+        // écart entre passes ≤ 70 % du diamètre
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        let mut ys: Vec<f64> = an.segs.iter().filter(|s| !s.rapid && s.a[1] == s.b[1] && s.a[0] != s.b[0]).map(|s| s.a[1] as f64).collect();
+        ys.sort_by(f64::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        assert!(ys.windows(2).all(|w| w[1] - w[0] <= 4.2 + 1e-6), "{ys:?}");
+    }
+
+    #[test]
+    fn rainure_en_zigzag() {
+        let t = Template::Slot { ax: 0.0, ay: 0.0, bx: 50.0, by: 10.0 };
+        let g = generate(&t, &common()).unwrap();
+        let ends: Vec<&String> = g.lines.iter().filter(|l| l.contains("X50 Y10") || l.contains("X0 Y0")).collect();
+        assert!(ends.len() >= 3, "{ends:?}");
+        assert!(generate(&Template::Slot { ax: 1.0, ay: 1.0, bx: 1.0, by: 1.0 }, &common()).is_err());
+    }
+
+    #[test]
+    fn percages() {
+        let plunges = |g: &Generated| g.lines.iter().filter(|l| l.starts_with("G1 Z-") || (l.starts_with("Z-") && l.contains('F'))).count();
+        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 3, ny: 2, dx: 10.0, dy: 20.0, peck: false };
+        let g = generate(&t, &common()).unwrap();
+        assert_eq!(g.lines.iter().filter(|l| l.contains("Z-3")).count(), 6);
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        assert!(close(an.max[0], 20.0) && close(an.max[1], 20.0));
+        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 3, ny: 2, dx: 10.0, dy: 20.0, peck: true };
+        let g = generate(&t, &common()).unwrap();
+        assert_eq!(plunges(&g), 18, "{}", g.text());
+        assert_eq!(g.lines.iter().filter(|l| l.contains("Z-3")).count(), 6);
+        let t = Template::BoltCircle { x: 0.0, y: 0.0, dia: 20.0, n: 4, start_deg: 0.0, peck: false };
+        let g = generate(&t, &common()).unwrap();
+        for p in ["X10 Y0", "X0 Y10", "X-10 Y0", "X0 Y-10"] {
+            assert!(g.lines.iter().any(|l| l.contains(p)), "manque {p}\n{}", g.text());
+        }
+    }
+
+    #[test]
+    fn programme_en_pouces() {
+        let c = Common { inch: true, tool_dia: 0.25, depth: 0.1, step_z: 0.05, safe_z: 0.2, feed: 30.0, plunge: 10.0, ..common() };
+        let t = Template::defaults()[1].scaled(1.0 / 25.4);
+        let g = generate(&t, &c).unwrap();
+        assert!(g.lines.iter().any(|l| l.contains("G20")));
+        assert!(g.lines.iter().any(|l| l.contains("Z-0.1")));
+        let mm = c.scaled(25.4);
+        assert!(close(mm.tool_dia, 6.35) && close(mm.feed, 762.0));
+    }
+}
