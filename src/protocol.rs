@@ -1,6 +1,7 @@
 //! Messages GRBL 1.1 : rapports d'état, messages entre crochets,
 //! codes temps réel et textes d'alarme / d'erreur en français.
 
+use crate::i18n::tr;
 /// Commandes temps réel GRBL 1.1 (un seul octet, hors tampon).
 pub mod rt {
     pub const SOFT_RESET: u8 = 0x18;
@@ -178,6 +179,11 @@ impl Modal {
 
 /// (groupe, description) d'un code modal, pour l'écran CURRENT COMMANDS.
 pub fn describe(w: &str) -> (&'static str, &'static str) {
+    let (g, d) = describe_fr(w);
+    (tr(g), tr(d))
+}
+
+fn describe_fr(w: &str) -> (&'static str, &'static str) {
     match w {
         "G0" => ("Mouvement", "Rapide"),
         "G1" => ("Mouvement", "Linéaire"),
@@ -219,6 +225,10 @@ pub fn describe(w: &str) -> (&'static str, &'static str) {
 }
 
 pub fn alarm_text(n: u32) -> &'static str {
+    tr(alarm_fr(n))
+}
+
+fn alarm_fr(n: u32) -> &'static str {
     match n {
         1 => "Limite matérielle déclenchée. Position probablement perdue : refaire le homing.",
         2 => "Limite logicielle : la cible dépasse la course machine. Position conservée.",
@@ -235,6 +245,10 @@ pub fn alarm_text(n: u32) -> &'static str {
 }
 
 pub fn error_text(n: u32) -> &'static str {
+    tr(error_fr(n))
+}
+
+fn error_fr(n: u32) -> &'static str {
     match n {
         1 => "Mot G-code sans lettre.",
         2 => "Valeur numérique manquante ou invalide.",

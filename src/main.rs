@@ -1,5 +1,7 @@
 //! GRBL — commande de fraiseuse inspirée de une commande industrielle, pour GRBL 1.1.
 
+#[macro_use]
+mod i18n;
 mod config;
 mod gcode;
 mod link;

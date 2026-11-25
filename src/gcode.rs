@@ -1,6 +1,7 @@
 //! Outils G-code : nettoyage des lignes, mots, analyse du parcours
 //! (graphique, étendue, temps estimé) et préambule de reprise de programme.
 
+use crate::i18n::tr;
 use std::f64::consts::TAU;
 
 /// Ligne de synchronisation : GRBL ne répond « ok » à un G4 qu'une fois
@@ -454,30 +455,30 @@ fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
             let l = words(line).iter().find(|(c, _)| *c == 'L').map(|(_, v)| *v);
             match l {
                 Some(v) if (v - 2.0).abs() < 1e-6 || (v - 20.0).abs() < 1e-6 => None,
-                Some(v) => e(format!("G10 L{v} non supporté : GRBL accepte seulement G10 L2 et G10 L20")),
-                None => e("G10 sans L : GRBL exige G10 L2 ou G10 L20".into()),
+                Some(v) => e(t!("G10 L{v} non supporté : GRBL accepte seulement G10 L2 et G10 L20", "G10 L{v} not supported: GRBL only accepts G10 L2 and G10 L20")),
+                None => e(tr("G10 sans L : GRBL exige G10 L2 ou G10 L20").into()),
             }
         }
-        410 | 420 => e(format!(
-            "G{} (compensation de rayon d'outil) non supporté par GRBL : compense dans la FAO, ou génère le contour dans VPS (le logiciel calcule la compensation)",
+        410 | 420 => e(t!(
+            "G{} (compensation de rayon d'outil) non supporté par GRBL : compense dans la FAO, ou génère le contour dans VPS (le logiciel calcule la compensation)", "G{} (cutter radius compensation) not supported by GRBL: compensate in CAM, or generate the contour in VPS (the software computes the compensation)",
             code / 10
         )),
-        430 => e("G43 non supporté : GRBL n'accepte que G43.1 ; la longueur H de la table TOOL est appliquée par le logiciel au M6".into()),
-        730 | 740 | 760 | 810..=890 if code % 10 == 0 => e(format!(
-            "cycle fixe G{} non supporté par GRBL : développe-le en G0/G1 (VPS « Perçage » le fait)",
+        430 => e(tr("G43 non supporté : GRBL n'accepte que G43.1 ; la longueur H de la table TOOL est appliquée par le logiciel au M6").into()),
+        730 | 740 | 760 | 810..=890 if code % 10 == 0 => e(t!(
+            "cycle fixe G{} non supporté par GRBL : développe-le en G0/G1 (VPS « Perçage » le fait)", "canned cycle G{} not supported by GRBL: expand it into G0/G1 (VPS drilling does it)",
             code / 10
         )),
-        980 | 990 => e(format!("G{} (plan de retrait des cycles fixes) non supporté par GRBL", code / 10)),
-        120 | 130 => e(format!("G{} (poche circulaire industrielle) non supporté : utilise VPS « Poche circulaire »", code / 10)),
-        640 => e("G64 non supporté : GRBL travaille toujours en G61 (arrêt exact)".into()),
-        650 => e("G65 (appel de macro) non supporté par GRBL".into()),
-        680 | 690 => e("rotation de repère (G68/G69) non supportée par GRBL".into()),
-        500 | 510 => e("mise à l'échelle (G50/G51) non supportée par GRBL".into()),
-        150 | 160 => e("coordonnées polaires (G15/G16) non supportées par GRBL".into()),
-        520 => e("G52 non supporté : utilise G92 ou un repère G54 à G59".into()),
-        901 => e("G90.1 (centres d'arc absolus) non supporté : GRBL utilise G91.1".into()),
-        c if c % 10 == 0 => e(format!("G{} non supporté par GRBL", c / 10)),
-        c => e(format!("G{}.{} non supporté par GRBL", c / 10, c % 10)),
+        980 | 990 => e(t!("G{} (plan de retrait des cycles fixes) non supporté par GRBL", "G{} (canned cycle retract plane) not supported by GRBL", code / 10)),
+        120 | 130 => e(t!("G{} (poche circulaire industrielle) non supporté : utilise VPS « Poche circulaire »", "G{} (industrielle circular pocket) not supported: use VPS “CIRC POCKET”", code / 10)),
+        640 => e(tr("G64 non supporté : GRBL travaille toujours en G61 (arrêt exact)").into()),
+        650 => e(tr("G65 (appel de macro) non supporté par GRBL").into()),
+        680 | 690 => e(tr("rotation de repère (G68/G69) non supportée par GRBL").into()),
+        500 | 510 => e(tr("mise à l'échelle (G50/G51) non supportée par GRBL").into()),
+        150 | 160 => e(tr("coordonnées polaires (G15/G16) non supportées par GRBL").into()),
+        520 => e(tr("G52 non supporté : utilise G92 ou un repère G54 à G59").into()),
+        901 => e(tr("G90.1 (centres d'arc absolus) non supporté : GRBL utilise G91.1").into()),
+        c if c % 10 == 0 => e(t!("G{} non supporté par GRBL", "G{} not supported by GRBL", c / 10)),
+        c => e(t!("G{}.{} non supporté par GRBL", "G{}.{} not supported by GRBL", c / 10, c % 10)),
     }
 }
 
@@ -486,22 +487,22 @@ fn m_issue(code: i32) -> Option<(Level, String)> {
         0 | 1 | 2 | 30 | 3 | 4 | 5 | 7 | 8 | 9 | 56 => None,
         6 => Some((
             Level::Info,
-            "M6 : changement d'outil géré par le logiciel (arrêt de la broche, position de changement, CYCLE START, longueur H)".into(),
+            tr("M6 : changement d'outil géré par le logiciel (arrêt de la broche, position de changement, CYCLE START, longueur H)").into(),
         )),
-        97 | 98 | 99 => Some((Level::Error, format!("M{code} : sous-programmes non supportés par GRBL"))),
-        c => Some((Level::Error, format!("M{c} non supporté par GRBL"))),
+        97 | 98 | 99 => Some((Level::Error, t!("M{code} : sous-programmes non supportés par GRBL", "M{code}: subprograms not supported by GRBL"))),
+        c => Some((Level::Error, t!("M{c} non supporté par GRBL", "M{c} not supported by GRBL"))),
     }
 }
 
 fn letter_issue(c: char) -> Option<String> {
     match c {
         'F' | 'G' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'P' | 'R' | 'S' | 'T' | 'X' | 'Y' | 'Z' => None,
-        'O' => Some("numéro de programme O non supporté par GRBL : retire-le".into()),
-        'H' => Some("mot H non supporté : la longueur d'outil vient de la table TOOL".into()),
-        'D' => Some("mot D (correcteur de rayon) non supporté par GRBL".into()),
-        'Q' => Some("mot Q (débourrage des cycles fixes) non supporté par GRBL".into()),
-        'A' | 'B' | 'C' | 'U' | 'V' | 'W' => Some(format!("axe {c} non supporté (GRBL 3 axes X Y Z)")),
-        c => Some(format!("mot {c} non supporté par GRBL")),
+        'O' => Some(tr("numéro de programme O non supporté par GRBL : retire-le").into()),
+        'H' => Some(tr("mot H non supporté : la longueur d'outil vient de la table TOOL").into()),
+        'D' => Some(tr("mot D (correcteur de rayon) non supporté par GRBL").into()),
+        'Q' => Some(tr("mot Q (débourrage des cycles fixes) non supporté par GRBL").into()),
+        'A' | 'B' | 'C' | 'U' | 'V' | 'W' => Some(t!("axe {c} non supporté (GRBL 3 axes X Y Z)", "axis {c} not supported (GRBL 3 axes X Y Z)")),
+        c => Some(t!("mot {c} non supporté par GRBL", "word {c} not supported by GRBL")),
     }
 }
 
@@ -523,14 +524,14 @@ pub fn check(raw: &[String]) -> Vec<Issue> {
         }
         last_code = Some(n);
         if cl.starts_with('$') {
-            push(Level::Warn, "commande système $ dans un programme : GRBL l'accepte seulement au repos".into());
+            push(Level::Warn, tr("commande système $ dans un programme : GRBL l'accepte seulement au repos").into());
             continue;
         }
         if cl.len() > GRBL_LINE_MAX {
-            push(Level::Error, format!("ligne trop longue ({} caractères sans espaces ni commentaires, maximum {GRBL_LINE_MAX})", cl.len()));
+            push(Level::Error, t!("ligne trop longue ({} caractères sans espaces ni commentaires, maximum {GRBL_LINE_MAX})", "line too long ({} characters without spaces or comments, maximum {GRBL_LINE_MAX})", cl.len()));
         }
         if cl.contains('#') || cl.contains('[') {
-            push(Level::Error, "variables et expressions (#, [ ]) non supportées par GRBL".into());
+            push(Level::Error, tr("variables et expressions (#, [ ]) non supportées par GRBL").into());
             continue;
         }
         // Lettre suivie d'autre chose qu'un nombre (ex. « GOTO », « IF »)
@@ -539,7 +540,7 @@ pub fn check(raw: &[String]) -> Vec<Issue> {
             if ch.is_ascii_alphabetic() {
                 let next = b.get(i + 1).copied();
                 if !next.is_some_and(|x| x.is_ascii_digit() || x == b'.' || x == b'-' || x == b'+') {
-                    push(Level::Error, format!("« {} » n'est pas un mot G-code valide", *ch as char));
+                    push(Level::Error, t!("« {} » n'est pas un mot G-code valide", "“{}” is not a valid G-code word", *ch as char));
                 }
             }
         }
@@ -549,7 +550,7 @@ pub fn check(raw: &[String]) -> Vec<Issue> {
                 'G' => g_issue(code, &cl),
                 'M' => {
                     if code % 10 != 0 {
-                        Some((Level::Error, format!("M{v} non supporté par GRBL")))
+                        Some((Level::Error, t!("M{v} non supporté par GRBL", "M{v} not supported by GRBL")))
                     } else {
                         if matches!(code / 10, 2 | 30) {
                             has_end = true;
@@ -565,7 +566,7 @@ pub fn check(raw: &[String]) -> Vec<Issue> {
         }
     }
     if let (Some(n), false) = (last_code, has_end) {
-        out.push(Issue { line: n, level: Level::Warn, msg: "pas de M30 ni de M2 : la fin du programme n'est pas marquée".into() });
+        out.push(Issue { line: n, level: Level::Warn, msg: tr("pas de M30 ni de M2 : la fin du programme n'est pas marquée").into() });
     }
     out
 }

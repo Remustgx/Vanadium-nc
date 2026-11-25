@@ -11,6 +11,7 @@
 //!   parcourt dans le sens anti-horaire (G3), un contour extérieur dans le
 //!   sens horaire (G2). En opposition, c'est l'inverse.
 
+use crate::i18n::tr;
 use std::f64::consts::TAU;
 
 /// Paramètres communs à tous les gabarits.
@@ -382,7 +383,7 @@ fn rect_origin(anchor: Anchor, x: f64, y: f64, len: f64, wid: f64) -> (f64, f64)
 
 fn step_from_overlap(dia: f64, overlap: f64) -> Result<f64, String> {
     if !(5.0..=90.0).contains(&overlap) {
-        return Err("le recouvrement doit être entre 5 % et 90 %".into());
+        return Err(tr("le recouvrement doit être entre 5 % et 90 %").into());
     }
     Ok(dia * (1.0 - overlap / 100.0))
 }
@@ -391,26 +392,26 @@ fn pos(v: f64, what: &str) -> Result<(), String> {
     if v.is_finite() && v > 0.0 {
         Ok(())
     } else {
-        Err(format!("{what} doit être plus grand que 0"))
+        Err(t!("{what} doit être plus grand que 0", "{what} must be greater than 0"))
     }
 }
 
 fn validate(t: &Template, c: &Common) -> Result<(), String> {
     if !(1..=6).contains(&c.wcs) {
-        return Err("repère pièce invalide (G54 à G59)".into());
+        return Err(tr("repère pièce invalide (G54 à G59)").into());
     }
     if c.tool == 0 {
-        return Err("choisis un outil dans la table TOOL".into());
+        return Err(tr("choisis un outil dans la table TOOL").into());
     }
     if !t.is_drill() {
-        pos(c.tool_dia, "le diamètre d'outil")?;
-        pos(c.feed, "l'avance")?;
+        pos(c.tool_dia, tr("le diamètre d'outil"))?;
+        pos(c.feed, tr("l'avance"))?;
     }
-    pos(c.rpm, "la vitesse de broche")?;
-    pos(c.plunge, "l'avance de plongée")?;
-    pos(c.depth, "la profondeur totale")?;
-    pos(c.step_z, "la passe en Z")?;
-    pos(c.safe_z, "le Z sécuritaire")?;
+    pos(c.rpm, tr("la vitesse de broche"))?;
+    pos(c.plunge, tr("l'avance de plongée"))?;
+    pos(c.depth, tr("la profondeur totale"))?;
+    pos(c.step_z, tr("la passe en Z"))?;
+    pos(c.safe_z, tr("le Z sécuritaire"))?;
     Ok(())
 }
 
@@ -433,8 +434,8 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
     body.pos = [f64::NAN, f64::NAN, c.safe_z];
     match *t {
         Template::Face { x, y, len, wid, overlap } => {
-            pos(len, "la longueur")?;
-            pos(wid, "la largeur")?;
+            pos(len, tr("la longueur"))?;
+            pos(wid, tr("la largeur"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
             let over = 0.1 * c.tool_dia;
             let (lo, hi) = (y + r - over, y + wid - r + over);
@@ -446,7 +447,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             };
             let x0 = x - r - over;
             let x1 = x + len + r + over;
-            warn.push("zigzag : les passes alternent avalant et opposition".into());
+            warn.push(tr("zigzag : les passes alternent avalant et opposition").into());
             let mut prev = 0.0;
             for &z in &levels {
                 body.g0(None, None, Some(c.safe_z));
@@ -461,20 +462,20 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             }
         }
         Template::RectPocket { anchor, x, y, len, wid, corner_r, overlap } => {
-            pos(len, "la longueur")?;
-            pos(wid, "la largeur")?;
+            pos(len, tr("la longueur"))?;
+            pos(wid, tr("la largeur"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
             let half = len.min(wid) / 2.0;
             if corner_r < 0.0 || corner_r > half + 1e-9 {
-                return Err(format!("le rayon de coin doit être entre 0 et {} {u}", o.num(half)));
+                return Err(t!("le rayon de coin doit être entre 0 et {} {u}", "the corner radius must be between 0 and {} {u}", o.num(half)));
             }
             if r > half + 1e-9 {
-                return Err(format!("outil trop gros : Ø {} > {} (plus petit côté de la poche)", o.num(c.tool_dia), o.num(2.0 * half)));
+                return Err(t!("outil trop gros : Ø {} > {} (plus petit côté de la poche)", "tool too big: Ø {} > {} (shortest side of the pocket)", o.num(c.tool_dia), o.num(2.0 * half)));
             }
             if corner_r + 1e-9 < r {
-                warn.push(format!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", o.num(corner_r), o.num(r)));
+                warn.push(t!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", "corner radius {} < tool radius {}: corners will have the tool radius", o.num(corner_r), o.num(r)));
             }
-            warn.push("entrée en plongée au centre : il faut une fraise qui coupe au centre".into());
+            warn.push(tr("entrée en plongée au centre : il faut une fraise qui coupe au centre").into());
             let (x0, y0) = rect_origin(anchor, x, y, len, wid);
             // Anneaux du centre vers la paroi : décalages de half jusqu'à r.
             let mut offs: Vec<f64> = Vec::new();
@@ -507,11 +508,11 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             }
         }
         Template::CircPocket { x, y, dia, helix, overlap } => {
-            pos(dia, "le diamètre")?;
+            pos(dia, tr("le diamètre"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
             let rmax = dia / 2.0 - r;
             if rmax <= 1e-6 {
-                return Err(format!("outil trop gros : Ø {} ≥ Ø {} de la poche", o.num(c.tool_dia), o.num(dia)));
+                return Err(t!("outil trop gros : Ø {} ≥ Ø {} de la poche", "tool too big: Ø {} ≥ pocket Ø {}", o.num(c.tool_dia), o.num(dia)));
             }
             let rh = if helix { rmax.min(0.5 * r) } else { 0.0 };
             // Rayons des anneaux, de l'intérieur vers la paroi.
@@ -544,7 +545,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
                     prev = z;
                 }
             } else {
-                warn.push("entrée en plongée au centre : il faut une fraise qui coupe au centre".into());
+                warn.push(tr("entrée en plongée au centre : il faut une fraise qui coupe au centre").into());
                 let mut prev = 0.0;
                 for &z in &levels {
                     body.g0(None, None, Some(c.safe_z));
@@ -559,21 +560,21 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             }
         }
         Template::RectContour { anchor, x, y, len, wid, corner_r, side } => {
-            pos(len, "la longueur")?;
-            pos(wid, "la largeur")?;
+            pos(len, tr("la longueur"))?;
+            pos(wid, tr("la largeur"))?;
             let half = len.min(wid) / 2.0;
             if corner_r < 0.0 || corner_r > half + 1e-9 {
-                return Err(format!("le rayon de coin doit être entre 0 et {} {u}", o.num(half)));
+                return Err(t!("le rayon de coin doit être entre 0 et {} {u}", "the corner radius must be between 0 and {} {u}", o.num(half)));
             }
             let (x0, y0) = rect_origin(anchor, x, y, len, wid);
             let (ax, ay, bx, by, rc, lead, ccw) = match side {
                 Side::Outside => (x0 - r, y0 - r, x0 + len + r, y0 + wid + r, corner_r + r, -r, !c.climb),
                 Side::Inside => {
                     if r > half + 1e-9 {
-                        return Err(format!("outil trop gros pour l'intérieur : Ø {} > {}", o.num(c.tool_dia), o.num(2.0 * half)));
+                        return Err(t!("outil trop gros pour l'intérieur : Ø {} > {}", "tool too big for the inside: Ø {} > {}", o.num(c.tool_dia), o.num(2.0 * half)));
                     }
                     if corner_r + 1e-9 < r {
-                        warn.push(format!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", o.num(corner_r), o.num(r)));
+                        warn.push(t!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", "corner radius {} < tool radius {}: corners will have the tool radius", o.num(corner_r), o.num(r)));
                     }
                     let (ay, by) = (y0 + r, y0 + wid - r);
                     (x0 + r, ay, x0 + len - r, by, (corner_r - r).max(0.0), r.min((by - ay) / 2.0), c.climb)
@@ -591,13 +592,13 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             }
         }
         Template::CircContour { x, y, dia, side } => {
-            pos(dia, "le diamètre")?;
+            pos(dia, tr("le diamètre"))?;
             let rp = match side {
                 Side::Outside => dia / 2.0 + r,
                 Side::Inside => dia / 2.0 - r,
             };
             if rp <= 1e-6 {
-                return Err(format!("outil trop gros pour l'intérieur : Ø {} ≥ Ø {}", o.num(c.tool_dia), o.num(dia)));
+                return Err(t!("outil trop gros pour l'intérieur : Ø {} ≥ Ø {}", "tool too big for the inside: Ø {} ≥ Ø {}", o.num(c.tool_dia), o.num(dia)));
             }
             let (lead, ccw) = match side {
                 Side::Outside => (r, !c.climb),
@@ -616,9 +617,9 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
         }
         Template::Slot { ax, ay, bx, by } => {
             if ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt() < 1e-6 {
-                return Err("les points A et B sont identiques".into());
+                return Err(tr("les points A et B sont identiques").into());
             }
-            warn.push("rainure pleine largeur : avance à réduire si l'outil travaille trop".into());
+            warn.push(tr("rainure pleine largeur : avance à réduire si l'outil travaille trop").into());
             body.g0(Some(ax), Some(ay), None);
             let mut prev = 0.0;
             for (k, &z) in levels.iter().enumerate() {
@@ -630,10 +631,10 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
         }
         Template::DrillGrid { x, y, nx, ny, dx, dy, peck } => {
             if nx == 0 || ny == 0 {
-                return Err("il faut au moins 1 trou en X et en Y".into());
+                return Err(tr("il faut au moins 1 trou en X et en Y").into());
             }
             if (nx > 1 && dx.abs() < 1e-9) || (ny > 1 && dy.abs() < 1e-9) {
-                return Err("l'espacement entre les trous ne peut pas être 0".into());
+                return Err(tr("l'espacement entre les trous ne peut pas être 0").into());
             }
             let mut pts = Vec::new();
             for j in 0..ny {
@@ -646,9 +647,9 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             drill(&mut body, c, &pts, peck);
         }
         Template::BoltCircle { x, y, dia, n, start_deg, peck } => {
-            pos(dia, "le diamètre du cercle")?;
+            pos(dia, tr("le diamètre du cercle"))?;
             if n == 0 {
-                return Err("il faut au moins 1 trou".into());
+                return Err(tr("il faut au moins 1 trou").into());
             }
             let pts: Vec<(f64, f64)> = (0..n)
                 .map(|k| {

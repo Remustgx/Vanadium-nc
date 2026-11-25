@@ -3,6 +3,7 @@
 //! écrans secondaires : GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING LOGICIEL,
 //! PARAMÈTRES MACHINE (Alt + 1 à 5) ; panneau opérateur et manivelle.
 
+use crate::i18n::tr;
 use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
 use crate::link::{self, Cmd, Event, Pause, Target, SIM_PORT};
@@ -50,7 +51,7 @@ fn fmt_len(mm: f64, inch: bool) -> String {
 
 fn ulabel(inch: bool) -> &'static str {
     if inch {
-        "po"
+        tr("po")
     } else {
         "mm"
     }
@@ -99,7 +100,7 @@ fn len_edit(ui: &mut egui::Ui, title: &str, v: &mut f64, inch: bool) -> bool {
 fn feed_edit(ui: &mut egui::Ui, title: &str, v: &mut f64, inch: bool) {
     let u = unit_f(inch);
     let mut d = *v / u;
-    let spec = NumSpec::new(title, if inch { 1 } else { 0 }).suffix(if inch { "po/min" } else { "mm/min" }).range(0.1, 100000.0).width(140.0);
+    let spec = NumSpec::new(title, if inch { 1 } else { 0 }).suffix(if inch { tr("po/min") } else { "mm/min" }).range(0.1, 100000.0).width(140.0);
     if tc::num_field(ui, &mut d, &spec) {
         *v = d * u;
     }
@@ -551,11 +552,11 @@ impl Editor {
         match find_ci(&self.text, &self.find, self.cursor.1).or_else(|| find_ci(&self.text, &self.find, 0)) {
             Some((a, b)) => {
                 self.select(a, b);
-                self.status = format!("Trouvé ligne {}", line_of_char(&self.text, a) + 1);
+                self.status = t!("Trouvé ligne {}", "Found at line {}", line_of_char(&self.text, a) + 1);
                 true
             }
             None => {
-                self.status = format!("« {} » introuvable", self.find);
+                self.status = t!("« {} » introuvable", "“{}” not found", self.find);
                 false
             }
         }
@@ -581,7 +582,7 @@ impl Editor {
         }
         let (t, n) = replace_all_ci(&self.text, &self.find, &self.repl);
         self.replace_text(t);
-        self.status = format!("{n} remplacement(s)");
+        self.status = t!("{n} remplacement(s)", "{n} replacement(s)");
     }
 
     fn goto_line(&mut self, n: usize) {
@@ -832,6 +833,7 @@ impl App {
         cc.egui_ctx.set_style(touch_style((*cc.egui_ctx.style()).clone()));
 
         let (settings, tools) = config::load();
+        crate::i18n::set_english(settings.english);
         let saved = config::snapshot(&settings, &tools);
         let mut app = Self {
             ports: vec![],
@@ -919,7 +921,7 @@ impl App {
             app.vps_set_inch(true);
         }
         app.refresh_ports();
-        app.log("Bienvenue. Choisis un port (ou SIMULATION) puis Connecter.");
+        app.log(tr("Bienvenue. Choisis un port (ou SIMULATION) puis Connecter."));
         app
     }
 
@@ -1010,7 +1012,7 @@ impl App {
                 }
                 self.load_text(name, Some(path.to_path_buf()), &text, true);
             }
-            Err(e) => self.log(format!("[Impossible d'ouvrir {} : {e}]", path.display())),
+            Err(e) => self.log(t!("[Impossible d'ouvrir {} : {e}]", "[Cannot open {}: {e}]", path.display())),
         }
     }
 
@@ -1018,13 +1020,13 @@ impl App {
     /// modification en cours, EDIT montre aussi ce programme.
     fn load_text(&mut self, name: String, path: Option<PathBuf>, text: &str, sync_edit: bool) {
         if self.streaming {
-            self.log("[Programme en cours : MEMORY ne peut pas être changé]");
+            self.log(tr("[Programme en cours : MEMORY ne peut pas être changé]"));
             return;
         }
         let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
         let an = gcode::analyze(&clean, self.settings.rapid);
-        self.log(format!("[MEMORY : {name}, {} lignes, durée estimée {}]", raw.len(), fmt_secs(an.total)));
+        self.log(t!("[MEMORY : {name}, {} lignes, durée estimée {}]", "[MEMORY: {name}, {} lines, estimated time {}]", raw.len(), fmt_secs(an.total)));
         if sync_edit && !self.edit.dirty {
             self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
         }
@@ -1045,16 +1047,16 @@ impl App {
                     self.settings.last_dir = d.to_string_lossy().to_string();
                 }
                 self.edit.set_doc(name, Some(path.to_path_buf()), text, true);
-                self.edit.status = "Ouvert dans EDIT (pas encore dans MEMORY : ENREGISTRER pour l'y charger)".into();
+                self.edit.status = tr("Ouvert dans EDIT (pas encore dans MEMORY : ENREGISTRER pour l'y charger)").into();
             }
-            Err(e) => self.edit.status = format!("Impossible d'ouvrir {} : {e}", path.display()),
+            Err(e) => self.edit.status = t!("Impossible d'ouvrir {} : {e}", "Cannot open {}: {e}", path.display()),
         }
     }
 
     /// Enregistre EDIT dans `path`, puis recharge le programme dans MEMORY.
     fn edit_write(&mut self, path: &Path) {
         if self.streaming {
-            self.edit.status = "Programme en cours : enregistrement impossible".into();
+            self.edit.status = tr("Programme en cours : enregistrement impossible").into();
             return;
         }
         let mut text = self.edit.text.clone();
@@ -1073,9 +1075,9 @@ impl App {
                 self.edit.path = Some(path.to_path_buf());
                 let t = self.edit.text.clone();
                 self.load_text(name, Some(path.to_path_buf()), &t, false);
-                self.edit.status = format!("Enregistré : {} · rechargé dans MEMORY", path.display());
+                self.edit.status = t!("Enregistré : {} · rechargé dans MEMORY", "Saved: {} · reloaded in MEMORY", path.display());
             }
-            Err(e) => self.edit.status = format!("Enregistrement impossible : {e}"),
+            Err(e) => self.edit.status = t!("Enregistrement impossible : {e}", "Save failed: {e}"),
         }
     }
 
@@ -1092,8 +1094,8 @@ impl App {
 
     fn discard_confirm(&mut self, action: ConfirmAct) {
         self.confirm = Some(Confirm {
-            title: "Modifications non enregistrées".into(),
-            text: format!("« {} » a été modifié dans EDIT.\n\nAbandonner les modifications ?", self.edit.name),
+            title: tr("Modifications non enregistrées").into(),
+            text: t!("« {} » a été modifié dans EDIT.\n\nAbandonner les modifications ?", "“{}” was modified in EDIT.\n\nDiscard the changes?", self.edit.name),
             action,
         });
     }
@@ -1109,8 +1111,8 @@ impl App {
             let lo = p.an.min[k] + self.st.wco[k];
             let hi = p.an.max[k] + self.st.wco[k];
             if lo < self.settings.env_min[k] - 0.001 || hi > self.settings.env_max[k] + 0.001 {
-                v.push(format!(
-                    "{} : programme de {} à {} (machine), course de {} à {}",
+                v.push(t!(
+                    "{} : programme de {} à {} (machine), course de {} à {}", "{}: program from {} to {} (machine), travel from {} to {}",
                     AXES[k],
                     fmt_len(lo, inch),
                     fmt_len(hi, inch),
@@ -1136,7 +1138,7 @@ impl App {
         self.exec_line = None;
         self.exec_seg = first_seg;
         self.track_prev = self.st.wpos;
-        self.log(format!("[CYCLE START, ligne {}]", start + 1));
+        self.log(t!("[CYCLE START, ligne {}]", "[CYCLE START, line {}]", start + 1));
     }
 
     fn cycle_start(&mut self) {
@@ -1167,8 +1169,8 @@ impl App {
         if !self.streaming && self.routine.is_none() && self.prog.is_some() && self.st.state == "Idle" {
             if let Some(w) = self.limit_check() {
                 self.confirm = Some(Confirm {
-                    title: "Attention : course machine".into(),
-                    text: format!("{w}\n\nLe programme dépasse la course définie dans SETTING\n(calcul fait avec l'origine pièce active).\n\nDémarrer quand même ?"),
+                    title: tr("Attention : course machine").into(),
+                    text: t!("{w}\n\nLe programme dépasse la course définie dans SETTING\n(calcul fait avec l'origine pièce active).\n\nDémarrer quand même ?", "{w}\n\nThe program exceeds the travel set in SETTING\n(computed with the active work offset).\n\nStart anyway?"),
                     action: ConfirmAct::Start,
                 });
             } else {
@@ -1187,21 +1189,21 @@ impl App {
         let sc = gcode::scan_to(&p.clean, n);
         let h = self.tool_h(sc.tool);
         let pre = gcode::restart_preamble(&sc, self.settings.safe_z, h, self.settings.restart_clear);
-        let mut text = format!("Reprise à la ligne {} :\n    {}\n\nPréambule envoyé avant :\n", n + 1, p.raw[n].trim());
+        let mut text = t!("Reprise à la ligne {} :\n    {}\n\nPréambule envoyé avant :\n", "Restart at line {}:\n    {}\n\nPreamble sent first:\n", n + 1, p.raw[n].trim());
         for l in &pre {
             text += &format!("    {l}\n");
         }
         if sc.tool != self.settings.current_tool {
-            text += &format!(
-                "\n⚠ Le programme utilise T{} à cet endroit, l'outil dans la broche est T{}.",
+            text += &t!(
+                "\n⚠ Le programme utilise T{} à cet endroit, l'outil dans la broche est T{}.", "\n⚠ The program uses T{} here, the tool in the spindle is T{}.",
                 sc.tool, self.settings.current_tool
             );
         }
         if !sc.abs {
-            text += "\n⚠ Mode incrémental (G91) actif à cet endroit : reprise risquée.";
+            text += tr("\n⚠ Mode incrémental (G91) actif à cet endroit : reprise risquée.");
         }
         let tool = sc.tool;
-        self.confirm = Some(Confirm { title: "Reprise de programme".into(), text, action: ConfirmAct::Restart { start: n, pre, tool } });
+        self.confirm = Some(Confirm { title: tr("Reprise de programme").into(), text, action: ConfirmAct::Restart { start: n, pre, tool } });
     }
 
     // ---- Routines -----------------------------------------------------------
@@ -1211,7 +1213,7 @@ impl App {
             return;
         }
         if self.routine.is_some() {
-            self.log("[Une routine est déjà en cours]");
+            self.log(tr("[Une routine est déjà en cours]"));
             return;
         }
         self.log(format!("[Routine : {name}]"));
@@ -1223,12 +1225,12 @@ impl App {
         let desc = self.tools.iter().find(|x| x.num == t).map(|x| x.desc.clone()).unwrap_or_default();
         let steps = routines::tool_change(t, h, &desc, self.settings.tc_pos, from_file);
         let inch = inch.unwrap_or_else(|| self.modal.inch());
-        self.start_routine(format!("Changement d'outil T{t}"), steps, inch);
+        self.start_routine(t!("Changement d'outil T{t}", "Tool change T{t}"), steps, inch);
     }
 
     fn on_m6(&mut self, tool: u32, line: usize) {
         if tool != 0 && tool == self.settings.current_tool {
-            self.log(format!("[M6 : T{tool} est déjà dans la broche]"));
+            self.log(t!("[M6 : T{tool} est déjà dans la broche]", "[M6: T{tool} is already in the spindle]"));
             self.send(Cmd::ResumeFile);
             return;
         }
@@ -1246,11 +1248,11 @@ impl App {
         let g92 = self.offsets.get("G92").copied().unwrap_or([0.0; 3]);
         let c = PCtx { p, wcs, g92, tlo: self.tlo, start: self.st.mpos };
         let (name, steps) = match self.probe_kind {
-            ProbeKind::SurfaceZ => ("Palpage surface Z", routines::surface_z(&c)),
-            ProbeKind::Edge(ax, d) => ("Palpage d'arête", routines::edge(&c, ax as usize, d as f64)),
-            ProbeKind::Corner(dx, dy) => ("Palpage de coin", routines::corner(&c, dx as f64, dy as f64)),
-            ProbeKind::Bore => ("Centre d'alésage", routines::bore(&c)),
-            ProbeKind::Boss => ("Centre de bossage", routines::boss(&c)),
+            ProbeKind::SurfaceZ => (tr("Palpage surface Z"), routines::surface_z(&c)),
+            ProbeKind::Edge(ax, d) => (tr("Palpage d'arête"), routines::edge(&c, ax as usize, d as f64)),
+            ProbeKind::Corner(dx, dy) => (tr("Palpage de coin"), routines::corner(&c, dx as f64, dy as f64)),
+            ProbeKind::Bore => (tr("Centre d'alésage"), routines::bore(&c)),
+            ProbeKind::Boss => (tr("Centre de bossage"), routines::boss(&c)),
         };
         let inch = self.modal.inch();
         self.start_routine(name.to_string(), steps, inch);
@@ -1264,7 +1266,7 @@ impl App {
                 return;
             }
             let Some(step) = r.steps.pop_front() else {
-                self.log(format!("[Routine terminée : {}]", r.name));
+                self.log(t!("[Routine terminée : {}]", "[Routine finished: {}]", r.name));
                 self.send(Cmd::Hidden("$#".into()));
                 return;
             };
@@ -1291,7 +1293,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        self.log(format!("[Routine annulée : {e}]"));
+                        self.log(t!("[Routine annulée : {e}]", "[Routine cancelled: {e}]"));
                         self.hist("ROUTINE", 0, e);
                         keep = false;
                     }
@@ -1320,14 +1322,14 @@ impl App {
                         r.vals.insert(k, p);
                         r.wait = Wait::None;
                     }
-                    _ => abort = Some("palpage sans contact".into()),
+                    _ => abort = Some(tr("palpage sans contact").into()),
                 },
                 _ => {}
             }
         }
         if let Some(m) = abort {
             self.routine = None;
-            self.log(format!("[Routine annulée : {m}]"));
+            self.log(t!("[Routine annulée : {m}]", "[Routine cancelled: {m}]"));
             self.hist("ROUTINE", 0, m);
         }
     }
@@ -1343,7 +1345,7 @@ impl App {
         let h = match self.settings.z_ref {
             None => {
                 self.settings.z_ref = Some(z);
-                self.log(format!("[Référence Z fixée à {z:.3} (machine) avec T{num}]"));
+                self.log(t!("[Référence Z fixée à {z:.3} (machine) avec T{num}]", "[Z reference set to {z:.3} (machine) with T{num}]"));
                 0.0
             }
             Some(r) => z - r,
@@ -1379,11 +1381,11 @@ impl App {
             return;
         }
         if sys > 0 {
-            self.log("[MDI : les commandes $ doivent être seules (sans G-code dans le même programme)]");
+            self.log(tr("[MDI : les commandes $ doivent être seules (sans G-code dans le même programme)]"));
             return;
         }
         if self.st.state != "Idle" {
-            self.log(format!("[MDI : la machine doit être au repos (Idle), état actuel : {}]", self.st.state));
+            self.log(t!("[MDI : la machine doit être au repos (Idle), état actuel : {}]", "[MDI: the machine must be Idle, current state: {}]", self.st.state));
             return;
         }
         let lines: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
@@ -1394,7 +1396,7 @@ impl App {
         self.streaming = true;
         self.paused = false;
         self.mdi_running = true;
-        self.log(format!("[MDI : CYCLE START, {} ligne(s)]", raw.len()));
+        self.log(t!("[MDI : CYCLE START, {} ligne(s)]", "[MDI: CYCLE START, {} line(s)]", raw.len()));
     }
 
     fn key_jog(&mut self, axis: usize, dir: f64) {
@@ -1422,7 +1424,7 @@ impl App {
         let snap = config::snapshot(&self.settings, &self.tools);
         if snap != self.saved {
             if let Err(e) = config::save(&self.settings, &self.tools) {
-                self.log(format!("[Sauvegarde impossible : {e}]"));
+                self.log(t!("[Sauvegarde impossible : {e}]", "[Save failed: {e}]"));
             }
             self.saved = snap;
         }
@@ -1445,7 +1447,7 @@ impl App {
     fn on_event(&mut self, e: Event) {
         match e {
             Event::Connected(n) => {
-                self.log(format!("[Connecté : {n}]"));
+                self.log(t!("[Connecté : {n}]", "[Connected: {n}]"));
                 self.conn_name = n;
             }
             Event::Rx(l) => self.log(l),
@@ -1464,7 +1466,7 @@ impl App {
                     let t = self.settings.current_tool;
                     if let Some(h) = self.tool_h(t) {
                         self.send(Cmd::Line(format!("G21G43.1Z{h:.4}")));
-                        self.log(format!("[Correction de T{t} réappliquée : H {h:.4} mm]"));
+                        self.log(t!("[Correction de T{t} réappliquée : H {h:.4} mm]", "[T{t} offset reapplied: H {h:.4} mm]"));
                     }
                 }
             }
@@ -1534,13 +1536,13 @@ impl App {
                 self.alarm = Some(n);
                 self.hist("ALARME", n, protocol::alarm_text(n).to_string());
                 if self.routine.take().is_some() {
-                    self.log("[Routine annulée par l'alarme]");
+                    self.log(tr("[Routine annulée par l'alarme]"));
                 }
             }
             Event::GrblError { code, line, cmd } => {
                 let mut t = protocol::error_text(code).to_string();
                 if let Some(l) = line {
-                    t = format!("{t} (ligne {} : {cmd})", l + 1);
+                    t = t!("{t} (ligne {} : {cmd})", "{t} (line {}: {cmd})", l + 1);
                 }
                 self.log(format!("error:{code} : {t}"));
                 self.hist("ERREUR", code, t);
@@ -1552,7 +1554,7 @@ impl App {
                 self.paused = false;
                 self.cycle_t = None;
                 if self.routine.take().is_some() {
-                    self.log("[Routine annulée (reset)]");
+                    self.log(tr("[Routine annulée (reset)]"));
                 }
                 self.need_tlo = self.settings.current_tool != 0;
             }
@@ -1569,7 +1571,7 @@ impl App {
                 self.routine = None;
                 self.st = Status::default();
                 self.conn_name.clear();
-                self.log("[Déconnecté]");
+                self.log(tr("[Déconnecté]"));
             }
         }
     }
@@ -1797,7 +1799,7 @@ impl App {
                         self.discard_confirm(ConfirmAct::EditReplace { name, text });
                     } else {
                         self.edit.set_doc(name, None, text, false);
-                        self.edit.status = "Programme généré par VPS (pas encore enregistré)".into();
+                        self.edit.status = tr("Programme généré par VPS (pas encore enregistré)").into();
                         self.screen = Screen::Edit;
                     }
                 }
@@ -1811,8 +1813,8 @@ impl App {
                     self.browser = None;
                     if p.exists() && Some(&p) != self.edit.path.as_ref() {
                         self.confirm = Some(Confirm {
-                            title: "Remplacer le fichier ?".into(),
-                            text: format!("{}\nexiste déjà.\n\nLe remplacer par le programme d'EDIT ?", p.display()),
+                            title: tr("Remplacer le fichier ?").into(),
+                            text: t!("{}\nexiste déjà.\n\nLe remplacer par le programme d'EDIT ?", "{}\nalready exists.\n\nReplace it with the EDIT program?", p.display()),
                             action: ConfirmAct::Overwrite(p),
                         });
                     } else {
@@ -1872,7 +1874,7 @@ impl App {
                 UiAct::AbortRoutine => {
                     self.routine = None;
                     self.send(Cmd::SoftReset);
-                    self.log("[Routine annulée : RESET]");
+                    self.log(tr("[Routine annulée : RESET]"));
                 }
                 UiAct::ReadEnvelope => {
                     let mut ok = false;
@@ -1883,7 +1885,7 @@ impl App {
                             ok = true;
                         }
                     }
-                    self.log(if ok { "[Course machine lue de $130 à $132]" } else { "[Réglages $130 à $132 pas encore reçus]" });
+                    self.log(if ok { tr("[Course machine lue de $130 à $132]") } else { tr("[Réglages $130 à $132 pas encore reçus]") });
                 }
                 UiAct::TakeTc => self.settings.tc_pos = self.st.mpos,
                 UiAct::Jog(ax, d) => self.key_jog(ax, d),
@@ -1901,7 +1903,7 @@ impl App {
                         self.send(Cmd::Line(format!("${k}={}", fmt_param(*v))));
                     }
                     self.send(Cmd::Hidden("$$".into()));
-                    self.log(format!("[{} paramètre(s) machine écrit(s)]", changes.len()));
+                    self.log(t!("[{} paramètre(s) machine écrit(s)]", "[{} machine parameter(s) written]", changes.len()));
                 }
                 UiAct::RevertGrbl => self.grbl_edit = self.grbl.clone(),
                 UiAct::ExportGrbl => {
@@ -1913,8 +1915,8 @@ impl App {
                     let text: String = self.grbl.iter().map(|(k, v)| format!("${k}={}\n", fmt_param(*v))).collect();
                     let res = std::fs::create_dir_all(config::dir()).and_then(|_| std::fs::write(&path, text));
                     match res {
-                        Ok(()) => self.log(format!("[Copie des paramètres : {}]", path.display())),
-                        Err(e) => self.log(format!("[Copie impossible : {e}]")),
+                        Ok(()) => self.log(t!("[Copie des paramètres : {}]", "[Parameter copy: {}]", path.display())),
+                        Err(e) => self.log(t!("[Copie impossible : {e}]", "[Copy failed: {e}]")),
                     }
                 }
             }
@@ -1981,6 +1983,7 @@ fn chip(ui: &mut egui::Ui, text: &str, col: Color32) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::i18n::set_english(self.settings.english);
         self.poll_events();
         self.tick_routine();
 
@@ -2044,7 +2047,7 @@ impl App {
                 if c {
                     tc::dot(ui, Color32::from_rgb(70, 210, 100));
                     ui.label(RichText::new(&self.port).strong().size(16.0).color(TEXT));
-                    if tc::btn(ui, "DÉCONNECTER", vec2(140.0, 40.0), CARD_HI, true).clicked() {
+                    if tc::btn(ui, "DISCONNECT", vec2(140.0, 40.0), CARD_HI, true).clicked() {
                         a.ui.push(UiAct::Disconnect);
                     }
                 } else {
@@ -2058,10 +2061,10 @@ impl App {
                             ui.selectable_value(&mut self.baud, b, RichText::new(b.to_string()).size(17.0));
                         }
                     });
-                    if ui.add(egui::Button::new(RichText::new("🔄").size(18.0)).min_size(vec2(44.0, 40.0))).on_hover_text("Rafraîchir les ports").clicked() {
+                    if ui.add(egui::Button::new(RichText::new("🔄").size(18.0)).min_size(vec2(44.0, 40.0))).on_hover_text(tr("Rafraîchir les ports")).clicked() {
                         a.ui.push(UiAct::Refresh);
                     }
-                    if tc::btn(ui, "CONNECTER", vec2(130.0, 40.0), GREEN, true).clicked() {
+                    if tc::btn(ui, "CONNECT", vec2(130.0, 40.0), GREEN, true).clicked() {
                         a.ui.push(UiAct::Connect);
                     }
                 }
@@ -2069,19 +2072,19 @@ impl App {
                 self.state_pill(ui);
                 vsep(ui, 40.0);
                 let (sb, opt, bd) = (self.sb, self.opt, self.bd);
-                if tc::lamp(ui, "SINGLE BLOCK", sb, vec2(148.0, 40.0)).on_hover_text("Une ligne à la fois").clicked() {
+                if tc::lamp(ui, "SINGLE BLOCK", sb, vec2(148.0, 40.0)).on_hover_text(tr("Une ligne à la fois")).clicked() {
                     a.ui.push(UiAct::ToggleSB);
                 }
-                if tc::lamp(ui, "OPTION STOP", opt, vec2(142.0, 40.0)).on_hover_text("Arrêt aux M01").clicked() {
+                if tc::lamp(ui, "OPTION STOP", opt, vec2(142.0, 40.0)).on_hover_text(tr("Arrêt aux M01")).clicked() {
                     a.ui.push(UiAct::ToggleOpt);
                 }
-                if tc::lamp(ui, "BLOCK DELETE", bd, vec2(148.0, 40.0)).on_hover_text("Saute les lignes /").clicked() {
+                if tc::lamp(ui, "BLOCK DELETE", bd, vec2(148.0, 40.0)).on_hover_text(tr("Saute les lignes /")).clicked() {
                     a.ui.push(UiAct::ToggleBD);
                 }
                 vsep(ui, 40.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 40.0));
-                tc::choice(ui, &mut self.settings.inch, true, "POUCE", vec2(74.0, 40.0));
+                tc::choice(ui, &mut self.settings.inch, true, "INCH", vec2(74.0, 40.0));
             });
         });
     }
@@ -2171,12 +2174,12 @@ impl App {
                     a.ui.push(UiAct::Reset);
                 }
                 vsep(ui, bh);
-                Self::ov_group(ui, a, "AVANCE", ov[0], [rt::FEED_MINUS_10, rt::FEED_100, rt::FEED_PLUS_10], c);
-                Self::ov_group(ui, a, "BROCHE", ov[2], [rt::SPINDLE_MINUS_10, rt::SPINDLE_100, rt::SPINDLE_PLUS_10], c);
+                Self::ov_group(ui, a, tr("AVANCE"), ov[0], [rt::FEED_MINUS_10, rt::FEED_100, rt::FEED_PLUS_10], c);
+                Self::ov_group(ui, a, tr("BROCHE"), ov[2], [rt::SPINDLE_MINUS_10, rt::SPINDLE_100, rt::SPINDLE_PLUS_10], c);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
-                        ui.label(head("RAPIDES"));
+                        ui.label(head(tr("RAPIDES")));
                         ui.label(RichText::new(format!("{} %", ov[1])).size(19.0).strong().color(if ov[1] == 100 { TEXT } else { tc::LAMP }));
                     });
                     ui.horizontal(|ui| {
@@ -2193,31 +2196,31 @@ impl App {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
-                        ui.label(head("BROCHE"));
-                        tc::num_field(ui, &mut self.settings.rpm, &NumSpec::new("Vitesse de broche", 0).suffix("tr/min").range(0.0, 60000.0).width(130.0));
+                        ui.label(head(tr("BROCHE")));
+                        tc::num_field(ui, &mut self.settings.rpm, &NumSpec::new(tr("Vitesse de broche"), 0).suffix(tr("tr/min")).range(0.0, 60000.0).width(130.0));
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let rpm = self.settings.rpm;
                         let sz = vec2(50.0, 40.0);
-                        if tc::btn(ui, "FWD", sz, CARD_HI, free).on_hover_text("M3 : broche horaire").clicked() {
+                        if tc::btn(ui, "FWD", sz, CARD_HI, free).on_hover_text(tr("M3 : broche horaire")).clicked() {
                             a.cmds.push(Cmd::Line(format!("M3S{rpm:.0}")));
                         }
                         if tc::btn(ui, "STOP", sz, CARD_HI, free).on_hover_text("M5").clicked() {
                             a.cmds.push(Cmd::Line("M5".into()));
                         }
-                        if tc::btn(ui, "REV", sz, CARD_HI, free).on_hover_text("M4 : broche anti-horaire").clicked() {
+                        if tc::btn(ui, "REV", sz, CARD_HI, free).on_hover_text(tr("M4 : broche anti-horaire")).clicked() {
                             a.cmds.push(Cmd::Line(format!("M4S{rpm:.0}")));
                         }
                         ui.add_space(6.0);
                         let cool = Color32::from_rgb(30, 80, 110);
-                        if tc::btn(ui, "M8", sz, cool, free).on_hover_text("Arrosage liquide").clicked() {
+                        if tc::btn(ui, "M8", sz, cool, free).on_hover_text(tr("Arrosage liquide")).clicked() {
                             a.cmds.push(Cmd::Line("M8".into()));
                         }
-                        if tc::btn(ui, "M7", sz, cool, free).on_hover_text("Brouillard").clicked() {
+                        if tc::btn(ui, "M7", sz, cool, free).on_hover_text(tr("Brouillard")).clicked() {
                             a.cmds.push(Cmd::Line("M7".into()));
                         }
-                        if tc::btn(ui, "M9", sz, CARD_HI, free).on_hover_text("Arrosage arrêté").clicked() {
+                        if tc::btn(ui, "M9", sz, CARD_HI, free).on_hover_text(tr("Arrosage arrêté")).clicked() {
                             a.cmds.push(Cmd::Line("M9".into()));
                         }
                     });
@@ -2239,7 +2242,7 @@ impl App {
                 tc::card(ui, "", |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(head("POSITION PIÈCE"));
+                        ui.label(head(tr("POSITION PIÈCE")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(format!("{}  ·  {}", self.modal.wcs(), ulabel(inch))).strong().color(CYAN));
                         });
@@ -2254,7 +2257,7 @@ impl App {
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if tc::btn(ui, &format!("{}0", AXES[i]), vec2(54.0, 42.0), CARD_HI, free)
-                                    .on_hover_text("PART ZERO SET : cet axe devient 0 dans le repère actif")
+                                    .on_hover_text(tr("PART ZERO SET : cet axe devient 0 dans le repère actif"))
                                     .clicked()
                                 {
                                     a.ui.push(UiAct::Mm(format!("G10L20P0{}0", AXES[i])));
@@ -2268,13 +2271,13 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let w = ((ui.available_width() - 12.0) / 3.0).floor();
-                    if tc::btn(ui, "ZERO RET\n$H", vec2(w, 48.0), CARD_HI, free).on_hover_text("Homing").clicked() {
+                    if tc::btn(ui, "ZERO RET\n$H", vec2(w, 48.0), CARD_HI, free).on_hover_text(tr("Homing")).clicked() {
                         a.cmds.push(Cmd::Line("$H".into()));
                     }
-                    if tc::btn(ui, "DÉVERR.\n$X", vec2(w, 48.0), CARD_HI, c && !run).on_hover_text("Déverrouiller l'alarme").clicked() {
+                    if tc::btn(ui, "UNLOCK\n$X", vec2(w, 48.0), CARD_HI, c && !run).on_hover_text(tr("Déverrouiller l'alarme")).clicked() {
                         a.cmds.push(Cmd::Line("$X".into()));
                     }
-                    if tc::btn(ui, "NEXT\nTOOL", vec2(w, 48.0), CARD_HI, free).on_hover_text("Charger l'outil suivant de la table").clicked() {
+                    if tc::btn(ui, "NEXT\nTOOL", vec2(w, 48.0), CARD_HI, free).on_hover_text(tr("Charger l'outil suivant de la table")).clicked() {
                         a.ui.push(UiAct::NextTool);
                     }
                 });
@@ -2282,9 +2285,9 @@ impl App {
                 tc::card(ui, "", |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(head("MANIVELLE  ·  JOG"));
+                        ui.label(head(tr("MANIVELLE  ·  JOG")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if tc::lamp(ui, "CONTINU", self.continuous, vec2(118.0, 36.0)).on_hover_text("Jog continu tant que le bouton (ou la flèche) est maintenu").clicked() {
+                            if tc::lamp(ui, "CONTINUOUS", self.continuous, vec2(118.0, 36.0)).on_hover_text(tr("Jog continu tant que le bouton (ou la flèche) est maintenu")).clicked() {
                                 self.continuous = !self.continuous;
                             }
                         });
@@ -2424,7 +2427,7 @@ impl App {
                 a.cmds.push(jog_cmd(self.h_axis, clicks as f64 * st, self.settings.handle_feed));
             }
         }
-        resp.on_hover_text("Manivelle : tourner du doigt (horaire = +) ou molette");
+        resp.on_hover_text(tr("Manivelle : tourner du doigt (horaire = +) ou molette"));
     }
 
     fn banner(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
@@ -2437,7 +2440,7 @@ impl App {
                         if tc::btn(ui, "$H HOMING", vec2(130.0, 42.0), Color32::from_rgb(70, 20, 20), true).clicked() {
                             a.cmds.push(Cmd::Line("$H".into()));
                         }
-                        if tc::btn(ui, "$X DÉVERROUILLER", vec2(170.0, 42.0), Color32::from_rgb(70, 20, 20), true).clicked() {
+                        if tc::btn(ui, "$X UNLOCK", vec2(170.0, 42.0), Color32::from_rgb(70, 20, 20), true).clicked() {
                             a.cmds.push(Cmd::Line("$X".into()));
                         }
                     });
@@ -2453,26 +2456,26 @@ impl App {
             let name = r.name.clone();
             banner_frame(ui, fill, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(white(format!("ROUTINE : {name}"), 16.0));
+                    ui.label(white(t!("ROUTINE : {name}", "ROUTINE: {name}"), 16.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tc::btn(ui, "ANNULER (RESET)", vec2(170.0, 42.0), RED, true).clicked() {
+                        if tc::btn(ui, "CANCEL (RESET)", vec2(170.0, 42.0), RED, true).clicked() {
                             a.ui.push(UiAct::AbortRoutine);
                         }
                     });
                 });
                 if let Some(m) = prompt {
                     ui.label(white(m, 20.0));
-                    ui.label(white("Appuie sur CYCLE START pour continuer".into(), 14.0));
+                    ui.label(white(tr("Appuie sur CYCLE START pour continuer").into(), 14.0));
                 }
             });
         }
         if self.paused {
             banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
-                ui.label(white("SINGLE BLOCK : CYCLE START pour la ligne suivante".into(), 17.0));
+                ui.label(white(tr("SINGLE BLOCK : CYCLE START pour la ligne suivante").into(), 17.0));
             });
         } else if self.streaming && self.st.state == "Hold" {
             banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
-                ui.label(white("FEED HOLD / M0 : CYCLE START pour reprendre".into(), 17.0));
+                ui.label(white(tr("FEED HOLD / M0 : CYCLE START pour reprendre").into(), 17.0));
             });
         }
     }
@@ -2484,10 +2487,10 @@ impl App {
             ui.add_space(70.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("MEMORY").size(44.0).strong().color(ACCENT));
-                ui.label(RichText::new("Aucun programme en mémoire").size(22.0).color(TEXT));
-                ui.label(RichText::new("Ouvre un fichier, ou écris-le dans EDIT (Ctrl+1), ou génère-le dans VPS (Ctrl+6).").color(DIM));
+                ui.label(RichText::new(tr("Aucun programme en mémoire")).size(22.0).color(TEXT));
+                ui.label(RichText::new(tr("Ouvre un fichier, ou écris-le dans EDIT (Ctrl+1), ou génère-le dans VPS (Ctrl+6).")).color(DIM));
                 ui.add_space(16.0);
-                if tc::btn(ui, "📂  LIST PROG", vec2(320.0, 64.0), tc::ACCENT_BG, !self.streaming).on_hover_text("Choisir un programme dans la machine").clicked() {
+                if tc::btn(ui, "📂  LIST PROG", vec2(320.0, 64.0), tc::ACCENT_BG, !self.streaming).on_hover_text(tr("Choisir un programme dans la machine")).clicked() {
                     self.screen = Screen::ListProg;
                 }
             });
@@ -2500,11 +2503,11 @@ impl App {
         // --- Commandes : fichier, SINGLE BLOCK / OPTION STOP / BLOCK DELETE, reprise
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, !run).on_hover_text("Choisir un programme dans la machine").clicked() {
+            if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, !run).on_hover_text(tr("Choisir un programme dans la machine")).clicked() {
                 self.screen = Screen::ListProg;
             }
             let has_path = self.prog.as_ref().is_some_and(|p| p.path.is_some());
-            if tc::btn(ui, "↻ RECHARGER", vec2(132.0, 44.0), CARD_HI, !run && has_path).clicked() {
+            if tc::btn(ui, "↻ RELOAD", vec2(132.0, 44.0), CARD_HI, !run && has_path).clicked() {
                 a.ui.push(UiAct::Reload);
             }
             vsep(ui, 44.0);
@@ -2514,24 +2517,24 @@ impl App {
             vsep(ui, 44.0);
             let total = self.prog.as_ref().map_or(1, |p| p.raw.len().max(1));
             let mut line1 = (self.restart_line + 1) as u32;
-            ui.label("Ligne N");
+            ui.label(tr("Ligne N"));
             ui.add_enabled_ui(!run, |ui| {
-                if tc::int_field(ui, &mut line1, &NumSpec::new("Démarrer à la ligne", 0).range(1.0, total as f64).width(90.0)) {
+                if tc::int_field(ui, &mut line1, &NumSpec::new(tr("Démarrer à la ligne"), 0).range(1.0, total as f64).width(90.0)) {
                     self.restart_line = line1.max(1) as usize - 1;
                 }
             });
-            if tc::btn(ui, "REPRISE…", vec2(110.0, 44.0), CARD_HI, !run && conn).on_hover_text("Démarrer à la ligne N : dégagement, modes, outil, broche, approche").clicked() {
+            if tc::btn(ui, "RESTART…", vec2(110.0, 44.0), CARD_HI, !run && conn).on_hover_text(tr("Démarrer à la ligne N : dégagement, modes, outil, broche, approche")).clicked() {
                 a.ui.push(UiAct::PrepareRestart);
             }
-            if tc::lamp(ui, "SUIVRE", self.follow, vec2(104.0, 44.0)).on_hover_text("Suivre la ligne active").clicked() {
+            if tc::lamp(ui, "FOLLOW", self.follow, vec2(104.0, 44.0)).on_hover_text(tr("Suivre la ligne active")).clicked() {
                 self.follow = !self.follow;
             }
         });
         if let Some(w) = self.limit_check() {
-            ui.label(RichText::new(format!("⚠ Hors course : {}", w.replace('\n', " | "))).color(Color32::from_rgb(255, 120, 80)));
+            ui.label(RichText::new(t!("⚠ Hors course : {}", "⚠ Out of travel: {}", w.replace('\n', " | "))).color(Color32::from_rgb(255, 120, 80)));
         }
         if self.prog.as_ref().is_some_and(|p| p.an.has_g53) {
-            ui.label(RichText::new("Contient des G53 (coordonnées machine) : non dessinés.").color(DIM));
+            ui.label(RichText::new(tr("Contient des G53 (coordonnées machine) : non dessinés.")).color(DIM));
         }
 
         let rest = ui.available_rect_before_wrap();
@@ -2578,9 +2581,9 @@ impl App {
         egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.horizontal(|ui| {
-                ui.label(head("PROGRAMME"));
+                ui.label(head(tr("PROGRAMME")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(head(if run { "bloc en cours d'exécution" } else { "toucher une ligne = départ (ligne N)" }));
+                    ui.label(head(if run { tr("bloc en cours d'exécution") } else { tr("toucher une ligne = départ (ligne N)") }));
                 });
             });
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -2623,7 +2626,7 @@ impl App {
 
     /// Vues prédéfinies du graphique.
     fn view_buttons(ui: &mut egui::Ui, g: &mut Gfx, size: Vec2) {
-        for (name, yaw, pitch) in [("DESSUS", 0.0f32, 90.0f32), ("FACE", 0.0, 0.0), ("CÔTÉ", -90.0, 0.0), ("ISO", -35.0, 35.0)] {
+        for (name, yaw, pitch) in [("TOP", 0.0f32, 90.0f32), ("FRONT", 0.0, 0.0), ("SIDE", -90.0, 0.0), ("ISO", -35.0, 35.0)] {
             if tc::btn(ui, name, size, CARD_HI, true).clicked() {
                 g.yaw = yaw.to_radians();
                 g.pitch = pitch.to_radians();
@@ -2632,7 +2635,7 @@ impl App {
             }
         }
         for (t, f) in [("−", 1.0 / 1.4), ("+", 1.4)] {
-            if tc::btn(ui, t, vec2(44.0, size.y), CARD_HI, true).on_hover_text("Zoom").clicked() {
+            if tc::btn(ui, t, vec2(44.0, size.y), CARD_HI, true).on_hover_text(tr("Zoom")).clicked() {
                 g.zoom = (g.zoom * f).clamp(0.05, 80.0);
             }
         }
@@ -2654,17 +2657,17 @@ impl App {
             cur as f32 / total as f32
         };
         let (mode, mcol) = if self.mdi_running {
-            ("MDI EN COURS (MEMORY en attente)", tc::LAMP)
+            (tr("MDI EN COURS (MEMORY en attente)"), tc::LAMP)
         } else if !run {
-            if self.connected() { ("PRÊT", Color32::from_rgb(70, 200, 90)) } else { ("HORS LIGNE", DIM) }
+            if self.connected() { (tr("PRÊT"), Color32::from_rgb(70, 200, 90)) } else { (tr("HORS LIGNE"), DIM) }
         } else if self.paused {
             ("SINGLE BLOCK", tc::LAMP)
         } else if self.st.state == "Hold" {
-            ("EN PAUSE", tc::LAMP)
+            (tr("EN PAUSE"), tc::LAMP)
         } else if self.routine.is_some() {
-            ("CHANGEMENT D'OUTIL", tc::LAMP)
+            (tr("CHANGEMENT D'OUTIL"), tc::LAMP)
         } else {
-            ("EN COURS", Color32::from_rgb(80, 170, 255))
+            (tr("EN COURS"), Color32::from_rgb(80, 170, 255))
         };
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
@@ -2680,10 +2683,10 @@ impl App {
                 ui.add_space(24.0);
                 ui.spacing_mut().item_spacing.x = 28.0;
                 let shown = if run { cur + 1 } else { self.restart_line + 1 };
-                stat(ui, if run { "LIGNE" } else { "DÉPART" }, format!("{shown} / {total}"), TEXT);
-                stat(ui, "ÉCOULÉ", fmt_secs(elapsed), TEXT);
-                stat(ui, "RESTANT ≈", fmt_secs(remain), tc::LAMP);
-                stat(ui, "PIÈCES", self.settings.parts.to_string(), TEXT);
+                stat(ui, if run { tr("LIGNE") } else { tr("DÉPART") }, format!("{shown} / {total}"), TEXT);
+                stat(ui, tr("ÉCOULÉ"), fmt_secs(elapsed), TEXT);
+                stat(ui, tr("RESTANT ≈"), fmt_secs(remain), tc::LAMP);
+                stat(ui, tr("PIÈCES"), self.settings.parts.to_string(), TEXT);
             });
             tc::bar(ui, frac, 10.0, if run { ACCENT } else { Color32::from_rgb(60, 170, 90) });
         });
@@ -2707,8 +2710,8 @@ impl App {
             ui.set_min_width(ui.available_width());
             egui::Grid::new("dtg").num_columns(3).spacing([16.0, 2.0]).show(ui, |ui| {
                 ui.label("");
-                ui.label(head("DISTANCE RESTANTE"));
-                ui.label(head(&format!("POSITION {wcs}")));
+                ui.label(head(tr("DISTANCE RESTANTE")));
+                ui.label(head(&t!("POSITION {wcs}", "POSITION {wcs}")));
                 ui.end_row();
                 for k in 0..3 {
                     ui.label(RichText::new(AXES[k]).size(26.0).strong().color(AXIS_COL[k]));
@@ -2753,7 +2756,7 @@ impl App {
         } else if acc.contains('C') {
             ("REV", Color32::from_rgb(90, 215, 120))
         } else {
-            ("ARRÊT", DIM)
+            (tr("ARRÊT"), DIM)
         };
         let smax = self.grbl.get(&30).copied().filter(|v| *v > 0.0).unwrap_or(24000.0);
         let cur_t = self.settings.current_tool;
@@ -2773,62 +2776,62 @@ impl App {
             };
             tile(
                 &mut c[0],
-                "BROCHE",
+                tr("BROCHE"),
                 &format!("{:.0}", self.st.spindle),
-                "tr/min",
+                tr("tr/min"),
                 if self.st.spindle > 0.0 { TEXT } else { DIM },
                 Some(((self.st.spindle / smax) as f32, Color32::from_rgb(90, 215, 205))),
-                &[(format!("S{:.0}{prog_dir} programmé", ps), TEXT), (format!("{}  ·  corr. {} %", dir.0, ov[2]), if ov[2] == 100 { dir.1 } else { tc::LAMP })],
+                &[(t!("S{:.0}{prog_dir} programmé", "S{:.0}{prog_dir} programmed", ps), TEXT), (t!("{}  ·  corr. {} %", "{}  ·  ovr. {} %", dir.0, ov[2]), if ov[2] == 100 { dir.1 } else { tc::LAMP })],
             );
             tile(
                 &mut c[1],
-                "AVANCE",
+                tr("AVANCE"),
                 &format!("{:.0}", self.st.feed / u),
-                if inch { "po/min" } else { "mm/min" },
+                if inch { tr("po/min") } else { "mm/min" },
                 if self.st.feed > 0.0 { TEXT } else { DIM },
                 Some((ov[0] as f32 / 200.0, Color32::from_rgb(120, 220, 140))),
                 &[
-                    (format!("F{} programmé", if inch { format!("{:.1}", pf / u) } else { format!("{pf:.0}") }), TEXT),
-                    (format!("corr. {} %  ·  rapides {} %", ov[0], ov[1]), if ov[0] == 100 && ov[1] == 100 { DIM } else { tc::LAMP }),
+                    (t!("F{} programmé", "F{} programmed", if inch { format!("{:.1}", pf / u) } else { format!("{pf:.0}") }), TEXT),
+                    (t!("corr. {} %  ·  rapides {} %", "ovr. {} %  ·  rapids {} %", ov[0], ov[1]), if ov[0] == 100 && ov[1] == 100 { DIM } else { tc::LAMP }),
                 ],
             );
         });
         ui.columns(2, |c| {
             let (desc, dia, h) = tool.clone().unwrap_or((String::new(), 0.0, 0.0));
-            let mut lines = vec![(if desc.is_empty() { "(pas de description)".to_string() } else { desc }, TEXT)];
+            let mut lines = vec![(if desc.is_empty() { tr("(pas de description)").to_string() } else { desc }, TEXT)];
             lines.push((format!("Ø {}   ·   H {}", fmt_len(dia, inch), fmt_len(h, inch)), DIM));
             let nxt = match next {
-                Some(n) => format!("Suivant : T{n}"),
-                None => "Suivant : —".into(),
+                Some(n) => t!("Suivant : T{n}", "Next: T{n}"),
+                None => tr("Suivant : —").into(),
             };
             lines.push((nxt, if next.is_some() { tc::LAMP } else { DIM }));
             if ptool != 0 && ptool != cur_t && run {
-                lines.push((format!("⚠ Le programme attend T{ptool}"), Color32::from_rgb(255, 120, 80)));
+                lines.push((t!("⚠ Le programme attend T{ptool}", "⚠ The program expects T{ptool}"), Color32::from_rgb(255, 120, 80)));
             }
-            tile(&mut c[0], "OUTIL", &format!("T{cur_t}"), "", Color32::from_rgb(225, 135, 255), None, &lines);
+            tile(&mut c[0], tr("OUTIL"), &format!("T{cur_t}"), "", Color32::from_rgb(225, 135, 255), None, &lines);
             let tfrac = if total > 0.0 && run { 1.0 - (remain / total) as f32 } else { 0.0 };
             tile(
                 &mut c[1],
-                "TEMPS",
+                tr("TEMPS"),
                 &fmt_secs(remain),
-                "restant",
+                tr("restant"),
                 tc::LAMP,
                 Some((tfrac, ACCENT)),
                 &[
-                    (format!("Écoulé {}", fmt_secs(elapsed)), TEXT),
-                    (format!("Total ≈ {}", fmt_secs(total)), DIM),
-                    (format!("Dernier cycle {}", self.last_cycle.map(|d| fmt_secs(d.as_secs_f64())).unwrap_or_else(|| "—".into())), DIM),
+                    (t!("Écoulé {}", "Elapsed {}", fmt_secs(elapsed)), TEXT),
+                    (t!("Total ≈ {}", "Total ≈ {}", fmt_secs(total)), DIM),
+                    (t!("Dernier cycle {}", "Last cycle {}", self.last_cycle.map(|d| fmt_secs(d.as_secs_f64())).unwrap_or_else(|| "—".into())), DIM),
                 ],
             );
         });
 
         // --- Codes actifs
-        tc::card(ui, "CODES ACTIFS", |ui| {
+        tc::card(ui, tr("CODES ACTIFS"), |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 if self.modal.words.is_empty() {
-                    ui.label(RichText::new("En attente de $G…").color(DIM));
+                    ui.label(RichText::new(tr("En attente de $G…")).color(DIM));
                 }
                 for w in &self.modal.words {
                     let col = match w.chars().next() {
@@ -2842,9 +2845,9 @@ impl App {
                     chip(ui, w, col);
                 }
                 let cool = match (acc.contains('F'), acc.contains('M')) {
-                    (true, true) => "LIQUIDE + BROUILLARD",
-                    (true, false) => "LIQUIDE",
-                    (false, true) => "BROUILLARD",
+                    (true, true) => tr("LIQUIDE + BROUILLARD"),
+                    (true, false) => tr("LIQUIDE"),
+                    (false, true) => tr("BROUILLARD"),
                     _ => "",
                 };
                 if !cool.is_empty() {
@@ -2903,7 +2906,7 @@ impl App {
             (self.prog.as_ref().map(|p| &p.an), self.prog.as_ref().map_or(String::new(), |p| p.name.clone()))
         };
         let Some(an) = an.filter(|a| a.has_motion) else {
-            let t = if mdi { "Pas de mouvement dans le programme MDI" } else { "Aucun programme chargé" };
+            let t = if mdi { tr("Pas de mouvement dans le programme MDI") } else { tr("Aucun programme chargé") };
             painter.text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(18.0), Color32::GRAY);
             return;
         };
@@ -2985,13 +2988,13 @@ impl App {
         painter.circle_stroke(t, 11.0, Stroke::new(1.5_f32, Color32::from_rgb(255, 70, 70)));
         let inch = self.settings.inch;
         if view == GView::Check {
-            painter.text(rect.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, "PARCOURS", FontId::proportional(12.5), DIM);
-            painter.text(rect.right_bottom() + vec2(-12.0, -8.0), Align2::RIGHT_BOTTOM, "glisser : tourner · 2 doigts : zoom · double-toucher : recadrer", FontId::proportional(11.5), DIM);
+            painter.text(rect.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, tr("PARCOURS"), FontId::proportional(12.5), DIM);
+            painter.text(rect.right_bottom() + vec2(-12.0, -8.0), Align2::RIGHT_BOTTOM, tr("glisser : tourner · 2 doigts : zoom · double-toucher : recadrer"), FontId::proportional(11.5), DIM);
         } else {
             painter.text(
                 rect.left_top() + vec2(12.0, 10.0),
                 Align2::LEFT_TOP,
-                format!("{}   outil X{} Y{} Z{}", name, fmt_len(self.st.wpos[0], inch), fmt_len(self.st.wpos[1], inch), fmt_len(self.st.wpos[2], inch)),
+                t!("{}   outil X{} Y{} Z{}", "{}   tool X{} Y{} Z{}", name, fmt_len(self.st.wpos[0], inch), fmt_len(self.st.wpos[1], inch), fmt_len(self.st.wpos[2], inch)),
                 FontId::monospace(14.0),
                 Color32::LIGHT_GRAY,
             );
@@ -3006,13 +3009,13 @@ impl App {
             Self::view_buttons(ui, &mut self.gfx, vec2(96.0, 38.0));
         });
         ui.horizontal(|ui| {
-            ui.colored_label(Color32::from_rgb(210, 160, 40), "— rapide");
-            ui.colored_label(Color32::from_rgb(90, 170, 255), "— avance à faire");
-            ui.colored_label(Color32::from_rgb(60, 200, 90), "— avance faite");
-            ui.colored_label(Color32::WHITE, "— bloc en cours");
+            ui.colored_label(Color32::from_rgb(210, 160, 40), tr("— rapide"));
+            ui.colored_label(Color32::from_rgb(90, 170, 255), tr("— avance à faire"));
+            ui.colored_label(Color32::from_rgb(60, 200, 90), tr("— avance faite"));
+            ui.colored_label(Color32::WHITE, tr("— bloc en cours"));
             tc::dot(ui, Color32::from_rgb(255, 70, 70));
-            ui.colored_label(Color32::from_rgb(255, 70, 70), "outil");
-            ui.label(RichText::new("· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer").color(DIM));
+            ui.colored_label(Color32::from_rgb(255, 70, 70), tr("outil"));
+            ui.label(RichText::new(tr("· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer")).color(DIM));
         });
         let sz = ui.available_size();
         self.path_view(ui, sz, GView::Full);
@@ -3021,7 +3024,7 @@ impl App {
     fn screen_current(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         egui::ScrollArea::vertical().id_salt("current").auto_shrink([false; 2]).show(ui, |ui| {
             if self.prog.is_some() {
-                tc::section(ui, "BLOC EN COURS");
+                tc::section(ui, tr("BLOC EN COURS"));
                 self.mem_data(ui);
                 ui.add_space(6.0);
             }
@@ -3038,7 +3041,7 @@ impl App {
             _ => total,
         };
         ui.columns(2, |cols| {
-            tc::card(&mut cols[0], "CODES ACTIFS", |ui| {
+            tc::card(&mut cols[0], tr("CODES ACTIFS"), |ui| {
                 ui.set_min_width(ui.available_width());
                 egui::Grid::new("modal").striped(true).num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
                     for w in &self.modal.words {
@@ -3050,30 +3053,30 @@ impl App {
                     }
                 });
                 if self.modal.words.is_empty() {
-                    ui.label("En attente de $G…");
+                    ui.label(tr("En attente de $G…"));
                 }
             });
 
             let ui = &mut cols[1];
-            tc::card(ui, "MINUTERIES ET COMPTEURS", |ui| {
+            tc::card(ui, tr("MINUTERIES ET COMPTEURS"), |ui| {
                 ui.set_min_width(ui.available_width());
                 egui::Grid::new("timers").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                    ui.label("Ce cycle");
+                    ui.label(tr("Ce cycle"));
                     ui.monospace(fmt_secs(self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0)));
                     ui.end_row();
-                    ui.label("Dernier cycle");
+                    ui.label(tr("Dernier cycle"));
                     ui.monospace(self.last_cycle.map(|d| fmt_secs(d.as_secs_f64())).unwrap_or_else(|| "—".into()));
                     ui.end_row();
-                    ui.label("Durée estimée du programme");
+                    ui.label(tr("Durée estimée du programme"));
                     ui.monospace(fmt_secs(total));
                     ui.end_row();
-                    ui.label("Temps restant (estimé)");
+                    ui.label(tr("Temps restant (estimé)"));
                     ui.monospace(fmt_secs(remain));
                     ui.end_row();
-                    ui.label("Compteur de pièces (M30)");
+                    ui.label(tr("Compteur de pièces (M30)"));
                     ui.horizontal(|ui| {
                         ui.monospace(self.settings.parts.to_string());
-                        if ui.button("Remettre à 0").clicked() {
+                        if ui.button("RESET").clicked() {
                             a.ui.push(UiAct::ResetParts);
                         }
                     });
@@ -3084,38 +3087,38 @@ impl App {
             let t = self.settings.current_tool;
             let acc = &self.st.acc;
             let spin = if acc.contains('S') {
-                "Horaire (FWD)"
+                tr("Horaire (FWD)")
             } else if acc.contains('C') {
-                "Anti-horaire (REV)"
+                tr("Anti-horaire (REV)")
             } else {
-                "Arrêtée"
+                tr("Arrêtée")
             };
             let cool = match (acc.contains('F'), acc.contains('M')) {
-                (true, true) => "Liquide + brouillard",
-                (true, false) => "Liquide",
-                (false, true) => "Brouillard",
-                _ => "Arrêt",
+                (true, true) => tr("Liquide + brouillard"),
+                (true, false) => tr("Liquide"),
+                (false, true) => tr("Brouillard"),
+                _ => tr("Arrêt"),
             };
-            tc::card(ui, "OUTIL, BROCHE, ARROSAGE", |ui| {
+            tc::card(ui, tr("OUTIL, BROCHE, ARROSAGE"), |ui| {
                 ui.set_min_width(ui.available_width());
                 egui::Grid::new("tool").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                    ui.label("Outil dans la broche");
+                    ui.label(tr("Outil dans la broche"));
                     ui.monospace(format!("T{t}"));
                     ui.end_row();
-                    ui.label("Longueur H (table)");
+                    ui.label(tr("Longueur H (table)"));
                     ui.monospace(self.tool_h(t).map(|h| fmt_len(h, inch)).unwrap_or_else(|| "—".into()));
                     ui.end_row();
-                    ui.label("TLO appliqué par GRBL");
+                    ui.label(tr("TLO appliqué par GRBL"));
                     ui.monospace(fmt_len(self.tlo, inch));
                     ui.end_row();
-                    ui.label("Broche");
+                    ui.label(tr("Broche"));
                     ui.monospace(format!("{spin}  {:.0} tr/min", self.st.spindle));
                     ui.end_row();
-                    ui.label("Arrosage");
+                    ui.label(tr("Arrosage"));
                     ui.monospace(cool);
                     ui.end_row();
-                    ui.label("Entrées actives (Pn)");
-                    ui.monospace(if self.st.pins.is_empty() { "aucune".to_string() } else { self.st.pins.clone() });
+                    ui.label(tr("Entrées actives (Pn)"));
+                    ui.monospace(if self.st.pins.is_empty() { tr("aucune").to_string() } else { self.st.pins.clone() });
                     ui.end_row();
                 });
             });
@@ -3128,10 +3131,10 @@ impl App {
         let free = self.can_move();
         let active = self.modal.wcs();
         egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
-            tc::section(ui, "DÉCALAGES DE TRAVAIL (WORK OFFSETS)");
-            ui.label(RichText::new("Valeurs en coordonnées machine. Toucher une valeur, puis ÉCRIRE (G10 L2), ou « Zéro ici » à la position actuelle (G10 L20).").color(DIM));
+            tc::section(ui, tr("DÉCALAGES DE TRAVAIL (WORK OFFSETS)"));
+            ui.label(RichText::new(tr("Valeurs en coordonnées machine. Toucher une valeur, puis ÉCRIRE (G10 L2), ou « Zéro ici » à la position actuelle (G10 L20).")).color(DIM));
             egui::Grid::new("wcs").striped(true).num_columns(7).spacing([10.0, 8.0]).show(ui, |ui| {
-                for t in ["", "X", "Y", "Z", "", "Zéro ici"] {
+                for t in ["", "X", "Y", "Z", "", tr("Zéro ici")] {
                     ui.label(head(t));
                 }
                 ui.end_row();
@@ -3139,7 +3142,7 @@ impl App {
                     let name = format!("G{}", 54 + n);
                     let on = active == name;
                     let fill = if on { tc::ACCENT_BG } else { CARD_HI };
-                    if tc::btn(ui, &name, vec2(70.0, 42.0), fill, free || on).on_hover_text("Activer ce repère").clicked() && free && !on {
+                    if tc::btn(ui, &name, vec2(70.0, 42.0), fill, free || on).on_hover_text(tr("Activer ce repère")).clicked() && free && !on {
                         a.cmds.push(Cmd::Line(name.clone()));
                     }
                     for k in 0..3 {
@@ -3151,7 +3154,7 @@ impl App {
                         }
                     }
                     let wf = if self.wcs_dirty[n] { tc::LAMP.gamma_multiply(0.6) } else { CARD_HI };
-                    if tc::btn(ui, "ÉCRIRE", vec2(90.0, 42.0), wf, free && self.wcs_dirty[n]).clicked() {
+                    if tc::btn(ui, "WRITE", vec2(90.0, 42.0), wf, free && self.wcs_dirty[n]).clicked() {
                         let v = self.wcs_edit[n];
                         a.ui.push(UiAct::Mm(format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", n + 1, v[0], v[1], v[2])));
                         a.cmds.push(Cmd::Hidden("$#".into()));
@@ -3171,7 +3174,7 @@ impl App {
                 }
             });
             ui.add_space(10.0);
-            tc::section(ui, "AUTRES POSITIONS");
+            tc::section(ui, tr("AUTRES POSITIONS"));
             egui::Grid::new("other").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                 for k in ["G28", "G30", "G92"] {
                     ui.label(RichText::new(k).strong());
@@ -3182,28 +3185,28 @@ impl App {
                 ui.label(RichText::new("TLO").strong());
                 ui.monospace(fmt_len(self.tlo, inch));
                 ui.end_row();
-                ui.label(RichText::new("Dernier palpage").strong());
+                ui.label(RichText::new(tr("Dernier palpage")).strong());
                 ui.monospace(match self.last_prb {
                     Some((p, ok)) => format!(
                         "X {}   Y {}   Z {}   {}",
                         fmt_len(p[0], inch),
                         fmt_len(p[1], inch),
                         fmt_len(p[2], inch),
-                        if ok { "contact" } else { "sans contact" }
+                        if ok { tr("contact") } else { tr("sans contact") }
                     ),
                     None => "—".into(),
                 });
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                if tc::btn(ui, "RELIRE ($#)", vec2(150.0, 44.0), CARD_HI, self.connected()).clicked() {
+                if tc::btn(ui, "READ ($#)", vec2(150.0, 44.0), CARD_HI, self.connected()).clicked() {
                     a.cmds.push(Cmd::Hidden("$#".into()));
                 }
-                if tc::btn(ui, "EFFACER G92 (G92.1)", vec2(210.0, 44.0), CARD_HI, free).clicked() {
+                if tc::btn(ui, "CLEAR G92 (G92.1)", vec2(210.0, 44.0), CARD_HI, free).clicked() {
                     a.cmds.push(Cmd::Line("G92.1".into()));
                     a.cmds.push(Cmd::Hidden("$#".into()));
                 }
-                if tc::btn(ui, "MÉMORISER G30 ICI", vec2(200.0, 44.0), CARD_HI, free).on_hover_text("G30.1").clicked() {
+                if tc::btn(ui, "SET G30 HERE", vec2(200.0, 44.0), CARD_HI, free).on_hover_text("G30.1").clicked() {
                     a.cmds.push(Cmd::Line("G30.1".into()));
                     a.cmds.push(Cmd::Hidden("$#".into()));
                 }
@@ -3215,21 +3218,19 @@ impl App {
         let inch = self.settings.inch;
         let free = self.can_move();
         let c = self.connected();
-        tc::section(ui, "TOOL : TABLE D'OUTILS ET TOOL OFFSET MEASURE");
+        tc::section(ui, tr("TOOL : TABLE D'OUTILS ET TOOL OFFSET MEASURE"));
         ui.label(
             RichText::new(
-                "TOOL OFFSET MEASURE sans capteur : descends chaque outil sur la même surface de référence \
-                 (cale ou papier), puis MESURE. Le 1er outil mesuré fixe la référence (H = 0) ; \
-                 fais le Z0 de la pièce avec un outil déjà mesuré.",
+                tr("TOOL OFFSET MEASURE sans capteur : descends chaque outil sur la même surface de référence (cale ou papier), puis MEASURE. Le 1er outil mesuré fixe la référence (H = 0) ; fais le Z0 de la pièce avec un outil déjà mesuré."),
             )
             .color(DIM),
         );
         ui.horizontal(|ui| {
             match self.settings.z_ref {
-                Some(z) => ui.label(format!("Référence Z machine : {}", fmt_len(z, inch))),
-                None => ui.label(RichText::new("Pas de référence : la prochaine MESURE la fixera.").color(AMBER)),
+                Some(z) => ui.label(t!("Référence Z machine : {}", "Machine Z reference: {}", fmt_len(z, inch))),
+                None => ui.label(RichText::new(tr("Pas de référence : la prochaine MESURE la fixera.")).color(AMBER)),
             };
-            if tc::btn(ui, "RÉINITIALISER LA RÉFÉRENCE", vec2(260.0, 42.0), CARD_HI, true).clicked() {
+            if tc::btn(ui, "RESET REFERENCE", vec2(260.0, 42.0), CARD_HI, true).clicked() {
                 a.ui.push(UiAct::ResetZref);
             }
         });
@@ -3237,37 +3238,37 @@ impl App {
         let cur = self.settings.current_tool;
         egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
             egui::Grid::new("tools").striped(true).num_columns(10).spacing([8.0, 8.0]).show(ui, |ui| {
-                for t in ["T", "Description", "Diamètre", "Dents", "Matériau", "Longueur H", "", "", "", ""] {
+                for t in ["T", tr("Description"), tr("Diamètre"), tr("Dents"), tr("Matériau"), tr("Longueur H"), "", "", "", ""] {
                     ui.label(head(t));
                 }
                 ui.end_row();
                 for i in 0..self.tools.len() {
                     let t = &mut self.tools[i];
-                    tc::int_field(ui, &mut t.num, &NumSpec::new("Numéro d'outil", 0).range(1.0, 99.0).width(56.0));
+                    tc::int_field(ui, &mut t.num, &NumSpec::new(tr("Numéro d'outil"), 0).range(1.0, 99.0).width(56.0));
                     ui.add_sized([170.0, 40.0], egui::TextEdit::singleline(&mut t.desc).vertical_align(egui::Align::Center));
                     let num = t.num;
-                    len_edit(ui, &format!("T{num} : diamètre"), &mut t.dia, inch);
-                    tc::int_field(ui, &mut t.flutes, &NumSpec::new(format!("T{num} : nombre de dents"), 0).range(1.0, 12.0).width(56.0));
-                    egui::ComboBox::from_id_salt(("tool-mat", i)).width(150.0).selected_text(RichText::new(&t.material).size(15.0)).show_ui(ui, |ui| {
+                    len_edit(ui, &t!("T{num} : diamètre", "T{num}: diameter"), &mut t.dia, inch);
+                    tc::int_field(ui, &mut t.flutes, &NumSpec::new(t!("T{num} : nombre de dents", "T{num}: number of flutes"), 0).range(1.0, 12.0).width(56.0));
+                    egui::ComboBox::from_id_salt(("tool-mat", i)).width(150.0).selected_text(RichText::new(tr(&t.material)).size(15.0)).show_ui(ui, |ui| {
                         for m in config::TOOL_MATERIALS {
-                            ui.selectable_value(&mut t.material, m.to_string(), RichText::new(m).size(17.0));
+                            ui.selectable_value(&mut t.material, m.to_string(), RichText::new(tr(m)).size(17.0));
                         }
                     });
-                    len_edit(ui, &format!("T{num} : longueur H"), &mut t.h, inch);
-                    if tc::btn(ui, "MESURE", vec2(92.0, 42.0), Color32::from_rgb(30, 80, 110), c && !self.streaming).on_hover_text("TOOL OFFSET MEASURE").clicked() {
+                    len_edit(ui, &t!("T{num} : longueur H", "T{num}: length H"), &mut t.h, inch);
+                    if tc::btn(ui, "MEASURE", vec2(92.0, 42.0), Color32::from_rgb(30, 80, 110), c && !self.streaming).on_hover_text("TOOL OFFSET MEASURE").clicked() {
                         a.ui.push(UiAct::Measure(i));
                     }
-                    if tc::btn(ui, "CHARGER M6", vec2(118.0, 42.0), CARD_HI, free).clicked() {
+                    if tc::btn(ui, "LOAD M6", vec2(118.0, 42.0), CARD_HI, free).clicked() {
                         a.ui.push(UiAct::ToolChange(num));
                     }
-                    if tc::btn(ui, "🗑", vec2(44.0, 42.0), Color32::from_rgb(90, 40, 40), true).on_hover_text("Supprimer").clicked() {
+                    if tc::btn(ui, "🗑", vec2(44.0, 42.0), Color32::from_rgb(90, 40, 40), true).on_hover_text(tr("Supprimer")).clicked() {
                         a.ui.push(UiAct::RemoveTool(i));
                     }
-                    ui.label(if num == cur { RichText::new("◀ BROCHE").strong().color(CYAN) } else { RichText::new("") });
+                    ui.label(if num == cur { RichText::new(tr("◀ BROCHE")).strong().color(CYAN) } else { RichText::new("") });
                     ui.end_row();
                 }
             });
-            if tc::btn(ui, "+ AJOUTER UN OUTIL", vec2(200.0, 44.0), tc::ACCENT_BG, true).clicked() {
+            if tc::btn(ui, "+ ADD TOOL", vec2(200.0, 44.0), tc::ACCENT_BG, true).clicked() {
                 a.ui.push(UiAct::AddTool);
             }
         });
@@ -3282,31 +3283,31 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let sz = vec2(118.0, 44.0);
-            if tc::btn(ui, "NOUVEAU", sz, CARD_HI, can).clicked() {
+            if tc::btn(ui, "NEW", sz, CARD_HI, can).clicked() {
                 a.ui.push(UiAct::EditNew);
             }
-            if tc::btn(ui, "📂 OUVRIR", sz, CARD_HI, can).clicked() {
+            if tc::btn(ui, "📂 OPEN", sz, CARD_HI, can).clicked() {
                 a.ui.push(UiAct::OpenBrowser(BrowseFor::Edit));
             }
             let save_fill = if e.dirty { GREEN } else { CARD_HI };
-            if tc::btn(ui, "ENREGISTRER", vec2(136.0, 44.0), save_fill, can).on_hover_text("Enregistre le fichier et le recharge dans MEMORY").clicked() {
+            if tc::btn(ui, "SAVE", vec2(136.0, 44.0), save_fill, can).on_hover_text(tr("Enregistre le fichier et le recharge dans MEMORY")).clicked() {
                 a.ui.push(UiAct::EditSave);
             }
-            if tc::btn(ui, "ENREG. SOUS…", vec2(136.0, 44.0), CARD_HI, can).clicked() {
+            if tc::btn(ui, "SAVE AS…", vec2(136.0, 44.0), CARD_HI, can).clicked() {
                 a.ui.push(UiAct::OpenBrowser(BrowseFor::SaveAs));
             }
             vsep(ui, 44.0);
-            if tc::btn(ui, "↶ ANNULER", sz, CARD_HI, can && !e.undo.is_empty()).clicked() {
+            if tc::btn(ui, "↶ UNDO", sz, CARD_HI, can && !e.undo.is_empty()).clicked() {
                 e.undo();
             }
-            if tc::btn(ui, "↷ RÉTABLIR", sz, CARD_HI, can && !e.redo.is_empty()).clicked() {
+            if tc::btn(ui, "↷ REDO", sz, CARD_HI, can && !e.redo.is_empty()).clicked() {
                 e.redo();
             }
             vsep(ui, 44.0);
-            if tc::btn(ui, "✔ VÉRIFIER", vec2(130.0, 44.0), tc::ACCENT_BG, true).on_hover_text("Signale ce que GRBL ne supporte pas").clicked() {
+            if tc::btn(ui, "✔ CHECK", vec2(130.0, 44.0), tc::ACCENT_BG, true).on_hover_text(tr("Signale ce que GRBL ne supporte pas")).clicked() {
                 let lines: Vec<String> = e.text.split('\n').map(|l| l.to_string()).collect();
                 let v = gcode::check(&lines);
-                e.status = if v.is_empty() { "Vérification : aucun problème pour GRBL".into() } else { format!("Vérification : {} remarque(s)", v.len()) };
+                e.status = if v.is_empty() { tr("Vérification : aucun problème pour GRBL").into() } else { t!("Vérification : {} remarque(s)", "Check: {} remark(s)", v.len()) };
                 e.issues = Some(v);
             }
         });
@@ -3315,25 +3316,25 @@ impl App {
             let field = |ui: &mut egui::Ui, v: &mut String, hint: &str| {
                 ui.add(egui::TextEdit::singleline(v).hint_text(hint).font(FontId::monospace(16.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(170.0))
             };
-            let r = field(ui, &mut e.find, "Chercher");
+            let r = field(ui, &mut e.find, tr("Chercher"));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 e.find_next();
             }
-            if tc::btn(ui, "SUIVANT", vec2(100.0, 40.0), CARD_HI, !e.find.is_empty()).clicked() {
+            if tc::btn(ui, "FIND NEXT", vec2(100.0, 40.0), CARD_HI, !e.find.is_empty()).clicked() {
                 e.find_next();
             }
-            field(ui, &mut e.repl, "Remplacer par");
-            if tc::btn(ui, "REMPLACER", vec2(116.0, 40.0), CARD_HI, can && !e.find.is_empty()).clicked() {
+            field(ui, &mut e.repl, tr("Remplacer par"));
+            if tc::btn(ui, "REPLACE", vec2(116.0, 40.0), CARD_HI, can && !e.find.is_empty()).clicked() {
                 e.replace_one();
             }
-            if tc::btn(ui, "TOUT", vec2(70.0, 40.0), CARD_HI, can && !e.find.is_empty()).on_hover_text("Tout remplacer").clicked() {
+            if tc::btn(ui, "ALL", vec2(70.0, 40.0), CARD_HI, can && !e.find.is_empty()).on_hover_text(tr("Tout remplacer")).clicked() {
                 e.replace_all();
             }
             vsep(ui, 40.0);
             let nlines = e.text.split('\n').count();
-            ui.label("Ligne N");
-            tc::int_field(ui, &mut e.goto, &NumSpec::new("Aller à la ligne", 0).range(1.0, nlines.max(1) as f64).width(84.0));
-            if tc::btn(ui, "ALLER", vec2(80.0, 40.0), CARD_HI, true).clicked() {
+            ui.label(tr("Ligne N"));
+            tc::int_field(ui, &mut e.goto, &NumSpec::new(tr("Aller à la ligne"), 0).range(1.0, nlines.max(1) as f64).width(84.0));
+            if tc::btn(ui, "GO", vec2(80.0, 40.0), CARD_HI, true).clicked() {
                 e.goto_line(e.goto.max(1) as usize - 1);
             }
         });
@@ -3344,12 +3345,12 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&e.name).strong().size(17.0));
             if e.dirty {
-                ui.label(RichText::new("● modifié").color(tc::LAMP));
+                ui.label(RichText::new(tr("● modifié")).color(tc::LAMP));
             }
-            ui.label(RichText::new(e.path.as_ref().map_or("(pas encore enregistré)".to_string(), |p| p.display().to_string())).color(DIM));
-            ui.label(RichText::new(format!("· ligne {line} / {nlines}")).color(DIM));
+            ui.label(RichText::new(e.path.as_ref().map_or(tr("(pas encore enregistré)").to_string(), |p| p.display().to_string())).color(DIM));
+            ui.label(RichText::new(t!("· ligne {line} / {nlines}", "· line {line} / {nlines}")).color(DIM));
             if run {
-                ui.label(RichText::new("🔒 Programme en cours : modification interdite").strong().color(AMBER));
+                ui.label(RichText::new(tr("🔒 Programme en cours : modification interdite")).strong().color(AMBER));
             }
             if !e.status.is_empty() {
                 ui.label(RichText::new(format!("· {}", e.status)).color(CYAN));
@@ -3444,12 +3445,12 @@ impl App {
                     gcode::Level::Warn => (c.0, c.1 + 1, c.2),
                     gcode::Level::Info => (c.0, c.1, c.2 + 1),
                 });
-                ui.label(RichText::new(format!("VÉRIFIER : {ne} erreur(s) · {nw} avertissement(s) · {ni} info(s) — toucher une ligne pour y aller")).strong().color(DIM));
+                ui.label(RichText::new(t!("VÉRIFIER : {ne} erreur(s) · {nw} avertissement(s) · {ni} info(s) — toucher une ligne pour y aller", "CHECK: {ne} error(s) · {nw} warning(s) · {ni} info — tap a line to go there")).strong().color(DIM));
                 egui::ScrollArea::vertical().id_salt("edit-issues").max_height(issues_h - 30.0).auto_shrink([false; 2]).show(ui, |ui| {
                     for i in v {
                         let (tag, col) = match i.level {
-                            gcode::Level::Error => ("ERREUR", Color32::from_rgb(255, 95, 95)),
-                            gcode::Level::Warn => ("ATTENTION", tc::LAMP),
+                            gcode::Level::Error => (tr("ERREUR"), Color32::from_rgb(255, 95, 95)),
+                            gcode::Level::Warn => (tr("ATTENTION"), tc::LAMP),
                             gcode::Level::Info => ("INFO", CYAN),
                         };
                         let r = ui.add(egui::SelectableLabel::new(false, RichText::new(format!("{tag:<9}  ligne {:<5}  {}", i.line + 1, i.msg)).monospace().color(col)));
@@ -3470,8 +3471,8 @@ impl App {
             ui.label(RichText::new("VPS").size(22.0).strong().color(ACCENT));
             ui.label(RichText::new("Visual Programming System").color(DIM));
             ui.add_space(16.0);
-            tc::choice(ui, &mut self.vps_tab, VpsTab::Probe, "a) PALPAGE", vec2(170.0, 44.0));
-            tc::choice(ui, &mut self.vps_tab, VpsTab::Paths, "b) PARCOURS", vec2(170.0, 44.0));
+            tc::choice(ui, &mut self.vps_tab, VpsTab::Probe, "a) PROBING", vec2(170.0, 44.0));
+            tc::choice(ui, &mut self.vps_tab, VpsTab::Paths, "b) TOOLPATHS", vec2(170.0, 44.0));
         });
         ui.separator();
         match self.vps_tab {
@@ -3487,40 +3488,40 @@ impl App {
         ui.columns(2, |cols| {
             let k = &mut self.probe_kind;
             let ui = &mut cols[0];
-            tc::section(ui, "CYCLES DE PALPAGE (type palpage 2 passes)");
+            tc::section(ui, tr("CYCLES DE PALPAGE (type palpage 2 passes)"));
             let w = vec2(150.0, 46.0);
             ui.horizontal(|ui| {
-                tc::choice(ui, k, ProbeKind::SurfaceZ, "Surface Z", w);
+                tc::choice(ui, k, ProbeKind::SurfaceZ, "SURFACE Z", w);
             });
-            ui.label(head("ARÊTE SIMPLE"));
+            ui.label(head(tr("ARÊTE SIMPLE")));
             ui.horizontal(|ui| {
                 for (t, kk) in [("X+", ProbeKind::Edge(0, 1)), ("X−", ProbeKind::Edge(0, -1)), ("Y+", ProbeKind::Edge(1, 1)), ("Y−", ProbeKind::Edge(1, -1))] {
                     tc::choice(ui, k, kk, t, vec2(72.0, 46.0));
                 }
             });
-            ui.label(head("COIN EXTÉRIEUR (XYZ)"));
+            ui.label(head(tr("COIN EXTÉRIEUR (XYZ)")));
             egui::Grid::new("corners").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
                 let cw = vec2(190.0, 46.0);
-                tc::choice(ui, k, ProbeKind::Corner(1, -1), "Arrière-gauche", cw);
-                tc::choice(ui, k, ProbeKind::Corner(-1, -1), "Arrière-droit", cw);
+                tc::choice(ui, k, ProbeKind::Corner(1, -1), "BACK LEFT", cw);
+                tc::choice(ui, k, ProbeKind::Corner(-1, -1), "BACK RIGHT", cw);
                 ui.end_row();
-                tc::choice(ui, k, ProbeKind::Corner(1, 1), "Avant-gauche", cw);
-                tc::choice(ui, k, ProbeKind::Corner(-1, 1), "Avant-droit", cw);
+                tc::choice(ui, k, ProbeKind::Corner(1, 1), "FRONT LEFT", cw);
+                tc::choice(ui, k, ProbeKind::Corner(-1, 1), "FRONT RIGHT", cw);
                 ui.end_row();
             });
-            ui.label(head("CENTRES"));
+            ui.label(head(tr("CENTRES")));
             ui.horizontal(|ui| {
-                tc::choice(ui, k, ProbeKind::Bore, "Alésage (intérieur)", vec2(190.0, 46.0));
-                tc::choice(ui, k, ProbeKind::Boss, "Bossage (extérieur)", vec2(190.0, 46.0));
+                tc::choice(ui, k, ProbeKind::Bore, "BORE (INSIDE)", vec2(190.0, 46.0));
+                tc::choice(ui, k, ProbeKind::Boss, "BOSS (OUTSIDE)", vec2(190.0, 46.0));
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if probe_on {
                     tc::dot(ui, Color32::from_rgb(255, 90, 90));
-                    ui.label(RichText::new("Palpeur DÉCLENCHÉ").strong().size(18.0).color(Color32::from_rgb(255, 90, 90)));
+                    ui.label(RichText::new(tr("Palpeur DÉCLENCHÉ")).strong().size(18.0).color(Color32::from_rgb(255, 90, 90)));
                 } else {
                     tc::dot(ui, Color32::from_rgb(70, 90, 80));
-                    ui.label(RichText::new("Palpeur libre").size(18.0).color(Color32::from_rgb(120, 220, 120)));
+                    ui.label(RichText::new(tr("Palpeur libre")).size(18.0).color(Color32::from_rgb(120, 220, 120)));
                 }
             });
             let kind = *k;
@@ -3528,64 +3529,64 @@ impl App {
             let ui = &mut cols[1];
             let p = &mut self.settings.probe;
             egui::ScrollArea::vertical().id_salt("probe-params").auto_shrink([false; 2]).show(ui, |ui| {
-                tc::section(ui, "PARAMÈTRES");
+                tc::section(ui, tr("PARAMÈTRES"));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label("Repère à écrire");
+                    ui.label(tr("Repère à écrire"));
                     for n in 1..=6usize {
                         tc::choice(ui, &mut p.wcs, n, &format!("G{}", 53 + n), vec2(54.0, 40.0));
                     }
                 });
                 egui::Grid::new("pp").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
-                    ui.label("Diamètre de bille");
-                    len_edit(ui, "Diamètre de bille", &mut p.tip_d, inch);
+                    ui.label(tr("Diamètre de bille"));
+                    len_edit(ui, tr("Diamètre de bille"), &mut p.tip_d, inch);
                     ui.end_row();
-                    ui.label("Épaisseur de plaque (Z)");
-                    len_edit(ui, "Épaisseur de plaque", &mut p.plate, inch);
+                    ui.label(tr("Épaisseur de plaque (Z)"));
+                    len_edit(ui, tr("Épaisseur de plaque"), &mut p.plate, inch);
                     ui.end_row();
-                    ui.label("Distance max de palpage");
-                    len_edit(ui, "Distance max de palpage", &mut p.dist, inch);
+                    ui.label(tr("Distance max de palpage"));
+                    len_edit(ui, tr("Distance max de palpage"), &mut p.dist, inch);
                     ui.end_row();
-                    ui.label("Avance rapide / lente");
+                    ui.label(tr("Avance rapide / lente"));
                     ui.horizontal(|ui| {
-                        feed_edit(ui, "Avance de palpage rapide", &mut p.fast, inch);
-                        feed_edit(ui, "Avance de palpage lente", &mut p.slow, inch);
+                        feed_edit(ui, tr("Avance de palpage rapide"), &mut p.fast, inch);
+                        feed_edit(ui, tr("Avance de palpage lente"), &mut p.slow, inch);
                     });
                     ui.end_row();
-                    ui.label("Recul entre 2 touches");
-                    len_edit(ui, "Recul entre 2 touches", &mut p.backoff, inch);
+                    ui.label(tr("Recul entre 2 touches"));
+                    len_edit(ui, tr("Recul entre 2 touches"), &mut p.backoff, inch);
                     ui.end_row();
-                    ui.label("Dégagement Z");
-                    len_edit(ui, "Dégagement Z", &mut p.clear, inch);
+                    ui.label(tr("Dégagement Z"));
+                    len_edit(ui, tr("Dégagement Z"), &mut p.clear, inch);
                     ui.end_row();
-                    ui.label("Profondeur des côtés");
-                    len_edit(ui, "Profondeur des côtés", &mut p.depth, inch);
+                    ui.label(tr("Profondeur des côtés"));
+                    len_edit(ui, tr("Profondeur des côtés"), &mut p.depth, inch);
                     ui.end_row();
-                    ui.label("Dégagement XY");
-                    len_edit(ui, "Dégagement XY", &mut p.out, inch);
+                    ui.label(tr("Dégagement XY"));
+                    len_edit(ui, tr("Dégagement XY"), &mut p.out, inch);
                     ui.end_row();
-                    ui.label("Diamètre approx. (centres)");
-                    len_edit(ui, "Diamètre approximatif", &mut p.dia_est, inch);
+                    ui.label(tr("Diamètre approx. (centres)"));
+                    len_edit(ui, tr("Diamètre approximatif"), &mut p.dia_est, inch);
                     ui.end_row();
                 });
                 ui.add_space(6.0);
                 let how = match kind {
-                    ProbeKind::SurfaceZ => "Place le palpeur au-dessus de la surface, à moins de la distance max. Z0 = surface (moins la plaque).".to_string(),
-                    ProbeKind::Edge(..) => "Place le palpeur à côté de la paroi, sous le dessus, à moins de la distance max. Palpage dans le sens choisi.".to_string(),
-                    ProbeKind::Corner(..) => format!(
-                        "Place le palpeur au-dessus de la pièce, à environ {} du coin en X et en Y. Il palpe Z, puis les 2 côtés.",
+                    ProbeKind::SurfaceZ => tr("Place le palpeur au-dessus de la surface, à moins de la distance max. Z0 = surface (moins la plaque).").to_string(),
+                    ProbeKind::Edge(..) => tr("Place le palpeur à côté de la paroi, sous le dessus, à moins de la distance max. Palpage dans le sens choisi.").to_string(),
+                    ProbeKind::Corner(..) => t!(
+                        "Place le palpeur au-dessus de la pièce, à environ {} du coin en X et en Y. Il palpe Z, puis les 2 côtés.", "Place the probe above the part, about {} from the corner in X and Y. It probes Z, then the 2 sides.",
                         fmt_len(p.out / 2.0, inch)
                     ),
-                    ProbeKind::Bore => "Centre à peu près le palpeur dans l'alésage, sous le dessus. Il palpe X+ X− puis Y+ Y−.".to_string(),
-                    ProbeKind::Boss => "Centre le palpeur au-dessus du bossage, au dégagement Z au-dessus du dessus. Il descend autour des 4 côtés.".to_string(),
+                    ProbeKind::Bore => tr("Centre à peu près le palpeur dans l'alésage, sous le dessus. Il palpe X+ X− puis Y+ Y−.").to_string(),
+                    ProbeKind::Boss => tr("Centre le palpeur au-dessus du bossage, au dégagement Z au-dessus du dessus. Il descend autour des 4 côtés.").to_string(),
                 };
                 ui.label(RichText::new(how).italics());
                 ui.add_space(6.0);
-                if tc::big(ui, "▶ LANCER LE CYCLE", vec2(240.0, 58.0), GREEN, can).clicked() {
+                if tc::big(ui, "▶ RUN PROBE CYCLE", vec2(240.0, 58.0), GREEN, can).clicked() {
                     a.ui.push(UiAct::RunProbe);
                 }
                 if !can {
-                    ui.label(RichText::new("Machine connectée, au repos (Idle) et sans programme en cours.").color(DIM));
+                    ui.label(RichText::new(tr("Machine connectée, au repos (Idle) et sans programme en cours.")).color(DIM));
                 }
             });
         });
@@ -3593,19 +3594,19 @@ impl App {
 
     fn screen_alarms(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         ui.horizontal(|ui| {
-            tc::section(ui, "ALARMES ET MESSAGES");
-            if tc::btn(ui, "EFFACER L'HISTORIQUE", vec2(220.0, 42.0), CARD_HI, true).clicked() {
+            tc::section(ui, tr("ALARMES ET MESSAGES"));
+            if tc::btn(ui, "CLEAR HISTORY", vec2(220.0, 42.0), CARD_HI, true).clicked() {
                 a.ui.push(UiAct::ClearHistory);
             }
         });
         if let Some(n) = self.alarm {
-            ui.label(RichText::new(format!("Alarme active : ALARM:{n}, {}", protocol::alarm_text(n))).strong().color(Color32::from_rgb(255, 90, 90)));
-            ui.label("Pour repartir : $X (déverrouiller) ou ZERO RETURN ($H) si la position est perdue.");
+            ui.label(RichText::new(t!("Alarme active : ALARM:{n}, {}", "Active alarm: ALARM:{n}, {}", protocol::alarm_text(n))).strong().color(Color32::from_rgb(255, 90, 90)));
+            ui.label(tr("Pour repartir : $X (déverrouiller) ou ZERO RETURN ($H) si la position est perdue."));
         }
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             if self.history.is_empty() {
-                ui.label("Aucune alarme.");
+                ui.label(tr("Aucune alarme."));
             }
             for h in self.history.iter().rev() {
                 ui.horizontal(|ui| {
@@ -3616,7 +3617,7 @@ impl App {
                         "MESURE" => Color32::from_rgb(120, 220, 120),
                         _ => Color32::LIGHT_GRAY,
                     };
-                    ui.label(RichText::new(h.kind).strong().color(col));
+                    ui.label(RichText::new(tr(h.kind)).strong().color(col));
                     if h.code > 0 {
                         ui.monospace(h.code.to_string());
                     }
@@ -3639,9 +3640,9 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(full_w - hist_w - 12.0);
                 ui.horizontal(|ui| {
-                    ui.label(head("MDI : PETIT PROGRAMME, EXÉCUTÉ PAR CYCLE START"));
+                    ui.label(head(tr("MDI : PETIT PROGRAMME, EXÉCUTÉ PAR CYCLE START")));
                     if self.mdi_running {
-                        ui.label(RichText::new("● en cours").strong().color(Color32::from_rgb(70, 210, 100)));
+                        ui.label(RichText::new(tr("● en cours")).strong().color(Color32::from_rgb(70, 210, 100)));
                     }
                 });
                 let font = FontId::monospace(19.0);
@@ -3654,7 +3655,7 @@ impl App {
                                 .id(egui::Id::new("mdi-text-edit"))
                                 .code_editor()
                                 .frame(false)
-                                .hint_text("G0 X10 Y10\nG1 Z-1 F200\n(Ctrl+Entrée ou CYCLE START pour exécuter)")
+                                .hint_text(tr("G0 X10 Y10\nG1 Z-1 F200\n(Ctrl+Entrée ou CYCLE START pour exécuter)"))
                                 .desired_rows(6)
                                 .desired_width(f32::INFINITY)
                                 .layouter(&mut layouter),
@@ -3666,30 +3667,30 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if tc::big(ui, "▶ CYCLE START", vec2(200.0, 50.0), GREEN, ok && !self.mdi.trim().is_empty()).on_hover_text("Exécute le programme MDI").clicked() {
+                    if tc::big(ui, "▶ CYCLE START", vec2(200.0, 50.0), GREEN, ok && !self.mdi.trim().is_empty()).on_hover_text(tr("Exécute le programme MDI")).clicked() {
                         run = true;
                     }
-                    if tc::btn(ui, "EFFACER", vec2(110.0, 50.0), CARD_HI, editable).clicked() {
+                    if tc::btn(ui, "CLEAR", vec2(110.0, 50.0), CARD_HI, editable).clicked() {
                         self.mdi.clear();
                     }
-                    if tc::lamp(ui, "GRAPHICS", self.mdi_graphics, vec2(136.0, 50.0)).on_hover_text("Parcours du programme MDI et position de l'outil").clicked() {
+                    if tc::lamp(ui, "GRAPHICS", self.mdi_graphics, vec2(136.0, 50.0)).on_hover_text(tr("Parcours du programme MDI et position de l'outil")).clicked() {
                         self.mdi_graphics = !self.mdi_graphics;
                     }
                     if tc::btn(ui, "→ EDIT", vec2(110.0, 50.0), CARD_HI, !self.edit.dirty && !self.streaming && !self.mdi.trim().is_empty())
-                        .on_hover_text("Copier ce programme dans EDIT (nouveau programme)")
+                        .on_hover_text(tr("Copier ce programme dans EDIT (nouveau programme)"))
                         .clicked()
                     {
                         self.edit.set_doc("mdi.nc".into(), None, self.mdi.clone(), false);
                         self.screen = Screen::Edit;
                     }
-                    ui.label(RichText::new("SINGLE BLOCK, OPTION STOP, BLOCK DELETE et M6 s'appliquent aussi en MDI.").color(DIM));
+                    ui.label(RichText::new(tr("SINGLE BLOCK, OPTION STOP, BLOCK DELETE et M6 s'appliquent aussi en MDI.")).color(DIM));
                 });
             });
             ui.vertical(|ui| {
                 ui.set_width(hist_w);
                 ui.horizontal(|ui| {
-                    ui.label(head("HISTORIQUE"));
-                    if !self.mdi_hist.is_empty() && ui.small_button("vider").clicked() {
+                    ui.label(head(tr("HISTORIQUE")));
+                    if !self.mdi_hist.is_empty() && ui.small_button("CLEAR").clicked() {
                         self.mdi_hist.clear();
                     }
                 });
@@ -3697,13 +3698,13 @@ impl App {
                     egui::ScrollArea::vertical().id_salt("mdi-hist").max_height(214.0).auto_shrink([false, false]).show(ui, |ui| {
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                             if self.mdi_hist.is_empty() {
-                                ui.label(RichText::new("Les programmes exécutés apparaissent ici ; toucher pour les reprendre.").color(DIM));
+                                ui.label(RichText::new(tr("Les programmes exécutés apparaissent ici ; toucher pour les reprendre.")).color(DIM));
                             }
                             let mut pick = None;
                             for (i, h) in self.mdi_hist.iter().enumerate().rev() {
                                 let first = h.lines().next().unwrap_or("");
                                 let n = h.lines().count();
-                                let label = if n > 1 { format!("{first}  (+{} lignes)", n - 1) } else { first.to_string() };
+                                let label = if n > 1 { t!("{first}  (+{} lignes)", "{first}  (+{} lines)", n - 1) } else { first.to_string() };
                                 if ui.add(egui::SelectableLabel::new(false, RichText::new(label).monospace().size(15.0))).on_hover_text(h).clicked() {
                                     pick = Some(i);
                                 }
@@ -3748,8 +3749,8 @@ impl App {
             egui::Grid::new("mdi-keys").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
                 let rows: [[&str; 10]; 4] = [
                     ["G", "M", "X", "Y", "Z", "", "7", "8", "9", "⬅"],
-                    ["F", "S", "T", "I", "J", "", "4", "5", "6", "EFF."],
-                    ["K", "R", "P", "H", "$", "", "1", "2", "3", "ESP"],
+                    ["F", "S", "T", "I", "J", "", "4", "5", "6", "CLR"],
+                    ["K", "R", "P", "H", "$", "", "1", "2", "3", "SPC"],
                     ["#", "=", "/", "−", ".", "", "0", "(", ")", "↵"],
                 ];
                 for row in rows {
@@ -3765,8 +3766,8 @@ impl App {
                                 "⬅" => {
                                     self.mdi.pop();
                                 }
-                                "EFF." => self.mdi.clear(),
-                                "ESP" => self.mdi.push(' '),
+                                "CLR" => self.mdi.clear(),
+                                "SPC" => self.mdi.push(' '),
                                 "↵" => self.mdi.push('\n'),
                                 "−" => self.mdi.push('-'),
                                 _ => {
@@ -3783,9 +3784,9 @@ impl App {
             });
             ui.add_space(12.0);
             ui.vertical(|ui| {
-                ui.label(head("COMMANDES GRBL"));
+                ui.label(head(tr("COMMANDES GRBL")));
                 egui::Grid::new("mdi-quick").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
-                    for (i, (t, cmd)) in [("$$ réglages", "$$"), ("$# décalages", "$#"), ("$G modaux", "$G"), ("$I version", "$I"), ("$C vérif. on/off", "$C"), ("G28 retour", "G28")]
+                    for (i, (t, cmd)) in [("$$ SETTINGS", "$$"), ("$# OFFSETS", "$#"), ("$G MODAL", "$G"), ("$I VERSION", "$I"), ("$C CHECK MODE", "$C"), ("G28 RETURN", "G28")]
                         .into_iter()
                         .enumerate()
                     {
@@ -3797,7 +3798,7 @@ impl App {
                         }
                     }
                 });
-                ui.label(RichText::new("$C : mode vérification (GRBL lit le G-code sans bouger)").color(DIM));
+                ui.label(RichText::new(tr("$C : mode vérification (GRBL lit le G-code sans bouger)")).color(DIM));
             });
         });
         ui.add_space(4.0);
@@ -3817,73 +3818,79 @@ impl App {
     fn screen_setting(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let inch = self.settings.inch;
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            tc::section(ui, "SETTING LOGICIEL");
-            ui.label(RichText::new("Réglages de ce programme, enregistrés sur l'ordinateur (~/.config/grbl-sender/). Les réglages de la carte GRBL sont dans PARAMÈTRES.").color(DIM));
+            tc::section(ui, tr("SETTING LOGICIEL"));
+            ui.label(RichText::new(tr("Réglages de ce programme, enregistrés sur l'ordinateur (~/.config/grbl-sender/). Les réglages de la carte GRBL sont dans PARAMÈTRES.")).color(DIM));
             let s = &mut self.settings;
             egui::Grid::new("set").striped(true).num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-                ui.label("Unités d'affichage (setting 9)");
+                ui.label(tr("Langue des descriptions (les boutons restent en anglais)"));
+                ui.horizontal(|ui| {
+                    tc::choice(ui, &mut s.english, false, "FRENCH", vec2(110.0, 40.0));
+                    tc::choice(ui, &mut s.english, true, "ENGLISH", vec2(110.0, 40.0));
+                });
+                ui.end_row();
+                ui.label(tr("Unités d'affichage (setting 9)"));
                 ui.horizontal(|ui| {
                     tc::choice(ui, &mut s.inch, false, "MM", vec2(70.0, 40.0));
-                    tc::choice(ui, &mut s.inch, true, "POUCE", vec2(90.0, 40.0));
+                    tc::choice(ui, &mut s.inch, true, "INCH", vec2(90.0, 40.0));
                 });
                 ui.end_row();
                 for k in 0..3 {
-                    ui.label(format!("Course {} (machine) min / max", AXES[k]));
+                    ui.label(t!("Course {} (machine) min / max", "Travel {} (machine) min / max", AXES[k]));
                     ui.horizontal(|ui| {
-                        len_edit(ui, &format!("Course {} minimum", AXES[k]), &mut s.env_min[k], inch);
-                        len_edit(ui, &format!("Course {} maximum", AXES[k]), &mut s.env_max[k], inch);
+                        len_edit(ui, &t!("Course {} minimum", "Travel {} minimum", AXES[k]), &mut s.env_min[k], inch);
+                        len_edit(ui, &t!("Course {} maximum", "Travel {} maximum", AXES[k]), &mut s.env_max[k], inch);
                     });
                     ui.end_row();
                 }
                 ui.label("");
-                if ui.button("Lire la course de GRBL ($130 à $132)").clicked() {
+                if ui.button("READ TRAVEL ($130-$132)").clicked() {
                     a.ui.push(UiAct::ReadEnvelope);
                 }
                 ui.end_row();
-                ui.label("Dossier des programmes (LIST PROG)");
+                ui.label(tr("Dossier des programmes (LIST PROG)"));
                 ui.add(egui::TextEdit::singleline(&mut s.prog_dir).font(FontId::monospace(15.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(420.0));
                 ui.end_row();
-                ui.label("Vitesse des rapides (temps estimé)");
-                feed_edit(ui, "Vitesse des rapides", &mut s.rapid, inch);
+                ui.label(tr("Vitesse des rapides (temps estimé)"));
+                feed_edit(ui, tr("Vitesse des rapides"), &mut s.rapid, inch);
                 ui.end_row();
-                ui.label("Position de changement d'outil (G53)");
+                ui.label(tr("Position de changement d'outil (G53)"));
                 ui.horizontal(|ui| {
                     for k in 0..3 {
-                        len_edit(ui, &format!("Changement d'outil {}", AXES[k]), &mut s.tc_pos[k], inch);
+                        len_edit(ui, &t!("Changement d'outil {}", "Tool change {}", AXES[k]), &mut s.tc_pos[k], inch);
                     }
-                    if ui.button("Prendre la position actuelle").clicked() {
+                    if ui.button("TAKE CURRENT POSITION").clicked() {
                         a.ui.push(UiAct::TakeTc);
                     }
                 });
                 ui.end_row();
-                ui.label("Z sécuritaire pour la reprise (G53)");
-                len_edit(ui, "Z sécuritaire (G53)", &mut s.safe_z, inch);
+                ui.label(tr("Z sécuritaire pour la reprise (G53)"));
+                len_edit(ui, tr("Z sécuritaire (G53)"), &mut s.safe_z, inch);
                 ui.end_row();
-                ui.label("Dégagement d'approche à la reprise");
-                len_edit(ui, "Dégagement d'approche", &mut s.restart_clear, inch);
+                ui.label(tr("Dégagement d'approche à la reprise"));
+                len_edit(ui, tr("Dégagement d'approche"), &mut s.restart_clear, inch);
                 ui.end_row();
-                ui.label("Avance de jog (boutons, flèches)");
-                feed_edit(ui, "Avance de jog", &mut s.jog_feed, inch);
+                ui.label(tr("Avance de jog (boutons, flèches)"));
+                feed_edit(ui, tr("Avance de jog"), &mut s.jog_feed, inch);
                 ui.end_row();
-                ui.label("Avance de la manivelle");
-                feed_edit(ui, "Avance de la manivelle", &mut s.handle_feed, inch);
+                ui.label(tr("Avance de la manivelle"));
+                feed_edit(ui, tr("Avance de la manivelle"), &mut s.handle_feed, inch);
                 ui.end_row();
             });
-            ui.label(RichText::new("La vitesse des rapides sert au temps estimé : recharge le programme après l'avoir changée.").color(DIM));
+            ui.label(RichText::new(tr("La vitesse des rapides sert au temps estimé : recharge le programme après l'avoir changée.")).color(DIM));
 
             ui.add_space(12.0);
-            tc::section(ui, "CLAVIER (FACULTATIF)");
-            ui.label(RichText::new("Tout se fait au toucher. Ces touches restent disponibles avec un clavier branché ; aucune touche F.").color(DIM));
+            tc::section(ui, tr("CLAVIER (FACULTATIF)"));
+            ui.label(RichText::new(tr("Tout se fait au toucher. Ces touches restent disponibles avec un clavier branché ; aucune touche F.")).color(DIM));
             egui::Grid::new("keys").striped(true).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                 for (k, d) in [
-                    ("Espace", "FEED HOLD"),
-                    ("Échap", "RESET"),
-                    ("Flèches", "Jog X / Y"),
-                    ("Page Haut / Bas", "Jog Z"),
-                    ("+ / −", "Pas de jog"),
-                    ("X / Y / Z", "Axe de la manivelle"),
+                    (tr("Espace"), "FEED HOLD"),
+                    (tr("Échap"), "RESET"),
+                    (tr("Flèches"), "Jog X / Y"),
+                    (tr("Page Haut / Bas"), "Jog Z"),
+                    ("+ / −", tr("Pas de jog")),
+                    ("X / Y / Z", tr("Axe de la manivelle")),
                     ("Ctrl + 1 à 8", "EDIT, MEMORY, MDI, OFFSET, TOOL, VPS, LIST PROG, MACHINE"),
-                    ("Ctrl + / Ctrl −", "Agrandir / réduire toute l'interface"),
+                    ("Ctrl + / Ctrl −", tr("Agrandir / réduire toute l'interface")),
                 ] {
                     ui.label(RichText::new(k).monospace().strong());
                     ui.label(d);
@@ -3901,27 +3908,27 @@ impl App {
             .filter(|(k, v)| self.grbl.get(*k).map_or(false, |g| (*g - **v).abs() > 1e-9))
             .count();
         ui.horizontal(|ui| {
-            tc::section(ui, "PARAMÈTRES MACHINE (GRBL $$)");
-            if tc::btn(ui, "RELIRE", vec2(100.0, 42.0), CARD_HI, self.tx.is_some()).clicked() {
+            tc::section(ui, tr("PARAMÈTRES MACHINE (GRBL $$)"));
+            if tc::btn(ui, "READ", vec2(100.0, 42.0), CARD_HI, self.tx.is_some()).clicked() {
                 a.cmds.push(Cmd::Hidden("$$".into()));
             }
-            if tc::btn(ui, &format!("ÉCRIRE ({changed})"), vec2(130.0, 42.0), if changed > 0 { AMBER } else { GRAY }, can && changed > 0).clicked() {
+            if tc::btn(ui, &t!("ÉCRIRE ({changed})", "WRITE ({changed})"), vec2(130.0, 42.0), if changed > 0 { AMBER } else { GRAY }, can && changed > 0).clicked() {
                 a.ui.push(UiAct::WriteGrbl);
             }
-            if tc::btn(ui, "ANNULER", vec2(110.0, 42.0), CARD_HI, changed > 0).clicked() {
+            if tc::btn(ui, "CANCEL", vec2(110.0, 42.0), CARD_HI, changed > 0).clicked() {
                 a.ui.push(UiAct::RevertGrbl);
             }
-            if tc::btn(ui, "EXPORTER", vec2(120.0, 42.0), CARD_HI, !self.grbl.is_empty()).on_hover_text("Exporter une copie").clicked() {
+            if tc::btn(ui, "EXPORT", vec2(120.0, 42.0), CARD_HI, !self.grbl.is_empty()).on_hover_text(tr("Exporter une copie")).clicked() {
                 a.ui.push(UiAct::ExportGrbl);
             }
         });
         ui.label(
-            RichText::new("⚠ Ces réglages sont dans la carte GRBL et changent le comportement de la machine. Exporte une copie avant de modifier. Écriture permise seulement au repos (Idle) ou en alarme.")
+            RichText::new(tr("⚠ Ces réglages sont dans la carte GRBL et changent le comportement de la machine. Exporte une copie avant de modifier. Écriture permise seulement au repos (Idle) ou en alarme."))
                 .color(AMBER),
         );
         if self.grbl.is_empty() {
             ui.add_space(10.0);
-            ui.label("Pas encore de paramètres reçus. Connecte la machine (ou SIMULATION), puis RELIRE.");
+            ui.label(tr("Pas encore de paramètres reçus. Connecte la machine (ou SIMULATION), puis RELIRE."));
             return;
         }
         ui.separator();
@@ -3932,22 +3939,23 @@ impl App {
                 .map(|(g, l)| (g.to_string(), l.iter().map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string())).collect()))
                 .collect();
             if !others.is_empty() {
-                groups.push(("Autres".into(), others.iter().map(|n| (*n, "Paramètre non documenté ici".into(), PK::Num, String::new())).collect()));
+                groups.push((tr("Autres").into(), others.iter().map(|n| (*n, tr("Paramètre non documenté ici").into(), PK::Num, String::new())).collect()));
             }
             for (gname, list) in groups {
                 ui.add_space(6.0);
-                ui.label(RichText::new(gname).strong().size(17.0).color(CYAN));
+                ui.label(RichText::new(tr(&gname)).strong().size(17.0).color(CYAN));
                 egui::Grid::new(format!("g_{}", list[0].0)).striped(true).num_columns(4).spacing([14.0, 6.0]).min_col_width(60.0).show(ui, |ui| {
                     for (n, text, kind, unit) in list {
                         let Some(cur) = self.grbl.get(&n).copied() else { continue };
                         let v = self.grbl_edit.entry(n).or_insert(cur);
                         ui.label(RichText::new(format!("${n}")).monospace().strong());
+                        let text = tr(&text).to_string();
                         ui.label(&text);
                         let title = format!("${n} · {text}");
                         match kind {
                             PK::Bool => {
                                 let mut b = *v != 0.0;
-                                let txt = if b { "oui" } else { "non" };
+                                let txt = if b { tr("oui") } else { tr("non") };
                                 if ui.checkbox(&mut b, txt).changed() {
                                     *v = if b { 1.0 } else { 0.0 };
                                 }
@@ -3965,14 +3973,14 @@ impl App {
                                 });
                             }
                             PK::Int => {
-                                tc::num_field(ui, v, &NumSpec::new(title, 0).suffix(unit.clone()).range(0.0, 65535.0).width(140.0));
+                                tc::num_field(ui, v, &NumSpec::new(title, 0).suffix(tr(&unit)).range(0.0, 65535.0).width(140.0));
                             }
                             PK::Num => {
-                                tc::num_field(ui, v, &NumSpec::new(title, 3).suffix(unit.clone()).width(140.0));
+                                tc::num_field(ui, v, &NumSpec::new(title, 3).suffix(tr(&unit)).width(140.0));
                             }
                         }
                         if (*v - cur).abs() > 1e-9 {
-                            ui.label(RichText::new(format!("modifié (GRBL : {})", fmt_param(cur))).color(AMBER));
+                            ui.label(RichText::new(t!("modifié (GRBL : {})", "modified (GRBL: {})", fmt_param(cur))).color(AMBER));
                         } else {
                             ui.label("");
                         }
@@ -3989,10 +3997,10 @@ impl App {
             let mut open = true;
             let mut nav: Option<PathBuf> = None;
             let title = match b.purpose {
-                BrowseFor::Import => "COPY IN : copier un programme dans la machine".to_string(),
-                BrowseFor::Export => format!("COPY OUT : {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
-                BrowseFor::Edit => "Ouvrir un programme dans EDIT".to_string(),
-                BrowseFor::SaveAs => "Enregistrer sous".to_string(),
+                BrowseFor::Import => tr("COPY IN : copier un programme dans la machine").to_string(),
+                BrowseFor::Export => t!("COPY OUT : {}", "COPY OUT: {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                BrowseFor::Edit => tr("Ouvrir un programme dans EDIT").to_string(),
+                BrowseFor::SaveAs => tr("Enregistrer sous").to_string(),
             };
             egui::Window::new(RichText::new(title).size(18.0).strong())
                 .id(egui::Id::new("file-browser"))
@@ -4007,18 +4015,18 @@ impl App {
                                 nav = Some(p.to_path_buf());
                             }
                         }
-                        if tc::btn(ui, "🏠 ACCUEIL", vec2(130.0, 44.0), CARD_HI, true).clicked() {
+                        if tc::btn(ui, "🏠 HOME", vec2(130.0, 44.0), CARD_HI, true).clicked() {
                             nav = Some(PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())));
                         }
                         let usb = PathBuf::from("/media").join(std::env::var("USER").unwrap_or_default());
-                        if tc::btn(ui, "USB", vec2(80.0, 44.0), CARD_HI, usb.is_dir()).on_hover_text("Clés USB montées dans /media").clicked() {
+                        if tc::btn(ui, "USB", vec2(80.0, 44.0), CARD_HI, usb.is_dir()).on_hover_text(tr("Clés USB montées dans /media")).clicked() {
                             nav = Some(usb);
                         }
                         ui.label(RichText::new(b.dir.display().to_string()).monospace().color(DIM));
                     });
                     if b.purpose == BrowseFor::Export {
                         ui.horizontal(|ui| {
-                            ui.label("Copier dans ce dossier :");
+                            ui.label(tr("Copier dans ce dossier :"));
                             if let Some(src) = b.src.clone() {
                                 if tc::btn(ui, "COPY HERE", vec2(150.0, 44.0), GREEN, true).clicked() {
                                     a.ui.push(UiAct::ExportHere(src, b.dir.clone()));
@@ -4028,7 +4036,7 @@ impl App {
                     }
                     if b.purpose == BrowseFor::SaveAs {
                         ui.horizontal(|ui| {
-                            ui.label("Nom du fichier");
+                            ui.label(tr("Nom du fichier"));
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut b.name)
                                     .font(FontId::monospace(18.0))
@@ -4039,7 +4047,7 @@ impl App {
                             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             let name = b.name.trim().to_string();
                             let ok = !name.is_empty() && !name.contains('/');
-                            if (tc::btn(ui, "ENREGISTRER ICI", vec2(180.0, 44.0), GREEN, ok).clicked() || enter) && ok {
+                            if (tc::btn(ui, "SAVE HERE", vec2(180.0, 44.0), GREEN, ok).clicked() || enter) && ok {
                                 let name = if name.contains('.') { name } else { format!("{name}.nc") };
                                 a.ui.push(UiAct::SaveAsPath(b.dir.join(name)));
                             }
@@ -4049,7 +4057,7 @@ impl App {
                     egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                             if b.entries.is_empty() {
-                                ui.label("Aucun dossier ni fichier G-code ici.");
+                                ui.label(tr("Aucun dossier ni fichier G-code ici."));
                             }
                             for (name, is_dir) in &b.entries {
                                 let label = if *is_dir { format!("📁  {name}") } else { format!("📄  {name}") };
@@ -4092,10 +4100,10 @@ impl App {
                     ui.label(RichText::new(&cf.text).monospace());
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if tc::btn(ui, "CONFIRMER", vec2(170.0, 54.0), GREEN, true).clicked() {
+                        if tc::btn(ui, "CONFIRM", vec2(170.0, 54.0), GREEN, true).clicked() {
                             res = Some(true);
                         }
-                        if tc::btn(ui, "ANNULER", vec2(150.0, 54.0), CARD_HI, true).clicked() {
+                        if tc::btn(ui, "CANCEL", vec2(150.0, 54.0), CARD_HI, true).clicked() {
                             res = Some(false);
                         }
                     });

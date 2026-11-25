@@ -2,6 +2,7 @@
 //! palpage inspirés du palpage 2 passes de industrielle. Toutes les valeurs sont en mm et la
 //! routine force G21 (puis remet G20 si le programme est en pouces).
 
+use crate::i18n::tr;
 use crate::config::ProbeParams;
 use std::collections::{HashMap, VecDeque};
 
@@ -105,10 +106,10 @@ pub fn surface_z(c: &PCtx) -> Vec<Step> {
     v.push(g("G90"));
     let (wcs, g92, tlo, plate) = (c.wcs, c.g92, c.tlo, c.p.plate);
     v.push(Step::Compute(Box::new(move |vals| {
-        let z = vals.get("z").ok_or("mesure Z manquante")?[2] - plate;
+        let z = vals.get("z").ok_or(tr("mesure Z manquante"))?[2] - plate;
         Ok(vec![
             g(wcs_line(wcs, &[('Z', z - g92[2] - tlo)])),
-            Step::Msg(format!("Z0 du G{} = surface (Z machine {:.3})", 53 + wcs, z)),
+            Step::Msg(t!("Z0 du G{} = surface (Z machine {:.3})", "Z0 of G{} = surface (machine Z {:.3})", 53 + wcs, z)),
         ])
     })));
     v
@@ -119,10 +120,10 @@ pub fn edge(c: &PCtx, axis: usize, dir: f64) -> Vec<Step> {
     let mut v = probe_axis(axis, dir, c.p.dist, &c.p, "e");
     let (r, wcs, g92) = (c.p.tip_d / 2.0, c.wcs, c.g92);
     v.push(Step::Compute(Box::new(move |vals| {
-        let e = vals.get("e").ok_or("aucune mesure")?[axis] + dir * r;
+        let e = vals.get("e").ok_or(tr("aucune mesure"))?[axis] + dir * r;
         Ok(vec![
             g(wcs_line(wcs, &[(AX[axis], e - g92[axis])])),
-            Step::Msg(format!("Arête {} à {:.3} (machine) : {}0 du G{}", AX[axis], e, AX[axis], 53 + wcs)),
+            Step::Msg(t!("Arête {} à {:.3} (machine) : {}0 du G{}", "Edge {} at {:.3} (machine): {}0 of G{}", AX[axis], e, AX[axis], 53 + wcs)),
         ])
     })));
     v
@@ -153,12 +154,12 @@ pub fn corner(c: &PCtx, dx: f64, dy: f64) -> Vec<Step> {
     }
     let (wcs, g92, tlo, plate) = (c.wcs, c.g92, c.tlo, p.plate);
     v.push(Step::Compute(Box::new(move |vals| {
-        let z = vals.get("z").ok_or("mesure Z manquante")?[2] - plate;
-        let x = vals.get("x").ok_or("mesure X manquante")?[0] + dx * r;
-        let y = vals.get("y").ok_or("mesure Y manquante")?[1] + dy * r;
+        let z = vals.get("z").ok_or(tr("mesure Z manquante"))?[2] - plate;
+        let x = vals.get("x").ok_or(tr("mesure X manquante"))?[0] + dx * r;
+        let y = vals.get("y").ok_or(tr("mesure Y manquante"))?[1] + dy * r;
         Ok(vec![
             g(wcs_line(wcs, &[('X', x - g92[0]), ('Y', y - g92[1]), ('Z', z - g92[2] - tlo)])),
-            Step::Msg(format!("Coin X{:.3} Y{:.3} Z{:.3} (machine) : XYZ0 du G{}", x, y, z, 53 + wcs)),
+            Step::Msg(t!("Coin X{:.3} Y{:.3} Z{:.3} (machine) : XYZ0 du G{}", "Corner X{:.3} Y{:.3} Z{:.3} (machine): XYZ0 of G{}", x, y, z, 53 + wcs)),
         ])
     })));
     v
@@ -175,8 +176,8 @@ pub fn bore(c: &PCtx) -> Vec<Step> {
     v.push(g(format!("G53G0X{}", f4(s[0]))));
     v.extend(probe_axis(0, -1.0, half, &p, "x2"));
     v.push(Step::Compute(Box::new(move |vals| {
-        let x1 = vals.get("x1").ok_or("mesure X+ manquante")?[0];
-        let x2 = vals.get("x2").ok_or("mesure X- manquante")?[0];
+        let x1 = vals.get("x1").ok_or(tr("mesure X+ manquante"))?[0];
+        let x2 = vals.get("x2").ok_or(tr("mesure X- manquante"))?[0];
         let cx = (x1 + x2) / 2.0;
         let dia_x = x1 - x2 + 2.0 * r;
         let mut st = vec![g(format!("G53G0X{}", f4(cx)))];
@@ -184,15 +185,15 @@ pub fn bore(c: &PCtx) -> Vec<Step> {
         st.push(g(format!("G53G0Y{}", f4(s[1]))));
         st.extend(probe_axis(1, -1.0, half, &p, "y2"));
         st.push(Step::Compute(Box::new(move |vals| {
-            let y1 = vals.get("y1").ok_or("mesure Y+ manquante")?[1];
-            let y2 = vals.get("y2").ok_or("mesure Y- manquante")?[1];
+            let y1 = vals.get("y1").ok_or(tr("mesure Y+ manquante"))?[1];
+            let y2 = vals.get("y2").ok_or(tr("mesure Y- manquante"))?[1];
             let cy = (y1 + y2) / 2.0;
             let dia_y = y1 - y2 + 2.0 * r;
             Ok(vec![
                 g(format!("G53G0Y{}", f4(cy))),
                 g(wcs_line(wcs, &[('X', cx - g92[0]), ('Y', cy - g92[1])])),
-                Step::Msg(format!(
-                    "Centre d'alésage X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm : XY0 du G{}",
+                Step::Msg(t!(
+                    "Centre d'alésage X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm : XY0 du G{}", "Bore center X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm: XY0 of G{}",
                     cx, cy, dia_x, dia_y, 53 + wcs
                 )),
             ])
@@ -222,13 +223,13 @@ pub fn boss(c: &PCtx) -> Vec<Step> {
     }
     let (wcs, g92) = (c.wcs, c.g92);
     v.push(Step::Compute(Box::new(move |vals| {
-        let get = |k: &str, i: usize| vals.get(k).map(|v| v[i]).ok_or(format!("mesure {k} manquante"));
+        let get = |k: &str, i: usize| vals.get(k).map(|v| v[i]).ok_or(t!("mesure {k} manquante", "{k} measurement missing"));
         let (xp, xm, yp, ym) = (get("xp", 0)?, get("xm", 0)?, get("yp", 1)?, get("ym", 1)?);
         let (cx, cy) = ((xp + xm) / 2.0, (yp + ym) / 2.0);
         Ok(vec![
             g(wcs_line(wcs, &[('X', cx - g92[0]), ('Y', cy - g92[1])])),
-            Step::Msg(format!(
-                "Centre de bossage X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm : XY0 du G{}",
+            Step::Msg(t!(
+                "Centre de bossage X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm : XY0 du G{}", "Boss center X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm: XY0 of G{}",
                 cx,
                 cy,
                 xp - xm - 2.0 * r,
@@ -249,13 +250,13 @@ pub fn tool_change(tool: u32, h: Option<f64>, desc: &str, tc: [f64; 3], resume: 
         g(format!("G53G0Z{}", f4(tc[2]))),
         g(format!("G53G0X{}Y{}", f4(tc[0]), f4(tc[1]))),
         Step::Sync,
-        Step::Prompt(format!("CHANGEMENT D'OUTIL : installez T{tool} {desc}, puis CYCLE START")),
+        Step::Prompt(t!("CHANGEMENT D'OUTIL : installez T{tool} {desc}, puis CYCLE START", "TOOL CHANGE: install T{tool} {desc}, then CYCLE START")),
     ];
     match h {
         Some(h) => v.push(g(format!("G43.1Z{}", f4(h)))),
         None => {
             v.push(g("G49"));
-            v.push(Step::Msg(format!("T{tool} n'est pas dans la table : aucune correction de longueur (G49)")));
+            v.push(Step::Msg(t!("T{tool} n'est pas dans la table : aucune correction de longueur (G49)", "T{tool} is not in the table: no length offset (G49)")));
         }
     }
     v.push(Step::SetTool(tool));

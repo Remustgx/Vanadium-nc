@@ -55,6 +55,8 @@ pub struct Settings {
     pub probe: ProbeParams,
     /// Dossier de la machine : programmes de LIST PROG.
     pub prog_dir: String,
+    /// Descriptions en anglais (les boutons sont toujours en anglais).
+    pub english: bool,
 }
 
 impl Default for Settings {
@@ -76,6 +78,7 @@ impl Default for Settings {
             current_tool: 0,
             probe: ProbeParams::default(),
             prog_dir: default_prog_dir(),
+            english: false,
         }
     }
 }
@@ -125,7 +128,7 @@ impl Settings {
             self.last_dir, self.current_tool, p.tip_d, p.fast, p.slow, p.dist, p.backoff, p.clear,
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
-        s += &format!("prog_dir={}\n", self.prog_dir);
+        s += &format!("prog_dir={}\nenglish={}\n", self.prog_dir, self.english);
         s
     }
 
@@ -150,6 +153,7 @@ impl Settings {
             parts: m.get("parts").and_then(|v| v.parse().ok()).unwrap_or(0),
             last_dir: m.get("last_dir").map(|v| v.to_string()).unwrap_or(d.last_dir),
             current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
+            english: m.get("english").map(|v| *v == "true").unwrap_or(false),
             prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {
                 tip_d: f("p_tip_d", dp.tip_d),
@@ -238,6 +242,7 @@ mod tests {
         s.tc_pos = [-1.0, -2.0, -3.0];
         s.probe.wcs = 3;
         s.prog_dir = "/tmp/progs".into();
+        s.english = true;
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();
         assert_eq!(tools_from_text(&tools_to_text(&t)), t);

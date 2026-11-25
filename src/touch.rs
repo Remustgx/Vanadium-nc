@@ -2,6 +2,7 @@
 //! champs numériques avec pavé (jamais de valeur changée par un glisser
 //! accidentel) et coloration du G-code.
 
+use crate::i18n::tr;
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense, Stroke, TextFormat, Vec2};
 
 // ---------------------------------------------------------------------------
@@ -332,11 +333,11 @@ pub fn keypad_window(ctx: &egui::Context) {
                 });
             });
             let lim = if kp.spec.min > -1e8 || kp.spec.max < 1e8 {
-                format!("   limites {} à {}", kp.spec.fmt(kp.spec.min), kp.spec.fmt(kp.spec.max))
+                t!("   limites {} à {}", "   limits {} to {}", kp.spec.fmt(kp.spec.min), kp.spec.fmt(kp.spec.max))
             } else {
                 String::new()
             };
-            ui.label(RichText::new(format!("Actuel : {}{lim}", kp.spec.fmt(kp.cur))).color(DIM));
+            ui.label(RichText::new(t!("Actuel : {}{lim}", "Current: {}{lim}", kp.spec.fmt(kp.cur))).color(DIM));
 
             let rows: [[&str; 4]; 4] = [["7", "8", "9", "⬅"], ["4", "5", "6", "C"], ["1", "2", "3", "±"], ["0", ".", "", ""]];
             egui::Grid::new("kp-grid").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
@@ -375,10 +376,10 @@ pub fn keypad_window(ctx: &egui::Context) {
             });
             ui.horizontal(|ui| {
                 let third = (w - 16.0) / 3.0;
-                if btn(ui, "ANNULER", vec2(third, 54.0), Color32::from_rgb(90, 40, 40), true).clicked() {
+                if btn(ui, "CANCEL", vec2(third, 54.0), Color32::from_rgb(90, 40, 40), true).clicked() {
                     res = Some(None);
                 }
-                if btn(ui, "+ AJOUTER", vec2(third, 54.0), CARD_HI, true).on_hover_text("Ajoute la saisie à la valeur actuelle").clicked() {
+                if btn(ui, "+ ADD", vec2(third, 54.0), CARD_HI, true).on_hover_text(tr("Ajoute la saisie à la valeur actuelle")).clicked() {
                     res = Some(Some(kp.cur + kp_value(&kp)));
                 }
                 if btn(ui, "OK", vec2(third, 54.0), Color32::from_rgb(28, 135, 60), true).clicked() {
