@@ -1,6 +1,7 @@
-//! Interface façon commande commande industrielle, pensée pour l'écran tactile :
-//! écran MEM (exécution), PROGRAM, GRAPHICS, CURRENT COMMANDS, OFFSET,
-//! OUTILS, PALPAGE, ALARMS, MDI, SETTING, panneau opérateur et manivelle.
+//! Interface façon commande commande industrielle, pensée pour l'écran tactile.
+//! Touches de mode : EDIT, MEMORY, MDI, OFFSET, TOOL, VPS (Ctrl + 1 à 6) ;
+//! écrans secondaires : GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING LOGICIEL,
+//! PARAMÈTRES MACHINE (Alt + 1 à 5) ; panneau opérateur et manivelle.
 
 use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
@@ -190,34 +191,47 @@ fn wcs_index(k: &str) -> Option<usize> {
 // Types de l'interface
 // ---------------------------------------------------------------------------
 
+/// Pages : 6 touches de mode (rangée principale) + écrans secondaires.
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
-    Mem,
-    Program,
+    Edit,
+    Memory,
+    Mdi,
+    Offset,
+    Tool,
+    Vps,
     Graphics,
     Current,
-    Offset,
-    Tools,
-    Probe,
     Alarms,
-    Mdi,
     Setting,
     Machine,
 }
 
-const SCREENS: [(Screen, &str); 11] = [
-    (Screen::Mem, "MEM"),
-    (Screen::Program, "PROGRAMME"),
-    (Screen::Graphics, "GRAPHIQUE"),
-    (Screen::Current, "COMMANDES"),
-    (Screen::Offset, "OFFSET"),
-    (Screen::Tools, "OUTILS"),
-    (Screen::Probe, "PALPAGE"),
-    (Screen::Alarms, "ALARMES"),
-    (Screen::Mdi, "MDI"),
-    (Screen::Setting, "SETTING"),
-    (Screen::Machine, "PARAMÈTRES"),
+/// Touches de mode, dans l'ordre de une commande industrielle : Ctrl + 1 à 6.
+const MAIN_SCREENS: [(Screen, &str, &str); 6] = [
+    (Screen::Edit, "EDIT", "Ctrl+1"),
+    (Screen::Memory, "MEMORY", "Ctrl+2"),
+    (Screen::Mdi, "MDI", "Ctrl+3"),
+    (Screen::Offset, "OFFSET", "Ctrl+4"),
+    (Screen::Tool, "TOOL", "Ctrl+5"),
+    (Screen::Vps, "VPS", "Ctrl+6"),
 ];
+
+/// Écrans secondaires (2e rangée) : Alt + 1 à 5.
+const SECOND_SCREENS: [(Screen, &str, &str); 5] = [
+    (Screen::Graphics, "GRAPHICS", "Alt+1"),
+    (Screen::Current, "CURRENT COMMANDS", "Alt+2"),
+    (Screen::Alarms, "ALARMS", "Alt+3"),
+    (Screen::Setting, "SETTING LOGICIEL", "Alt+4"),
+    (Screen::Machine, "PARAMÈTRES MACHINE", "Alt+5"),
+];
+
+/// Sections de la page VPS.
+#[derive(Clone, Copy, PartialEq)]
+enum VpsTab {
+    Probe,
+    Paths,
+}
 
 /// Type d'éditeur pour un paramètre GRBL.
 #[derive(Clone, Copy, PartialEq)]
@@ -313,7 +327,7 @@ enum ProbeKind {
 
 struct Prog {
     name: String,
-    path: PathBuf,
+    path: Option<PathBuf>,
     raw: Vec<String>,
     clean: Vec<String>,
     an: Analysis,
@@ -463,6 +477,7 @@ pub struct App {
     bd: bool,
 
     screen: Screen,
+    vps_tab: VpsTab,
     step_idx: usize,
     h_axis: usize,
     h_acc: f32,
@@ -533,7 +548,8 @@ impl App {
             sb: false,
             opt: false,
             bd: false,
-            screen: Screen::Mem,
+            screen: Screen::Memory,
+            vps_tab: VpsTab::Probe,
             step_idx: 2,
             h_axis: 0,
             h_acc: 0.0,
@@ -655,7 +671,7 @@ impl App {
                     self.settings.last_dir = d.to_string_lossy().to_string();
                 }
                 self.log(format!("[Programme chargé : {name}, {} lignes, durée estimée {}]", raw.len(), fmt_secs(an.total)));
-                self.prog = Some(Prog { name, path: path.to_path_buf(), raw, clean, an });
+                self.prog = Some(Prog { name, path: Some(path.to_path_buf()), raw, clean, an });
                 self.restart_line = 0;
                 self.mem_cache = None;
                 self.exec_line = None;
@@ -1099,12 +1115,27 @@ impl App {
     // ---- Clavier ---------------------------------------------------------------
 
     fn keys(&mut self, ctx: &egui::Context, a: &mut Acts) {
-        // Pas de raccourci pendant une saisie (Échap ferait un RESET).
-        if ctx.wants_keyboard_input() || tc::keypad_open(ctx) || self.confirm.is_some() {
+        if tc::keypad_open(ctx) || self.confirm.is_some() {
             return;
         }
         use egui::Key as K;
         let events = ctx.input(|i| i.events.clone());
+        // Touches de mode : Ctrl + 1 à 6 (pages principales), Alt + 1 à 5 (secondaires).
+        // Elles marchent aussi pendant une saisie (dans EDIT par exemple).
+        let digits = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6];
+        for e in &events {
+            let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e else { continue };
+            let Some(i) = digits.iter().position(|k| k == key) else { continue };
+            if modifiers.ctrl && !modifiers.alt {
+                self.screen = MAIN_SCREENS[i].0;
+            } else if modifiers.alt && !modifiers.ctrl && i < SECOND_SCREENS.len() {
+                self.screen = SECOND_SCREENS[i].0;
+            }
+        }
+        // Pas d'autre raccourci pendant une saisie (Échap ferait un RESET).
+        if ctx.wants_keyboard_input() {
+            return;
+        }
         for e in events {
             let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { continue };
             if repeat {
@@ -1130,11 +1161,7 @@ impl App {
             if !pressed {
                 continue;
             }
-            let screens = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6, K::Num7, K::Num8, K::Num9, K::Num0];
-            if modifiers.ctrl {
-                if let Some(i) = screens.iter().position(|k| *k == key) {
-                    self.screen = SCREENS[i].0;
-                }
+            if modifiers.ctrl || modifiers.alt {
                 continue;
             }
             match key {
@@ -1278,7 +1305,7 @@ impl App {
                     self.load_file(&p);
                 }
                 UiAct::Reload => {
-                    if let Some(path) = self.prog.as_ref().map(|p| p.path.clone()) {
+                    if let Some(path) = self.prog.as_ref().and_then(|p| p.path.clone()) {
                         self.load_file(&path);
                     }
                 }
@@ -1443,15 +1470,15 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
             match self.screen {
-                Screen::Mem => self.screen_mem(ui, &mut a),
-                Screen::Program => self.screen_program(ui, &mut a),
+                Screen::Edit => self.screen_edit(ui, &mut a),
+                Screen::Memory => self.screen_memory(ui, &mut a),
+                Screen::Mdi => self.screen_mdi(ui, &mut a),
+                Screen::Offset => self.screen_offset(ui, &mut a),
+                Screen::Tool => self.screen_tools(ui, &mut a),
+                Screen::Vps => self.screen_vps(ui, &mut a),
                 Screen::Graphics => self.screen_graphics(ui),
                 Screen::Current => self.screen_current(ui, &mut a),
-                Screen::Offset => self.screen_offset(ui, &mut a),
-                Screen::Tools => self.screen_tools(ui, &mut a),
-                Screen::Probe => self.screen_probe(ui, &mut a),
                 Screen::Alarms => self.screen_alarms(ui, &mut a),
-                Screen::Mdi => self.screen_mdi(ui, &mut a),
                 Screen::Setting => self.screen_setting(ui, &mut a),
                 Screen::Machine => self.screen_machine(ui, &mut a),
             }
@@ -1464,7 +1491,7 @@ impl eframe::App for App {
         let idle = self.st.state == "Idle" || self.st.state == "Alarm";
         if self.connected()
             && idle
-            && matches!(self.screen, Screen::Offset | Screen::Probe | Screen::Current)
+            && (matches!(self.screen, Screen::Offset | Screen::Current) || (self.screen == Screen::Vps && self.vps_tab == VpsTab::Probe))
             && self.last_offsets_req.elapsed() > Duration::from_secs(2)
         {
             self.send(Cmd::Hidden("$#".into()));
@@ -1542,22 +1569,26 @@ impl App {
     fn nav_bar(&mut self, ctx: &egui::Context) {
         let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 0.0, bottom: 8.0 });
         egui::TopBottomPanel::top("nav").frame(frame).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let n = SCREENS.len() as f32;
-                let w = ((ui.available_width() - 6.0 * (n - 1.0)) / n).floor();
-                for (s, label) in SCREENS {
-                    let badge = match s {
-                        Screen::Alarms if self.alarm.is_some() => Some(Color32::from_rgb(255, 70, 70)),
-                        Screen::Mem if self.streaming && (self.paused || self.st.state == "Hold") => Some(tc::LAMP),
-                        Screen::Mem if self.streaming => Some(Color32::from_rgb(70, 210, 100)),
-                        _ => None,
-                    };
-                    if tc::tab(ui, label, self.screen == s, badge, vec2(w, 46.0)).clicked() {
-                        self.screen = s;
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let row = |ui: &mut egui::Ui, list: &[(Screen, &str, &str)], h: f32, this: &mut Self| {
+                ui.horizontal(|ui| {
+                    let n = list.len() as f32;
+                    let w = ((ui.available_width() - 6.0 * (n - 1.0)) / n).floor();
+                    for &(s, label, key) in list {
+                        let badge = match s {
+                            Screen::Alarms if this.alarm.is_some() => Some(Color32::from_rgb(255, 70, 70)),
+                            Screen::Memory if this.streaming && (this.paused || this.st.state == "Hold") => Some(tc::LAMP),
+                            Screen::Memory if this.streaming => Some(Color32::from_rgb(70, 210, 100)),
+                            _ => None,
+                        };
+                        if tc::tab(ui, label, key, this.screen == s, badge, vec2(w, h)).clicked() {
+                            this.screen = s;
+                        }
                     }
-                }
-            });
+                });
+            };
+            row(ui, &MAIN_SCREENS, 52.0, self);
+            row(ui, &SECOND_SCREENS, 40.0, self);
         });
     }
 
@@ -1905,12 +1936,13 @@ impl App {
 
     // ---- Écran MEM (exécution) ---------------------------------------------------------
 
-    fn screen_mem(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+    fn screen_memory(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         if self.prog.is_none() {
             ui.add_space(70.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("MEM").size(44.0).strong().color(ACCENT));
+                ui.label(RichText::new("MEMORY").size(44.0).strong().color(ACCENT));
                 ui.label(RichText::new("Aucun programme en mémoire").size(22.0).color(TEXT));
+                ui.label(RichText::new("Ouvre un fichier, ou écris-le dans EDIT (Ctrl+1), ou génère-le dans VPS (Ctrl+6).").color(DIM));
                 ui.add_space(16.0);
                 if tc::btn(ui, "📂  OUVRIR UN PROGRAMME", vec2(320.0, 64.0), tc::ACCENT_BG, !self.streaming).clicked() {
                     a.ui.push(UiAct::OpenBrowser);
@@ -1918,23 +1950,141 @@ impl App {
             });
             return;
         }
+        let run = self.streaming;
+        let conn = self.connected();
         self.mem_header(ui);
-        ui.add_space(2.0);
+
+        // --- Commandes : fichier, SINGLE BLOCK / OPTION STOP / BLOCK DELETE, reprise
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if tc::btn(ui, "📂 OUVRIR", vec2(120.0, 44.0), tc::ACCENT_BG, !run).clicked() {
+                a.ui.push(UiAct::OpenBrowser);
+            }
+            let has_path = self.prog.as_ref().is_some_and(|p| p.path.is_some());
+            if tc::btn(ui, "↻ RECHARGER", vec2(132.0, 44.0), CARD_HI, !run && has_path).clicked() {
+                a.ui.push(UiAct::Reload);
+            }
+            vsep(ui, 44.0);
+            if tc::lamp(ui, "SINGLE BLOCK", self.sb, vec2(148.0, 44.0)).on_hover_text("Une ligne à la fois").clicked() {
+                a.ui.push(UiAct::ToggleSB);
+            }
+            if tc::lamp(ui, "OPTION STOP", self.opt, vec2(142.0, 44.0)).on_hover_text("Arrêt aux M01").clicked() {
+                a.ui.push(UiAct::ToggleOpt);
+            }
+            if tc::lamp(ui, "BLOCK DELETE", self.bd, vec2(148.0, 44.0)).on_hover_text("Saute les lignes /").clicked() {
+                a.ui.push(UiAct::ToggleBD);
+            }
+            vsep(ui, 44.0);
+            let total = self.prog.as_ref().map_or(1, |p| p.raw.len().max(1));
+            let mut line1 = (self.restart_line + 1) as u32;
+            ui.label("Ligne N");
+            ui.add_enabled_ui(!run, |ui| {
+                if tc::int_field(ui, &mut line1, &NumSpec::new("Démarrer à la ligne", 0).range(1.0, total as f64).width(90.0)) {
+                    self.restart_line = line1.max(1) as usize - 1;
+                }
+            });
+            if tc::btn(ui, "REPRISE…", vec2(110.0, 44.0), CARD_HI, !run && conn).on_hover_text("Démarrer à la ligne N : dégagement, modes, outil, broche, approche").clicked() {
+                a.ui.push(UiAct::PrepareRestart);
+            }
+            if tc::lamp(ui, "SUIVRE", self.follow, vec2(104.0, 44.0)).on_hover_text("Suivre la ligne active").clicked() {
+                self.follow = !self.follow;
+            }
+        });
+        if let Some(w) = self.limit_check() {
+            ui.label(RichText::new(format!("⚠ Hors course : {}", w.replace('\n', " | "))).color(Color32::from_rgb(255, 120, 80)));
+        }
+        if self.prog.as_ref().is_some_and(|p| p.an.has_g53) {
+            ui.label(RichText::new("Contient des G53 (coordonnées machine) : non dessinés.").color(DIM));
+        }
+
+        // --- Écran séparé : programme à gauche, GRAPHICS à droite
         let rest = ui.available_rect_before_wrap();
         let gap = 10.0;
-        let lw = (rest.width() * 0.53).floor();
+        let lw = (rest.width() * 0.5).floor();
         let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
         let right = Rect::from_min_max(pos2(left.max.x + gap, rest.min.y), rest.max);
-        let list_r = Rect::from_min_size(left.min, vec2(lw, (left.height() * 0.56).floor()));
-        let gfx_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
-        self.mem_listing(ui, list_r);
-        ui.allocate_new_ui(UiBuilder::new().max_rect(gfx_r), |ui| {
+        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| self.memory_listing(ui));
+        ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                Self::view_buttons(ui, &mut self.mem_gfx, vec2(72.0, 36.0));
+            });
             let sz = ui.available_size();
             self.path_view(ui, sz, true);
         });
-        ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
-            egui::ScrollArea::vertical().id_salt("memdata").auto_shrink([false; 2]).show(ui, |ui| self.mem_data(ui));
+        ui.allocate_rect(rest, Sense::hover());
+    }
+
+    /// Liste du programme : ligne active (bleu) ou ligne de départ (jaune), toucher = choisir N.
+    fn memory_listing(&mut self, ui: &mut egui::Ui) {
+        let Some(p) = &self.prog else { return };
+        let run = self.streaming;
+        let cur = self.active_line();
+        let row_h = 30.0;
+        let restart = self.restart_line;
+        let mut clicked: Option<usize> = None;
+        let follow = self.follow;
+        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.horizontal(|ui| {
+                ui.label(head("PROGRAMME"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(head(if run { "bloc en cours d'exécution" } else { "toucher une ligne = départ (ligne N)" }));
+                });
+            });
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut sa = egui::ScrollArea::vertical().auto_shrink([false; 2]);
+            if follow && run {
+                let visible = (ui.available_height() / row_h).floor().max(3.0);
+                let top = (cur as f32 - (visible / 3.0).floor()).max(0.0);
+                sa = sa.vertical_scroll_offset(top * row_h);
+            }
+            sa.show_rows(ui, row_h, p.raw.len(), |ui, range| {
+                for i in range {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                    let painter = ui.painter();
+                    let active = run && i == cur;
+                    if active {
+                        painter.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 102));
+                        painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 3.0), vec2(4.0, row_h - 6.0)), 2.0, ACCENT);
+                    } else if !run && i == restart {
+                        painter.rect_filled(rect, 5.0, Color32::from_rgb(78, 60, 16));
+                        painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 3.0), vec2(4.0, row_h - 6.0)), 2.0, tc::LAMP);
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, 5.0, CARD);
+                    }
+                    painter.text(pos2(rect.left() + 56.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), FontId::monospace(13.0), if active { TEXT } else { DIM });
+                    let mut job = tc::gcode_job(&p.raw[i], FontId::monospace(if active { 17.5 } else { 15.5 }), run && i < cur);
+                    job.wrap.max_rows = 1;
+                    job.wrap.max_width = rect.width() - 70.0;
+                    let galley = ui.fonts(|f| f.layout_job(job));
+                    painter.galley(pos2(rect.left() + 68.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+                    if resp.clicked() && !run {
+                        clicked = Some(i);
+                    }
+                }
+            });
         });
+        if let Some(i) = clicked {
+            self.restart_line = i;
+        }
+    }
+
+    /// Vues prédéfinies du graphique.
+    fn view_buttons(ui: &mut egui::Ui, g: &mut Gfx, size: Vec2) {
+        for (name, yaw, pitch) in [("DESSUS", 0.0f32, 90.0f32), ("FACE", 0.0, 0.0), ("CÔTÉ", -90.0, 0.0), ("ISO", -35.0, 35.0)] {
+            if tc::btn(ui, name, size, CARD_HI, true).clicked() {
+                g.yaw = yaw.to_radians();
+                g.pitch = pitch.to_radians();
+                g.zoom = 1.0;
+                g.pan = Vec2::ZERO;
+            }
+        }
+        for (t, f) in [("−", 1.0 / 1.4), ("+", 1.4)] {
+            if tc::btn(ui, t, vec2(44.0, size.y), CARD_HI, true).on_hover_text("Zoom").clicked() {
+                g.zoom = (g.zoom * f).clamp(0.05, 80.0);
+            }
+        }
     }
 
     fn mem_header(&self, ui: &mut egui::Ui) {
@@ -1967,7 +2117,7 @@ impl App {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 egui::Frame::none().fill(tc::ACCENT_BG).rounding(6.0).inner_margin(egui::Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
-                    ui.label(RichText::new("MEM").size(18.0).strong().color(Color32::WHITE));
+                    ui.label(RichText::new("MEMORY").size(18.0).strong().color(Color32::WHITE));
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1984,42 +2134,6 @@ impl App {
             });
             tc::bar(ui, frac, 10.0, if run { ACCENT } else { Color32::from_rgb(60, 170, 90) });
         });
-    }
-
-    fn mem_listing(&self, ui: &mut egui::Ui, rect: Rect) {
-        let Some(p) = &self.prog else { return };
-        let run = self.streaming;
-        let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, 10.0, FIELD);
-        painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
-        painter.text(rect.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, "PROGRAMME", FontId::proportional(12.5), DIM);
-        let hint = if run { "bloc en cours d'exécution".to_string() } else { "ligne de départ (CYCLE START)".to_string() };
-        painter.text(rect.right_top() + vec2(-14.0, 9.0), Align2::RIGHT_TOP, hint, FontId::proportional(12.5), DIM);
-        let body = Rect::from_min_max(rect.min + vec2(0.0, 30.0), rect.max - vec2(0.0, 6.0));
-        let row_h = 30.0;
-        let n = (body.height() / row_h).floor().max(1.0) as usize;
-        let last = p.raw.len().saturating_sub(1);
-        let cur = if run { self.active_line() } else { self.restart_line }.min(last);
-        let first = cur - (n / 3).min(cur);
-        let gutter = 66.0;
-        for r in 0..n {
-            let i = first + r;
-            if i > last || p.raw.is_empty() {
-                break;
-            }
-            let row = Rect::from_min_size(pos2(body.left(), body.top() + r as f32 * row_h), vec2(body.width(), row_h));
-            let active = i == cur;
-            if active {
-                let (bg, mark) = if run { (Color32::from_rgb(0, 62, 102), ACCENT) } else { (Color32::from_rgb(78, 60, 16), tc::LAMP) };
-                painter.rect_filled(row.shrink2(vec2(6.0, 1.0)), 6.0, bg);
-                painter.rect_filled(Rect::from_min_size(row.min + vec2(6.0, 3.0), vec2(4.0, row_h - 6.0)), 2.0, mark);
-            }
-            painter.text(pos2(row.left() + gutter - 12.0, row.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), FontId::monospace(13.5), if active { TEXT } else { DIM });
-            let font = FontId::monospace(if active { 19.0 } else { 16.5 });
-            let job = tc::gcode_job(&p.raw[i], font, run && i < cur);
-            let galley = ui.fonts(|f| f.layout_job(job));
-            painter.galley(pos2(row.left() + gutter, row.center().y - galley.size().y / 2.0), galley, TEXT);
-        }
     }
 
     fn mem_data(&mut self, ui: &mut egui::Ui) {
@@ -2310,134 +2424,9 @@ impl App {
 
     // ---- Écrans ---------------------------------------------------------------------------
 
-    fn screen_program(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        let inch = self.settings.inch;
-        let run = self.streaming;
-        let limit = self.limit_check();
-        ui.horizontal(|ui| {
-            if tc::btn(ui, "📂 OUVRIR", vec2(130.0, 46.0), tc::ACCENT_BG, !run).clicked() {
-                a.ui.push(UiAct::OpenBrowser);
-            }
-            if tc::btn(ui, "↻ RECHARGER", vec2(140.0, 46.0), CARD_HI, !run && self.prog.is_some()).clicked() {
-                a.ui.push(UiAct::Reload);
-            }
-            if let Some(p) = &self.prog {
-                ui.label(RichText::new(&p.name).strong().size(19.0));
-                ui.label(RichText::new(format!("{} lignes", p.raw.len())).color(DIM));
-            }
-        });
-        let Some(p) = &self.prog else {
-            ui.add_space(20.0);
-            ui.label("Aucun programme. Ouvre un fichier .nc, .ngc, .tap ou .gcode.");
-            return;
-        };
-        let an = &p.an;
-        ui.label(
-            RichText::new(format!(
-                "Étendue X {} à {}   Y {} à {}   Z {} à {} {}   ·   durée estimée {}",
-                fmt_len(an.min[0], inch),
-                fmt_len(an.max[0], inch),
-                fmt_len(an.min[1], inch),
-                fmt_len(an.max[1], inch),
-                fmt_len(an.min[2], inch),
-                fmt_len(an.max[2], inch),
-                ulabel(inch),
-                fmt_secs(an.total)
-            ))
-            .color(DIM),
-        );
-        if let Some(w) = &limit {
-            ui.label(RichText::new(format!("⚠ Hors course : {}", w.replace('\n', " | "))).color(Color32::from_rgb(255, 120, 80)));
-        }
-        if an.has_g53 {
-            ui.label(RichText::new("Contient des G53 (coordonnées machine) : non dessinés.").color(DIM));
-        }
-
-        let total = p.raw.len().max(1);
-        let cur = self.active_line();
-        let done = if run { (cur + 1).min(total) } else if self.acked > 0 { self.acked.min(total) } else { 0 };
-        let elapsed = self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-        let remain = if run { (an.total - an.time_end.get(cur).copied().unwrap_or(0.0)).max(0.0) } else { an.total };
-        ui.label(format!("ligne {done} / {total}    écoulé {}    restant ≈ {}", fmt_secs(elapsed), fmt_secs(remain)));
-        tc::bar(ui, done as f32 / total as f32, 8.0, ACCENT);
-
-        let mut line1 = (self.restart_line + 1) as u32;
-        let conn = self.tx.is_some();
-        ui.horizontal(|ui| {
-            ui.label("Démarrer à la ligne");
-            ui.add_enabled_ui(!run, |ui| {
-                if tc::int_field(ui, &mut line1, &NumSpec::new("Démarrer à la ligne", 0).range(1.0, total as f64).width(100.0)) {
-                    self.restart_line = line1.max(1) as usize - 1;
-                }
-            });
-            if tc::btn(ui, "PRÉPARER LA REPRISE…", vec2(220.0, 42.0), CARD_HI, !run && conn).clicked() {
-                a.ui.push(UiAct::PrepareRestart);
-            }
-            if tc::lamp(ui, "SUIVRE", self.follow, vec2(110.0, 42.0)).on_hover_text("Suivre la ligne active").clicked() {
-                self.follow = !self.follow;
-            }
-            ui.label(RichText::new("toucher une ligne pour la choisir").color(DIM));
-        });
-        ui.add_space(2.0);
-
-        let row_h = 30.0;
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let sp = ui.spacing().item_spacing.y;
-        let mut sa = egui::ScrollArea::vertical().auto_shrink([false; 2]);
-        if self.follow && run {
-            sa = sa.vertical_scroll_offset(((cur as f32) - 8.0).max(0.0) * (row_h + sp));
-        }
-        let restart = self.restart_line;
-        let mut clicked: Option<usize> = None;
-        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
-            sa.show_rows(ui, row_h, p.raw.len(), |ui, range| {
-                for i in range {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                    let painter = ui.painter();
-                    let active = run && i == cur;
-                    if active {
-                        painter.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 102));
-                    } else if !run && i == restart {
-                        painter.rect_filled(rect, 5.0, Color32::from_rgb(78, 60, 16));
-                    } else if resp.hovered() {
-                        painter.rect_filled(rect, 5.0, CARD);
-                    }
-                    painter.text(pos2(rect.left() + 56.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), FontId::monospace(13.0), DIM);
-                    let mut job = tc::gcode_job(&p.raw[i], FontId::monospace(15.5), run && i < cur);
-                    job.wrap.max_rows = 1;
-                    job.wrap.max_width = rect.width() - 70.0;
-                    let galley = ui.fonts(|f| f.layout_job(job));
-                    painter.galley(pos2(rect.left() + 68.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
-                    if resp.clicked() && !run {
-                        clicked = Some(i);
-                    }
-                }
-            });
-        });
-        if let Some(i) = clicked {
-            self.restart_line = i;
-        }
-    }
-
     fn screen_graphics(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (name, yaw, pitch) in [("DESSUS XY", 0.0f32, 90.0f32), ("FACE XZ", 0.0, 0.0), ("CÔTÉ YZ", -90.0, 0.0), ("ISO", -35.0, 35.0)] {
-                if tc::btn(ui, name, vec2(118.0, 44.0), CARD_HI, true).clicked() {
-                    self.gfx.yaw = yaw.to_radians();
-                    self.gfx.pitch = pitch.to_radians();
-                    self.gfx.zoom = 1.0;
-                    self.gfx.pan = Vec2::ZERO;
-                }
-            }
-            if tc::btn(ui, "AJUSTER", vec2(110.0, 44.0), tc::ACCENT_BG, true).clicked() {
-                self.gfx.zoom = 1.0;
-                self.gfx.pan = Vec2::ZERO;
-            }
-            for (t, f) in [("−", 1.0 / 1.4), ("+", 1.4)] {
-                if tc::btn(ui, t, vec2(48.0, 44.0), CARD_HI, true).on_hover_text("Zoom").clicked() {
-                    self.gfx.zoom = (self.gfx.zoom * f).clamp(0.05, 80.0);
-                }
-            }
+            Self::view_buttons(ui, &mut self.gfx, vec2(110.0, 44.0));
         });
         ui.horizontal(|ui| {
             ui.colored_label(Color32::from_rgb(210, 160, 40), "— rapide");
@@ -2453,6 +2442,17 @@ impl App {
     }
 
     fn screen_current(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        egui::ScrollArea::vertical().id_salt("current").auto_shrink([false; 2]).show(ui, |ui| {
+            if self.prog.is_some() {
+                tc::section(ui, "BLOC EN COURS");
+                self.mem_data(ui);
+                ui.add_space(6.0);
+            }
+            self.current_tables(ui, a);
+        });
+    }
+
+    fn current_tables(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let inch = self.settings.inch;
         let total = self.prog.as_ref().map(|p| p.an.total).unwrap_or(0.0);
         let cur = self.active_line();
@@ -2688,6 +2688,27 @@ impl App {
                 a.ui.push(UiAct::AddTool);
             }
         });
+    }
+
+    fn screen_edit(&mut self, ui: &mut egui::Ui, _a: &mut Acts) {
+        ui.label("EDIT : à venir.");
+    }
+
+    fn screen_vps(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("VPS").size(22.0).strong().color(ACCENT));
+            ui.label(RichText::new("Visual Programming System").color(DIM));
+            ui.add_space(16.0);
+            tc::choice(ui, &mut self.vps_tab, VpsTab::Probe, "a) PALPAGE", vec2(170.0, 44.0));
+            tc::choice(ui, &mut self.vps_tab, VpsTab::Paths, "b) PARCOURS", vec2(170.0, 44.0));
+        });
+        ui.separator();
+        match self.vps_tab {
+            VpsTab::Probe => self.screen_probe(ui, a),
+            VpsTab::Paths => {
+                ui.label("Parcours : à venir.");
+            }
+        }
     }
 
     fn screen_probe(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
@@ -2987,7 +3008,8 @@ impl App {
                     ("Page Haut / Bas", "Jog Z"),
                     ("+ / −", "Pas de jog"),
                     ("X / Y / Z", "Axe de la manivelle"),
-                    ("Ctrl + 1 à 0", "Écrans MEM à SETTING"),
+                    ("Ctrl + 1 à 6", "EDIT, MEMORY, MDI, OFFSET, TOOL, VPS"),
+                    ("Alt + 1 à 5", "GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING, PARAMÈTRES"),
                     ("Ctrl + / Ctrl −", "Agrandir / réduire toute l'interface"),
                 ] {
                     ui.label(RichText::new(k).monospace().strong());
