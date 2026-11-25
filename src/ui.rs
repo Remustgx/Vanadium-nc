@@ -348,13 +348,26 @@ struct Gfx {
     pan: Vec2,
 }
 
+/// Usage de la fenêtre de fichiers.
+#[derive(Clone, Copy, PartialEq)]
+enum BrowseFor {
+    /// Charger dans MEMORY
+    Memory,
+    /// Ouvrir dans EDIT
+    Edit,
+    /// Enregistrer sous (EDIT)
+    SaveAs,
+}
+
 struct Browser {
     dir: PathBuf,
     entries: Vec<(String, bool)>,
+    purpose: BrowseFor,
+    name: String,
 }
 
 impl Browser {
-    fn new(dir: PathBuf) -> Self {
+    fn new(dir: PathBuf, purpose: BrowseFor, name: String) -> Self {
         let exts = [".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci"];
         let mut entries: Vec<(String, bool)> = std::fs::read_dir(&dir)
             .map(|rd| {
@@ -372,12 +385,252 @@ impl Browser {
             })
             .unwrap_or_default();
         entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-        Self { dir, entries }
+        Self { dir, entries, purpose, name }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Éditeur (page EDIT)
+// ---------------------------------------------------------------------------
+
+const UNDO_MAX: usize = 200;
+
+struct Editor {
+    text: String,
+    /// Texte à la fin de l'image précédente (pour l'historique d'annulation).
+    shadow: String,
+    /// Texte tel qu'enregistré / ouvert.
+    saved: String,
+    name: String,
+    path: Option<PathBuf>,
+    dirty: bool,
+    undo: Vec<String>,
+    redo: Vec<String>,
+    last_change: Instant,
+    find: String,
+    repl: String,
+    goto: u32,
+    /// Sélection actuelle (caractères, début <= fin).
+    cursor: (usize, usize),
+    pending_sel: Option<(usize, usize)>,
+    scroll_to: Option<usize>,
+    issues: Option<Vec<gcode::Issue>>,
+    status: String,
+}
+
+impl Editor {
+    fn new() -> Self {
+        Self {
+            text: String::new(),
+            shadow: String::new(),
+            saved: String::new(),
+            name: "nouveau.nc".into(),
+            path: None,
+            dirty: false,
+            undo: vec![],
+            redo: vec![],
+            last_change: Instant::now(),
+            find: String::new(),
+            repl: String::new(),
+            goto: 1,
+            cursor: (0, 0),
+            pending_sel: None,
+            scroll_to: None,
+            issues: None,
+            status: String::new(),
+        }
+    }
+
+    /// Nouveau document (ouvert, nouveau, généré).
+    fn set_doc(&mut self, name: String, path: Option<PathBuf>, text: String, saved: bool) {
+        self.saved = if saved { text.clone() } else { String::new() };
+        self.shadow = text.clone();
+        self.text = text;
+        self.name = name;
+        self.path = path;
+        self.dirty = !saved;
+        self.undo.clear();
+        self.redo.clear();
+        self.issues = None;
+        self.cursor = (0, 0);
+        self.pending_sel = Some((0, 0));
+        self.scroll_to = Some(0);
+    }
+
+    fn changed(&mut self) {
+        self.dirty = self.text != self.saved;
+        self.issues = None;
+    }
+
+    /// Modification faite par un bouton (remplacer...) : toujours annulable.
+    fn replace_text(&mut self, new: String) {
+        if new == self.text {
+            return;
+        }
+        self.undo.push(std::mem::replace(&mut self.text, new));
+        if self.undo.len() > UNDO_MAX {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.shadow = self.text.clone();
+        self.last_change = Instant::now() - Duration::from_secs(10);
+        self.changed();
+    }
+
+    /// Frappe au clavier : les modifications rapprochées forment une seule annulation.
+    fn typed(&mut self) {
+        if self.undo.is_empty() || self.last_change.elapsed() > Duration::from_millis(900) {
+            self.undo.push(self.shadow.clone());
+            if self.undo.len() > UNDO_MAX {
+                self.undo.remove(0);
+            }
+        }
+        self.last_change = Instant::now();
+        self.redo.clear();
+        self.shadow = self.text.clone();
+        self.changed();
+    }
+
+    fn undo(&mut self) {
+        if let Some(t) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.text, t));
+            self.shadow = self.text.clone();
+            self.last_change = Instant::now() - Duration::from_secs(10);
+            self.changed();
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(t) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.text, t));
+            self.shadow = self.text.clone();
+            self.last_change = Instant::now() - Duration::from_secs(10);
+            self.changed();
+        }
+    }
+
+    fn select(&mut self, a: usize, b: usize) {
+        self.pending_sel = Some((a, b));
+        self.scroll_to = Some(line_of_char(&self.text, a));
+    }
+
+    /// Occurrence suivante (sans tenir compte des majuscules), en bouclant au début.
+    fn find_next(&mut self) -> bool {
+        if self.find.is_empty() {
+            return false;
+        }
+        match find_ci(&self.text, &self.find, self.cursor.1).or_else(|| find_ci(&self.text, &self.find, 0)) {
+            Some((a, b)) => {
+                self.select(a, b);
+                self.status = format!("Trouvé ligne {}", line_of_char(&self.text, a) + 1);
+                true
+            }
+            None => {
+                self.status = format!("« {} » introuvable", self.find);
+                false
+            }
+        }
+    }
+
+    fn replace_one(&mut self) {
+        let (a, b) = self.cursor;
+        let sel: String = self.text.chars().skip(a).take(b - a).collect();
+        if !self.find.is_empty() && sel.eq_ignore_ascii_case(&self.find) {
+            let (ba, bb) = (char_to_byte(&self.text, a), char_to_byte(&self.text, b));
+            let mut t = self.text.clone();
+            t.replace_range(ba..bb, &self.repl);
+            self.replace_text(t);
+            let end = a + self.repl.chars().count();
+            self.cursor = (end, end);
+        }
+        self.find_next();
+    }
+
+    fn replace_all(&mut self) {
+        if self.find.is_empty() {
+            return;
+        }
+        let (t, n) = replace_all_ci(&self.text, &self.find, &self.repl);
+        self.replace_text(t);
+        self.status = format!("{n} remplacement(s)");
+    }
+
+    fn goto_line(&mut self, n: usize) {
+        let c = line_start_char(&self.text, n);
+        self.select(c, c);
+        self.scroll_to = Some(n);
+    }
+}
+
+fn char_to_byte(s: &str, c: usize) -> usize {
+    s.char_indices().nth(c).map_or(s.len(), |(b, _)| b)
+}
+
+fn byte_to_char(s: &str, b: usize) -> usize {
+    s[..b.min(s.len())].chars().count()
+}
+
+fn line_of_char(s: &str, c: usize) -> usize {
+    s.chars().take(c).filter(|&ch| ch == '\n').count()
+}
+
+/// Caractère de début de la ligne n (0 = première) ; fin du texte si n est trop grand.
+fn line_start_char(s: &str, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    let mut line = 0;
+    for (i, ch) in s.chars().enumerate() {
+        if ch == '\n' {
+            line += 1;
+            if line == n {
+                return i + 1;
+            }
+        }
+    }
+    s.chars().count()
+}
+
+/// Recherche sans tenir compte des majuscules (ASCII), à partir du caractère `from`.
+/// Retourne (début, fin) en caractères.
+fn find_ci(s: &str, pat: &str, from: usize) -> Option<(usize, usize)> {
+    if pat.is_empty() {
+        return None;
+    }
+    let hay = s.to_ascii_lowercase();
+    let start = char_to_byte(s, from);
+    let b = hay[start..].find(&pat.to_ascii_lowercase())? + start;
+    let a = byte_to_char(s, b);
+    Some((a, a + pat.chars().count()))
+}
+
+fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
+    if pat.is_empty() {
+        return (s.to_string(), 0);
+    }
+    let hay = s.to_ascii_lowercase();
+    let p = pat.to_ascii_lowercase();
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    let mut n = 0;
+    for (i, _) in hay.match_indices(&p) {
+        out.push_str(&s[last..i]);
+        out.push_str(repl);
+        last = i + p.len();
+        n += 1;
+    }
+    out.push_str(&s[last..]);
+    (out, n)
 }
 
 enum ConfirmAct {
     Start,
+    /// Abandonner les modifications d'EDIT puis : nouveau programme
+    EditNew,
+    /// ... ou ouvrir ce fichier dans EDIT
+    EditOpen(PathBuf),
+    /// Remplacer un fichier existant (ENREGISTRER SOUS)
+    Overwrite(PathBuf),
     Restart { start: usize, pre: Vec<String>, tool: u32 },
 }
 
@@ -396,8 +649,12 @@ enum UiAct {
     ToggleSB,
     ToggleOpt,
     ToggleBD,
-    OpenBrowser,
+    OpenBrowser(BrowseFor),
     OpenFile(PathBuf),
+    EditNew,
+    EditOpen(PathBuf),
+    EditSave,
+    SaveAsPath(PathBuf),
     Reload,
     PrepareRestart,
     Confirm(bool),
@@ -463,6 +720,7 @@ pub struct App {
     t0: Instant,
 
     prog: Option<Prog>,
+    edit: Editor,
     streaming: bool,
     paused: bool,
     sent: usize,
@@ -537,6 +795,7 @@ impl App {
             history: vec![],
             t0: Instant::now(),
             prog: None,
+            edit: Editor::new(),
             streaming: false,
             paused: false,
             sent: 0,
@@ -662,24 +921,99 @@ impl App {
     fn load_file(&mut self, path: &Path) {
         match std::fs::read(path) {
             Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
-                let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-                let an = gcode::analyze(&clean, self.settings.rapid);
+                let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 if let Some(d) = path.parent() {
                     self.settings.last_dir = d.to_string_lossy().to_string();
                 }
-                self.log(format!("[Programme chargé : {name}, {} lignes, durée estimée {}]", raw.len(), fmt_secs(an.total)));
-                self.prog = Some(Prog { name, path: Some(path.to_path_buf()), raw, clean, an });
-                self.restart_line = 0;
-                self.mem_cache = None;
-                self.exec_line = None;
-                self.acked = 0;
-                self.sent = 0;
+                self.load_text(name, Some(path.to_path_buf()), &text, true);
             }
             Err(e) => self.log(format!("[Impossible d'ouvrir {} : {e}]", path.display())),
         }
+    }
+
+    /// Met un programme dans MEMORY. Si `sync_edit` et qu'EDIT n'a pas de
+    /// modification en cours, EDIT montre aussi ce programme.
+    fn load_text(&mut self, name: String, path: Option<PathBuf>, text: &str, sync_edit: bool) {
+        if self.streaming {
+            self.log("[Programme en cours : MEMORY ne peut pas être changé]");
+            return;
+        }
+        let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
+        let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+        let an = gcode::analyze(&clean, self.settings.rapid);
+        self.log(format!("[MEMORY : {name}, {} lignes, durée estimée {}]", raw.len(), fmt_secs(an.total)));
+        if sync_edit && !self.edit.dirty {
+            self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
+        }
+        self.prog = Some(Prog { name, path, raw, clean, an });
+        self.restart_line = 0;
+        self.mem_cache = None;
+        self.exec_line = None;
+        self.acked = 0;
+        self.sent = 0;
+    }
+
+    fn edit_open(&mut self, path: &Path) {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if let Some(d) = path.parent() {
+                    self.settings.last_dir = d.to_string_lossy().to_string();
+                }
+                self.edit.set_doc(name, Some(path.to_path_buf()), text, true);
+                self.edit.status = "Ouvert dans EDIT (pas encore dans MEMORY : ENREGISTRER pour l'y charger)".into();
+            }
+            Err(e) => self.edit.status = format!("Impossible d'ouvrir {} : {e}", path.display()),
+        }
+    }
+
+    /// Enregistre EDIT dans `path`, puis recharge le programme dans MEMORY.
+    fn edit_write(&mut self, path: &Path) {
+        if self.streaming {
+            self.edit.status = "Programme en cours : enregistrement impossible".into();
+            return;
+        }
+        let mut text = self.edit.text.clone();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        match std::fs::write(path, &text) {
+            Ok(()) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if let Some(d) = path.parent() {
+                    self.settings.last_dir = d.to_string_lossy().to_string();
+                }
+                self.edit.saved = self.edit.text.clone();
+                self.edit.dirty = false;
+                self.edit.name = name.clone();
+                self.edit.path = Some(path.to_path_buf());
+                let t = self.edit.text.clone();
+                self.load_text(name, Some(path.to_path_buf()), &t, false);
+                self.edit.status = format!("Enregistré : {} · rechargé dans MEMORY", path.display());
+            }
+            Err(e) => self.edit.status = format!("Enregistrement impossible : {e}"),
+        }
+    }
+
+    fn browse(&mut self, purpose: BrowseFor) {
+        let d = PathBuf::from(&self.settings.last_dir);
+        let d = match (&self.edit.path, purpose) {
+            (Some(p), BrowseFor::SaveAs | BrowseFor::Edit) => p.parent().map(|x| x.to_path_buf()).unwrap_or(d),
+            _ => d,
+        };
+        let d = if d.is_dir() { d } else { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) };
+        let name = if purpose == BrowseFor::SaveAs { self.edit.name.clone() } else { String::new() };
+        self.browser = Some(Browser::new(d, purpose, name));
+    }
+
+    fn discard_confirm(&mut self, action: ConfirmAct) {
+        self.confirm = Some(Confirm {
+            title: "Modifications non enregistrées".into(),
+            text: format!("« {} » a été modifié dans EDIT.\n\nAbandonner les modifications ?", self.edit.name),
+            action,
+        });
     }
 
     fn limit_check(&self) -> Option<String> {
@@ -1295,14 +1629,41 @@ impl App {
                     self.bd = !self.bd;
                     self.send_opts();
                 }
-                UiAct::OpenBrowser => {
-                    let d = PathBuf::from(&self.settings.last_dir);
-                    let d = if d.is_dir() { d } else { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) };
-                    self.browser = Some(Browser::new(d));
-                }
+                UiAct::OpenBrowser(f) => self.browse(f),
                 UiAct::OpenFile(p) => {
                     self.browser = None;
                     self.load_file(&p);
+                }
+                UiAct::EditNew => {
+                    if self.edit.dirty {
+                        self.discard_confirm(ConfirmAct::EditNew);
+                    } else {
+                        self.edit.set_doc("nouveau.nc".into(), None, String::new(), true);
+                    }
+                }
+                UiAct::EditOpen(p) => {
+                    self.browser = None;
+                    if self.edit.dirty {
+                        self.discard_confirm(ConfirmAct::EditOpen(p));
+                    } else {
+                        self.edit_open(&p);
+                    }
+                }
+                UiAct::EditSave => match self.edit.path.clone() {
+                    Some(p) => self.edit_write(&p),
+                    None => self.browse(BrowseFor::SaveAs),
+                },
+                UiAct::SaveAsPath(p) => {
+                    self.browser = None;
+                    if p.exists() && Some(&p) != self.edit.path.as_ref() {
+                        self.confirm = Some(Confirm {
+                            title: "Remplacer le fichier ?".into(),
+                            text: format!("{}\nexiste déjà.\n\nLe remplacer par le programme d'EDIT ?", p.display()),
+                            action: ConfirmAct::Overwrite(p),
+                        });
+                    } else {
+                        self.edit_write(&p);
+                    }
                 }
                 UiAct::Reload => {
                     if let Some(path) = self.prog.as_ref().and_then(|p| p.path.clone()) {
@@ -1319,6 +1680,9 @@ impl App {
                                     self.start_file(0, vec![], t);
                                 }
                                 ConfirmAct::Restart { start, pre, tool } => self.start_file(start, pre, tool),
+                                ConfirmAct::EditNew => self.edit.set_doc("nouveau.nc".into(), None, String::new(), true),
+                                ConfirmAct::EditOpen(p) => self.edit_open(&p),
+                                ConfirmAct::Overwrite(p) => self.edit_write(&p),
                             }
                         }
                     }
@@ -1945,7 +2309,7 @@ impl App {
                 ui.label(RichText::new("Ouvre un fichier, ou écris-le dans EDIT (Ctrl+1), ou génère-le dans VPS (Ctrl+6).").color(DIM));
                 ui.add_space(16.0);
                 if tc::btn(ui, "📂  OUVRIR UN PROGRAMME", vec2(320.0, 64.0), tc::ACCENT_BG, !self.streaming).clicked() {
-                    a.ui.push(UiAct::OpenBrowser);
+                    a.ui.push(UiAct::OpenBrowser(BrowseFor::Memory));
                 }
             });
             return;
@@ -1958,7 +2322,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if tc::btn(ui, "📂 OUVRIR", vec2(120.0, 44.0), tc::ACCENT_BG, !run).clicked() {
-                a.ui.push(UiAct::OpenBrowser);
+                a.ui.push(UiAct::OpenBrowser(BrowseFor::Memory));
             }
             let has_path = self.prog.as_ref().is_some_and(|p| p.path.is_some());
             if tc::btn(ui, "↻ RECHARGER", vec2(132.0, 44.0), CARD_HI, !run && has_path).clicked() {
@@ -2690,8 +3054,196 @@ impl App {
         });
     }
 
-    fn screen_edit(&mut self, ui: &mut egui::Ui, _a: &mut Acts) {
-        ui.label("EDIT : à venir.");
+    fn screen_edit(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let run = self.streaming;
+        let can = !run;
+        let e = &mut self.edit;
+
+        // --- Barre de fichier et d'édition
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let sz = vec2(118.0, 44.0);
+            if tc::btn(ui, "NOUVEAU", sz, CARD_HI, can).clicked() {
+                a.ui.push(UiAct::EditNew);
+            }
+            if tc::btn(ui, "📂 OUVRIR", sz, CARD_HI, can).clicked() {
+                a.ui.push(UiAct::OpenBrowser(BrowseFor::Edit));
+            }
+            let save_fill = if e.dirty { GREEN } else { CARD_HI };
+            if tc::btn(ui, "ENREGISTRER", vec2(136.0, 44.0), save_fill, can).on_hover_text("Enregistre le fichier et le recharge dans MEMORY").clicked() {
+                a.ui.push(UiAct::EditSave);
+            }
+            if tc::btn(ui, "ENREG. SOUS…", vec2(136.0, 44.0), CARD_HI, can).clicked() {
+                a.ui.push(UiAct::OpenBrowser(BrowseFor::SaveAs));
+            }
+            vsep(ui, 44.0);
+            if tc::btn(ui, "↶ ANNULER", sz, CARD_HI, can && !e.undo.is_empty()).clicked() {
+                e.undo();
+            }
+            if tc::btn(ui, "↷ RÉTABLIR", sz, CARD_HI, can && !e.redo.is_empty()).clicked() {
+                e.redo();
+            }
+            vsep(ui, 44.0);
+            if tc::btn(ui, "✔ VÉRIFIER", vec2(130.0, 44.0), tc::ACCENT_BG, true).on_hover_text("Signale ce que GRBL ne supporte pas").clicked() {
+                let lines: Vec<String> = e.text.split('\n').map(|l| l.to_string()).collect();
+                let v = gcode::check(&lines);
+                e.status = if v.is_empty() { "Vérification : aucun problème pour GRBL".into() } else { format!("Vérification : {} remarque(s)", v.len()) };
+                e.issues = Some(v);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let field = |ui: &mut egui::Ui, v: &mut String, hint: &str| {
+                ui.add(egui::TextEdit::singleline(v).hint_text(hint).font(FontId::monospace(16.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(170.0))
+            };
+            let r = field(ui, &mut e.find, "Chercher");
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                e.find_next();
+            }
+            if tc::btn(ui, "SUIVANT", vec2(100.0, 40.0), CARD_HI, !e.find.is_empty()).clicked() {
+                e.find_next();
+            }
+            field(ui, &mut e.repl, "Remplacer par");
+            if tc::btn(ui, "REMPLACER", vec2(116.0, 40.0), CARD_HI, can && !e.find.is_empty()).clicked() {
+                e.replace_one();
+            }
+            if tc::btn(ui, "TOUT", vec2(70.0, 40.0), CARD_HI, can && !e.find.is_empty()).on_hover_text("Tout remplacer").clicked() {
+                e.replace_all();
+            }
+            vsep(ui, 40.0);
+            let nlines = e.text.split('\n').count();
+            ui.label("Ligne N");
+            tc::int_field(ui, &mut e.goto, &NumSpec::new("Aller à la ligne", 0).range(1.0, nlines.max(1) as f64).width(84.0));
+            if tc::btn(ui, "ALLER", vec2(80.0, 40.0), CARD_HI, true).clicked() {
+                e.goto_line(e.goto.max(1) as usize - 1);
+            }
+        });
+
+        // --- État
+        let line = line_of_char(&e.text, e.cursor.1) + 1;
+        let nlines = e.text.split('\n').count();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&e.name).strong().size(17.0));
+            if e.dirty {
+                ui.label(RichText::new("● modifié").color(tc::LAMP));
+            }
+            ui.label(RichText::new(e.path.as_ref().map_or("(pas encore enregistré)".to_string(), |p| p.display().to_string())).color(DIM));
+            ui.label(RichText::new(format!("· ligne {line} / {nlines}")).color(DIM));
+            if run {
+                ui.label(RichText::new("🔒 Programme en cours : modification interdite").strong().color(AMBER));
+            }
+            if !e.status.is_empty() {
+                ui.label(RichText::new(format!("· {}", e.status)).color(CYAN));
+            }
+        });
+
+        // --- Zone de texte avec numéros de ligne
+        let issues_h = if e.issues.as_ref().is_some_and(|v| !v.is_empty()) { 170.0 } else { 0.0 };
+        let ed_h = (ui.available_height() - issues_h).max(120.0);
+        let font = FontId::monospace(16.0);
+        let row_h = ui.fonts(|f| f.row_height(&font));
+        let id = egui::Id::new("edit-text");
+        if let Some((s0, s1)) = e.pending_sel.take() {
+            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+                let cr = egui::text::CCursorRange::two(egui::text::CCursor::new(s0), egui::text::CCursor::new(s1));
+                st.cursor.set_char_range(Some(cr));
+                st.store(ui.ctx(), id);
+            }
+            e.cursor = (s0, s1);
+            if can {
+                ui.ctx().memory_mut(|m| m.request_focus(id));
+            }
+        }
+        let mut marks: HashMap<usize, gcode::Level> = HashMap::new();
+        if let Some(v) = &e.issues {
+            for i in v {
+                let l = marks.entry(i.line).or_insert(i.level);
+                *l = (*l).min(i.level);
+            }
+        }
+        let mut sa = egui::ScrollArea::both().id_salt("edit-scroll").auto_shrink([false; 2]);
+        if let Some(l) = e.scroll_to.take() {
+            sa = sa.vertical_scroll_offset((l as f32 - 5.0).max(0.0) * row_h);
+        }
+        let margin_y = 6.0;
+        let mut out_cursor = None;
+        let mut typed = false;
+        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(4.0).show(ui, |ui| {
+            ui.set_height(ed_h - 10.0);
+            ui.set_width(ui.available_width());
+            sa.show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // Numéros de ligne (rouge = erreur, jaune = avertissement, bleu = info)
+                    let mut gut = egui::text::LayoutJob::default();
+                    for n in 0..nlines {
+                        let col = match marks.get(&n) {
+                            Some(gcode::Level::Error) => Color32::from_rgb(255, 95, 95),
+                            Some(gcode::Level::Warn) => tc::LAMP,
+                            Some(gcode::Level::Info) => CYAN,
+                            None => DIM,
+                        };
+                        let t = if n + 1 < nlines { format!("{:>5}\n", n + 1) } else { format!("{:>5}", n + 1) };
+                        gut.append(&t, 0.0, egui::TextFormat { font_id: font.clone(), color: col, ..Default::default() });
+                    }
+                    ui.vertical(|ui| {
+                        ui.add_space(margin_y);
+                        ui.label(gut);
+                    });
+                    ui.add_space(6.0);
+                    let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| ui.fonts(|f| f.layout_job(tc::gcode_text_job(text, font.clone())));
+                    let out = egui::TextEdit::multiline(&mut e.text)
+                        .id(id)
+                        .code_editor()
+                        .frame(false)
+                        .interactive(can)
+                        .margin(egui::Margin::symmetric(6.0, margin_y))
+                        .desired_rows(1)
+                        .desired_width((ui.available_width() - 8.0).max(200.0))
+                        .min_size(vec2(0.0, ed_h - 24.0))
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    typed = out.response.changed();
+                    out_cursor = out.cursor_range;
+                });
+            });
+        });
+        if let Some(cr) = out_cursor {
+            let (p0, p1) = (cr.primary.ccursor.index, cr.secondary.ccursor.index);
+            e.cursor = (p0.min(p1), p0.max(p1));
+        }
+        if typed && can {
+            e.typed();
+        }
+
+        // --- Remarques de VÉRIFIER
+        if let Some(v) = &e.issues {
+            if !v.is_empty() {
+                let mut goto = None;
+                let (ne, nw, ni) = v.iter().fold((0, 0, 0), |c, i| match i.level {
+                    gcode::Level::Error => (c.0 + 1, c.1, c.2),
+                    gcode::Level::Warn => (c.0, c.1 + 1, c.2),
+                    gcode::Level::Info => (c.0, c.1, c.2 + 1),
+                });
+                ui.label(RichText::new(format!("VÉRIFIER : {ne} erreur(s) · {nw} avertissement(s) · {ni} info(s) — toucher une ligne pour y aller")).strong().color(DIM));
+                egui::ScrollArea::vertical().id_salt("edit-issues").max_height(issues_h - 30.0).auto_shrink([false; 2]).show(ui, |ui| {
+                    for i in v {
+                        let (tag, col) = match i.level {
+                            gcode::Level::Error => ("ERREUR", Color32::from_rgb(255, 95, 95)),
+                            gcode::Level::Warn => ("ATTENTION", tc::LAMP),
+                            gcode::Level::Info => ("INFO", CYAN),
+                        };
+                        let r = ui.add(egui::SelectableLabel::new(false, RichText::new(format!("{tag:<9}  ligne {:<5}  {}", i.line + 1, i.msg)).monospace().color(col)));
+                        if r.clicked() {
+                            goto = Some(i.line);
+                        }
+                    }
+                });
+                if let Some(l) = goto {
+                    e.goto_line(l);
+                }
+            }
+        }
     }
 
     fn screen_vps(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
@@ -3115,7 +3667,13 @@ impl App {
         if let Some(b) = &mut self.browser {
             let mut open = true;
             let mut nav: Option<PathBuf> = None;
-            egui::Window::new(RichText::new("Ouvrir un programme").size(18.0).strong())
+            let title = match b.purpose {
+                BrowseFor::Memory => "Ouvrir un programme dans MEMORY",
+                BrowseFor::Edit => "Ouvrir un programme dans EDIT",
+                BrowseFor::SaveAs => "Enregistrer sous",
+            };
+            egui::Window::new(RichText::new(title).size(18.0).strong())
+                .id(egui::Id::new("file-browser"))
                 .open(&mut open)
                 .collapsible(false)
                 .default_size([640.0, 600.0])
@@ -3132,6 +3690,25 @@ impl App {
                         }
                         ui.label(RichText::new(b.dir.display().to_string()).monospace().color(DIM));
                     });
+                    if b.purpose == BrowseFor::SaveAs {
+                        ui.horizontal(|ui| {
+                            ui.label("Nom du fichier");
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut b.name)
+                                    .font(FontId::monospace(18.0))
+                                    .min_size(vec2(0.0, 42.0))
+                                    .vertical_align(egui::Align::Center)
+                                    .desired_width(300.0),
+                            );
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let name = b.name.trim().to_string();
+                            let ok = !name.is_empty() && !name.contains('/');
+                            if (tc::btn(ui, "ENREGISTRER ICI", vec2(180.0, 44.0), GREEN, ok).clicked() || enter) && ok {
+                                let name = if name.contains('.') { name } else { format!("{name}.nc") };
+                                a.ui.push(UiAct::SaveAsPath(b.dir.join(name)));
+                            }
+                        });
+                    }
                     ui.separator();
                     egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
@@ -3146,7 +3723,11 @@ impl App {
                                     if *is_dir {
                                         nav = Some(p);
                                     } else {
-                                        a.ui.push(UiAct::OpenFile(p));
+                                        match b.purpose {
+                                            BrowseFor::Memory => a.ui.push(UiAct::OpenFile(p)),
+                                            BrowseFor::Edit => a.ui.push(UiAct::EditOpen(p)),
+                                            BrowseFor::SaveAs => b.name = name.clone(),
+                                        }
                                     }
                                 }
                             }
@@ -3154,7 +3735,7 @@ impl App {
                     });
                 });
             if let Some(n) = nav {
-                *b = Browser::new(n);
+                *b = Browser::new(n, b.purpose, std::mem::take(&mut b.name));
             }
             close_browser = !open;
         }
@@ -3184,5 +3765,42 @@ impl App {
                 a.ui.push(UiAct::Confirm(r));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recherche_et_lignes() {
+        let t = "G0 X1\ng1 x2 (été)\nG1 X3";
+        assert_eq!(find_ci(t, "G1", 0), Some((6, 8)));
+        assert_eq!(find_ci(t, "G1", 7), Some((18, 20)));
+        assert_eq!(find_ci(t, "Z", 0), None);
+        let (r, n) = replace_all_ci(t, "g1", "G01");
+        assert_eq!(n, 2);
+        assert_eq!(r, "G0 X1\nG01 x2 (été)\nG01 X3");
+        assert_eq!(line_start_char(t, 0), 0);
+        assert_eq!(line_start_char(t, 2), 18);
+        assert_eq!(line_of_char(t, 19), 2);
+        assert_eq!(line_start_char(t, 9), t.chars().count());
+    }
+
+    #[test]
+    fn annuler_retablir() {
+        let mut e = Editor::new();
+        e.set_doc("a.nc".into(), None, "G0".into(), true);
+        e.replace_text("G1".into());
+        assert!(e.dirty);
+        e.undo();
+        assert_eq!(e.text, "G0");
+        assert!(!e.dirty);
+        e.redo();
+        assert_eq!(e.text, "G1");
+        e.find = "g1".into();
+        e.repl = "G2".into();
+        e.replace_all();
+        assert_eq!(e.text, "G2");
     }
 }

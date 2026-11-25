@@ -420,6 +420,24 @@ fn word_color(c: char) -> Color32 {
 /// commentaires gris, lignes « / » violettes.
 pub fn gcode_job(raw: &str, font: FontId, dim: bool) -> LayoutJob {
     let mut job = LayoutJob::default();
+    append_gcode(&mut job, raw, &font, dim);
+    job
+}
+
+/// Texte de plusieurs lignes coloré (éditeur EDIT), sans retour à la ligne automatique.
+pub fn gcode_text_job(text: &str, font: FontId) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            job.append("\n", 0.0, TextFormat { font_id: font.clone(), color: TEXT, ..Default::default() });
+        }
+        append_gcode(&mut job, line, &font, false);
+    }
+    job.wrap.max_width = f32::INFINITY;
+    job
+}
+
+fn append_gcode(job: &mut LayoutJob, raw: &str, font: &FontId, dim: bool) {
     let fade = |c: Color32| if dim { c.gamma_multiply(0.42) } else { c };
     let fmt = |c: Color32, italics: bool| TextFormat { font_id: font.clone(), color: fade(c), italics, ..Default::default() };
     let ch: Vec<char> = raw.chars().collect();
@@ -451,5 +469,4 @@ pub fn gcode_job(raw: &str, font: FontId, dim: bool) -> LayoutJob {
             i = j;
         }
     }
-    job
 }
