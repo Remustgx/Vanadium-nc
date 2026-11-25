@@ -1829,12 +1829,8 @@ impl App {
                     self.lp_export(&src, &dir);
                 }
                 UiAct::VpsToMdi(text) => {
-                    if self.mdi_running {
-                        self.log(tr("[MDI en cours : le programme VPS n'a pas été copié]"));
-                    } else {
-                        self.mdi = text.trim_end().to_string();
-                        self.screen = Screen::Mdi;
-                    }
+                    self.mdi = text.trim_end().to_string();
+                    self.screen = Screen::Mdi;
                 }
                 UiAct::VpsToMemory(name, text) => {
                     if !self.streaming {
@@ -3677,7 +3673,8 @@ impl App {
     fn screen_mdi(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let c = self.connected();
         let ok = c && !self.streaming && self.routine.is_none();
-        let editable = !self.mdi_running;
+        // Toujours modifiable : le programme qui roule a été copié au CYCLE START.
+        let editable = true;
         let mut run = false;
         let full_w = ui.available_width();
         let hist_w = 300.0;

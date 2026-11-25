@@ -37,7 +37,6 @@ macro_rules! t {
 }
 
 const TABLE: &[(&str, &str)] = &[
-    ("[MDI en cours : le programme VPS n'a pas été copié]", "[MDI running: the VPS program was not copied]"),
     ("Mettre le programme dans MDI, prêt pour CYCLE START", "Put the program in MDI, ready for CYCLE START"),
     ("RACCOURCIS CLAVIER", "KEYBOARD SHORTCUTS"),
     ("Écrire le raccourci sur les boutons", "Show the shortcut on buttons"),

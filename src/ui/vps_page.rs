@@ -660,7 +660,7 @@ impl App {
             let ok = res.is_ok() && !run;
             ui.horizontal(|ui| {
                 let name = self.vps_tpls[kind].file_name().to_string();
-                if tc::big(ui, "GENERATE TO MDI", vec2(250.0, 52.0), tc::ACCENT_BG, !self.mdi_running && res.is_ok())
+                if tc::big(ui, "GENERATE TO MDI", vec2(250.0, 52.0), tc::ACCENT_BG, res.is_ok())
                     .on_hover_text(tr("Mettre le programme dans MDI, prêt pour CYCLE START"))
                     .clicked()
                 {
