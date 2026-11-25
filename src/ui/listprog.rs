@@ -236,7 +236,7 @@ impl App {
                     a.ui.push(UiAct::EditNew);
                     self.screen = Screen::Edit;
                 }
-                if tc::btn(ui, "COPY IN…", vec2(130.0, 44.0), tc::ACCENT_BG, true).on_hover_text(tr("Copier un fichier (clé USB, autre dossier) dans la machine")).clicked() {
+                if tc::btn(ui, "COPY IN…", vec2(130.0, 44.0), tc::ACCENT_BG, !run).on_hover_text(tr("Copier un fichier (clé USB, autre dossier) dans la machine")).clicked() {
                     a.ui.push(UiAct::OpenBrowser(BrowseFor::Import));
                 }
             });
@@ -365,7 +365,7 @@ impl App {
                     a.ui.push(UiAct::EditOpen(path.clone()));
                     self.screen = Screen::Edit;
                 }
-                if tc::btn(ui, "COPY OUT…", vec2(130.0, 50.0), CARD_HI, true).on_hover_text(tr("Copier vers un autre dossier (clé USB...)")).clicked() {
+                if tc::btn(ui, "COPY OUT…", vec2(130.0, 50.0), CARD_HI, !run).on_hover_text(tr("Copier vers un autre dossier (clé USB...)")).clicked() {
                     a.ui.push(UiAct::ExportBrowser(path.clone()));
                 }
                 if tc::btn(ui, "DELETE", vec2(110.0, 50.0), Color32::from_rgb(120, 35, 35), !run).on_hover_text(tr("Supprimer du dossier de la machine")).clicked() {
@@ -380,7 +380,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(tr("Nouveau nom"));
-                let r = ui.add(
+                let r = ui.add_enabled(
+                    !run,
                     egui::TextEdit::singleline(&mut self.lp.rename)
                         .font(FontId::monospace(16.0))
                         .min_size(vec2(0.0, 40.0))

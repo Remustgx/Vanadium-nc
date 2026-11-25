@@ -714,6 +714,8 @@ enum UiAct {
     SaveAsPath(PathBuf),
     /// Programme VPS : texte vers MDI, ou (nom, texte) vers MEMORY
     VpsToMdi(String),
+    /// Efface les alarmes et remet le programme à la ligne 1 (sans reset des moteurs)
+    Rewind,
     VpsToMemory(String, String),
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
@@ -1829,8 +1831,28 @@ impl App {
                     self.lp_export(&src, &dir);
                 }
                 UiAct::VpsToMdi(text) => {
-                    self.mdi = text.trim_end().to_string();
-                    self.screen = Screen::Mdi;
+                    if !self.streaming {
+                        self.mdi = text.trim_end().to_string();
+                        self.screen = Screen::Mdi;
+                    }
+                }
+                UiAct::Rewind => {
+                    if self.streaming || self.routine.is_some() {
+                        continue;
+                    }
+                    // Sans reset GRBL : les moteurs restent actifs, les origines sont gardées.
+                    if self.alarm.is_some() || self.st.state == "Alarm" {
+                        self.send(Cmd::Line("$X".into()));
+                    }
+                    self.alarm = None;
+                    self.paused = false;
+                    self.restart_line = 0;
+                    self.sent = 0;
+                    self.acked = 0;
+                    self.exec_line = None;
+                    self.exec_seg = 0;
+                    self.mem_cache = None;
+                    self.log(tr("[Alarmes effacées, programme à la ligne 1]"));
                 }
                 UiAct::VpsToMemory(name, text) => {
                     if !self.streaming {
@@ -2020,13 +2042,26 @@ impl eframe::App for App {
         self.left_panel(ctx, &mut a);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
+            // Programme en cours (CYCLE START) : rien ne se modifie, on peut seulement regarder.
+            let lock = self.streaming;
+            let locked_page = matches!(self.screen, Screen::Offset | Screen::Tool | Screen::Vps)
+                || (self.screen == Screen::Machine && self.mach_sub != MachSub::Alarms);
+            if lock && locked_page {
+                ui.label(RichText::new(tr("🔒 Programme en cours : modifications bloquées")).strong().color(AMBER));
+            }
             match self.screen {
                 Screen::Edit => self.screen_edit(ui, &mut a),
                 Screen::Memory => self.screen_memory(ui, &mut a),
                 Screen::Mdi => self.screen_mdi(ui, &mut a),
-                Screen::Offset => self.screen_offset(ui, &mut a),
-                Screen::Tool => self.screen_tools(ui, &mut a),
-                Screen::Vps => self.screen_vps(ui, &mut a),
+                Screen::Offset => {
+                    ui.add_enabled_ui(!lock, |ui| self.screen_offset(ui, &mut a));
+                }
+                Screen::Tool => {
+                    ui.add_enabled_ui(!lock, |ui| self.screen_tools(ui, &mut a));
+                }
+                Screen::Vps => {
+                    ui.add_enabled_ui(!lock, |ui| self.screen_vps(ui, &mut a));
+                }
                 Screen::ListProg => self.screen_listprog(ui, &mut a),
                 Screen::Machine => self.screen_machine_tab(ui, &mut a),
             }
@@ -2069,10 +2104,18 @@ impl App {
         let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(10.0, 8.0));
         egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
+                let can_rw = c && !self.streaming && self.routine.is_none();
+                if tc::btn(ui, "↺ RESET\nALARM + LINE 1", vec2(150.0, 40.0), Color32::from_rgb(40, 70, 110), can_rw)
+                    .on_hover_text(tr("Efface les alarmes ($X) et remet le programme à la ligne 1, sans couper les moteurs (les origines sont gardées)"))
+                    .clicked()
+                {
+                    a.ui.push(UiAct::Rewind);
+                }
+                vsep(ui, 40.0);
                 if c {
                     tc::dot(ui, Color32::from_rgb(70, 210, 100));
                     ui.label(RichText::new(&self.port).strong().size(16.0).color(TEXT));
-                    if tc::btn(ui, "DISCONNECT", vec2(140.0, 40.0), CARD_HI, true).clicked() {
+                    if tc::btn(ui, "DISCONNECT", vec2(140.0, 40.0), CARD_HI, !self.streaming).clicked() {
                         a.ui.push(UiAct::Disconnect);
                     }
                 } else {
@@ -2156,10 +2199,16 @@ impl App {
         });
         ui.add_space(4.0);
         match self.mach_sub {
-            MachSub::Parameters => self.screen_params(ui, a),
-            MachSub::Setting => self.screen_setting(ui, a),
+            MachSub::Parameters => {
+                ui.add_enabled_ui(!self.streaming, |ui| self.screen_params(ui, a));
+            }
+            MachSub::Setting => {
+                ui.add_enabled_ui(!self.streaming, |ui| self.screen_setting(ui, a));
+            }
             MachSub::Alarms => self.screen_alarms(ui, a),
-            MachSub::Current => self.screen_current(ui, a),
+            MachSub::Current => {
+                ui.add_enabled_ui(!self.streaming, |ui| self.screen_current(ui, a));
+            }
         }
     }
 
@@ -2228,7 +2277,9 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
                         ui.label(head(tr("BROCHE")));
-                        tc::num_field(ui, &mut self.settings.rpm, &NumSpec::new(tr("Vitesse de broche"), 0).suffix(tr("tr/min")).range(0.0, 60000.0).width(130.0));
+                        ui.add_enabled_ui(!self.streaming, |ui| {
+                            tc::num_field(ui, &mut self.settings.rpm, &NumSpec::new(tr("Vitesse de broche"), 0).suffix(tr("tr/min")).range(0.0, 60000.0).width(130.0));
+                        });
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -3673,8 +3724,8 @@ impl App {
     fn screen_mdi(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let c = self.connected();
         let ok = c && !self.streaming && self.routine.is_none();
-        // Toujours modifiable : le programme qui roule a été copié au CYCLE START.
-        let editable = true;
+        // Bloqué pendant qu'un programme roule (MEMORY ou MDI).
+        let editable = !self.streaming;
         let mut run = false;
         let full_w = ui.available_width();
         let hist_w = 300.0;
