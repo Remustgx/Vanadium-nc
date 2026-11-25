@@ -194,7 +194,7 @@ fn wcs_index(k: &str) -> Option<usize> {
 // Types de l'interface
 // ---------------------------------------------------------------------------
 
-/// Pages : 6 touches de mode (rangée principale) + écrans secondaires.
+/// Pages : touches de mode de une commande industrielle + LIST PROG + MACHINE.
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Edit,
@@ -203,30 +203,36 @@ enum Screen {
     Offset,
     Tool,
     Vps,
-    Graphics,
-    Current,
-    Alarms,
-    Setting,
+    ListProg,
     Machine,
 }
 
-/// Touches de mode, dans l'ordre de une commande industrielle : Ctrl + 1 à 6.
-const MAIN_SCREENS: [(Screen, &str, &str); 6] = [
-    (Screen::Edit, "EDIT", "Ctrl+1"),
-    (Screen::Memory, "MEMORY", "Ctrl+2"),
-    (Screen::Mdi, "MDI", "Ctrl+3"),
-    (Screen::Offset, "OFFSET", "Ctrl+4"),
-    (Screen::Tool, "TOOL", "Ctrl+5"),
-    (Screen::Vps, "VPS", "Ctrl+6"),
+/// Onglets principaux, dans l'ordre (raccourcis par défaut Ctrl + 1 à 8).
+const MAIN_SCREENS: [(Screen, &str); 8] = [
+    (Screen::Edit, "EDIT"),
+    (Screen::Memory, "MEMORY"),
+    (Screen::Mdi, "MDI"),
+    (Screen::Offset, "OFFSET"),
+    (Screen::Tool, "TOOL"),
+    (Screen::Vps, "VPS"),
+    (Screen::ListProg, "LIST PROG"),
+    (Screen::Machine, "MACHINE"),
 ];
 
-/// Écrans secondaires (2e rangée) : Alt + 1 à 5.
-const SECOND_SCREENS: [(Screen, &str, &str); 5] = [
-    (Screen::Graphics, "GRAPHICS", "Alt+1"),
-    (Screen::Current, "CURRENT COMMANDS", "Alt+2"),
-    (Screen::Alarms, "ALARMS", "Alt+3"),
-    (Screen::Setting, "SETTING LOGICIEL", "Alt+4"),
-    (Screen::Machine, "PARAMÈTRES MACHINE", "Alt+5"),
+/// Sous-pages de l'onglet MACHINE.
+#[derive(Clone, Copy, PartialEq)]
+enum MachSub {
+    Parameters,
+    Setting,
+    Alarms,
+    Current,
+}
+
+const MACH_SUBS: [(MachSub, &str); 4] = [
+    (MachSub::Parameters, "PARAMETERS"),
+    (MachSub::Setting, "SETTING"),
+    (MachSub::Alarms, "ALARMS"),
+    (MachSub::Current, "CURRENT COMMANDS"),
 ];
 
 /// Sections de la page VPS.
@@ -747,6 +753,7 @@ pub struct App {
     bd: bool,
 
     screen: Screen,
+    mach_sub: MachSub,
     vps_tab: VpsTab,
     /// Gabarit choisi (index dans vps_tpls), un gabarit modifiable par type.
     vps_kind: usize,
@@ -829,6 +836,7 @@ impl App {
             opt: false,
             bd: false,
             screen: Screen::Memory,
+            mach_sub: MachSub::Current,
             vps_tab: VpsTab::Probe,
             vps_kind: 1,
             vps_tpls: Template::defaults(),
@@ -1536,16 +1544,13 @@ impl App {
         }
         use egui::Key as K;
         let events = ctx.input(|i| i.events.clone());
-        // Touches de mode : Ctrl + 1 à 6 (pages principales), Alt + 1 à 5 (secondaires).
-        // Elles marchent aussi pendant une saisie (dans EDIT par exemple).
-        let digits = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6];
+        // Touches de mode : Ctrl + 1 à 8. Elles marchent aussi pendant une saisie.
+        let digits = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6, K::Num7, K::Num8];
         for e in &events {
             let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e else { continue };
             let Some(i) = digits.iter().position(|k| k == key) else { continue };
             if modifiers.ctrl && !modifiers.alt {
                 self.screen = MAIN_SCREENS[i].0;
-            } else if modifiers.alt && !modifiers.ctrl && i < SECOND_SCREENS.len() {
-                self.screen = SECOND_SCREENS[i].0;
             }
         }
         // Pas d'autre raccourci pendant une saisie (Échap ferait un RESET).
@@ -1940,11 +1945,8 @@ impl eframe::App for App {
                 Screen::Offset => self.screen_offset(ui, &mut a),
                 Screen::Tool => self.screen_tools(ui, &mut a),
                 Screen::Vps => self.screen_vps(ui, &mut a),
-                Screen::Graphics => self.screen_graphics(ui),
-                Screen::Current => self.screen_current(ui, &mut a),
-                Screen::Alarms => self.screen_alarms(ui, &mut a),
-                Screen::Setting => self.screen_setting(ui, &mut a),
-                Screen::Machine => self.screen_machine(ui, &mut a),
+                Screen::ListProg => self.screen_listprog(ui, &mut a),
+                Screen::Machine => self.screen_machine_tab(ui, &mut a),
             }
         });
         self.windows(ctx, &mut a);
@@ -1955,7 +1957,7 @@ impl eframe::App for App {
         let idle = self.st.state == "Idle" || self.st.state == "Alarm";
         if self.connected()
             && idle
-            && (matches!(self.screen, Screen::Offset | Screen::Current) || (self.screen == Screen::Vps && self.vps_tab == VpsTab::Probe))
+            && (self.screen == Screen::Offset || (self.screen == Screen::Machine && self.mach_sub == MachSub::Current) || (self.screen == Screen::Vps && self.vps_tab == VpsTab::Probe))
             && self.last_offsets_req.elapsed() > Duration::from_secs(2)
         {
             self.send(Cmd::Hidden("$#".into()));
@@ -2033,27 +2035,54 @@ impl App {
     fn nav_bar(&mut self, ctx: &egui::Context) {
         let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 0.0, bottom: 8.0 });
         egui::TopBottomPanel::top("nav").frame(frame).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            let row = |ui: &mut egui::Ui, list: &[(Screen, &str, &str)], h: f32, this: &mut Self| {
-                ui.horizontal(|ui| {
-                    let n = list.len() as f32;
-                    let w = ((ui.available_width() - 6.0 * (n - 1.0)) / n).floor();
-                    for &(s, label, key) in list {
-                        let badge = match s {
-                            Screen::Alarms if this.alarm.is_some() => Some(Color32::from_rgb(255, 70, 70)),
-                            Screen::Memory | Screen::Mdi if (s == Screen::Mdi) == this.mdi_running && this.streaming && (this.paused || this.st.state == "Hold") => Some(tc::LAMP),
-                            Screen::Memory | Screen::Mdi if (s == Screen::Mdi) == this.mdi_running && this.streaming => Some(Color32::from_rgb(70, 210, 100)),
-                            _ => None,
-                        };
-                        if tc::tab(ui, label, key, this.screen == s, badge, vec2(w, h)).clicked() {
-                            this.screen = s;
-                        }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let n = MAIN_SCREENS.len() as f32;
+                let w = ((ui.available_width() - 6.0 * (n - 1.0)) / n).floor();
+                for (i, (s, label)) in MAIN_SCREENS.into_iter().enumerate() {
+                    let badge = self.tab_badge(s);
+                    let key = format!("Ctrl+{}", i + 1);
+                    if tc::tab(ui, label, &key, self.screen == s, badge, vec2(w, 52.0)).clicked() {
+                        self.screen = s;
                     }
-                });
-            };
-            row(ui, &MAIN_SCREENS, 52.0, self);
-            row(ui, &SECOND_SCREENS, 40.0, self);
+                }
+            });
         });
+    }
+
+    fn tab_badge(&self, s: Screen) -> Option<Color32> {
+        let run_col = if self.paused || self.st.state == "Hold" { tc::LAMP } else { Color32::from_rgb(70, 210, 100) };
+        match s {
+            Screen::Machine if self.alarm.is_some() => Some(Color32::from_rgb(255, 70, 70)),
+            Screen::Memory if self.streaming && !self.mdi_running => Some(run_col),
+            Screen::Mdi if self.mdi_running => Some(run_col),
+            Screen::Edit if self.edit.dirty => Some(tc::LAMP),
+            _ => None,
+        }
+    }
+
+    /// Onglet MACHINE : PARAMETERS, SETTING, ALARMS, CURRENT COMMANDS.
+    fn screen_machine_tab(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (sub, label) in MACH_SUBS {
+                let badge = (sub == MachSub::Alarms && self.alarm.is_some()).then_some(Color32::from_rgb(255, 70, 70));
+                if tc::tab(ui, label, "", self.mach_sub == sub, badge, vec2(200.0, 40.0)).clicked() {
+                    self.mach_sub = sub;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        match self.mach_sub {
+            MachSub::Parameters => self.screen_params(ui, a),
+            MachSub::Setting => self.screen_setting(ui, a),
+            MachSub::Alarms => self.screen_alarms(ui, a),
+            MachSub::Current => self.screen_current(ui, a),
+        }
+    }
+
+    fn screen_listprog(&mut self, ui: &mut egui::Ui, _a: &mut Acts) {
+        ui.label("LIST PROG");
     }
 
     fn ov_group(ui: &mut egui::Ui, a: &mut Acts, name: &str, val: u32, codes: [u8; 3], c: bool) {
@@ -3740,8 +3769,7 @@ impl App {
                     ("Page Haut / Bas", "Jog Z"),
                     ("+ / −", "Pas de jog"),
                     ("X / Y / Z", "Axe de la manivelle"),
-                    ("Ctrl + 1 à 6", "EDIT, MEMORY, MDI, OFFSET, TOOL, VPS"),
-                    ("Alt + 1 à 5", "GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING, PARAMÈTRES"),
+                    ("Ctrl + 1 à 8", "EDIT, MEMORY, MDI, OFFSET, TOOL, VPS, LIST PROG, MACHINE"),
                     ("Ctrl + / Ctrl −", "Agrandir / réduire toute l'interface"),
                 ] {
                     ui.label(RichText::new(k).monospace().strong());
@@ -3752,7 +3780,7 @@ impl App {
         });
     }
 
-    fn screen_machine(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+    fn screen_params(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let can = self.connected() && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
         let changed: usize = self
             .grbl_edit

@@ -100,7 +100,7 @@ pub fn tab(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Opti
     let col = if selected { Color32::WHITE } else { TEXT };
     let big = size.y >= 48.0;
     let (fs, ks) = if big { (17.0, 11.0) } else { (14.0, 10.0) };
-    let dy = if big { 8.0 } else { 6.5 };
+    let dy = if key.is_empty() { 0.0 } else if big { 8.0 } else { 6.5 };
     p.text(rect.center() - vec2(0.0, dy), Align2::CENTER_CENTER, text, FontId::proportional(fs), col);
     p.text(rect.center() + vec2(0.0, if big { 11.0 } else { 9.0 }), Align2::CENTER_CENTER, key, FontId::proportional(ks), if selected { Color32::from_rgb(170, 210, 240) } else { DIM });
     if let Some(b) = badge {
