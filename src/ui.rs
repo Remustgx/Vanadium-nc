@@ -1,0 +1,3166 @@
+//! Interface façon commande commande industrielle, pensée pour l'écran tactile :
+//! écran MEM (exécution), PROGRAM, GRAPHICS, CURRENT COMMANDS, OFFSET,
+//! OUTILS, PALPAGE, ALARMS, MDI, SETTING, panneau opérateur et manivelle.
+
+use crate::config::{self, Settings, Tool};
+use crate::gcode::{self, Analysis};
+use crate::link::{self, Cmd, Event, Pause, Target, SIM_PORT};
+use crate::protocol::{self, rt, Modal, Msg, Status};
+use crate::routines::{self, PCtx, Routine, Step, Wait};
+use crate::touch::{self as tc, NumSpec, ACCENT, CARD, CARD_HI, DIM, FIELD, LINE, TEXT};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::f32::consts::{PI, TAU};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+
+const GREEN: Color32 = Color32::from_rgb(30, 150, 60);
+const AMBER: Color32 = Color32::from_rgb(205, 145, 20);
+const RED: Color32 = Color32::from_rgb(185, 35, 35);
+const GRAY: Color32 = Color32::from_rgb(68, 74, 84);
+const CYAN: Color32 = Color32::from_rgb(120, 220, 255);
+const MAX_CONSOLE: usize = 800;
+const AXES: [&str; 3] = ["X", "Y", "Z"];
+
+// ---------------------------------------------------------------------------
+// Petits utilitaires
+// ---------------------------------------------------------------------------
+
+fn unit_f(inch: bool) -> f64 {
+    if inch {
+        25.4
+    } else {
+        1.0
+    }
+}
+
+fn fmt_len(mm: f64, inch: bool) -> String {
+    if inch {
+        format!("{:.4}", mm / 25.4)
+    } else {
+        format!("{:.3}", mm)
+    }
+}
+
+fn ulabel(inch: bool) -> &'static str {
+    if inch {
+        "po"
+    } else {
+        "mm"
+    }
+}
+
+fn fmt_secs(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn step_mm(idx: usize, inch: bool) -> f64 {
+    let mm = [0.001, 0.01, 0.1, 1.0, 10.0];
+    let inc = [0.0001, 0.001, 0.01, 0.1, 1.0];
+    if inch {
+        inc[idx.min(4)] * 25.4
+    } else {
+        mm[idx.min(4)]
+    }
+}
+
+fn step_label(idx: usize, inch: bool) -> String {
+    if inch {
+        ["0.0001", "0.001", "0.01", "0.1", "1.0"][idx.min(4)].to_string()
+    } else {
+        ["0.001", "0.01", "0.1", "1", "10"][idx.min(4)].to_string()
+    }
+}
+
+fn jog_cmd(axis: usize, dist_mm: f64, feed_mm: f64) -> Cmd {
+    Cmd::Line(format!("$J=G91G21{}{:.4}F{:.0}", AXES[axis], dist_mm, feed_mm))
+}
+
+/// Champ de longueur en unités d'affichage, stocké en mm (pavé numérique).
+fn len_edit(ui: &mut egui::Ui, title: &str, v: &mut f64, inch: bool) -> bool {
+    let u = unit_f(inch);
+    let mut d = *v / u;
+    let spec = NumSpec::new(title, if inch { 4 } else { 3 }).suffix(ulabel(inch));
+    if tc::num_field(ui, &mut d, &spec) {
+        *v = d * u;
+        true
+    } else {
+        false
+    }
+}
+
+fn feed_edit(ui: &mut egui::Ui, title: &str, v: &mut f64, inch: bool) {
+    let u = unit_f(inch);
+    let mut d = *v / u;
+    let spec = NumSpec::new(title, if inch { 1 } else { 0 }).suffix(if inch { "po/min" } else { "mm/min" }).range(0.1, 100000.0).width(140.0);
+    if tc::num_field(ui, &mut d, &spec) {
+        *v = d * u;
+    }
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+/// Distance d'un point à un segment.
+fn dist_seg(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let l2 = dot(ab, ab);
+    let t = if l2 < 1e-12 { 0.0 } else { (dot(ap, ab) / l2).clamp(0.0, 1.0) };
+    norm([ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t])
+}
+
+/// Style pour l'écran tactile : cibles de 40 px minimum, texte plus grand,
+/// barres de défilement larges.
+fn touch_style(mut style: egui::Style) -> egui::Style {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = tc::PANEL;
+    v.window_fill = Color32::from_rgb(30, 35, 44);
+    v.extreme_bg_color = FIELD;
+    v.faint_bg_color = Color32::from_rgb(28, 33, 41);
+    v.window_rounding = 12.0.into();
+    v.selection.bg_fill = tc::ACCENT_BG;
+    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
+        w.rounding = 6.0.into();
+    }
+    v.widgets.inactive.weak_bg_fill = CARD_HI;
+    v.widgets.inactive.bg_fill = CARD_HI;
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(55, 64, 79);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(66, 77, 95);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    style.visuals = v;
+    use egui::TextStyle as T;
+    style.text_styles.insert(T::Body, FontId::proportional(16.0));
+    style.text_styles.insert(T::Button, FontId::proportional(16.0));
+    style.text_styles.insert(T::Monospace, FontId::monospace(15.0));
+    style.text_styles.insert(T::Heading, FontId::proportional(21.0));
+    style.text_styles.insert(T::Small, FontId::proportional(13.0));
+    let sp = &mut style.spacing;
+    sp.item_spacing = vec2(8.0, 8.0);
+    sp.button_padding = vec2(12.0, 8.0);
+    sp.interact_size = vec2(44.0, 40.0);
+    sp.icon_width = 26.0;
+    sp.icon_width_inner = 14.0;
+    sp.icon_spacing = 8.0;
+    sp.combo_height = 420.0;
+    sp.scroll = egui::style::ScrollStyle { bar_width: 16.0, handle_min_length: 48.0, ..egui::style::ScrollStyle::solid() };
+    style.interaction.tooltip_delay = 0.6;
+    style
+}
+
+fn state_color(state: &str) -> Color32 {
+    match state {
+        "Idle" => Color32::from_rgb(70, 200, 90),
+        "Run" | "Jog" | "Home" => Color32::from_rgb(80, 150, 255),
+        "Hold" | "Door" | "Check" => Color32::from_rgb(240, 180, 40),
+        "Alarm" => Color32::from_rgb(240, 70, 70),
+        _ => Color32::GRAY,
+    }
+}
+
+fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::none().fill(fill).inner_margin(10.0).rounding(8.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    });
+    ui.add_space(4.0);
+}
+
+fn wcs_index(k: &str) -> Option<usize> {
+    match k {
+        "G54" => Some(0),
+        "G55" => Some(1),
+        "G56" => Some(2),
+        "G57" => Some(3),
+        "G58" => Some(4),
+        "G59" => Some(5),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Types de l'interface
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Mem,
+    Program,
+    Graphics,
+    Current,
+    Offset,
+    Tools,
+    Probe,
+    Alarms,
+    Mdi,
+    Setting,
+    Machine,
+}
+
+const SCREENS: [(Screen, &str); 11] = [
+    (Screen::Mem, "MEM"),
+    (Screen::Program, "PROGRAMME"),
+    (Screen::Graphics, "GRAPHIQUE"),
+    (Screen::Current, "COMMANDES"),
+    (Screen::Offset, "OFFSET"),
+    (Screen::Tools, "OUTILS"),
+    (Screen::Probe, "PALPAGE"),
+    (Screen::Alarms, "ALARMES"),
+    (Screen::Mdi, "MDI"),
+    (Screen::Setting, "SETTING"),
+    (Screen::Machine, "PARAMÈTRES"),
+];
+
+/// Type d'éditeur pour un paramètre GRBL.
+#[derive(Clone, Copy, PartialEq)]
+enum PK {
+    Num,
+    Int,
+    Bool,
+    Mask,
+}
+
+/// Paramètres GRBL 1.1 ($$), groupés comme les pages PARAMETERS de industrielle.
+const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
+    (
+        "Moteurs et signaux",
+        &[
+            (0, "Durée d'impulsion de pas", PK::Int, "µs"),
+            (1, "Délai avant mise en veille des moteurs (255 = toujours actifs)", PK::Int, "ms"),
+            (2, "Inverser le signal de pas", PK::Mask, ""),
+            (3, "Inverser la direction", PK::Mask, ""),
+            (4, "Inverser le signal d'activation des pilotes", PK::Bool, ""),
+            (5, "Inverser les fins de course", PK::Bool, ""),
+            (6, "Inverser le palpeur", PK::Bool, ""),
+        ],
+    ),
+    (
+        "Rapports et trajectoire",
+        &[
+            (10, "Masque du rapport d'état (1 = MPos, 2 = tampon)", PK::Int, ""),
+            (11, "Déviation de jonction (vitesse dans les coins)", PK::Num, "mm"),
+            (12, "Tolérance des arcs", PK::Num, "mm"),
+            (13, "Rapports en pouces (laisser à 0 pour ce logiciel)", PK::Bool, ""),
+        ],
+    ),
+    (
+        "Limites et homing",
+        &[
+            (20, "Limites logicielles (exige le homing)", PK::Bool, ""),
+            (21, "Limites matérielles (interrupteurs)", PK::Bool, ""),
+            (22, "Cycle de homing", PK::Bool, ""),
+            (23, "Direction du homing (coché = vers le négatif)", PK::Mask, ""),
+            (24, "Avance de homing fine", PK::Num, "mm/min"),
+            (25, "Avance de recherche du homing", PK::Num, "mm/min"),
+            (26, "Anti-rebond des interrupteurs", PK::Int, "ms"),
+            (27, "Dégagement après homing", PK::Num, "mm"),
+        ],
+    ),
+    (
+        "Broche",
+        &[
+            (30, "Vitesse de broche maximale (PWM 100 %)", PK::Num, "tr/min"),
+            (31, "Vitesse de broche minimale", PK::Num, "tr/min"),
+            (32, "Mode laser (garder à 0 pour une fraiseuse)", PK::Bool, ""),
+        ],
+    ),
+    (
+        "Axes : pas par mm",
+        &[(100, "X", PK::Num, "pas/mm"), (101, "Y", PK::Num, "pas/mm"), (102, "Z", PK::Num, "pas/mm")],
+    ),
+    (
+        "Axes : vitesse maximale",
+        &[(110, "X", PK::Num, "mm/min"), (111, "Y", PK::Num, "mm/min"), (112, "Z", PK::Num, "mm/min")],
+    ),
+    (
+        "Axes : accélération",
+        &[(120, "X", PK::Num, "mm/s²"), (121, "Y", PK::Num, "mm/s²"), (122, "Z", PK::Num, "mm/s²")],
+    ),
+    (
+        "Axes : course maximale",
+        &[(130, "X", PK::Num, "mm"), (131, "Y", PK::Num, "mm"), (132, "Z", PK::Num, "mm")],
+    ),
+];
+
+fn known_param(n: u32) -> bool {
+    GRBL_PARAMS.iter().any(|(_, l)| l.iter().any(|p| p.0 == n))
+}
+
+fn fmt_param(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{:.0}", v)
+    } else {
+        format!("{:.3}", v)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ProbeKind {
+    SurfaceZ,
+    Edge(u8, i8),
+    Corner(i8, i8),
+    Bore,
+    Boss,
+}
+
+struct Prog {
+    name: String,
+    path: PathBuf,
+    raw: Vec<String>,
+    clean: Vec<String>,
+    an: Analysis,
+}
+
+struct Hist {
+    t: Duration,
+    kind: &'static str,
+    code: u32,
+    text: String,
+}
+
+#[derive(Clone, Copy)]
+struct Gfx {
+    yaw: f32,
+    pitch: f32,
+    zoom: f32,
+    pan: Vec2,
+}
+
+struct Browser {
+    dir: PathBuf,
+    entries: Vec<(String, bool)>,
+}
+
+impl Browser {
+    fn new(dir: PathBuf) -> Self {
+        let exts = [".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci"];
+        let mut entries: Vec<(String, bool)> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        if name.starts_with('.') {
+                            return None;
+                        }
+                        let is_dir = e.path().is_dir();
+                        let low = name.to_lowercase();
+                        (is_dir || exts.iter().any(|x| low.ends_with(x))).then_some((name, is_dir))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        Self { dir, entries }
+    }
+}
+
+enum ConfirmAct {
+    Start,
+    Restart { start: usize, pre: Vec<String>, tool: u32 },
+}
+
+struct Confirm {
+    title: String,
+    text: String,
+    action: ConfirmAct,
+}
+
+enum UiAct {
+    Connect,
+    Disconnect,
+    Refresh,
+    CycleStart,
+    Reset,
+    ToggleSB,
+    ToggleOpt,
+    ToggleBD,
+    OpenBrowser,
+    OpenFile(PathBuf),
+    Reload,
+    PrepareRestart,
+    Confirm(bool),
+    Mm(String),
+    ToolChange(u32),
+    NextTool,
+    Measure(usize),
+    AddTool,
+    RemoveTool(usize),
+    RunProbe,
+    AbortRoutine,
+    ReadEnvelope,
+    TakeTc,
+    Mdi(String),
+    Jog(usize, f64),
+    ResetZref,
+    ResetParts,
+    ClearHistory,
+    WriteGrbl,
+    RevertGrbl,
+    ExportGrbl,
+}
+
+/// Infos du bloc en cours pour l'écran MEM (recalculées quand la ligne change).
+struct MemInfo {
+    feed_mm: f64,
+    s: f64,
+    spindle: i32,
+    tool: u32,
+    next_tool: Option<u32>,
+}
+
+#[derive(Default)]
+struct Acts {
+    cmds: Vec<Cmd>,
+    ui: Vec<UiAct>,
+}
+
+// ---------------------------------------------------------------------------
+// Application
+// ---------------------------------------------------------------------------
+
+pub struct App {
+    ports: Vec<String>,
+    port: String,
+    baud: u32,
+    tx: Option<Sender<Cmd>>,
+    rx: Option<Receiver<Event>>,
+    conn_name: String,
+
+    st: Status,
+    modal: Modal,
+    offsets: HashMap<String, [f64; 3]>,
+    tlo: f64,
+    last_prb: Option<([f64; 3], bool)>,
+    grbl: BTreeMap<u32, f64>,
+    grbl_edit: BTreeMap<u32, f64>,
+    alarm: Option<u32>,
+
+    console: VecDeque<String>,
+    mdi: String,
+    history: Vec<Hist>,
+    t0: Instant,
+
+    prog: Option<Prog>,
+    streaming: bool,
+    paused: bool,
+    sent: usize,
+    acked: usize,
+    follow: bool,
+    restart_line: usize,
+    cycle_t: Option<Instant>,
+    last_cycle: Option<Duration>,
+
+    sb: bool,
+    opt: bool,
+    bd: bool,
+
+    screen: Screen,
+    step_idx: usize,
+    h_axis: usize,
+    h_acc: f32,
+    h_rot: f32,
+    h_angle: f32,
+    continuous: bool,
+    gfx: Gfx,
+    mem_gfx: Gfx,
+    jog_held: Option<(usize, f64)>,
+
+    // Suivi du bloc réellement exécuté (d'après la position de l'outil)
+    exec_seg: usize,
+    exec_line: Option<usize>,
+    track_prev: [f64; 3],
+    mem_cache: Option<(usize, MemInfo)>,
+
+    wcs_edit: [[f64; 3]; 6],
+    wcs_dirty: [bool; 6],
+
+    tools: Vec<Tool>,
+    settings: Settings,
+    saved: String,
+    last_save: Instant,
+
+    routine: Option<Routine>,
+    sync_id: u64,
+    need_tlo: bool,
+    probe_kind: ProbeKind,
+    browser: Option<Browser>,
+    confirm: Option<Confirm>,
+    last_offsets_req: Instant,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        cc.egui_ctx.set_style(touch_style((*cc.egui_ctx.style()).clone()));
+
+        let (settings, tools) = config::load();
+        let saved = config::snapshot(&settings, &tools);
+        let mut app = Self {
+            ports: vec![],
+            port: String::new(),
+            baud: 115200,
+            tx: None,
+            rx: None,
+            conn_name: String::new(),
+            st: Status::default(),
+            modal: Modal::default(),
+            offsets: HashMap::new(),
+            tlo: 0.0,
+            last_prb: None,
+            grbl: BTreeMap::new(),
+            grbl_edit: BTreeMap::new(),
+            alarm: None,
+            console: VecDeque::new(),
+            mdi: String::new(),
+            history: vec![],
+            t0: Instant::now(),
+            prog: None,
+            streaming: false,
+            paused: false,
+            sent: 0,
+            acked: 0,
+            follow: true,
+            restart_line: 0,
+            cycle_t: None,
+            last_cycle: None,
+            sb: false,
+            opt: false,
+            bd: false,
+            screen: Screen::Mem,
+            step_idx: 2,
+            h_axis: 0,
+            h_acc: 0.0,
+            h_rot: 0.0,
+            h_angle: 0.0,
+            continuous: false,
+            gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
+            mem_gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
+            jog_held: None,
+            exec_seg: 0,
+            exec_line: None,
+            track_prev: [0.0; 3],
+            mem_cache: None,
+            wcs_edit: [[0.0; 3]; 6],
+            wcs_dirty: [false; 6],
+            tools,
+            settings,
+            saved,
+            last_save: Instant::now(),
+            routine: None,
+            sync_id: 0,
+            need_tlo: false,
+            probe_kind: ProbeKind::SurfaceZ,
+            browser: None,
+            confirm: None,
+            last_offsets_req: Instant::now(),
+        };
+        app.refresh_ports();
+        app.log("Bienvenue. Choisis un port (ou SIMULATION) puis Connecter.");
+        app
+    }
+
+    // ---- Bases ------------------------------------------------------------
+
+    fn connected(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    fn send(&self, c: Cmd) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(c);
+        }
+    }
+
+    /// Commande dont les valeurs sont en mm : force G21 puis remet G20 si besoin.
+    fn send_mm(&self, s: String) {
+        if self.modal.inch() {
+            self.send(Cmd::Line("G21".into()));
+            self.send(Cmd::Line(s));
+            self.send(Cmd::Line("G20".into()));
+        } else {
+            self.send(Cmd::Line(s));
+        }
+    }
+
+    fn send_opts(&self) {
+        self.send(Cmd::SetOpts { sb: self.sb, opt: self.opt, bd: self.bd });
+    }
+
+    fn log(&mut self, s: impl Into<String>) {
+        self.console.push_back(s.into());
+        while self.console.len() > MAX_CONSOLE {
+            self.console.pop_front();
+        }
+    }
+
+    fn hist(&mut self, kind: &'static str, code: u32, text: String) {
+        self.history.push(Hist { t: self.t0.elapsed(), kind, code, text });
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.sync_id += 1;
+        self.sync_id
+    }
+
+    fn tool_h(&self, t: u32) -> Option<f64> {
+        self.tools.iter().find(|x| x.num == t).map(|x| x.h)
+    }
+
+    fn can_move(&self) -> bool {
+        self.connected() && !self.streaming && self.routine.is_none()
+    }
+
+    fn refresh_ports(&mut self) {
+        let mut v: Vec<String> = serialport::available_ports()
+            .map(|v| v.into_iter().map(|p| p.port_name).collect())
+            .unwrap_or_default();
+        v.push(SIM_PORT.to_string());
+        self.ports = v;
+        if !self.ports.contains(&self.port) {
+            self.port = self
+                .ports
+                .iter()
+                .find(|p| p.contains("ttyUSB") || p.contains("ttyACM"))
+                .unwrap_or(&self.ports[self.ports.len() - 1])
+                .clone();
+        }
+    }
+
+    fn connect(&mut self, ctx: &egui::Context) {
+        let target = if self.port == SIM_PORT { Target::Sim } else { Target::Serial(self.port.clone(), self.baud) };
+        let (tx, rx) = link::spawn(target, ctx.clone());
+        self.tx = Some(tx);
+        self.rx = Some(rx);
+        self.send_opts();
+    }
+
+    // ---- Programme --------------------------------------------------------
+
+    fn load_file(&mut self, path: &Path) {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
+                let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+                let an = gcode::analyze(&clean, self.settings.rapid);
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if let Some(d) = path.parent() {
+                    self.settings.last_dir = d.to_string_lossy().to_string();
+                }
+                self.log(format!("[Programme chargé : {name}, {} lignes, durée estimée {}]", raw.len(), fmt_secs(an.total)));
+                self.prog = Some(Prog { name, path: path.to_path_buf(), raw, clean, an });
+                self.restart_line = 0;
+                self.mem_cache = None;
+                self.exec_line = None;
+                self.acked = 0;
+                self.sent = 0;
+            }
+            Err(e) => self.log(format!("[Impossible d'ouvrir {} : {e}]", path.display())),
+        }
+    }
+
+    fn limit_check(&self) -> Option<String> {
+        let p = self.prog.as_ref()?;
+        if !p.an.has_motion {
+            return None;
+        }
+        let inch = self.settings.inch;
+        let mut v = Vec::new();
+        for k in 0..3 {
+            let lo = p.an.min[k] + self.st.wco[k];
+            let hi = p.an.max[k] + self.st.wco[k];
+            if lo < self.settings.env_min[k] - 0.001 || hi > self.settings.env_max[k] + 0.001 {
+                v.push(format!(
+                    "{} : programme de {} à {} (machine), course de {} à {}",
+                    AXES[k],
+                    fmt_len(lo, inch),
+                    fmt_len(hi, inch),
+                    fmt_len(self.settings.env_min[k], inch),
+                    fmt_len(self.settings.env_max[k], inch)
+                ));
+            }
+        }
+        (!v.is_empty()).then(|| v.join("\n"))
+    }
+
+    fn start_file(&mut self, start: usize, preamble: Vec<String>, tool: u32) {
+        let Some(p) = &self.prog else { return };
+        let lines = p.clean.clone();
+        let first_seg = p.an.segs.iter().position(|sg| sg.line as usize >= start).unwrap_or(p.an.segs.len());
+        self.send_opts();
+        self.send(Cmd::StartFile { lines, start, preamble, tool });
+        self.streaming = true;
+        self.paused = false;
+        self.sent = start;
+        self.acked = start;
+        self.cycle_t = Some(Instant::now());
+        self.exec_line = None;
+        self.exec_seg = first_seg;
+        self.track_prev = self.st.wpos;
+        self.log(format!("[CYCLE START, ligne {}]", start + 1));
+    }
+
+    fn cycle_start(&mut self) {
+        if let Some(r) = &mut self.routine {
+            if matches!(r.wait, Wait::Prompt(_)) {
+                r.wait = Wait::None;
+                return;
+            }
+        }
+        if !self.connected() {
+            return;
+        }
+        if self.paused {
+            self.paused = false;
+            self.send(Cmd::ResumeFile);
+            return;
+        }
+        if self.st.state == "Hold" {
+            self.send(Cmd::Realtime(rt::CYCLE_START));
+            return;
+        }
+        if !self.streaming && self.routine.is_none() && self.prog.is_some() && self.st.state == "Idle" {
+            if let Some(w) = self.limit_check() {
+                self.confirm = Some(Confirm {
+                    title: "Attention : course machine".into(),
+                    text: format!("{w}\n\nLe programme dépasse la course définie dans SETTING\n(calcul fait avec l'origine pièce active).\n\nDémarrer quand même ?"),
+                    action: ConfirmAct::Start,
+                });
+            } else {
+                let t = self.settings.current_tool;
+                self.start_file(0, vec![], t);
+            }
+        }
+    }
+
+    fn prepare_restart(&mut self) {
+        let Some(p) = &self.prog else { return };
+        if p.clean.is_empty() {
+            return;
+        }
+        let n = self.restart_line.min(p.clean.len() - 1);
+        let sc = gcode::scan_to(&p.clean, n);
+        let h = self.tool_h(sc.tool);
+        let pre = gcode::restart_preamble(&sc, self.settings.safe_z, h, self.settings.restart_clear);
+        let mut text = format!("Reprise à la ligne {} :\n    {}\n\nPréambule envoyé avant :\n", n + 1, p.raw[n].trim());
+        for l in &pre {
+            text += &format!("    {l}\n");
+        }
+        if sc.tool != self.settings.current_tool {
+            text += &format!(
+                "\n⚠ Le programme utilise T{} à cet endroit, l'outil dans la broche est T{}.",
+                sc.tool, self.settings.current_tool
+            );
+        }
+        if !sc.abs {
+            text += "\n⚠ Mode incrémental (G91) actif à cet endroit : reprise risquée.";
+        }
+        let tool = sc.tool;
+        self.confirm = Some(Confirm { title: "Reprise de programme".into(), text, action: ConfirmAct::Restart { start: n, pre, tool } });
+    }
+
+    // ---- Routines -----------------------------------------------------------
+
+    fn start_routine(&mut self, name: String, steps: Vec<Step>, inch: bool) {
+        if !self.connected() {
+            return;
+        }
+        if self.routine.is_some() {
+            self.log("[Une routine est déjà en cours]");
+            return;
+        }
+        self.log(format!("[Routine : {name}]"));
+        self.routine = Some(Routine::new(name, steps, inch));
+    }
+
+    fn tool_change(&mut self, t: u32, from_file: bool, inch: Option<bool>) {
+        let h = self.tool_h(t);
+        let desc = self.tools.iter().find(|x| x.num == t).map(|x| x.desc.clone()).unwrap_or_default();
+        let steps = routines::tool_change(t, h, &desc, self.settings.tc_pos, from_file);
+        let inch = inch.unwrap_or_else(|| self.modal.inch());
+        self.start_routine(format!("Changement d'outil T{t}"), steps, inch);
+    }
+
+    fn on_m6(&mut self, tool: u32, line: usize) {
+        if tool != 0 && tool == self.settings.current_tool {
+            self.log(format!("[M6 : T{tool} est déjà dans la broche]"));
+            self.send(Cmd::ResumeFile);
+            return;
+        }
+        let inch = self.prog.as_ref().map_or(false, |p| gcode::scan_to(&p.clean, line).inch);
+        self.tool_change(tool, true, Some(inch));
+    }
+
+    fn run_probe(&mut self) {
+        let p = self.settings.probe.clone();
+        let wcs = p.wcs.clamp(1, 6);
+        let g92 = self.offsets.get("G92").copied().unwrap_or([0.0; 3]);
+        let c = PCtx { p, wcs, g92, tlo: self.tlo, start: self.st.mpos };
+        let (name, steps) = match self.probe_kind {
+            ProbeKind::SurfaceZ => ("Palpage surface Z", routines::surface_z(&c)),
+            ProbeKind::Edge(ax, d) => ("Palpage d'arête", routines::edge(&c, ax as usize, d as f64)),
+            ProbeKind::Corner(dx, dy) => ("Palpage de coin", routines::corner(&c, dx as f64, dy as f64)),
+            ProbeKind::Bore => ("Centre d'alésage", routines::bore(&c)),
+            ProbeKind::Boss => ("Centre de bossage", routines::boss(&c)),
+        };
+        let inch = self.modal.inch();
+        self.start_routine(name.to_string(), steps, inch);
+    }
+
+    fn tick_routine(&mut self) {
+        for _ in 0..64 {
+            let Some(mut r) = self.routine.take() else { return };
+            if !matches!(r.wait, Wait::None) {
+                self.routine = Some(r);
+                return;
+            }
+            let Some(step) = r.steps.pop_front() else {
+                self.log(format!("[Routine terminée : {}]", r.name));
+                self.send(Cmd::Hidden("$#".into()));
+                return;
+            };
+            let mut keep = true;
+            match step {
+                Step::G(s) => self.send(Cmd::Line(s)),
+                Step::Sync => {
+                    let id = self.next_id();
+                    self.send(Cmd::Sync(id));
+                    r.wait = Wait::Sync(id);
+                }
+                Step::Probe { gcode, key } => {
+                    self.last_prb = None;
+                    self.send(Cmd::Line(gcode));
+                    let id = self.next_id();
+                    self.send(Cmd::Sync(id));
+                    r.wait = Wait::Probe(id, key);
+                }
+                Step::Prompt(m) => r.wait = Wait::Prompt(m),
+                Step::Compute(f) => match f(&r.vals) {
+                    Ok(st) => {
+                        for s in st.into_iter().rev() {
+                            r.steps.push_front(s);
+                        }
+                    }
+                    Err(e) => {
+                        self.log(format!("[Routine annulée : {e}]"));
+                        self.hist("ROUTINE", 0, e);
+                        keep = false;
+                    }
+                },
+                Step::SetTool(t) => self.settings.current_tool = t,
+                Step::ResumeFile => self.send(Cmd::ResumeFile),
+                Step::Msg(m) => {
+                    self.log(format!("[{m}]"));
+                    self.hist("MESURE", 0, m);
+                }
+            }
+            if keep {
+                self.routine = Some(r);
+            }
+        }
+    }
+
+    fn on_synced(&mut self, id: u64) {
+        let mut abort: Option<String> = None;
+        if let Some(r) = &mut self.routine {
+            match &r.wait {
+                Wait::Sync(w) if *w == id => r.wait = Wait::None,
+                Wait::Probe(w, key) if *w == id => match self.last_prb {
+                    Some((p, true)) => {
+                        let k = key.clone();
+                        r.vals.insert(k, p);
+                        r.wait = Wait::None;
+                    }
+                    _ => abort = Some("palpage sans contact".into()),
+                },
+                _ => {}
+            }
+        }
+        if let Some(m) = abort {
+            self.routine = None;
+            self.log(format!("[Routine annulée : {m}]"));
+            self.hist("ROUTINE", 0, m);
+        }
+    }
+
+    // ---- Outils -------------------------------------------------------------
+
+    fn measure_tool(&mut self, i: usize) {
+        if i >= self.tools.len() {
+            return;
+        }
+        let z = self.st.mpos[2];
+        let num = self.tools[i].num;
+        let h = match self.settings.z_ref {
+            None => {
+                self.settings.z_ref = Some(z);
+                self.log(format!("[Référence Z fixée à {z:.3} (machine) avec T{num}]"));
+                0.0
+            }
+            Some(r) => z - r,
+        };
+        self.tools[i].h = h;
+        self.log(format!("[TOOL OFFSET MEASURE : T{num} H = {h:.4} mm]"));
+        if num == self.settings.current_tool {
+            self.send_mm(format!("G43.1Z{h:.4}"));
+            self.send(Cmd::Hidden("$#".into()));
+        }
+    }
+
+    fn mdi_line(&mut self, s: String) {
+        let s = s.trim().to_string();
+        if s.is_empty() {
+            return;
+        }
+        let cl = gcode::clean_line(&s);
+        if gcode::has_m(&cl, 6.0) {
+            let t = gcode::t_word(&cl).unwrap_or(self.settings.current_tool);
+            let rest = gcode::remove_m(&cl, 6.0);
+            if !rest.is_empty() {
+                self.send(Cmd::Line(rest));
+            }
+            self.tool_change(t, false, None);
+        } else {
+            self.send(Cmd::Line(s));
+        }
+    }
+
+    fn key_jog(&mut self, axis: usize, dir: f64) {
+        if !self.can_move() {
+            return;
+        }
+        let feed = self.settings.jog_feed;
+        if self.continuous {
+            let m = self.st.mpos[axis];
+            let room = (if dir > 0.0 { self.settings.env_max[axis] - m } else { m - self.settings.env_min[axis] }) - 0.5;
+            if room > 0.05 {
+                self.send(jog_cmd(axis, dir * room, feed));
+            }
+        } else {
+            let st = step_mm(self.step_idx, self.settings.inch);
+            self.send(jog_cmd(axis, dir * st, feed));
+        }
+    }
+
+    fn autosave(&mut self) {
+        if self.last_save.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        self.last_save = Instant::now();
+        let snap = config::snapshot(&self.settings, &self.tools);
+        if snap != self.saved {
+            if let Err(e) = config::save(&self.settings, &self.tools) {
+                self.log(format!("[Sauvegarde impossible : {e}]"));
+            }
+            self.saved = snap;
+        }
+    }
+
+    // ---- Événements -----------------------------------------------------------
+
+    fn poll_events(&mut self) {
+        let mut evs = Vec::new();
+        if let Some(rx) = &self.rx {
+            while let Ok(e) = rx.try_recv() {
+                evs.push(e);
+            }
+        }
+        for e in evs {
+            self.on_event(e);
+        }
+    }
+
+    fn on_event(&mut self, e: Event) {
+        match e {
+            Event::Connected(n) => {
+                self.log(format!("[Connecté : {n}]"));
+                self.conn_name = n;
+            }
+            Event::Rx(l) => self.log(l),
+            Event::Tx(l) => self.log(format!("> {l}")),
+            Event::Status(s) => {
+                if s.state != "Alarm" {
+                    self.alarm = None;
+                }
+                let idle = s.state == "Idle";
+                self.st = s;
+                if self.streaming {
+                    self.track_exec();
+                }
+                if idle && self.need_tlo {
+                    self.need_tlo = false;
+                    let t = self.settings.current_tool;
+                    if let Some(h) = self.tool_h(t) {
+                        self.send(Cmd::Line(format!("G21G43.1Z{h:.4}")));
+                        self.log(format!("[Correction de T{t} réappliquée : H {h:.4} mm]"));
+                    }
+                }
+            }
+            Event::Msg(m) => match m {
+                Msg::Gc(w) => self.modal = Modal { words: w },
+                Msg::Offset(k, v) => {
+                    if let Some(n) = wcs_index(&k) {
+                        if !self.wcs_dirty[n] {
+                            self.wcs_edit[n] = v;
+                        }
+                    }
+                    self.offsets.insert(k, v);
+                }
+                Msg::Tlo(v) => self.tlo = v,
+                Msg::Prb(p, ok) => self.last_prb = Some((p, ok)),
+                Msg::Text(t) => {
+                    if let Some(m) = t.strip_prefix("MSG:") {
+                        self.hist("MSG", 0, m.to_string());
+                    }
+                }
+            },
+            Event::Setting(k, v) => {
+                // On ne remplace pas une valeur que l'utilisateur est en train de modifier.
+                let old = self.grbl.insert(k, v);
+                let e = self.grbl_edit.entry(k).or_insert(v);
+                if old.map_or(true, |o| (*e - o).abs() < 1e-9) {
+                    *e = v;
+                }
+            }
+            Event::Synced(id) => self.on_synced(id),
+            Event::Progress { sent, acked } => {
+                self.sent = sent;
+                self.acked = acked;
+            }
+            Event::Paused(p) => match p {
+                Pause::SingleBlock => self.paused = true,
+                Pause::ToolChange { tool, line } => self.on_m6(tool, line),
+            },
+            Event::FileEnd { ok, msg } => {
+                self.streaming = false;
+                self.paused = false;
+                self.log(format!("[{msg}]"));
+                if ok {
+                    self.settings.parts += 1;
+                    if let Some(t) = self.cycle_t {
+                        self.last_cycle = Some(t.elapsed());
+                    }
+                    self.acked = self.prog.as_ref().map_or(0, |p| p.raw.len());
+                } else {
+                    self.hist("PROGRAMME", 0, msg);
+                }
+                self.cycle_t = None;
+                self.exec_line = None;
+            }
+            Event::Alarm(n) => {
+                self.alarm = Some(n);
+                self.hist("ALARME", n, protocol::alarm_text(n).to_string());
+                if self.routine.take().is_some() {
+                    self.log("[Routine annulée par l'alarme]");
+                }
+            }
+            Event::GrblError { code, line, cmd } => {
+                let mut t = protocol::error_text(code).to_string();
+                if let Some(l) = line {
+                    t = format!("{t} (ligne {} : {cmd})", l + 1);
+                }
+                self.log(format!("error:{code} : {t}"));
+                self.hist("ERREUR", code, t);
+            }
+            Event::Reset => {
+                self.exec_line = None;
+                self.streaming = false;
+                self.paused = false;
+                self.cycle_t = None;
+                if self.routine.take().is_some() {
+                    self.log("[Routine annulée (reset)]");
+                }
+                self.need_tlo = self.settings.current_tool != 0;
+            }
+            Event::Error(s) => {
+                self.log(format!("[ERREUR] {s}"));
+                self.hist("SYSTÈME", 0, s);
+            }
+            Event::Disconnected => {
+                self.tx = None;
+                self.rx = None;
+                self.streaming = false;
+                self.paused = false;
+                self.routine = None;
+                self.st = Status::default();
+                self.conn_name.clear();
+                self.log("[Déconnecté]");
+            }
+        }
+    }
+
+    // ---- Clavier ---------------------------------------------------------------
+
+    fn keys(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        // Pas de raccourci pendant une saisie (Échap ferait un RESET).
+        if ctx.wants_keyboard_input() || tc::keypad_open(ctx) || self.confirm.is_some() {
+            return;
+        }
+        use egui::Key as K;
+        let events = ctx.input(|i| i.events.clone());
+        for e in events {
+            let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { continue };
+            if repeat {
+                continue;
+            }
+            let jog = match key {
+                K::ArrowLeft => Some((0, -1.0)),
+                K::ArrowRight => Some((0, 1.0)),
+                K::ArrowUp => Some((1, 1.0)),
+                K::ArrowDown => Some((1, -1.0)),
+                K::PageUp => Some((2, 1.0)),
+                K::PageDown => Some((2, -1.0)),
+                _ => None,
+            };
+            if let Some((ax, d)) = jog {
+                if pressed {
+                    a.ui.push(UiAct::Jog(ax, d));
+                } else if self.continuous {
+                    a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
+                }
+                continue;
+            }
+            if !pressed {
+                continue;
+            }
+            let screens = [K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6, K::Num7, K::Num8, K::Num9, K::Num0];
+            if modifiers.ctrl {
+                if let Some(i) = screens.iter().position(|k| *k == key) {
+                    self.screen = SCREENS[i].0;
+                }
+                continue;
+            }
+            match key {
+                K::Space => a.cmds.push(Cmd::Realtime(rt::FEED_HOLD)),
+                K::Escape => a.ui.push(UiAct::Reset),
+                K::Plus | K::Equals => self.step_idx = (self.step_idx + 1).min(4),
+                K::Minus => self.step_idx = self.step_idx.saturating_sub(1),
+                K::X => self.h_axis = 0,
+                K::Y => self.h_axis = 1,
+                K::Z => self.h_axis = 2,
+                _ => {}
+            }
+        }
+    }
+
+    // ---- Suivi du bloc exécuté -----------------------------------------------------
+
+    /// GRBL ne dit pas quelle ligne il exécute (le tampon a ~15 blocs d'avance) :
+    /// on retrouve le segment du parcours sur lequel se trouve l'outil,
+    /// en avançant seulement, parmi les lignes déjà acceptées.
+    fn track_exec(&mut self) {
+        let Some(p) = &self.prog else { return };
+        let segs = &p.an.segs;
+        if self.exec_seg >= segs.len() {
+            return;
+        }
+        let pos = self.st.wpos;
+        let prev = self.track_prev;
+        let mv = [pos[0] - prev[0], pos[1] - prev[1], pos[2] - prev[2]];
+        let moving = norm(mv) > 0.002;
+        // Fenêtre proche : bloc courant + bloc de mouvement suivant
+        let cur_line = segs[self.exec_seg].line;
+        let next_line = segs[self.exec_seg..].iter().map(|sg| sg.line).find(|l| *l > cur_line).unwrap_or(cur_line);
+        let near_end = segs[self.exec_seg..].iter().position(|sg| sg.line > next_line).map_or(segs.len(), |k| self.exec_seg + k);
+        // Fenêtre large : tout ce que GRBL a déjà accepté
+        let limit = self.acked as u32;
+        let far_end = segs[self.exec_seg..].iter().take(20_000).position(|sg| sg.line > limit).map_or((self.exec_seg + 20_000).min(segs.len()), |k| self.exec_seg + k);
+        let score = |j: usize| -> f64 {
+            let sg = &segs[j];
+            let a = sg.a.map(|v| v as f64);
+            let b = sg.b.map(|v| v as f64);
+            let mut d = dist_seg(pos, a, b);
+            // un segment parcouru à l'envers ne peut pas être le bon (aller-retour)
+            if moving && dot(mv, [b[0] - a[0], b[1] - a[1], b[2] - a[2]]) < 0.0 {
+                d += 5.0;
+            }
+            d
+        };
+        // 1) sur le parcours, près du bloc courant ; 2) sur le parcours, plus loin ;
+        // 3) sinon le plus proche du bloc courant / suivant, s'il est raisonnable.
+        let found = (self.exec_seg..near_end.max(self.exec_seg + 1).min(segs.len()))
+            .find(|&j| score(j) < 0.1)
+            .or_else(|| (near_end..far_end).find(|&j| score(j) < 0.1))
+            .or_else(|| {
+                (self.exec_seg..near_end.max(self.exec_seg + 1).min(segs.len()))
+                    .map(|j| (j, score(j)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .filter(|(_, d)| *d < 3.0)
+                    .map(|(j, _)| j)
+            });
+        if let Some(j) = found {
+            self.exec_seg = j;
+            self.exec_line = Some(segs[j].line as usize);
+        }
+        if moving {
+            self.track_prev = pos;
+        }
+    }
+
+    /// Ligne affichée comme active : celle qu'exécute la machine, sinon la dernière acceptée.
+    fn active_line(&self) -> usize {
+        self.exec_line.unwrap_or(self.acked)
+    }
+
+    /// (départ, arrivée) du bloc actif en mm, repère pièce.
+    fn active_move(&self) -> Option<([f64; 3], [f64; 3])> {
+        let p = self.prog.as_ref()?;
+        let line = self.exec_line? as u32;
+        let segs = &p.an.segs;
+        let mut i = self.exec_seg.min(segs.len().checked_sub(1)?);
+        if segs[i].line != line {
+            return None;
+        }
+        while i > 0 && segs[i - 1].line == line {
+            i -= 1;
+        }
+        let start = segs[i].a.map(|v| v as f64);
+        let mut k = self.exec_seg;
+        while k + 1 < segs.len() && segs[k + 1].line == line {
+            k += 1;
+        }
+        Some((start, segs[k].b.map(|v| v as f64)))
+    }
+
+    fn mem_info(&mut self, line: usize) -> Option<&MemInfo> {
+        let p = self.prog.as_ref()?;
+        if self.mem_cache.as_ref().map_or(true, |(l, _)| *l != line) {
+            let n = (line + 1).min(p.clean.len());
+            let sc = gcode::scan_to(&p.clean, n);
+            let next_tool = p.clean.iter().skip(n).take(200_000).find_map(|l| gcode::t_word(l).filter(|t| *t != sc.tool));
+            let u = if sc.inch { 25.4 } else { 1.0 };
+            let info = MemInfo { feed_mm: sc.feed_raw * u, s: sc.s, spindle: sc.spindle, tool: sc.tool, next_tool };
+            self.mem_cache = Some((line, info));
+        }
+        self.mem_cache.as_ref().map(|(_, i)| i)
+    }
+
+    // ---- Actions ----------------------------------------------------------------
+
+    fn apply(&mut self, a: Acts, ctx: &egui::Context) {
+        for u in a.ui {
+            match u {
+                UiAct::Connect => self.connect(ctx),
+                UiAct::Disconnect => self.send(Cmd::Disconnect),
+                UiAct::Refresh => self.refresh_ports(),
+                UiAct::CycleStart => self.cycle_start(),
+                UiAct::Reset => {
+                    self.send(Cmd::SoftReset);
+                    self.routine = None;
+                    self.paused = false;
+                }
+                UiAct::ToggleSB => {
+                    self.sb = !self.sb;
+                    self.send_opts();
+                }
+                UiAct::ToggleOpt => {
+                    self.opt = !self.opt;
+                    self.send_opts();
+                }
+                UiAct::ToggleBD => {
+                    self.bd = !self.bd;
+                    self.send_opts();
+                }
+                UiAct::OpenBrowser => {
+                    let d = PathBuf::from(&self.settings.last_dir);
+                    let d = if d.is_dir() { d } else { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) };
+                    self.browser = Some(Browser::new(d));
+                }
+                UiAct::OpenFile(p) => {
+                    self.browser = None;
+                    self.load_file(&p);
+                }
+                UiAct::Reload => {
+                    if let Some(path) = self.prog.as_ref().map(|p| p.path.clone()) {
+                        self.load_file(&path);
+                    }
+                }
+                UiAct::PrepareRestart => self.prepare_restart(),
+                UiAct::Confirm(ok) => {
+                    if let Some(cf) = self.confirm.take() {
+                        if ok {
+                            match cf.action {
+                                ConfirmAct::Start => {
+                                    let t = self.settings.current_tool;
+                                    self.start_file(0, vec![], t);
+                                }
+                                ConfirmAct::Restart { start, pre, tool } => self.start_file(start, pre, tool),
+                            }
+                        }
+                    }
+                }
+                UiAct::Mm(s) => self.send_mm(s),
+                UiAct::ToolChange(t) => self.tool_change(t, false, None),
+                UiAct::NextTool => {
+                    let mut nums: Vec<u32> = self.tools.iter().map(|t| t.num).collect();
+                    nums.sort();
+                    nums.dedup();
+                    let cur = self.settings.current_tool;
+                    if let Some(n) = nums.iter().find(|&&n| n > cur).or(nums.first()).copied() {
+                        self.tool_change(n, false, None);
+                    }
+                }
+                UiAct::Measure(i) => self.measure_tool(i),
+                UiAct::AddTool => {
+                    let n = self.tools.iter().map(|t| t.num).max().unwrap_or(0) + 1;
+                    self.tools.push(Tool { num: n, desc: String::new(), dia: 6.0, h: 0.0 });
+                }
+                UiAct::RemoveTool(i) => {
+                    if i < self.tools.len() {
+                        self.tools.remove(i);
+                    }
+                }
+                UiAct::RunProbe => self.run_probe(),
+                UiAct::AbortRoutine => {
+                    self.routine = None;
+                    self.send(Cmd::SoftReset);
+                    self.log("[Routine annulée : RESET]");
+                }
+                UiAct::ReadEnvelope => {
+                    let mut ok = false;
+                    for k in 0..3 {
+                        if let Some(v) = self.grbl.get(&(130 + k as u32)) {
+                            self.settings.env_min[k] = -v;
+                            self.settings.env_max[k] = 0.0;
+                            ok = true;
+                        }
+                    }
+                    self.log(if ok { "[Course machine lue de $130 à $132]" } else { "[Réglages $130 à $132 pas encore reçus]" });
+                }
+                UiAct::TakeTc => self.settings.tc_pos = self.st.mpos,
+                UiAct::Mdi(s) => self.mdi_line(s),
+                UiAct::Jog(ax, d) => self.key_jog(ax, d),
+                UiAct::ResetZref => self.settings.z_ref = None,
+                UiAct::ResetParts => self.settings.parts = 0,
+                UiAct::ClearHistory => self.history.clear(),
+                UiAct::WriteGrbl => {
+                    let changes: Vec<(u32, f64)> = self
+                        .grbl_edit
+                        .iter()
+                        .filter(|(k, v)| self.grbl.get(*k).map_or(false, |g| (*g - **v).abs() > 1e-9))
+                        .map(|(k, v)| (*k, *v))
+                        .collect();
+                    for (k, v) in &changes {
+                        self.send(Cmd::Line(format!("${k}={}", fmt_param(*v))));
+                    }
+                    self.send(Cmd::Hidden("$$".into()));
+                    self.log(format!("[{} paramètre(s) machine écrit(s)]", changes.len()));
+                }
+                UiAct::RevertGrbl => self.grbl_edit = self.grbl.clone(),
+                UiAct::ExportGrbl => {
+                    let secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let path = config::dir().join(format!("grbl-parametres-{secs}.txt"));
+                    let text: String = self.grbl.iter().map(|(k, v)| format!("${k}={}\n", fmt_param(*v))).collect();
+                    let res = std::fs::create_dir_all(config::dir()).and_then(|_| std::fs::write(&path, text));
+                    match res {
+                        Ok(()) => self.log(format!("[Copie des paramètres : {}]", path.display())),
+                        Err(e) => self.log(format!("[Copie impossible : {e}]")),
+                    }
+                }
+            }
+        }
+        for c in a.cmds {
+            self.send(c);
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Dessin
+// ---------------------------------------------------------------------------
+
+const AXIS_COL: [Color32; 3] = [Color32::from_rgb(240, 95, 95), Color32::from_rgb(95, 215, 115), Color32::from_rgb(95, 155, 255)];
+
+fn head(t: &str) -> RichText {
+    RichText::new(t).size(12.5).strong().color(DIM)
+}
+
+/// Petite statistique : libellé au-dessus, valeur dessous.
+fn stat(ui: &mut egui::Ui, label: &str, value: String, col: Color32) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add(egui::Label::new(head(label)).extend());
+        ui.add(egui::Label::new(RichText::new(value).monospace().size(18.0).color(col)).extend());
+    });
+}
+
+fn vsep(ui: &mut egui::Ui, h: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(9.0, h), Sense::hover());
+    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0_f32, LINE));
+}
+
+/// Tuile de l'écran MEM : grande valeur, jauge, lignes de détail.
+fn tile(ui: &mut egui::Ui, title: &str, value: &str, unit: &str, vcol: Color32, gauge: Option<(f32, Color32)>, lines: &[(String, Color32)]) {
+    tc::card(ui, title, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(value).monospace().size(30.0).strong().color(vcol));
+            ui.label(RichText::new(unit).size(14.0).color(DIM));
+        });
+        match gauge {
+            Some((f, c)) => {
+                tc::bar(ui, f, 6.0, c);
+            }
+            None => {
+                ui.allocate_exact_size(vec2(1.0, 6.0), Sense::hover());
+            }
+        }
+        for (l, c) in lines {
+            ui.label(RichText::new(l).size(14.5).color(*c));
+        }
+    });
+}
+
+fn chip(ui: &mut egui::Ui, text: &str, col: Color32) {
+    egui::Frame::none().fill(CARD_HI).rounding(6.0).inner_margin(egui::Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
+        ui.label(RichText::new(text).monospace().size(15.0).strong().color(col));
+    });
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_events();
+        self.tick_routine();
+
+        let mut a = Acts::default();
+        self.keys(ctx, &mut a);
+        self.top_bar(ctx, &mut a);
+        self.nav_bar(ctx);
+        self.bottom_panel(ctx, &mut a);
+        self.left_panel(ctx, &mut a);
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
+            self.banner(ui, &mut a);
+            match self.screen {
+                Screen::Mem => self.screen_mem(ui, &mut a),
+                Screen::Program => self.screen_program(ui, &mut a),
+                Screen::Graphics => self.screen_graphics(ui),
+                Screen::Current => self.screen_current(ui, &mut a),
+                Screen::Offset => self.screen_offset(ui, &mut a),
+                Screen::Tools => self.screen_tools(ui, &mut a),
+                Screen::Probe => self.screen_probe(ui, &mut a),
+                Screen::Alarms => self.screen_alarms(ui, &mut a),
+                Screen::Mdi => self.screen_mdi(ui, &mut a),
+                Screen::Setting => self.screen_setting(ui, &mut a),
+                Screen::Machine => self.screen_machine(ui, &mut a),
+            }
+        });
+        self.windows(ctx, &mut a);
+        tc::keypad_window(ctx);
+        self.apply(a, ctx);
+
+        // $# régulier sur les écrans qui affichent les décalages
+        let idle = self.st.state == "Idle" || self.st.state == "Alarm";
+        if self.connected()
+            && idle
+            && matches!(self.screen, Screen::Offset | Screen::Probe | Screen::Current)
+            && self.last_offsets_req.elapsed() > Duration::from_secs(2)
+        {
+            self.send(Cmd::Hidden("$#".into()));
+            self.last_offsets_req = Instant::now();
+        }
+        self.autosave();
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+impl App {
+    // ---- Barres et panneaux ---------------------------------------------------------
+
+    fn state_pill(&self, ui: &mut egui::Ui) {
+        let state = if self.st.sub.is_empty() { self.st.state.clone() } else { format!("{}:{}", self.st.state, self.st.sub) };
+        let col = state_color(&self.st.state);
+        let (rect, _) = ui.allocate_exact_size(vec2(150.0, 40.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 20.0, col.gamma_multiply(0.18));
+        p.rect_stroke(rect, 20.0, Stroke::new(1.5_f32, col));
+        p.circle_filled(rect.left_center() + vec2(18.0, 0.0), 6.0, col);
+        p.text(rect.center() + vec2(9.0, 0.0), Align2::CENTER_CENTER, state.to_uppercase(), FontId::proportional(16.0), Color32::WHITE);
+    }
+
+    fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        let c = self.connected();
+        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(10.0, 8.0));
+        egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if c {
+                    tc::dot(ui, Color32::from_rgb(70, 210, 100));
+                    ui.label(RichText::new(&self.port).strong().size(16.0).color(TEXT));
+                    if tc::btn(ui, "DÉCONNECTER", vec2(140.0, 40.0), CARD_HI, true).clicked() {
+                        a.ui.push(UiAct::Disconnect);
+                    }
+                } else {
+                    egui::ComboBox::from_id_salt("port").width(160.0).selected_text(RichText::new(&self.port).strong()).show_ui(ui, |ui| {
+                        for p in &self.ports {
+                            ui.selectable_value(&mut self.port, p.clone(), RichText::new(p).size(17.0));
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("baud").width(86.0).selected_text(self.baud.to_string()).show_ui(ui, |ui| {
+                        for b in [115200u32, 250000, 57600] {
+                            ui.selectable_value(&mut self.baud, b, RichText::new(b.to_string()).size(17.0));
+                        }
+                    });
+                    if ui.add(egui::Button::new(RichText::new("🔄").size(18.0)).min_size(vec2(44.0, 40.0))).on_hover_text("Rafraîchir les ports").clicked() {
+                        a.ui.push(UiAct::Refresh);
+                    }
+                    if tc::btn(ui, "CONNECTER", vec2(130.0, 40.0), GREEN, true).clicked() {
+                        a.ui.push(UiAct::Connect);
+                    }
+                }
+                vsep(ui, 40.0);
+                self.state_pill(ui);
+                vsep(ui, 40.0);
+                let (sb, opt, bd) = (self.sb, self.opt, self.bd);
+                if tc::lamp(ui, "SINGLE BLOCK", sb, vec2(148.0, 40.0)).on_hover_text("Une ligne à la fois").clicked() {
+                    a.ui.push(UiAct::ToggleSB);
+                }
+                if tc::lamp(ui, "OPTION STOP", opt, vec2(142.0, 40.0)).on_hover_text("Arrêt aux M01").clicked() {
+                    a.ui.push(UiAct::ToggleOpt);
+                }
+                if tc::lamp(ui, "BLOCK DELETE", bd, vec2(148.0, 40.0)).on_hover_text("Saute les lignes /").clicked() {
+                    a.ui.push(UiAct::ToggleBD);
+                }
+                vsep(ui, 40.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 40.0));
+                tc::choice(ui, &mut self.settings.inch, true, "POUCE", vec2(74.0, 40.0));
+            });
+        });
+    }
+
+    fn nav_bar(&mut self, ctx: &egui::Context) {
+        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 0.0, bottom: 8.0 });
+        egui::TopBottomPanel::top("nav").frame(frame).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let n = SCREENS.len() as f32;
+                let w = ((ui.available_width() - 6.0 * (n - 1.0)) / n).floor();
+                for (s, label) in SCREENS {
+                    let badge = match s {
+                        Screen::Alarms if self.alarm.is_some() => Some(Color32::from_rgb(255, 70, 70)),
+                        Screen::Mem if self.streaming && (self.paused || self.st.state == "Hold") => Some(tc::LAMP),
+                        Screen::Mem if self.streaming => Some(Color32::from_rgb(70, 210, 100)),
+                        _ => None,
+                    };
+                    if tc::tab(ui, label, self.screen == s, badge, vec2(w, 46.0)).clicked() {
+                        self.screen = s;
+                    }
+                }
+            });
+        });
+    }
+
+    fn ov_group(ui: &mut egui::Ui, a: &mut Acts, name: &str, val: u32, codes: [u8; 3], c: bool) {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.label(head(name));
+                ui.label(RichText::new(format!("{val} %")).size(19.0).strong().color(if val == 100 { TEXT } else { tc::LAMP }));
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (t, code) in [("−10", codes[0]), ("100", codes[1]), ("+10", codes[2])] {
+                    if tc::btn(ui, t, vec2(48.0, 42.0), CARD_HI, c).clicked() {
+                        a.cmds.push(Cmd::Realtime(code));
+                    }
+                }
+            });
+        });
+    }
+
+    fn bottom_panel(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        let c = self.connected();
+        let free = self.can_move();
+        let ov = self.st.ov;
+        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(10.0, 10.0));
+        egui::TopBottomPanel::bottom("panel").frame(frame).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let bh = 78.0;
+                if tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c).clicked() {
+                    a.ui.push(UiAct::CycleStart);
+                }
+                if tc::big(ui, "⏸ FEED\nHOLD", vec2(120.0, bh), AMBER, c).clicked() {
+                    a.cmds.push(Cmd::Realtime(rt::FEED_HOLD));
+                }
+                if tc::big(ui, "⏹ RESET", vec2(104.0, bh), RED, c).clicked() {
+                    a.ui.push(UiAct::Reset);
+                }
+                vsep(ui, bh);
+                Self::ov_group(ui, a, "AVANCE", ov[0], [rt::FEED_MINUS_10, rt::FEED_100, rt::FEED_PLUS_10], c);
+                Self::ov_group(ui, a, "BROCHE", ov[2], [rt::SPINDLE_MINUS_10, rt::SPINDLE_100, rt::SPINDLE_PLUS_10], c);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.horizontal(|ui| {
+                        ui.label(head("RAPIDES"));
+                        ui.label(RichText::new(format!("{} %", ov[1])).size(19.0).strong().color(if ov[1] == 100 { TEXT } else { tc::LAMP }));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (t, v, code) in [("25", 25u32, rt::RAPID_25), ("50", 50, rt::RAPID_50), ("100", 100, rt::RAPID_100)] {
+                            let fill = if ov[1] == v { tc::ACCENT_BG } else { CARD_HI };
+                            if tc::btn(ui, t, vec2(48.0, 42.0), fill, c).clicked() {
+                                a.cmds.push(Cmd::Realtime(code));
+                            }
+                        }
+                    });
+                });
+                vsep(ui, bh);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.horizontal(|ui| {
+                        ui.label(head("BROCHE"));
+                        tc::num_field(ui, &mut self.settings.rpm, &NumSpec::new("Vitesse de broche", 0).suffix("tr/min").range(0.0, 60000.0).width(130.0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let rpm = self.settings.rpm;
+                        let sz = vec2(50.0, 40.0);
+                        if tc::btn(ui, "FWD", sz, CARD_HI, free).on_hover_text("M3 : broche horaire").clicked() {
+                            a.cmds.push(Cmd::Line(format!("M3S{rpm:.0}")));
+                        }
+                        if tc::btn(ui, "STOP", sz, CARD_HI, free).on_hover_text("M5").clicked() {
+                            a.cmds.push(Cmd::Line("M5".into()));
+                        }
+                        if tc::btn(ui, "REV", sz, CARD_HI, free).on_hover_text("M4 : broche anti-horaire").clicked() {
+                            a.cmds.push(Cmd::Line(format!("M4S{rpm:.0}")));
+                        }
+                        ui.add_space(6.0);
+                        let cool = Color32::from_rgb(30, 80, 110);
+                        if tc::btn(ui, "M8", sz, cool, free).on_hover_text("Arrosage liquide").clicked() {
+                            a.cmds.push(Cmd::Line("M8".into()));
+                        }
+                        if tc::btn(ui, "M7", sz, cool, free).on_hover_text("Brouillard").clicked() {
+                            a.cmds.push(Cmd::Line("M7".into()));
+                        }
+                        if tc::btn(ui, "M9", sz, CARD_HI, free).on_hover_text("Arrosage arrêté").clicked() {
+                            a.cmds.push(Cmd::Line("M9".into()));
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    fn left_panel(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        let inch = self.settings.inch;
+        let free = self.can_move();
+        let c = self.connected();
+        let run = self.streaming;
+        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 8.0, top: 2.0, bottom: 10.0 });
+        egui::SidePanel::left("pos").resizable(false).exact_width(350.0).frame(frame).show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                // --- Position
+                tc::card(ui, "", |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(head("POSITION PIÈCE"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{}  ·  {}", self.modal.wcs(), ulabel(inch))).strong().color(CYAN));
+                        });
+                    });
+                    for i in 0..3 {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(AXES[i]).size(27.0).strong().color(AXIS_COL[i]));
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.wpos[i], inch))).size(27.0).monospace().color(CYAN));
+                                ui.label(RichText::new(format!("MACH {:>10}", fmt_len(self.st.mpos[i], inch))).size(12.0).monospace().color(DIM));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if tc::btn(ui, &format!("{}0", AXES[i]), vec2(54.0, 42.0), CARD_HI, free)
+                                    .on_hover_text("PART ZERO SET : cet axe devient 0 dans le repère actif")
+                                    .clicked()
+                                {
+                                    a.ui.push(UiAct::Mm(format!("G10L20P0{}0", AXES[i])));
+                                    a.cmds.push(Cmd::Hidden("$#".into()));
+                                }
+                            });
+                        });
+                    }
+                });
+                // --- Actions machine
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let w = ((ui.available_width() - 12.0) / 3.0).floor();
+                    if tc::btn(ui, "ZERO RET\n$H", vec2(w, 48.0), CARD_HI, free).on_hover_text("Homing").clicked() {
+                        a.cmds.push(Cmd::Line("$H".into()));
+                    }
+                    if tc::btn(ui, "DÉVERR.\n$X", vec2(w, 48.0), CARD_HI, c && !run).on_hover_text("Déverrouiller l'alarme").clicked() {
+                        a.cmds.push(Cmd::Line("$X".into()));
+                    }
+                    if tc::btn(ui, "NEXT\nTOOL", vec2(w, 48.0), CARD_HI, free).on_hover_text("Charger l'outil suivant de la table").clicked() {
+                        a.ui.push(UiAct::NextTool);
+                    }
+                });
+                // --- Manivelle et jog
+                tc::card(ui, "", |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(head("MANIVELLE  ·  JOG"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if tc::lamp(ui, "CONTINU", self.continuous, vec2(118.0, 36.0)).on_hover_text("Jog continu tant que le bouton (ou la flèche) est maintenu").clicked() {
+                                self.continuous = !self.continuous;
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let w = ((ui.available_width() - 16.0) / 5.0).floor();
+                        for i in 0..5 {
+                            tc::choice(ui, &mut self.step_idx, i, &step_label(i, inch), vec2(w, 42.0));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            for (i, ax) in AXES.iter().enumerate() {
+                                tc::choice(ui, &mut self.h_axis, i, ax, vec2(58.0, 40.0));
+                            }
+                        });
+                        self.handle_widget(ui, a, free);
+                    });
+                    self.jog_pad(ui, a, free);
+                });
+            });
+        });
+    }
+
+    fn jog_pad(&mut self, ui: &mut egui::Ui, a: &mut Acts, free: bool) {
+        let inch = self.settings.inch;
+        let st = step_mm(self.step_idx, inch);
+        let f = self.settings.jog_feed;
+        let cont = self.continuous;
+        let mut down: Option<(usize, f64)> = None;
+        let sz = vec2(((ui.available_width() - 24.0) / 4.0).floor(), 46.0);
+        let layout: [[Option<(&str, usize, f64)>; 4]; 3] = [
+            [None, Some(("Y+", 1, 1.0)), None, Some(("Z+", 2, 1.0))],
+            [Some(("X−", 0, -1.0)), Some(("■", 9, 0.0)), Some(("X+", 0, 1.0)), None],
+            [None, Some(("Y−", 1, -1.0)), None, Some(("Z−", 2, -1.0))],
+        ];
+        egui::Grid::new("jogpad").spacing(vec2(8.0, 6.0)).show(ui, |ui| {
+            for row in layout {
+                for cell in row {
+                    let Some((t, ax, d)) = cell else {
+                        ui.allocate_exact_size(sz, Sense::hover());
+                        continue;
+                    };
+                    let fill = if ax == 9 { Color32::from_rgb(90, 40, 40) } else if ax == 2 { Color32::from_rgb(36, 50, 72) } else { CARD_HI };
+                    let r = ui.add_enabled(
+                        free || ax == 9,
+                        egui::Button::new(RichText::new(t).strong().size(19.0).color(TEXT)).fill(fill).rounding(8.0).min_size(sz).sense(Sense::click_and_drag()),
+                    );
+                    if ax == 9 {
+                        if r.clicked() {
+                            a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
+                        }
+                    } else if cont {
+                        if r.is_pointer_button_down_on() {
+                            down = Some((ax, d));
+                        }
+                    } else if r.clicked() {
+                        a.cmds.push(jog_cmd(ax, d * st, f));
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        // Jog continu « homme mort » : il s'arrête dès qu'on relâche.
+        match (self.jog_held, down) {
+            (None, Some(j)) if free => {
+                a.ui.push(UiAct::Jog(j.0, j.1));
+                self.jog_held = Some(j);
+            }
+            (Some(h), d) if d != Some(h) => {
+                a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
+                self.jog_held = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_widget(&mut self, ui: &mut egui::Ui, a: &mut Acts, enabled: bool) {
+        let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), 128.0), Sense::click_and_drag());
+        let c = resp.rect.center();
+        let r = (resp.rect.width().min(resp.rect.height()) / 2.0 - 4.0).min(72.0);
+        painter.circle_filled(c, r + 3.0, Color32::from_rgb(20, 24, 30));
+        painter.circle_filled(c, r, Color32::from_rgb(48, 54, 64));
+        painter.circle_stroke(c, r, Stroke::new(2.0_f32, Color32::from_rgb(120, 130, 142)));
+        for i in 0..50 {
+            let ang = i as f32 / 50.0 * TAU + self.h_angle;
+            let d = vec2(ang.cos(), ang.sin());
+            let len = if i % 5 == 0 { 12.0 } else { 6.0 };
+            painter.line_segment([c + d * (r - 2.0), c + d * (r - len)], Stroke::new(1.0_f32, Color32::LIGHT_GRAY));
+        }
+        let knob = c + vec2(self.h_angle.cos(), self.h_angle.sin()) * (r * 0.62);
+        painter.circle_filled(knob, 11.0, Color32::from_rgb(205, 205, 215));
+        let col = if enabled { AXIS_COL[self.h_axis] } else { Color32::DARK_GRAY };
+        painter.text(c - vec2(0.0, 9.0), Align2::CENTER_CENTER, AXES[self.h_axis], FontId::proportional(24.0), col);
+        painter.text(c + vec2(0.0, 13.0), Align2::CENTER_CENTER, step_label(self.step_idx, self.settings.inch), FontId::monospace(13.0), TEXT);
+
+        let mut clicks = 0i32;
+        if resp.hovered() {
+            self.h_acc += ui.input(|i| i.raw_scroll_delta.y);
+            while self.h_acc >= 40.0 {
+                clicks += 1;
+                self.h_acc -= 40.0;
+            }
+            while self.h_acc <= -40.0 {
+                clicks -= 1;
+                self.h_acc += 40.0;
+            }
+        }
+        if resp.dragged() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let prev = p - resp.drag_delta();
+                let mut d = (p - c).angle() - (prev - c).angle();
+                if d > PI {
+                    d -= TAU;
+                }
+                if d < -PI {
+                    d += TAU;
+                }
+                self.h_rot += d;
+                let step_ang = TAU / 50.0;
+                while self.h_rot >= step_ang {
+                    clicks += 1;
+                    self.h_rot -= step_ang;
+                }
+                while self.h_rot <= -step_ang {
+                    clicks -= 1;
+                    self.h_rot += step_ang;
+                }
+            }
+        }
+        if clicks != 0 {
+            self.h_angle += clicks as f32 * TAU / 50.0;
+            if enabled {
+                let st = step_mm(self.step_idx, self.settings.inch);
+                a.cmds.push(jog_cmd(self.h_axis, clicks as f64 * st, self.settings.handle_feed));
+            }
+        }
+        resp.on_hover_text("Manivelle : tourner du doigt (horaire = +) ou molette");
+    }
+
+    fn banner(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let white = |t: String, size: f32| RichText::new(t).strong().size(size).color(Color32::WHITE);
+        if let Some(n) = self.alarm {
+            banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(white(format!("ALARM:{n}  {}", protocol::alarm_text(n)), 17.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if tc::btn(ui, "$H HOMING", vec2(130.0, 42.0), Color32::from_rgb(70, 20, 20), true).clicked() {
+                            a.cmds.push(Cmd::Line("$H".into()));
+                        }
+                        if tc::btn(ui, "$X DÉVERROUILLER", vec2(170.0, 42.0), Color32::from_rgb(70, 20, 20), true).clicked() {
+                            a.cmds.push(Cmd::Line("$X".into()));
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(r) = &self.routine {
+            let prompt = match &r.wait {
+                Wait::Prompt(m) => Some(m.clone()),
+                _ => None,
+            };
+            let fill = if prompt.is_some() { Color32::from_rgb(150, 105, 10) } else { Color32::from_rgb(30, 70, 120) };
+            let name = r.name.clone();
+            banner_frame(ui, fill, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(white(format!("ROUTINE : {name}"), 16.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if tc::btn(ui, "ANNULER (RESET)", vec2(170.0, 42.0), RED, true).clicked() {
+                            a.ui.push(UiAct::AbortRoutine);
+                        }
+                    });
+                });
+                if let Some(m) = prompt {
+                    ui.label(white(m, 20.0));
+                    ui.label(white("Appuie sur CYCLE START pour continuer".into(), 14.0));
+                }
+            });
+        }
+        if self.paused {
+            banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
+                ui.label(white("SINGLE BLOCK : CYCLE START pour la ligne suivante".into(), 17.0));
+            });
+        } else if self.streaming && self.st.state == "Hold" {
+            banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
+                ui.label(white("FEED HOLD / M0 : CYCLE START pour reprendre".into(), 17.0));
+            });
+        }
+    }
+
+    // ---- Écran MEM (exécution) ---------------------------------------------------------
+
+    fn screen_mem(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        if self.prog.is_none() {
+            ui.add_space(70.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("MEM").size(44.0).strong().color(ACCENT));
+                ui.label(RichText::new("Aucun programme en mémoire").size(22.0).color(TEXT));
+                ui.add_space(16.0);
+                if tc::btn(ui, "📂  OUVRIR UN PROGRAMME", vec2(320.0, 64.0), tc::ACCENT_BG, !self.streaming).clicked() {
+                    a.ui.push(UiAct::OpenBrowser);
+                }
+            });
+            return;
+        }
+        self.mem_header(ui);
+        ui.add_space(2.0);
+        let rest = ui.available_rect_before_wrap();
+        let gap = 10.0;
+        let lw = (rest.width() * 0.53).floor();
+        let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
+        let right = Rect::from_min_max(pos2(left.max.x + gap, rest.min.y), rest.max);
+        let list_r = Rect::from_min_size(left.min, vec2(lw, (left.height() * 0.56).floor()));
+        let gfx_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
+        self.mem_listing(ui, list_r);
+        ui.allocate_new_ui(UiBuilder::new().max_rect(gfx_r), |ui| {
+            let sz = ui.available_size();
+            self.path_view(ui, sz, true);
+        });
+        ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+            egui::ScrollArea::vertical().id_salt("memdata").auto_shrink([false; 2]).show(ui, |ui| self.mem_data(ui));
+        });
+    }
+
+    fn mem_header(&self, ui: &mut egui::Ui) {
+        let Some(p) = &self.prog else { return };
+        let an = &p.an;
+        let run = self.streaming;
+        let total = p.raw.len().max(1);
+        let cur = self.active_line();
+        let elapsed = self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+        let remain = if run { (an.total - an.time_end.get(cur).copied().unwrap_or(0.0)).max(0.0) } else { an.total };
+        let frac = if !run {
+            if self.acked >= total { 1.0 } else { 0.0 }
+        } else if an.total > 0.0 {
+            1.0 - (remain / an.total) as f32
+        } else {
+            cur as f32 / total as f32
+        };
+        let (mode, mcol) = if !run {
+            if self.connected() { ("PRÊT", Color32::from_rgb(70, 200, 90)) } else { ("HORS LIGNE", DIM) }
+        } else if self.paused {
+            ("SINGLE BLOCK", tc::LAMP)
+        } else if self.st.state == "Hold" {
+            ("EN PAUSE", tc::LAMP)
+        } else if self.routine.is_some() {
+            ("CHANGEMENT D'OUTIL", tc::LAMP)
+        } else {
+            ("EN COURS", Color32::from_rgb(80, 170, 255))
+        };
+        tc::card(ui, "", |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                egui::Frame::none().fill(tc::ACCENT_BG).rounding(6.0).inner_margin(egui::Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
+                    ui.label(RichText::new("MEM").size(18.0).strong().color(Color32::WHITE));
+                });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(egui::Label::new(RichText::new(&p.name).size(20.0).strong().color(TEXT)).truncate());
+                    ui.add(egui::Label::new(RichText::new(mode).size(13.5).strong().color(mcol)).extend());
+                });
+                ui.add_space(24.0);
+                ui.spacing_mut().item_spacing.x = 28.0;
+                let shown = if run { cur + 1 } else { self.restart_line + 1 };
+                stat(ui, if run { "LIGNE" } else { "DÉPART" }, format!("{shown} / {total}"), TEXT);
+                stat(ui, "ÉCOULÉ", fmt_secs(elapsed), TEXT);
+                stat(ui, "RESTANT ≈", fmt_secs(remain), tc::LAMP);
+                stat(ui, "PIÈCES", self.settings.parts.to_string(), TEXT);
+            });
+            tc::bar(ui, frac, 10.0, if run { ACCENT } else { Color32::from_rgb(60, 170, 90) });
+        });
+    }
+
+    fn mem_listing(&self, ui: &mut egui::Ui, rect: Rect) {
+        let Some(p) = &self.prog else { return };
+        let run = self.streaming;
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, 10.0, FIELD);
+        painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+        painter.text(rect.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, "PROGRAMME", FontId::proportional(12.5), DIM);
+        let hint = if run { "bloc en cours d'exécution".to_string() } else { "ligne de départ (CYCLE START)".to_string() };
+        painter.text(rect.right_top() + vec2(-14.0, 9.0), Align2::RIGHT_TOP, hint, FontId::proportional(12.5), DIM);
+        let body = Rect::from_min_max(rect.min + vec2(0.0, 30.0), rect.max - vec2(0.0, 6.0));
+        let row_h = 30.0;
+        let n = (body.height() / row_h).floor().max(1.0) as usize;
+        let last = p.raw.len().saturating_sub(1);
+        let cur = if run { self.active_line() } else { self.restart_line }.min(last);
+        let first = cur - (n / 3).min(cur);
+        let gutter = 66.0;
+        for r in 0..n {
+            let i = first + r;
+            if i > last || p.raw.is_empty() {
+                break;
+            }
+            let row = Rect::from_min_size(pos2(body.left(), body.top() + r as f32 * row_h), vec2(body.width(), row_h));
+            let active = i == cur;
+            if active {
+                let (bg, mark) = if run { (Color32::from_rgb(0, 62, 102), ACCENT) } else { (Color32::from_rgb(78, 60, 16), tc::LAMP) };
+                painter.rect_filled(row.shrink2(vec2(6.0, 1.0)), 6.0, bg);
+                painter.rect_filled(Rect::from_min_size(row.min + vec2(6.0, 3.0), vec2(4.0, row_h - 6.0)), 2.0, mark);
+            }
+            painter.text(pos2(row.left() + gutter - 12.0, row.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), FontId::monospace(13.5), if active { TEXT } else { DIM });
+            let font = FontId::monospace(if active { 19.0 } else { 16.5 });
+            let job = tc::gcode_job(&p.raw[i], font, run && i < cur);
+            let galley = ui.fonts(|f| f.layout_job(job));
+            painter.galley(pos2(row.left() + gutter, row.center().y - galley.size().y / 2.0), galley, TEXT);
+        }
+    }
+
+    fn mem_data(&mut self, ui: &mut egui::Ui) {
+        let inch = self.settings.inch;
+        let u = unit_f(inch);
+        let run = self.streaming;
+        let pos = self.st.wpos;
+        let ov = self.st.ov;
+        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+
+        // --- Distance restante + position
+        let mv = if run { self.active_move() } else { None };
+        let wcs = self.modal.wcs();
+        tc::card(ui, "", |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::Grid::new("dtg").num_columns(3).spacing([16.0, 2.0]).show(ui, |ui| {
+                ui.label("");
+                ui.label(head("DISTANCE RESTANTE"));
+                ui.label(head(&format!("POSITION {wcs}")));
+                ui.end_row();
+                for k in 0..3 {
+                    ui.label(RichText::new(AXES[k]).size(26.0).strong().color(AXIS_COL[k]));
+                    let (txt, col, frac) = match mv {
+                        Some((s, e)) => {
+                            let d = e[k] - pos[k];
+                            let len = (e[k] - s[k]).abs();
+                            let frac = if len > 1e-6 { 1.0 - (d.abs() / len).min(1.0) } else { 1.0 };
+                            (fmt_len(d, inch), if d.abs() > 0.0005 { tc::LAMP } else { TEXT }, Some(frac as f32))
+                        }
+                        None => ("—".to_string(), DIM, None),
+                    };
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.label(RichText::new(format!("{txt:>10}")).monospace().size(28.0).color(col));
+                        let (r, _) = ui.allocate_exact_size(vec2(170.0, 5.0), Sense::hover());
+                        if let Some(f) = frac {
+                            tc::paint_bar(ui.painter(), r, f, AXIS_COL[k].gamma_multiply(0.8));
+                        }
+                    });
+                    ui.label(RichText::new(format!("{:>9}", fmt_len(pos[k], inch))).monospace().size(22.0).color(CYAN));
+                    ui.end_row();
+                }
+            });
+        });
+
+        // --- Valeurs du bloc
+        let line = if run { self.active_line() } else { self.restart_line };
+        let (pf, ps, pdir, ptool, next) = self.mem_info(line).map(|i| (i.feed_mm, i.s, i.spindle, i.tool, i.next_tool)).unwrap_or((0.0, 0.0, 5, 0, None));
+        let acc = self.st.acc.clone();
+        let dir = if acc.contains('S') {
+            ("FWD", Color32::from_rgb(90, 215, 120))
+        } else if acc.contains('C') {
+            ("REV", Color32::from_rgb(90, 215, 120))
+        } else {
+            ("ARRÊT", DIM)
+        };
+        let smax = self.grbl.get(&30).copied().filter(|v| *v > 0.0).unwrap_or(24000.0);
+        let cur_t = self.settings.current_tool;
+        let tool = self.tools.iter().find(|t| t.num == cur_t).map(|t| (t.desc.clone(), t.dia, t.h));
+        let total = self.prog.as_ref().map_or(0.0, |p| p.an.total);
+        let remain = match &self.prog {
+            Some(p) if run => (p.an.total - p.an.time_end.get(line).copied().unwrap_or(0.0)).max(0.0),
+            _ => total,
+        };
+        let elapsed = self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+
+        ui.columns(2, |c| {
+            let prog_dir = match pdir {
+                3 => " M3",
+                4 => " M4",
+                _ => " M5",
+            };
+            tile(
+                &mut c[0],
+                "BROCHE",
+                &format!("{:.0}", self.st.spindle),
+                "tr/min",
+                if self.st.spindle > 0.0 { TEXT } else { DIM },
+                Some(((self.st.spindle / smax) as f32, Color32::from_rgb(90, 215, 205))),
+                &[(format!("S{:.0}{prog_dir} programmé", ps), TEXT), (format!("{}  ·  corr. {} %", dir.0, ov[2]), if ov[2] == 100 { dir.1 } else { tc::LAMP })],
+            );
+            tile(
+                &mut c[1],
+                "AVANCE",
+                &format!("{:.0}", self.st.feed / u),
+                if inch { "po/min" } else { "mm/min" },
+                if self.st.feed > 0.0 { TEXT } else { DIM },
+                Some((ov[0] as f32 / 200.0, Color32::from_rgb(120, 220, 140))),
+                &[
+                    (format!("F{} programmé", if inch { format!("{:.1}", pf / u) } else { format!("{pf:.0}") }), TEXT),
+                    (format!("corr. {} %  ·  rapides {} %", ov[0], ov[1]), if ov[0] == 100 && ov[1] == 100 { DIM } else { tc::LAMP }),
+                ],
+            );
+        });
+        ui.columns(2, |c| {
+            let (desc, dia, h) = tool.clone().unwrap_or((String::new(), 0.0, 0.0));
+            let mut lines = vec![(if desc.is_empty() { "(pas de description)".to_string() } else { desc }, TEXT)];
+            lines.push((format!("Ø {}   ·   H {}", fmt_len(dia, inch), fmt_len(h, inch)), DIM));
+            let nxt = match next {
+                Some(n) => format!("Suivant : T{n}"),
+                None => "Suivant : —".into(),
+            };
+            lines.push((nxt, if next.is_some() { tc::LAMP } else { DIM }));
+            if ptool != 0 && ptool != cur_t && run {
+                lines.push((format!("⚠ Le programme attend T{ptool}"), Color32::from_rgb(255, 120, 80)));
+            }
+            tile(&mut c[0], "OUTIL", &format!("T{cur_t}"), "", Color32::from_rgb(225, 135, 255), None, &lines);
+            let tfrac = if total > 0.0 && run { 1.0 - (remain / total) as f32 } else { 0.0 };
+            tile(
+                &mut c[1],
+                "TEMPS",
+                &fmt_secs(remain),
+                "restant",
+                tc::LAMP,
+                Some((tfrac, ACCENT)),
+                &[
+                    (format!("Écoulé {}", fmt_secs(elapsed)), TEXT),
+                    (format!("Total ≈ {}", fmt_secs(total)), DIM),
+                    (format!("Dernier cycle {}", self.last_cycle.map(|d| fmt_secs(d.as_secs_f64())).unwrap_or_else(|| "—".into())), DIM),
+                ],
+            );
+        });
+
+        // --- Codes actifs
+        tc::card(ui, "CODES ACTIFS", |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if self.modal.words.is_empty() {
+                    ui.label(RichText::new("En attente de $G…").color(DIM));
+                }
+                for w in &self.modal.words {
+                    let col = match w.chars().next() {
+                        Some('G') => Color32::from_rgb(110, 185, 255),
+                        Some('M') => Color32::from_rgb(255, 178, 70),
+                        Some('T') => Color32::from_rgb(225, 135, 255),
+                        Some('F') => Color32::from_rgb(120, 220, 140),
+                        Some('S') => Color32::from_rgb(90, 215, 205),
+                        _ => TEXT,
+                    };
+                    chip(ui, w, col);
+                }
+                let cool = match (acc.contains('F'), acc.contains('M')) {
+                    (true, true) => "LIQUIDE + BROUILLARD",
+                    (true, false) => "LIQUIDE",
+                    (false, true) => "BROUILLARD",
+                    _ => "",
+                };
+                if !cool.is_empty() {
+                    chip(ui, cool, Color32::from_rgb(100, 190, 255));
+                }
+            });
+        });
+    }
+
+    // ---- Parcours (GRAPHICS et aperçu MEM) ----------------------------------------------
+
+    fn path_view(&mut self, ui: &mut egui::Ui, size: Vec2, mem: bool) {
+        let mut g = if mem { self.mem_gfx } else { self.gfx };
+        let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
+        let rect = resp.rect;
+        painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
+        painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+        // Deux doigts : zoom + déplacement. Un doigt / clic gauche : rotation.
+        let mt = ui.input(|i| i.multi_touch());
+        if let Some(m) = mt.filter(|_| resp.contains_pointer() || resp.dragged()) {
+            g.zoom = (g.zoom * m.zoom_delta).clamp(0.05, 80.0);
+            g.pan += m.translation_delta;
+        } else {
+            if resp.dragged_by(egui::PointerButton::Primary) {
+                let d = resp.drag_delta();
+                g.yaw += d.x * 0.01;
+                g.pitch = (g.pitch + d.y * 0.01).clamp(-1.5708, 1.5708);
+            }
+            if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
+                g.pan += resp.drag_delta();
+            }
+        }
+        if resp.hovered() {
+            let s = ui.input(|i| i.raw_scroll_delta.y);
+            if s != 0.0 {
+                g.zoom = (g.zoom * (s * 0.002).exp()).clamp(0.05, 80.0);
+            }
+        }
+        if resp.double_clicked() {
+            g.zoom = 1.0;
+            g.pan = Vec2::ZERO;
+        }
+        if mem {
+            self.mem_gfx = g;
+        } else {
+            self.gfx = g;
+        }
+        let Some(p) = &self.prog else {
+            painter.text(rect.center(), Align2::CENTER_CENTER, "Aucun programme chargé", FontId::proportional(18.0), Color32::GRAY);
+            return;
+        };
+        let an = &p.an;
+        let (sy, cy) = g.yaw.sin_cos();
+        let (sp, cp) = g.pitch.sin_cos();
+        let proj = |v: [f32; 3]| -> (f32, f32) {
+            let x = cy * v[0] - sy * v[1];
+            let yy = sy * v[0] + cy * v[1];
+            (x, sp * yy + cp * v[2])
+        };
+        let mn = an.min.map(|v| v as f32);
+        let mx = an.max.map(|v| v as f32);
+        let corners: Vec<[f32; 3]> = (0..8)
+            .map(|i| {
+                [
+                    if i & 1 == 0 { mn[0] } else { mx[0] },
+                    if i & 2 == 0 { mn[1] } else { mx[1] },
+                    if i & 4 == 0 { mn[2] } else { mx[2] },
+                ]
+            })
+            .collect();
+        let mut bx = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for c in corners.iter().chain(std::iter::once(&[0.0f32; 3])) {
+            let (x, y) = proj(*c);
+            bx = (bx.0.min(x), bx.1.max(x), bx.2.min(y), bx.3.max(y));
+        }
+        let w = (bx.1 - bx.0).max(1.0);
+        let h = (bx.3 - bx.2).max(1.0);
+        let scale = (rect.width() / w).min(rect.height() / h) * 0.82 * g.zoom;
+        let mid = ((bx.0 + bx.1) / 2.0, (bx.2 + bx.3) / 2.0);
+        let center = rect.center() + g.pan;
+        let to_s = |v: [f32; 3]| {
+            let (x, y) = proj(v);
+            pos2(center.x + (x - mid.0) * scale, center.y - (y - mid.1) * scale)
+        };
+        let painter = painter.with_clip_rect(rect.shrink(1.0));
+
+        // Boîte d'étendue
+        let faint = Stroke::new(1.0_f32, Color32::from_rgb(45, 55, 70));
+        for i in 0..8usize {
+            for b in [1usize, 2, 4] {
+                if i & b == 0 {
+                    painter.line_segment([to_s(corners[i]), to_s(corners[i | b])], faint);
+                }
+            }
+        }
+        // Axes à l'origine pièce
+        let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(mx[2] - mn[2]).max(1.0) * 0.12;
+        let o = to_s([0.0; 3]);
+        for k in 0..3 {
+            let mut e = [0.0f32; 3];
+            e[k] = len;
+            let pe = to_s(e);
+            painter.line_segment([o, pe], Stroke::new(2.0_f32, AXIS_COL[k]));
+            painter.text(pe, Align2::LEFT_BOTTOM, AXES[k], FontId::proportional(14.0), AXIS_COL[k]);
+        }
+        // Parcours : fait / bloc en cours / à faire
+        let progress = self.streaming || self.acked > 0;
+        let done = if self.streaming { self.active_line() } else { self.acked } as u32;
+        let cur_line = self.streaming.then(|| self.active_line() as u32);
+        for s in &an.segs {
+            let (a, b) = (to_s(s.a), to_s(s.b));
+            if Some(s.line) == cur_line {
+                painter.line_segment([a, b], Stroke::new(3.5_f32, Color32::from_rgb(255, 255, 255)));
+            } else if s.rapid {
+                painter.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)), 5.0, 4.0));
+            } else {
+                let col = if progress && s.line < done { Color32::from_rgb(60, 200, 90) } else { Color32::from_rgb(90, 170, 255) };
+                painter.line_segment([a, b], Stroke::new(1.5_f32, col));
+            }
+        }
+        // Outil : point + tige vers le haut
+        let wp = self.st.wpos.map(|v| v as f32);
+        let t = to_s(wp);
+        let top = to_s([wp[0], wp[1], wp[2] + len * 0.9]);
+        painter.line_segment([t, top], Stroke::new(4.0_f32, Color32::from_rgb(255, 90, 90).gamma_multiply(0.7)));
+        painter.circle_filled(t, 5.0, Color32::from_rgb(255, 70, 70));
+        painter.circle_stroke(t, 11.0, Stroke::new(1.5_f32, Color32::from_rgb(255, 70, 70)));
+        let inch = self.settings.inch;
+        if mem {
+            painter.text(rect.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, "PARCOURS", FontId::proportional(12.5), DIM);
+            painter.text(rect.right_bottom() + vec2(-12.0, -8.0), Align2::RIGHT_BOTTOM, "glisser : tourner · 2 doigts : zoom · double-toucher : recadrer", FontId::proportional(11.5), DIM);
+        } else {
+            painter.text(
+                rect.left_top() + vec2(12.0, 10.0),
+                Align2::LEFT_TOP,
+                format!("{}   outil X{} Y{} Z{}", p.name, fmt_len(self.st.wpos[0], inch), fmt_len(self.st.wpos[1], inch), fmt_len(self.st.wpos[2], inch)),
+                FontId::monospace(14.0),
+                Color32::LIGHT_GRAY,
+            );
+        }
+    }
+
+    // ---- Écrans ---------------------------------------------------------------------------
+
+    fn screen_program(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let inch = self.settings.inch;
+        let run = self.streaming;
+        let limit = self.limit_check();
+        ui.horizontal(|ui| {
+            if tc::btn(ui, "📂 OUVRIR", vec2(130.0, 46.0), tc::ACCENT_BG, !run).clicked() {
+                a.ui.push(UiAct::OpenBrowser);
+            }
+            if tc::btn(ui, "↻ RECHARGER", vec2(140.0, 46.0), CARD_HI, !run && self.prog.is_some()).clicked() {
+                a.ui.push(UiAct::Reload);
+            }
+            if let Some(p) = &self.prog {
+                ui.label(RichText::new(&p.name).strong().size(19.0));
+                ui.label(RichText::new(format!("{} lignes", p.raw.len())).color(DIM));
+            }
+        });
+        let Some(p) = &self.prog else {
+            ui.add_space(20.0);
+            ui.label("Aucun programme. Ouvre un fichier .nc, .ngc, .tap ou .gcode.");
+            return;
+        };
+        let an = &p.an;
+        ui.label(
+            RichText::new(format!(
+                "Étendue X {} à {}   Y {} à {}   Z {} à {} {}   ·   durée estimée {}",
+                fmt_len(an.min[0], inch),
+                fmt_len(an.max[0], inch),
+                fmt_len(an.min[1], inch),
+                fmt_len(an.max[1], inch),
+                fmt_len(an.min[2], inch),
+                fmt_len(an.max[2], inch),
+                ulabel(inch),
+                fmt_secs(an.total)
+            ))
+            .color(DIM),
+        );
+        if let Some(w) = &limit {
+            ui.label(RichText::new(format!("⚠ Hors course : {}", w.replace('\n', " | "))).color(Color32::from_rgb(255, 120, 80)));
+        }
+        if an.has_g53 {
+            ui.label(RichText::new("Contient des G53 (coordonnées machine) : non dessinés.").color(DIM));
+        }
+
+        let total = p.raw.len().max(1);
+        let cur = self.active_line();
+        let done = if run { (cur + 1).min(total) } else if self.acked > 0 { self.acked.min(total) } else { 0 };
+        let elapsed = self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+        let remain = if run { (an.total - an.time_end.get(cur).copied().unwrap_or(0.0)).max(0.0) } else { an.total };
+        ui.label(format!("ligne {done} / {total}    écoulé {}    restant ≈ {}", fmt_secs(elapsed), fmt_secs(remain)));
+        tc::bar(ui, done as f32 / total as f32, 8.0, ACCENT);
+
+        let mut line1 = (self.restart_line + 1) as u32;
+        let conn = self.tx.is_some();
+        ui.horizontal(|ui| {
+            ui.label("Démarrer à la ligne");
+            ui.add_enabled_ui(!run, |ui| {
+                if tc::int_field(ui, &mut line1, &NumSpec::new("Démarrer à la ligne", 0).range(1.0, total as f64).width(100.0)) {
+                    self.restart_line = line1.max(1) as usize - 1;
+                }
+            });
+            if tc::btn(ui, "PRÉPARER LA REPRISE…", vec2(220.0, 42.0), CARD_HI, !run && conn).clicked() {
+                a.ui.push(UiAct::PrepareRestart);
+            }
+            if tc::lamp(ui, "SUIVRE", self.follow, vec2(110.0, 42.0)).on_hover_text("Suivre la ligne active").clicked() {
+                self.follow = !self.follow;
+            }
+            ui.label(RichText::new("toucher une ligne pour la choisir").color(DIM));
+        });
+        ui.add_space(2.0);
+
+        let row_h = 30.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let sp = ui.spacing().item_spacing.y;
+        let mut sa = egui::ScrollArea::vertical().auto_shrink([false; 2]);
+        if self.follow && run {
+            sa = sa.vertical_scroll_offset(((cur as f32) - 8.0).max(0.0) * (row_h + sp));
+        }
+        let restart = self.restart_line;
+        let mut clicked: Option<usize> = None;
+        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+            sa.show_rows(ui, row_h, p.raw.len(), |ui, range| {
+                for i in range {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                    let painter = ui.painter();
+                    let active = run && i == cur;
+                    if active {
+                        painter.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 102));
+                    } else if !run && i == restart {
+                        painter.rect_filled(rect, 5.0, Color32::from_rgb(78, 60, 16));
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, 5.0, CARD);
+                    }
+                    painter.text(pos2(rect.left() + 56.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), FontId::monospace(13.0), DIM);
+                    let mut job = tc::gcode_job(&p.raw[i], FontId::monospace(15.5), run && i < cur);
+                    job.wrap.max_rows = 1;
+                    job.wrap.max_width = rect.width() - 70.0;
+                    let galley = ui.fonts(|f| f.layout_job(job));
+                    painter.galley(pos2(rect.left() + 68.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
+                    if resp.clicked() && !run {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        });
+        if let Some(i) = clicked {
+            self.restart_line = i;
+        }
+    }
+
+    fn screen_graphics(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (name, yaw, pitch) in [("DESSUS XY", 0.0f32, 90.0f32), ("FACE XZ", 0.0, 0.0), ("CÔTÉ YZ", -90.0, 0.0), ("ISO", -35.0, 35.0)] {
+                if tc::btn(ui, name, vec2(118.0, 44.0), CARD_HI, true).clicked() {
+                    self.gfx.yaw = yaw.to_radians();
+                    self.gfx.pitch = pitch.to_radians();
+                    self.gfx.zoom = 1.0;
+                    self.gfx.pan = Vec2::ZERO;
+                }
+            }
+            if tc::btn(ui, "AJUSTER", vec2(110.0, 44.0), tc::ACCENT_BG, true).clicked() {
+                self.gfx.zoom = 1.0;
+                self.gfx.pan = Vec2::ZERO;
+            }
+            for (t, f) in [("−", 1.0 / 1.4), ("+", 1.4)] {
+                if tc::btn(ui, t, vec2(48.0, 44.0), CARD_HI, true).on_hover_text("Zoom").clicked() {
+                    self.gfx.zoom = (self.gfx.zoom * f).clamp(0.05, 80.0);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.colored_label(Color32::from_rgb(210, 160, 40), "— rapide");
+            ui.colored_label(Color32::from_rgb(90, 170, 255), "— avance à faire");
+            ui.colored_label(Color32::from_rgb(60, 200, 90), "— avance faite");
+            ui.colored_label(Color32::WHITE, "— bloc en cours");
+            tc::dot(ui, Color32::from_rgb(255, 70, 70));
+            ui.colored_label(Color32::from_rgb(255, 70, 70), "outil");
+            ui.label(RichText::new("· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer").color(DIM));
+        });
+        let sz = ui.available_size();
+        self.path_view(ui, sz, false);
+    }
+
+    fn screen_current(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let inch = self.settings.inch;
+        let total = self.prog.as_ref().map(|p| p.an.total).unwrap_or(0.0);
+        let cur = self.active_line();
+        let remain = match &self.prog {
+            Some(p) if self.streaming => (p.an.total - p.an.time_end.get(cur).copied().unwrap_or(0.0)).max(0.0),
+            _ => total,
+        };
+        ui.columns(2, |cols| {
+            tc::card(&mut cols[0], "CODES ACTIFS", |ui| {
+                ui.set_min_width(ui.available_width());
+                egui::Grid::new("modal").striped(true).num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
+                    for w in &self.modal.words {
+                        let (g, d) = protocol::describe(w);
+                        ui.label(RichText::new(g).color(DIM));
+                        ui.label(RichText::new(w).monospace().strong().size(17.0).color(CYAN));
+                        ui.label(d);
+                        ui.end_row();
+                    }
+                });
+                if self.modal.words.is_empty() {
+                    ui.label("En attente de $G…");
+                }
+            });
+
+            let ui = &mut cols[1];
+            tc::card(ui, "MINUTERIES ET COMPTEURS", |ui| {
+                ui.set_min_width(ui.available_width());
+                egui::Grid::new("timers").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                    ui.label("Ce cycle");
+                    ui.monospace(fmt_secs(self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0)));
+                    ui.end_row();
+                    ui.label("Dernier cycle");
+                    ui.monospace(self.last_cycle.map(|d| fmt_secs(d.as_secs_f64())).unwrap_or_else(|| "—".into()));
+                    ui.end_row();
+                    ui.label("Durée estimée du programme");
+                    ui.monospace(fmt_secs(total));
+                    ui.end_row();
+                    ui.label("Temps restant (estimé)");
+                    ui.monospace(fmt_secs(remain));
+                    ui.end_row();
+                    ui.label("Compteur de pièces (M30)");
+                    ui.horizontal(|ui| {
+                        ui.monospace(self.settings.parts.to_string());
+                        if ui.button("Remettre à 0").clicked() {
+                            a.ui.push(UiAct::ResetParts);
+                        }
+                    });
+                    ui.end_row();
+                });
+            });
+            ui.add_space(6.0);
+            let t = self.settings.current_tool;
+            let acc = &self.st.acc;
+            let spin = if acc.contains('S') {
+                "Horaire (FWD)"
+            } else if acc.contains('C') {
+                "Anti-horaire (REV)"
+            } else {
+                "Arrêtée"
+            };
+            let cool = match (acc.contains('F'), acc.contains('M')) {
+                (true, true) => "Liquide + brouillard",
+                (true, false) => "Liquide",
+                (false, true) => "Brouillard",
+                _ => "Arrêt",
+            };
+            tc::card(ui, "OUTIL, BROCHE, ARROSAGE", |ui| {
+                ui.set_min_width(ui.available_width());
+                egui::Grid::new("tool").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                    ui.label("Outil dans la broche");
+                    ui.monospace(format!("T{t}"));
+                    ui.end_row();
+                    ui.label("Longueur H (table)");
+                    ui.monospace(self.tool_h(t).map(|h| fmt_len(h, inch)).unwrap_or_else(|| "—".into()));
+                    ui.end_row();
+                    ui.label("TLO appliqué par GRBL");
+                    ui.monospace(fmt_len(self.tlo, inch));
+                    ui.end_row();
+                    ui.label("Broche");
+                    ui.monospace(format!("{spin}  {:.0} tr/min", self.st.spindle));
+                    ui.end_row();
+                    ui.label("Arrosage");
+                    ui.monospace(cool);
+                    ui.end_row();
+                    ui.label("Entrées actives (Pn)");
+                    ui.monospace(if self.st.pins.is_empty() { "aucune".to_string() } else { self.st.pins.clone() });
+                    ui.end_row();
+                });
+            });
+        });
+    }
+
+    fn screen_offset(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let inch = self.settings.inch;
+        let u = unit_f(inch);
+        let free = self.can_move();
+        let active = self.modal.wcs();
+        egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
+            tc::section(ui, "DÉCALAGES DE TRAVAIL (WORK OFFSETS)");
+            ui.label(RichText::new("Valeurs en coordonnées machine. Toucher une valeur, puis ÉCRIRE (G10 L2), ou « Zéro ici » à la position actuelle (G10 L20).").color(DIM));
+            egui::Grid::new("wcs").striped(true).num_columns(7).spacing([10.0, 8.0]).show(ui, |ui| {
+                for t in ["", "X", "Y", "Z", "", "Zéro ici"] {
+                    ui.label(head(t));
+                }
+                ui.end_row();
+                for n in 0..6 {
+                    let name = format!("G{}", 54 + n);
+                    let on = active == name;
+                    let fill = if on { tc::ACCENT_BG } else { CARD_HI };
+                    if tc::btn(ui, &name, vec2(70.0, 42.0), fill, free || on).on_hover_text("Activer ce repère").clicked() && free && !on {
+                        a.cmds.push(Cmd::Line(name.clone()));
+                    }
+                    for k in 0..3 {
+                        let mut d = self.wcs_edit[n][k] / u;
+                        let spec = NumSpec::new(format!("{name} {}", AXES[k]), if inch { 4 } else { 3 }).width(118.0);
+                        if tc::num_field(ui, &mut d, &spec) {
+                            self.wcs_edit[n][k] = d * u;
+                            self.wcs_dirty[n] = true;
+                        }
+                    }
+                    let wf = if self.wcs_dirty[n] { tc::LAMP.gamma_multiply(0.6) } else { CARD_HI };
+                    if tc::btn(ui, "ÉCRIRE", vec2(90.0, 42.0), wf, free && self.wcs_dirty[n]).clicked() {
+                        let v = self.wcs_edit[n];
+                        a.ui.push(UiAct::Mm(format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", n + 1, v[0], v[1], v[2])));
+                        a.cmds.push(Cmd::Hidden("$#".into()));
+                        self.wcs_dirty[n] = false;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for ax in ["X", "Y", "Z", "XYZ"] {
+                            if tc::btn(ui, &format!("{ax}0"), vec2(if ax == "XYZ" { 66.0 } else { 46.0 }, 42.0), CARD_HI, free).clicked() {
+                                let axes: String = if ax == "XYZ" { "X0Y0Z0".into() } else { format!("{ax}0") };
+                                a.ui.push(UiAct::Mm(format!("G10L20P{}{axes}", n + 1)));
+                                a.cmds.push(Cmd::Hidden("$#".into()));
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+            ui.add_space(10.0);
+            tc::section(ui, "AUTRES POSITIONS");
+            egui::Grid::new("other").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                for k in ["G28", "G30", "G92"] {
+                    ui.label(RichText::new(k).strong());
+                    let v = self.offsets.get(k).copied().unwrap_or([0.0; 3]);
+                    ui.monospace(format!("X {}   Y {}   Z {}", fmt_len(v[0], inch), fmt_len(v[1], inch), fmt_len(v[2], inch)));
+                    ui.end_row();
+                }
+                ui.label(RichText::new("TLO").strong());
+                ui.monospace(fmt_len(self.tlo, inch));
+                ui.end_row();
+                ui.label(RichText::new("Dernier palpage").strong());
+                ui.monospace(match self.last_prb {
+                    Some((p, ok)) => format!(
+                        "X {}   Y {}   Z {}   {}",
+                        fmt_len(p[0], inch),
+                        fmt_len(p[1], inch),
+                        fmt_len(p[2], inch),
+                        if ok { "contact" } else { "sans contact" }
+                    ),
+                    None => "—".into(),
+                });
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                if tc::btn(ui, "RELIRE ($#)", vec2(150.0, 44.0), CARD_HI, self.connected()).clicked() {
+                    a.cmds.push(Cmd::Hidden("$#".into()));
+                }
+                if tc::btn(ui, "EFFACER G92 (G92.1)", vec2(210.0, 44.0), CARD_HI, free).clicked() {
+                    a.cmds.push(Cmd::Line("G92.1".into()));
+                    a.cmds.push(Cmd::Hidden("$#".into()));
+                }
+                if tc::btn(ui, "MÉMORISER G30 ICI", vec2(200.0, 44.0), CARD_HI, free).on_hover_text("G30.1").clicked() {
+                    a.cmds.push(Cmd::Line("G30.1".into()));
+                    a.cmds.push(Cmd::Hidden("$#".into()));
+                }
+            });
+        });
+    }
+
+    fn screen_tools(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let inch = self.settings.inch;
+        let free = self.can_move();
+        let c = self.connected();
+        tc::section(ui, "TABLE D'OUTILS (TOOL OFFSET)");
+        ui.label(
+            RichText::new(
+                "TOOL OFFSET MEASURE sans capteur : descends chaque outil sur la même surface de référence \
+                 (cale ou papier), puis MESURE. Le 1er outil mesuré fixe la référence (H = 0) ; \
+                 fais le Z0 de la pièce avec un outil déjà mesuré.",
+            )
+            .color(DIM),
+        );
+        ui.horizontal(|ui| {
+            match self.settings.z_ref {
+                Some(z) => ui.label(format!("Référence Z machine : {}", fmt_len(z, inch))),
+                None => ui.label(RichText::new("Pas de référence : la prochaine MESURE la fixera.").color(AMBER)),
+            };
+            if tc::btn(ui, "RÉINITIALISER LA RÉFÉRENCE", vec2(260.0, 42.0), CARD_HI, true).clicked() {
+                a.ui.push(UiAct::ResetZref);
+            }
+        });
+        ui.separator();
+        let cur = self.settings.current_tool;
+        egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
+            egui::Grid::new("tools").striped(true).num_columns(8).spacing([8.0, 8.0]).show(ui, |ui| {
+                for t in ["T", "Description", "Diamètre", "Longueur H", "", "", "", ""] {
+                    ui.label(head(t));
+                }
+                ui.end_row();
+                for i in 0..self.tools.len() {
+                    let t = &mut self.tools[i];
+                    tc::int_field(ui, &mut t.num, &NumSpec::new("Numéro d'outil", 0).range(1.0, 99.0).width(56.0));
+                    ui.add_sized([190.0, 40.0], egui::TextEdit::singleline(&mut t.desc).vertical_align(egui::Align::Center));
+                    let num = t.num;
+                    len_edit(ui, &format!("T{num} : diamètre"), &mut t.dia, inch);
+                    len_edit(ui, &format!("T{num} : longueur H"), &mut t.h, inch);
+                    if tc::btn(ui, "MESURE", vec2(92.0, 42.0), Color32::from_rgb(30, 80, 110), c && !self.streaming).on_hover_text("TOOL OFFSET MEASURE").clicked() {
+                        a.ui.push(UiAct::Measure(i));
+                    }
+                    if tc::btn(ui, "CHARGER M6", vec2(118.0, 42.0), CARD_HI, free).clicked() {
+                        a.ui.push(UiAct::ToolChange(num));
+                    }
+                    if tc::btn(ui, "🗑", vec2(44.0, 42.0), Color32::from_rgb(90, 40, 40), true).on_hover_text("Supprimer").clicked() {
+                        a.ui.push(UiAct::RemoveTool(i));
+                    }
+                    ui.label(if num == cur { RichText::new("◀ BROCHE").strong().color(CYAN) } else { RichText::new("") });
+                    ui.end_row();
+                }
+            });
+            if tc::btn(ui, "+ AJOUTER UN OUTIL", vec2(200.0, 44.0), tc::ACCENT_BG, true).clicked() {
+                a.ui.push(UiAct::AddTool);
+            }
+        });
+    }
+
+    fn screen_probe(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let inch = self.settings.inch;
+        let can = self.can_move() && self.st.state == "Idle";
+        let probe_on = self.st.pins.contains('P');
+        ui.columns(2, |cols| {
+            let k = &mut self.probe_kind;
+            let ui = &mut cols[0];
+            tc::section(ui, "CYCLES DE PALPAGE (type palpage 2 passes)");
+            let w = vec2(150.0, 46.0);
+            ui.horizontal(|ui| {
+                tc::choice(ui, k, ProbeKind::SurfaceZ, "Surface Z", w);
+            });
+            ui.label(head("ARÊTE SIMPLE"));
+            ui.horizontal(|ui| {
+                for (t, kk) in [("X+", ProbeKind::Edge(0, 1)), ("X−", ProbeKind::Edge(0, -1)), ("Y+", ProbeKind::Edge(1, 1)), ("Y−", ProbeKind::Edge(1, -1))] {
+                    tc::choice(ui, k, kk, t, vec2(72.0, 46.0));
+                }
+            });
+            ui.label(head("COIN EXTÉRIEUR (XYZ)"));
+            egui::Grid::new("corners").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
+                let cw = vec2(190.0, 46.0);
+                tc::choice(ui, k, ProbeKind::Corner(1, -1), "Arrière-gauche", cw);
+                tc::choice(ui, k, ProbeKind::Corner(-1, -1), "Arrière-droit", cw);
+                ui.end_row();
+                tc::choice(ui, k, ProbeKind::Corner(1, 1), "Avant-gauche", cw);
+                tc::choice(ui, k, ProbeKind::Corner(-1, 1), "Avant-droit", cw);
+                ui.end_row();
+            });
+            ui.label(head("CENTRES"));
+            ui.horizontal(|ui| {
+                tc::choice(ui, k, ProbeKind::Bore, "Alésage (intérieur)", vec2(190.0, 46.0));
+                tc::choice(ui, k, ProbeKind::Boss, "Bossage (extérieur)", vec2(190.0, 46.0));
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if probe_on {
+                    tc::dot(ui, Color32::from_rgb(255, 90, 90));
+                    ui.label(RichText::new("Palpeur DÉCLENCHÉ").strong().size(18.0).color(Color32::from_rgb(255, 90, 90)));
+                } else {
+                    tc::dot(ui, Color32::from_rgb(70, 90, 80));
+                    ui.label(RichText::new("Palpeur libre").size(18.0).color(Color32::from_rgb(120, 220, 120)));
+                }
+            });
+            let kind = *k;
+
+            let ui = &mut cols[1];
+            let p = &mut self.settings.probe;
+            egui::ScrollArea::vertical().id_salt("probe-params").auto_shrink([false; 2]).show(ui, |ui| {
+                tc::section(ui, "PARAMÈTRES");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label("Repère à écrire");
+                    for n in 1..=6usize {
+                        tc::choice(ui, &mut p.wcs, n, &format!("G{}", 53 + n), vec2(54.0, 40.0));
+                    }
+                });
+                egui::Grid::new("pp").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label("Diamètre de bille");
+                    len_edit(ui, "Diamètre de bille", &mut p.tip_d, inch);
+                    ui.end_row();
+                    ui.label("Épaisseur de plaque (Z)");
+                    len_edit(ui, "Épaisseur de plaque", &mut p.plate, inch);
+                    ui.end_row();
+                    ui.label("Distance max de palpage");
+                    len_edit(ui, "Distance max de palpage", &mut p.dist, inch);
+                    ui.end_row();
+                    ui.label("Avance rapide / lente");
+                    ui.horizontal(|ui| {
+                        feed_edit(ui, "Avance de palpage rapide", &mut p.fast, inch);
+                        feed_edit(ui, "Avance de palpage lente", &mut p.slow, inch);
+                    });
+                    ui.end_row();
+                    ui.label("Recul entre 2 touches");
+                    len_edit(ui, "Recul entre 2 touches", &mut p.backoff, inch);
+                    ui.end_row();
+                    ui.label("Dégagement Z");
+                    len_edit(ui, "Dégagement Z", &mut p.clear, inch);
+                    ui.end_row();
+                    ui.label("Profondeur des côtés");
+                    len_edit(ui, "Profondeur des côtés", &mut p.depth, inch);
+                    ui.end_row();
+                    ui.label("Dégagement XY");
+                    len_edit(ui, "Dégagement XY", &mut p.out, inch);
+                    ui.end_row();
+                    ui.label("Diamètre approx. (centres)");
+                    len_edit(ui, "Diamètre approximatif", &mut p.dia_est, inch);
+                    ui.end_row();
+                });
+                ui.add_space(6.0);
+                let how = match kind {
+                    ProbeKind::SurfaceZ => "Place le palpeur au-dessus de la surface, à moins de la distance max. Z0 = surface (moins la plaque).".to_string(),
+                    ProbeKind::Edge(..) => "Place le palpeur à côté de la paroi, sous le dessus, à moins de la distance max. Palpage dans le sens choisi.".to_string(),
+                    ProbeKind::Corner(..) => format!(
+                        "Place le palpeur au-dessus de la pièce, à environ {} du coin en X et en Y. Il palpe Z, puis les 2 côtés.",
+                        fmt_len(p.out / 2.0, inch)
+                    ),
+                    ProbeKind::Bore => "Centre à peu près le palpeur dans l'alésage, sous le dessus. Il palpe X+ X− puis Y+ Y−.".to_string(),
+                    ProbeKind::Boss => "Centre le palpeur au-dessus du bossage, au dégagement Z au-dessus du dessus. Il descend autour des 4 côtés.".to_string(),
+                };
+                ui.label(RichText::new(how).italics());
+                ui.add_space(6.0);
+                if tc::big(ui, "▶ LANCER LE CYCLE", vec2(240.0, 58.0), GREEN, can).clicked() {
+                    a.ui.push(UiAct::RunProbe);
+                }
+                if !can {
+                    ui.label(RichText::new("Machine connectée, au repos (Idle) et sans programme en cours.").color(DIM));
+                }
+            });
+        });
+    }
+
+    fn screen_alarms(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        ui.horizontal(|ui| {
+            tc::section(ui, "ALARMES ET MESSAGES");
+            if tc::btn(ui, "EFFACER L'HISTORIQUE", vec2(220.0, 42.0), CARD_HI, true).clicked() {
+                a.ui.push(UiAct::ClearHistory);
+            }
+        });
+        if let Some(n) = self.alarm {
+            ui.label(RichText::new(format!("Alarme active : ALARM:{n}, {}", protocol::alarm_text(n))).strong().color(Color32::from_rgb(255, 90, 90)));
+            ui.label("Pour repartir : $X (déverrouiller) ou ZERO RETURN ($H) si la position est perdue.");
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            if self.history.is_empty() {
+                ui.label("Aucune alarme.");
+            }
+            for h in self.history.iter().rev() {
+                ui.horizontal(|ui| {
+                    ui.monospace(fmt_secs(h.t.as_secs_f64()));
+                    let col = match h.kind {
+                        "ALARME" => Color32::from_rgb(255, 90, 90),
+                        "ERREUR" | "PROGRAMME" | "ROUTINE" | "SYSTÈME" => AMBER,
+                        "MESURE" => Color32::from_rgb(120, 220, 120),
+                        _ => Color32::LIGHT_GRAY,
+                    };
+                    ui.label(RichText::new(h.kind).strong().color(col));
+                    if h.code > 0 {
+                        ui.monospace(h.code.to_string());
+                    }
+                    ui.label(&h.text);
+                });
+            }
+        });
+    }
+
+    fn screen_mdi(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let ok = self.connected() && !self.streaming;
+        let mut send = false;
+        ui.horizontal(|ui| {
+            let r = ui.add_enabled(
+                ok,
+                egui::TextEdit::singleline(&mut self.mdi)
+                    .hint_text("MDI : G0 X10, $$, T2 M6…")
+                    .font(FontId::monospace(20.0))
+                    .min_size(vec2(0.0, 46.0))
+                    .vertical_align(egui::Align::Center)
+                    .desired_width(ui.available_width() - 170.0),
+            );
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if tc::btn(ui, "ENVOYER", vec2(160.0, 46.0), GREEN, ok).clicked() || enter {
+                send = true;
+            }
+        });
+        // Clavier G-code tactile
+        ui.horizontal(|ui| {
+            egui::Grid::new("mdi-keys").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+                let rows: [[&str; 9]; 4] = [
+                    ["G", "M", "X", "Y", "Z", "", "7", "8", "9"],
+                    ["F", "S", "T", "I", "J", "", "4", "5", "6"],
+                    ["K", "R", "P", "H", "$", "", "1", "2", "3"],
+                    ["#", "=", "ESP", "−", ".", "", "0", "⬅", "EFF."],
+                ];
+                for row in rows {
+                    for k in row {
+                        if k.is_empty() {
+                            ui.allocate_exact_size(vec2(8.0, 50.0), Sense::hover());
+                            continue;
+                        }
+                        let letter = k.len() == 1 && k.chars().all(|c| c.is_ascii_alphabetic());
+                        let fill = if letter { Color32::from_rgb(36, 50, 72) } else if k.chars().all(|c| c.is_ascii_digit()) { CARD_HI } else { Color32::from_rgb(60, 52, 40) };
+                        if tc::btn(ui, k, vec2(if k.len() > 2 { 70.0 } else { 58.0 }, 50.0), fill, ok).clicked() {
+                            match k {
+                                "⬅" => {
+                                    self.mdi.pop();
+                                }
+                                "EFF." => self.mdi.clear(),
+                                "ESP" => self.mdi.push(' '),
+                                "−" => self.mdi.push('-'),
+                                _ => {
+                                    if letter && !self.mdi.is_empty() && !self.mdi.ends_with(' ') {
+                                        self.mdi.push(' ');
+                                    }
+                                    self.mdi.push_str(k);
+                                }
+                            }
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.label(head("COMMANDES RAPIDES"));
+                egui::Grid::new("mdi-quick").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+                    for (i, (t, c)) in [("$$ réglages", "$$"), ("$# décalages", "$#"), ("$G modaux", "$G"), ("$I version", "$I"), ("$C vérif.", "$C"), ("G28 retour", "G28")]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if tc::btn(ui, t, vec2(140.0, 46.0), CARD_HI, ok).clicked() {
+                            a.cmds.push(Cmd::Line(c.into()));
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+        });
+        if send && ok && !self.mdi.trim().is_empty() {
+            a.ui.push(UiAct::Mdi(std::mem::take(&mut self.mdi)));
+        }
+        ui.add_space(4.0);
+        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(8.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false; 2]).show(ui, |ui| {
+                for l in &self.console {
+                    ui.monospace(l);
+                }
+            });
+        });
+    }
+
+    fn screen_setting(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let inch = self.settings.inch;
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            tc::section(ui, "SETTING LOGICIEL");
+            ui.label(RichText::new("Réglages de ce programme, enregistrés sur l'ordinateur (~/.config/grbl-sender/). Les réglages de la carte GRBL sont dans PARAMÈTRES.").color(DIM));
+            let s = &mut self.settings;
+            egui::Grid::new("set").striped(true).num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                ui.label("Unités d'affichage (setting 9)");
+                ui.horizontal(|ui| {
+                    tc::choice(ui, &mut s.inch, false, "MM", vec2(70.0, 40.0));
+                    tc::choice(ui, &mut s.inch, true, "POUCE", vec2(90.0, 40.0));
+                });
+                ui.end_row();
+                for k in 0..3 {
+                    ui.label(format!("Course {} (machine) min / max", AXES[k]));
+                    ui.horizontal(|ui| {
+                        len_edit(ui, &format!("Course {} minimum", AXES[k]), &mut s.env_min[k], inch);
+                        len_edit(ui, &format!("Course {} maximum", AXES[k]), &mut s.env_max[k], inch);
+                    });
+                    ui.end_row();
+                }
+                ui.label("");
+                if ui.button("Lire la course de GRBL ($130 à $132)").clicked() {
+                    a.ui.push(UiAct::ReadEnvelope);
+                }
+                ui.end_row();
+                ui.label("Vitesse des rapides (temps estimé)");
+                feed_edit(ui, "Vitesse des rapides", &mut s.rapid, inch);
+                ui.end_row();
+                ui.label("Position de changement d'outil (G53)");
+                ui.horizontal(|ui| {
+                    for k in 0..3 {
+                        len_edit(ui, &format!("Changement d'outil {}", AXES[k]), &mut s.tc_pos[k], inch);
+                    }
+                    if ui.button("Prendre la position actuelle").clicked() {
+                        a.ui.push(UiAct::TakeTc);
+                    }
+                });
+                ui.end_row();
+                ui.label("Z sécuritaire pour la reprise (G53)");
+                len_edit(ui, "Z sécuritaire (G53)", &mut s.safe_z, inch);
+                ui.end_row();
+                ui.label("Dégagement d'approche à la reprise");
+                len_edit(ui, "Dégagement d'approche", &mut s.restart_clear, inch);
+                ui.end_row();
+                ui.label("Avance de jog (boutons, flèches)");
+                feed_edit(ui, "Avance de jog", &mut s.jog_feed, inch);
+                ui.end_row();
+                ui.label("Avance de la manivelle");
+                feed_edit(ui, "Avance de la manivelle", &mut s.handle_feed, inch);
+                ui.end_row();
+            });
+            ui.label(RichText::new("La vitesse des rapides sert au temps estimé : recharge le programme après l'avoir changée.").color(DIM));
+
+            ui.add_space(12.0);
+            tc::section(ui, "CLAVIER (FACULTATIF)");
+            ui.label(RichText::new("Tout se fait au toucher. Ces touches restent disponibles avec un clavier branché ; aucune touche F.").color(DIM));
+            egui::Grid::new("keys").striped(true).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                for (k, d) in [
+                    ("Espace", "FEED HOLD"),
+                    ("Échap", "RESET"),
+                    ("Flèches", "Jog X / Y"),
+                    ("Page Haut / Bas", "Jog Z"),
+                    ("+ / −", "Pas de jog"),
+                    ("X / Y / Z", "Axe de la manivelle"),
+                    ("Ctrl + 1 à 0", "Écrans MEM à SETTING"),
+                    ("Ctrl + / Ctrl −", "Agrandir / réduire toute l'interface"),
+                ] {
+                    ui.label(RichText::new(k).monospace().strong());
+                    ui.label(d);
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    fn screen_machine(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let can = self.connected() && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
+        let changed: usize = self
+            .grbl_edit
+            .iter()
+            .filter(|(k, v)| self.grbl.get(*k).map_or(false, |g| (*g - **v).abs() > 1e-9))
+            .count();
+        ui.horizontal(|ui| {
+            tc::section(ui, "PARAMÈTRES MACHINE (GRBL $$)");
+            if tc::btn(ui, "RELIRE", vec2(100.0, 42.0), CARD_HI, self.tx.is_some()).clicked() {
+                a.cmds.push(Cmd::Hidden("$$".into()));
+            }
+            if tc::btn(ui, &format!("ÉCRIRE ({changed})"), vec2(130.0, 42.0), if changed > 0 { AMBER } else { GRAY }, can && changed > 0).clicked() {
+                a.ui.push(UiAct::WriteGrbl);
+            }
+            if tc::btn(ui, "ANNULER", vec2(110.0, 42.0), CARD_HI, changed > 0).clicked() {
+                a.ui.push(UiAct::RevertGrbl);
+            }
+            if tc::btn(ui, "EXPORTER", vec2(120.0, 42.0), CARD_HI, !self.grbl.is_empty()).on_hover_text("Exporter une copie").clicked() {
+                a.ui.push(UiAct::ExportGrbl);
+            }
+        });
+        ui.label(
+            RichText::new("⚠ Ces réglages sont dans la carte GRBL et changent le comportement de la machine. Exporte une copie avant de modifier. Écriture permise seulement au repos (Idle) ou en alarme.")
+                .color(AMBER),
+        );
+        if self.grbl.is_empty() {
+            ui.add_space(10.0);
+            ui.label("Pas encore de paramètres reçus. Connecte la machine (ou SIMULATION), puis RELIRE.");
+            return;
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            let others: Vec<u32> = self.grbl.keys().copied().filter(|k| !known_param(*k)).collect();
+            let mut groups: Vec<(String, Vec<(u32, String, PK, String)>)> = GRBL_PARAMS
+                .iter()
+                .map(|(g, l)| (g.to_string(), l.iter().map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string())).collect()))
+                .collect();
+            if !others.is_empty() {
+                groups.push(("Autres".into(), others.iter().map(|n| (*n, "Paramètre non documenté ici".into(), PK::Num, String::new())).collect()));
+            }
+            for (gname, list) in groups {
+                ui.add_space(6.0);
+                ui.label(RichText::new(gname).strong().size(17.0).color(CYAN));
+                egui::Grid::new(format!("g_{}", list[0].0)).striped(true).num_columns(4).spacing([14.0, 6.0]).min_col_width(60.0).show(ui, |ui| {
+                    for (n, text, kind, unit) in list {
+                        let Some(cur) = self.grbl.get(&n).copied() else { continue };
+                        let v = self.grbl_edit.entry(n).or_insert(cur);
+                        ui.label(RichText::new(format!("${n}")).monospace().strong());
+                        ui.label(&text);
+                        let title = format!("${n} · {text}");
+                        match kind {
+                            PK::Bool => {
+                                let mut b = *v != 0.0;
+                                let txt = if b { "oui" } else { "non" };
+                                if ui.checkbox(&mut b, txt).changed() {
+                                    *v = if b { 1.0 } else { 0.0 };
+                                }
+                            }
+                            PK::Mask => {
+                                ui.horizontal(|ui| {
+                                    let mut m = *v as u32;
+                                    for (bit, ax) in [(1u32, "X"), (2, "Y"), (4, "Z")] {
+                                        let mut on = m & bit != 0;
+                                        if ui.checkbox(&mut on, ax).changed() {
+                                            m = if on { m | bit } else { m & !bit };
+                                        }
+                                    }
+                                    *v = m as f64;
+                                });
+                            }
+                            PK::Int => {
+                                tc::num_field(ui, v, &NumSpec::new(title, 0).suffix(unit.clone()).range(0.0, 65535.0).width(140.0));
+                            }
+                            PK::Num => {
+                                tc::num_field(ui, v, &NumSpec::new(title, 3).suffix(unit.clone()).width(140.0));
+                            }
+                        }
+                        if (*v - cur).abs() > 1e-9 {
+                            ui.label(RichText::new(format!("modifié (GRBL : {})", fmt_param(cur))).color(AMBER));
+                        } else {
+                            ui.label("");
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+        });
+    }
+
+    fn windows(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        let mut close_browser = false;
+        if let Some(b) = &mut self.browser {
+            let mut open = true;
+            let mut nav: Option<PathBuf> = None;
+            egui::Window::new(RichText::new("Ouvrir un programme").size(18.0).strong())
+                .open(&mut open)
+                .collapsible(false)
+                .default_size([640.0, 600.0])
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if tc::btn(ui, "⬆ PARENT", vec2(120.0, 44.0), CARD_HI, b.dir.parent().is_some()).clicked() {
+                            if let Some(p) = b.dir.parent() {
+                                nav = Some(p.to_path_buf());
+                            }
+                        }
+                        if tc::btn(ui, "🏠 ACCUEIL", vec2(130.0, 44.0), CARD_HI, true).clicked() {
+                            nav = Some(PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())));
+                        }
+                        ui.label(RichText::new(b.dir.display().to_string()).monospace().color(DIM));
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                            if b.entries.is_empty() {
+                                ui.label("Aucun dossier ni fichier G-code ici.");
+                            }
+                            for (name, is_dir) in &b.entries {
+                                let label = if *is_dir { format!("📁  {name}") } else { format!("📄  {name}") };
+                                let r = ui.add(egui::SelectableLabel::new(false, RichText::new(label).size(17.0)));
+                                if r.clicked() {
+                                    let p = b.dir.join(name);
+                                    if *is_dir {
+                                        nav = Some(p);
+                                    } else {
+                                        a.ui.push(UiAct::OpenFile(p));
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+            if let Some(n) = nav {
+                *b = Browser::new(n);
+            }
+            close_browser = !open;
+        }
+        if close_browser {
+            self.browser = None;
+        }
+
+        if let Some(cf) = &self.confirm {
+            let mut res: Option<bool> = None;
+            egui::Window::new(RichText::new(cf.title.clone()).size(18.0).strong())
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(RichText::new(&cf.text).monospace());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if tc::btn(ui, "CONFIRMER", vec2(170.0, 54.0), GREEN, true).clicked() {
+                            res = Some(true);
+                        }
+                        if tc::btn(ui, "ANNULER", vec2(150.0, 54.0), CARD_HI, true).clicked() {
+                            res = Some(false);
+                        }
+                    });
+                });
+            if let Some(r) = res {
+                a.ui.push(UiAct::Confirm(r));
+            }
+        }
+    }
+}

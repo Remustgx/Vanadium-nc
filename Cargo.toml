@@ -1,0 +1,12 @@
+[package]
+name = "grbl-sender"
+version = "0.1.0"
+edition = "2021"
+description = "Envoyeur G-code pour GRBL 1.1 (CNC routeur) - Linux"
+
+[dependencies]
+eframe = "0.29"
+serialport = "4"
+
+[profile.release]
+opt-level = 3

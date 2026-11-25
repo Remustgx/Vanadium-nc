@@ -1,0 +1,470 @@
+//! Outils G-code : nettoyage des lignes, mots, analyse du parcours
+//! (graphique, étendue, temps estimé) et préambule de reprise de programme.
+
+use std::f64::consts::TAU;
+
+/// Ligne de synchronisation : GRBL ne répond « ok » à un G4 qu'une fois
+/// tous les mouvements précédents terminés.
+pub const SYNC: &str = "G4P0.01";
+
+/// Retire commentaires ( ... ) et ; ..., les espaces, et met en majuscules.
+/// Garde le « / » de block delete en début de ligne.
+pub fn clean_line(l: &str) -> String {
+    let mut out = String::new();
+    let mut paren = false;
+    for c in l.chars() {
+        match c {
+            '(' => paren = true,
+            ')' => paren = false,
+            ';' if !paren => break,
+            '%' => {}
+            c if paren || c.is_whitespace() => {}
+            c => out.push(c.to_ascii_uppercase()),
+        }
+    }
+    out
+}
+
+/// Mots d'une ligne nettoyée : (lettre, valeur, début, fin) en octets.
+pub fn tokens(line: &str) -> Vec<(char, f64, usize, usize)> {
+    let b = line.as_bytes();
+    let mut v = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() {
+            let mut j = i + 1;
+            while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.' || b[j] == b'-' || b[j] == b'+') {
+                j += 1;
+            }
+            if let Ok(n) = line[i + 1..j].parse::<f64>() {
+                v.push(((b[i] as char).to_ascii_uppercase(), n, i, j));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    v
+}
+
+pub fn words(line: &str) -> Vec<(char, f64)> {
+    tokens(line).into_iter().map(|(c, v, _, _)| (c, v)).collect()
+}
+
+pub fn has_m(line: &str, n: f64) -> bool {
+    !line.starts_with('$') && words(line).iter().any(|(c, v)| *c == 'M' && (*v - n).abs() < 1e-6)
+}
+
+pub fn remove_m(line: &str, n: f64) -> String {
+    let mut out = String::new();
+    let mut last = 0;
+    for (c, v, s, e) in tokens(line) {
+        if c == 'M' && (v - n).abs() < 1e-6 {
+            out.push_str(&line[last..s]);
+            last = e;
+        }
+    }
+    out.push_str(&line[last..]);
+    out
+}
+
+pub fn t_word(line: &str) -> Option<u32> {
+    if line.starts_with('$') {
+        return None;
+    }
+    words(line).iter().find(|(c, _)| *c == 'T').map(|(_, v)| *v as u32)
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+// ---------------------------------------------------------------------------
+// Analyse du parcours
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct Seg {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub rapid: bool,
+    pub line: u32,
+}
+
+/// Résultat de l'analyse. Coordonnées en mm, dans le repère pièce du programme.
+#[derive(Default)]
+pub struct Analysis {
+    pub segs: Vec<Seg>,
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    pub has_motion: bool,
+    /// Temps cumulé (s) à la fin de chaque ligne.
+    pub time_end: Vec<f64>,
+    pub total: f64,
+    pub has_g53: bool,
+    pub has_m6: bool,
+    pub tools: Vec<u32>,
+}
+
+impl Analysis {
+    fn push(&mut self, a: [f64; 3], b: [f64; 3], rapid: bool, line: usize) {
+        for k in 0..3 {
+            self.min[k] = self.min[k].min(a[k]).min(b[k]);
+            self.max[k] = self.max[k].max(a[k]).max(b[k]);
+        }
+        self.has_motion = true;
+        self.segs.push(Seg { a: a.map(|v| v as f32), b: b.map(|v| v as f32), rapid, line: line as u32 });
+    }
+}
+
+/// Points d'un arc (G2/G3), du départ (exclu) à l'arrivée (incluse).
+pub fn arc(start: [f64; 3], end: [f64; 3], ijk: [Option<f64>; 3], r: Option<f64>, cw: bool, plane: i32) -> Vec<[f64; 3]> {
+    let (a0, a1, al) = match plane {
+        18 => (2, 0, 1),
+        19 => (1, 2, 0),
+        _ => (0, 1, 2),
+    };
+    let (sx, sy, ex, ey) = (start[a0], start[a1], end[a0], end[a1]);
+    let (ci, cj) = if let Some(rr) = r {
+        // Même calcul que GRBL (gcode.c)
+        let (x, y) = (ex - sx, ey - sy);
+        let d2 = x * x + y * y;
+        let h2 = 4.0 * rr * rr - d2;
+        if h2 < 0.0 || d2 == 0.0 {
+            return vec![end];
+        }
+        let mut h = -h2.sqrt() / d2.sqrt();
+        if !cw {
+            h = -h;
+        }
+        if rr < 0.0 {
+            h = -h;
+        }
+        (0.5 * (x - y * h), 0.5 * (y + x * h))
+    } else {
+        (ijk[a0].unwrap_or(0.0), ijk[a1].unwrap_or(0.0))
+    };
+    let (cx, cy) = (sx + ci, sy + cj);
+    let rad = ci.hypot(cj);
+    if rad < 1e-9 {
+        return vec![end];
+    }
+    let ang0 = (sy - cy).atan2(sx - cx);
+    let ang1 = (ey - cy).atan2(ex - cx);
+    let mut sweep = ang1 - ang0;
+    if cw {
+        if sweep >= -1e-9 {
+            sweep -= TAU;
+        }
+    } else if sweep <= 1e-9 {
+        sweep += TAU;
+    }
+    let n = ((sweep.abs() * rad / 0.5).ceil() as usize).clamp(4, 720);
+    (1..=n)
+        .map(|i| {
+            if i == n {
+                return end;
+            }
+            let t = i as f64 / n as f64;
+            let ang = ang0 + sweep * t;
+            let mut p = [0.0; 3];
+            p[a0] = cx + rad * ang.cos();
+            p[a1] = cy + rad * ang.sin();
+            p[al] = start[al] + (end[al] - start[al]) * t;
+            p
+        })
+        .collect()
+}
+
+/// Analyse un programme nettoyé. `rapid` = vitesse des rapides en mm/min.
+pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
+    let mut an = Analysis { min: [f64::MAX; 3], max: [f64::MIN; 3], ..Default::default() };
+    let rapid = rapid.max(1.0);
+    let mut pos = [0.0f64; 3];
+    let (mut inch, mut abs, mut motion, mut feed, mut plane) = (false, true, 0i32, 0.0f64, 17i32);
+    let mut t = 0.0f64;
+
+    for (i, l) in lines.iter().enumerate() {
+        let l = l.trim_start_matches('/');
+        if !l.is_empty() && !l.starts_with('$') {
+            let mut axis: [Option<f64>; 3] = [None; 3];
+            let mut ijk: [Option<f64>; 3] = [None; 3];
+            let (mut r, mut p, mut fw, mut nonmodal, mut g53) = (None, None, None, None, false);
+            for (c, v) in words(l) {
+                match c {
+                    'G' => {
+                        let g = (v * 10.0).round() as i32;
+                        match g {
+                            0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 800 => motion = g,
+                            170 | 180 | 190 => plane = g / 10,
+                            200 => inch = true,
+                            210 => inch = false,
+                            900 => abs = true,
+                            910 => abs = false,
+                            530 => g53 = true,
+                            40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 => nonmodal = Some(g),
+                            _ => {}
+                        }
+                    }
+                    'X' => axis[0] = Some(v),
+                    'Y' => axis[1] = Some(v),
+                    'Z' => axis[2] = Some(v),
+                    'I' => ijk[0] = Some(v),
+                    'J' => ijk[1] = Some(v),
+                    'K' => ijk[2] = Some(v),
+                    'R' => r = Some(v),
+                    'P' => p = Some(v),
+                    'F' => fw = Some(v),
+                    'T' => {
+                        let n = v as u32;
+                        if !an.tools.contains(&n) {
+                            an.tools.push(n);
+                        }
+                    }
+                    'M' if (v - 6.0).abs() < 1e-6 => an.has_m6 = true,
+                    _ => {}
+                }
+            }
+            let u = if inch { 25.4 } else { 1.0 };
+            if let Some(f) = fw {
+                feed = f * u;
+            }
+            if nonmodal == Some(40) {
+                t += p.unwrap_or(0.0);
+            } else if nonmodal.is_none() && axis.iter().any(|a| a.is_some()) {
+                if g53 {
+                    an.has_g53 = true;
+                } else {
+                    let mut tgt = pos;
+                    for k in 0..3 {
+                        if let Some(v) = axis[k] {
+                            tgt[k] = if abs { v * u } else { pos[k] + v * u };
+                        }
+                    }
+                    match motion {
+                        0 => {
+                            t += dist(pos, tgt) / rapid * 60.0;
+                            an.push(pos, tgt, true, i);
+                        }
+                        10 | 382 | 383 | 384 | 385 => {
+                            if feed > 0.0 {
+                                t += dist(pos, tgt) / feed * 60.0;
+                            }
+                            an.push(pos, tgt, false, i);
+                        }
+                        20 | 30 => {
+                            let pts = arc(pos, tgt, ijk.map(|o| o.map(|v| v * u)), r.map(|v| v * u), motion == 20, plane);
+                            let mut prev = pos;
+                            let mut len = 0.0;
+                            for q in pts {
+                                len += dist(prev, q);
+                                an.push(prev, q, false, i);
+                                prev = q;
+                            }
+                            if feed > 0.0 {
+                                t += len / feed * 60.0;
+                            }
+                        }
+                        _ => {}
+                    }
+                    pos = tgt;
+                }
+            }
+        }
+        an.time_end.push(t);
+    }
+    an.total = t;
+    if !an.has_motion {
+        an.min = [0.0; 3];
+        an.max = [0.0; 3];
+    }
+    an
+}
+
+// ---------------------------------------------------------------------------
+// Reprise de programme (comme le setting 36 de industrielle)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct Scan {
+    pub inch: bool,
+    pub abs: bool,
+    pub wcs: String,
+    pub plane: i32,
+    pub feed_raw: f64,
+    pub s: f64,
+    pub spindle: i32,
+    pub flood: bool,
+    pub mist: bool,
+    pub tool: u32,
+    pub pos_mm: [f64; 3],
+}
+
+/// État modal reconstruit à partir des lignes 0..n (ligne n exclue).
+pub fn scan_to(lines: &[String], n: usize) -> Scan {
+    let mut sc = Scan {
+        inch: false,
+        abs: true,
+        wcs: "G54".into(),
+        plane: 17,
+        feed_raw: 0.0,
+        s: 0.0,
+        spindle: 5,
+        flood: false,
+        mist: false,
+        tool: 0,
+        pos_mm: [0.0; 3],
+    };
+    for l in lines.iter().take(n) {
+        let l = l.trim_start_matches('/');
+        if l.is_empty() || l.starts_with('$') {
+            continue;
+        }
+        let mut axis: [Option<f64>; 3] = [None; 3];
+        let mut skip_pos = false;
+        for (c, v) in words(l) {
+            match c {
+                'G' => {
+                    let g = (v * 10.0).round() as i32;
+                    match g {
+                        170 | 180 | 190 => sc.plane = g / 10,
+                        200 => sc.inch = true,
+                        210 => sc.inch = false,
+                        900 => sc.abs = true,
+                        910 => sc.abs = false,
+                        540 | 550 | 560 | 570 | 580 | 590 => sc.wcs = format!("G{}", g / 10),
+                        530 | 40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 | 382 | 383 | 384 | 385 => {
+                            skip_pos = true
+                        }
+                        _ => {}
+                    }
+                }
+                'M' => match v as i32 {
+                    3 => sc.spindle = 3,
+                    4 => sc.spindle = 4,
+                    5 => sc.spindle = 5,
+                    7 => sc.mist = true,
+                    8 => sc.flood = true,
+                    9 => {
+                        sc.flood = false;
+                        sc.mist = false;
+                    }
+                    2 | 30 => {
+                        sc.spindle = 5;
+                        sc.flood = false;
+                        sc.mist = false;
+                    }
+                    _ => {}
+                },
+                'X' => axis[0] = Some(v),
+                'Y' => axis[1] = Some(v),
+                'Z' => axis[2] = Some(v),
+                'F' => sc.feed_raw = v,
+                'S' => sc.s = v,
+                'T' => sc.tool = v as u32,
+                _ => {}
+            }
+        }
+        if skip_pos {
+            continue;
+        }
+        let u = if sc.inch { 25.4 } else { 1.0 };
+        for k in 0..3 {
+            if let Some(v) = axis[k] {
+                sc.pos_mm[k] = if sc.abs { v * u } else { sc.pos_mm[k] + v * u };
+            }
+        }
+    }
+    sc
+}
+
+/// Lignes à envoyer avant de reprendre : dégagement Z, modes, outil,
+/// broche, arrosage, approche au point de départ.
+/// `safe_z` = Z machine (G53) en mm, `h` = correction d'outil en mm.
+pub fn restart_preamble(sc: &Scan, safe_z: f64, h: Option<f64>, clear_mm: f64) -> Vec<String> {
+    let u = if sc.inch { 25.4 } else { 1.0 };
+    let d = if sc.inch { 4 } else { 3 };
+    let f = |v: f64| format!("{:.*}", d, v / u);
+    let mut v = vec!["G21".to_string(), format!("G53G0Z{:.3}", safe_z)];
+    if let Some(h) = h {
+        v.push(format!("G43.1Z{h:.4}"));
+    }
+    v.push(format!("G{}", sc.plane));
+    v.push(sc.wcs.clone());
+    v.push(if sc.inch { "G20".into() } else { "G21".into() });
+    v.push("G90".into());
+    if sc.tool > 0 {
+        v.push(format!("T{}", sc.tool));
+    }
+    if sc.spindle == 3 || sc.spindle == 4 {
+        v.push(format!("S{:.0}M{}", sc.s, sc.spindle));
+        v.push("G4P3".into()); // laisser la broche prendre sa vitesse
+    }
+    if sc.flood {
+        v.push("M8".into());
+    }
+    if sc.mist {
+        v.push("M7".into());
+    }
+    v.push(format!("G0X{}Y{}", f(sc.pos_mm[0]), f(sc.pos_mm[1])));
+    v.push(format!("G0Z{}", f(sc.pos_mm[2] + clear_mm)));
+    if sc.feed_raw > 0.0 {
+        v.push(format!("G1Z{}F{}", f(sc.pos_mm[2]), sc.feed_raw));
+    } else {
+        v.push(format!("G0Z{}", f(sc.pos_mm[2])));
+    }
+    if !sc.abs {
+        v.push("G91".into());
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nettoyage() {
+        assert_eq!(clean_line("g1 x2 (cmt) y3 ; fin"), "G1X2Y3");
+        assert_eq!(clean_line("/G0 X1"), "/G0X1");
+        assert_eq!(clean_line("%"), "");
+    }
+
+    #[test]
+    fn m_codes() {
+        assert!(has_m("T2M6", 6.0));
+        assert!(!has_m("M60", 6.0));
+        assert_eq!(remove_m("T2M06", 6.0), "T2");
+        assert_eq!(remove_m("G0X1M1", 1.0), "G0X1");
+        assert_eq!(t_word("T12M6"), Some(12));
+    }
+
+    #[test]
+    fn analyse_carre_et_cercle() {
+        let p: Vec<String> = ["G21G90", "G0X0Y0", "G1X10F600", "Y10", "G2X0Y0I-5J-5", "G20", "G0X1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let a = analyze(&p, 3000.0);
+        assert!(a.has_motion);
+        assert!((a.max[0] - 25.4).abs() < 1e-6);
+        assert!(a.total > 0.0);
+        assert_eq!(a.time_end.len(), p.len());
+    }
+
+    #[test]
+    fn reprise() {
+        let p: Vec<String> = ["G20G90G55", "T3M6", "S8000M3", "M8", "G0X1Y2", "G1Z-0.1F20", "X2"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let sc = scan_to(&p, 6);
+        assert!(sc.inch && sc.flood && sc.spindle == 3 && sc.tool == 3);
+        assert_eq!(sc.wcs, "G55");
+        assert!((sc.pos_mm[0] - 25.4).abs() < 1e-9);
+        let pre = restart_preamble(&sc, -2.0, Some(1.5), 5.0);
+        assert!(pre.contains(&"G55".to_string()));
+        assert!(pre.contains(&"S8000M3".to_string()));
+        assert!(pre.iter().any(|l| l.starts_with("G1Z-0.1000F20")));
+    }
+}
