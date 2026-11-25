@@ -83,7 +83,14 @@ pub struct Tool {
     pub desc: String,
     pub dia: f64,
     pub h: f64,
+    /// Nombre de dents (goujures).
+    pub flutes: u32,
+    /// Matériau de l'outil (carbure, HSS...).
+    pub material: String,
 }
+
+/// Matériaux proposés dans la table TOOL.
+pub const TOOL_MATERIALS: [&str; 6] = ["Carbure", "Carbure revêtu", "HSS", "HSS-Co (cobalt)", "Diamant (PCD)", "Autre"];
 
 pub fn dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config/grbl-sender")
@@ -152,28 +159,34 @@ impl Settings {
 
 pub fn default_tools() -> Vec<Tool> {
     vec![
-        Tool { num: 1, desc: "Fraise 1/4 po 2 dents".into(), dia: 6.35, h: 0.0 },
-        Tool { num: 2, desc: "Fraise 1/8 po".into(), dia: 3.175, h: 0.0 },
-        Tool { num: 3, desc: "Foret à centrer 90°".into(), dia: 6.0, h: 0.0 },
+        Tool { num: 1, desc: "Fraise 1/4 po".into(), dia: 6.35, h: 0.0, flutes: 2, material: "Carbure".into() },
+        Tool { num: 2, desc: "Fraise 1/8 po".into(), dia: 3.175, h: 0.0, flutes: 2, material: "Carbure".into() },
+        Tool { num: 3, desc: "Foret à centrer 90°".into(), dia: 6.0, h: 0.0, flutes: 2, material: "HSS".into() },
     ]
 }
 
+/// Une ligne par outil : `num;dia;h;dents;matériau;description`.
 pub fn tools_to_text(tools: &[Tool]) -> String {
+    let clean = |t: &str| t.replace([';', '\n'], " ");
     tools
         .iter()
-        .map(|t| format!("{};{};{};{}\n", t.num, t.dia, t.h, t.desc.replace([';', '\n'], " ")))
+        .map(|t| format!("{};{};{};{};{};{}\n", t.num, t.dia, t.h, t.flutes, clean(&t.material), clean(&t.desc)))
         .collect()
 }
 
+/// Lit aussi l'ancien format à 4 champs (`num;dia;h;description`).
 pub fn tools_from_text(t: &str) -> Vec<Tool> {
     t.lines()
         .filter_map(|l| {
-            let mut it = l.splitn(4, ';');
-            Some(Tool {
-                num: it.next()?.trim().parse().ok()?,
-                dia: it.next()?.trim().parse().ok()?,
-                h: it.next()?.trim().parse().ok()?,
-                desc: it.next().unwrap_or("").to_string(),
+            let f: Vec<&str> = l.split(';').collect();
+            let num = f.first()?.trim().parse().ok()?;
+            let dia = f.get(1)?.trim().parse().ok()?;
+            let h = f.get(2)?.trim().parse().ok()?;
+            let new_fmt = f.len() >= 6 && f[3].trim().parse::<u32>().is_ok();
+            Some(if new_fmt {
+                Tool { num, dia, h, flutes: f[3].trim().parse().unwrap_or(2), material: f[4].trim().to_string(), desc: f[5..].join(" ") }
+            } else {
+                Tool { num, dia, h, flutes: 2, material: "Carbure".into(), desc: f.get(3..).map(|r| r.join(" ")).unwrap_or_default() }
             })
         })
         .collect()
@@ -216,5 +229,18 @@ mod tests {
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();
         assert_eq!(tools_from_text(&tools_to_text(&t)), t);
+    }
+
+    #[test]
+    fn ancien_format_outils() {
+        let v = tools_from_text("1;6.35;0.5;Fraise 1/4 po 2 dents\n2;3;0;\n");
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].desc, "Fraise 1/4 po 2 dents");
+        assert_eq!((v[0].flutes, v[0].material.as_str()), (2, "Carbure"));
+        assert!((v[0].h - 0.5).abs() < 1e-12);
+        let mut n = v[0].clone();
+        n.flutes = 4;
+        n.material = "HSS".into();
+        assert_eq!(tools_from_text(&tools_to_text(&[n.clone()])), vec![n]);
     }
 }

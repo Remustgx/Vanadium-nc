@@ -1754,7 +1754,7 @@ impl App {
                 UiAct::Measure(i) => self.measure_tool(i),
                 UiAct::AddTool => {
                     let n = self.tools.iter().map(|t| t.num).max().unwrap_or(0) + 1;
-                    self.tools.push(Tool { num: n, desc: String::new(), dia: 6.0, h: 0.0 });
+                    self.tools.push(Tool { num: n, desc: String::new(), dia: 6.0, h: 0.0, flutes: 2, material: "Carbure".into() });
                 }
                 UiAct::RemoveTool(i) => {
                     if i < self.tools.len() {
@@ -3056,7 +3056,7 @@ impl App {
         let inch = self.settings.inch;
         let free = self.can_move();
         let c = self.connected();
-        tc::section(ui, "TABLE D'OUTILS (TOOL OFFSET)");
+        tc::section(ui, "TOOL : TABLE D'OUTILS ET TOOL OFFSET MEASURE");
         ui.label(
             RichText::new(
                 "TOOL OFFSET MEASURE sans capteur : descends chaque outil sur la même surface de référence \
@@ -3077,17 +3077,23 @@ impl App {
         ui.separator();
         let cur = self.settings.current_tool;
         egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
-            egui::Grid::new("tools").striped(true).num_columns(8).spacing([8.0, 8.0]).show(ui, |ui| {
-                for t in ["T", "Description", "Diamètre", "Longueur H", "", "", "", ""] {
+            egui::Grid::new("tools").striped(true).num_columns(10).spacing([8.0, 8.0]).show(ui, |ui| {
+                for t in ["T", "Description", "Diamètre", "Dents", "Matériau", "Longueur H", "", "", "", ""] {
                     ui.label(head(t));
                 }
                 ui.end_row();
                 for i in 0..self.tools.len() {
                     let t = &mut self.tools[i];
                     tc::int_field(ui, &mut t.num, &NumSpec::new("Numéro d'outil", 0).range(1.0, 99.0).width(56.0));
-                    ui.add_sized([190.0, 40.0], egui::TextEdit::singleline(&mut t.desc).vertical_align(egui::Align::Center));
+                    ui.add_sized([170.0, 40.0], egui::TextEdit::singleline(&mut t.desc).vertical_align(egui::Align::Center));
                     let num = t.num;
                     len_edit(ui, &format!("T{num} : diamètre"), &mut t.dia, inch);
+                    tc::int_field(ui, &mut t.flutes, &NumSpec::new(format!("T{num} : nombre de dents"), 0).range(1.0, 12.0).width(56.0));
+                    egui::ComboBox::from_id_salt(("tool-mat", i)).width(150.0).selected_text(RichText::new(&t.material).size(15.0)).show_ui(ui, |ui| {
+                        for m in config::TOOL_MATERIALS {
+                            ui.selectable_value(&mut t.material, m.to_string(), RichText::new(m).size(17.0));
+                        }
+                    });
                     len_edit(ui, &format!("T{num} : longueur H"), &mut t.h, inch);
                     if tc::btn(ui, "MESURE", vec2(92.0, 42.0), Color32::from_rgb(30, 80, 110), c && !self.streaming).on_hover_text("TOOL OFFSET MEASURE").clicked() {
                         a.ui.push(UiAct::Measure(i));
