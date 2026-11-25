@@ -162,7 +162,7 @@ impl Default for KeyMap {
             .map(|a| {
                 let b: [Option<Combo>; 2] = match a {
                     Action::Tab(i) => [Some(Combo::ctrl(digits[i as usize])), None],
-                    Action::CycleStart => [None, None],
+                    Action::CycleStart => [Some(Combo::plain(Key::C)), None],
                     Action::FeedHold => [Some(Combo::plain(Key::Space)), None],
                     Action::Reset => [Some(Combo::plain(Key::Escape)), None],
                     Action::JogXMinus => [Some(Combo::plain(Key::ArrowLeft)), None],
@@ -291,7 +291,8 @@ mod tests {
         assert_eq!(m.find(Key::Plus, shift), Some(Action::StepUp), "Maj ignoré si non exigé");
         assert_eq!(m.find(Key::X, ctrl), None);
         assert_eq!(m.label(Action::Tab(7)), "Ctrl+8");
-        assert_eq!(m.label(Action::CycleStart), "");
+        assert_eq!(m.label(Action::CycleStart), "C");
+        assert_eq!(m.find(Key::C, none), Some(Action::CycleStart));
         assert!(m.conflicts().is_empty());
         assert_eq!(m.find_jog_release(Key::ArrowLeft), Some(Action::JogXMinus));
     }

@@ -80,7 +80,7 @@ Aucune touche F. Tous les raccourcis se modifient dans MACHINE → SETTING (2 co
 | Flèches, Page Haut / Bas | Jog X Y, jog Z (par pas, ou continu si CONTINUOUS est actif) |
 | + / − | Pas de jog |
 | X / Y / Z | Axe de la manivelle |
-| (aucun) | CYCLE START |
+| C | CYCLE START |
 
 ## Notes importantes
 - **GRBL n'a pas de table d'outils.** Le programme garde la table et envoie `G43.1 Z<H>`. Après un reset, GRBL efface la correction ; le programme la réapplique dès que la machine est au repos (Idle).
