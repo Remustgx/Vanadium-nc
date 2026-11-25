@@ -3647,6 +3647,9 @@ impl App {
                     if tc::btn(ui, "EFFACER", vec2(110.0, 50.0), CARD_HI, editable).clicked() {
                         self.mdi.clear();
                     }
+                    if tc::lamp(ui, "GRAPHICS", self.mdi_graphics, vec2(136.0, 50.0)).on_hover_text("Parcours du programme MDI et position de l'outil").clicked() {
+                        self.mdi_graphics = !self.mdi_graphics;
+                    }
                     if tc::btn(ui, "→ EDIT", vec2(110.0, 50.0), CARD_HI, !self.edit.dirty && !self.streaming && !self.mdi.trim().is_empty())
                         .on_hover_text("Copier ce programme dans EDIT (nouveau programme)")
                         .clicked()
@@ -3689,6 +3692,32 @@ impl App {
             });
         });
 
+        if run && ok {
+            a.ui.push(UiAct::CycleStart);
+        }
+        if self.mdi_graphics {
+            // Parcours du programme MDI (recalculé quand le texte change) + console
+            if self.mdi_an.as_ref().map_or(true, |(t, _)| *t != self.mdi) {
+                let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
+                let an = gcode::analyze(&clean, self.settings.rapid);
+                self.mdi_an = Some((self.mdi.clone(), an));
+            }
+            let rest = ui.available_rect_before_wrap();
+            let gw = (rest.width() * 0.62).floor();
+            let gr = Rect::from_min_size(rest.min, vec2(gw, rest.height()));
+            let cr = Rect::from_min_max(pos2(gr.max.x + 10.0, rest.min.y), rest.max);
+            ui.allocate_new_ui(UiBuilder::new().max_rect(gr), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    Self::view_buttons(ui, &mut self.mdi_gfx, vec2(72.0, 34.0));
+                });
+                let sz = ui.available_size();
+                self.path_view(ui, sz, GView::Mdi);
+            });
+            ui.allocate_new_ui(UiBuilder::new().max_rect(cr), |ui| self.mdi_console(ui));
+            ui.allocate_rect(rest, Sense::hover());
+            return;
+        }
         // --- Clavier G-code tactile + commandes rapides
         ui.horizontal(|ui| {
             egui::Grid::new("mdi-keys").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
@@ -3746,12 +3775,11 @@ impl App {
                 ui.label(RichText::new("$C : mode vérification (GRBL lit le G-code sans bouger)").color(DIM));
             });
         });
-        if run && ok {
-            a.ui.push(UiAct::CycleStart);
-        }
-
-        // --- Console
         ui.add_space(4.0);
+        self.mdi_console(ui);
+    }
+
+    fn mdi_console(&self, ui: &mut egui::Ui) {
         egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(8.0).show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("mdi-console").stick_to_bottom(true).auto_shrink([false; 2]).show(ui, |ui| {
                 for l in &self.console {
