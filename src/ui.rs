@@ -281,8 +281,20 @@ const MACH_SUBS: [(MachSub, &str); 5] = [
 /// Macro affichée dans MACHINE > MACROS.
 #[derive(Clone, Copy, PartialEq)]
 enum MacroSel {
-    ToolChange,
+    /// Macro texte modifiable : "m6", "probe_start", "probe_end".
+    Edit(&'static str),
     Probe(ProbeKind),
+}
+
+/// Macros texte modifiables : (identifiant = nom du fichier, titre, texte par défaut).
+const EDIT_MACROS: [(&str, &str, fn() -> String); 3] = [
+    ("m6", "M6  TOOL CHANGE", routines::m6_default),
+    ("probe_start", "PROBE START", routines::probe_start_default),
+    ("probe_end", "PROBE END", routines::probe_end_default),
+];
+
+fn macro_default(id: &str) -> String {
+    EDIT_MACROS.iter().find(|m| m.0 == id).map_or_else(String::new, |m| (m.2)())
 }
 
 /// Vues de MEMORY.
@@ -915,8 +927,8 @@ pub struct App {
     /// Descriptions des réglages fournies par une carte grblHAL ($ES / $EG).
     hal_settings: BTreeMap<u32, protocol::HalSetting>,
     hal_groups: BTreeMap<u32, String>,
-    m6_text: String,
-    m6_saved: Option<String>,
+    /// Macros texte : id → (texte en cours d'édition, version enregistrée ; None = par défaut).
+    macros: BTreeMap<&'static str, (String, Option<String>)>,
     macro_sel: MacroSel,
     /// Ce que le contrôleur branché sait faire (réponse à $I).
     caps: Capabilities,
@@ -1046,9 +1058,14 @@ impl App {
             bug_new: String::new(),
             hal_settings: BTreeMap::new(),
             hal_groups: BTreeMap::new(),
-            m6_text: config::load_macro("m6").unwrap_or_else(routines::m6_default),
-            m6_saved: config::load_macro("m6"),
-            macro_sel: MacroSel::ToolChange,
+            macros: EDIT_MACROS
+                .iter()
+                .map(|(id, _, d)| {
+                    let saved = config::load_macro(id);
+                    (*id, (saved.clone().unwrap_or_else(d), saved))
+                })
+                .collect(),
+            macro_sel: MacroSel::Edit("m6"),
             caps: Capabilities::default(),
             problems: vec![],
             edit_problems: vec![],
@@ -1547,7 +1564,7 @@ impl App {
         let h = self.tool_h(t);
         let desc = self.tools.iter().find(|x| x.num == t).map(|x| x.desc.clone()).unwrap_or_default();
         // macro M6 : celle de MACHINE > MACROS si elle a été modifiée
-        let tpl = self.m6_saved.clone().unwrap_or_else(routines::m6_default);
+        let tpl = self.macro_text("m6");
         let v = routines::M6Vars { tool: t, h, desc: &desc, tc: self.settings.tc_pos, safe_z: self.settings.safe_z };
         let steps = routines::tool_change_macro(&tpl, &v, from_file);
         let inch = inch.unwrap_or_else(|| self.modal.inch());
@@ -1569,17 +1586,14 @@ impl App {
     }
 
     fn run_probe(&mut self) {
-        let p = self.settings.probe.clone();
-        let wcs = p.wcs.clamp(1, 6);
-        let g92 = self.offsets.get("G92").copied().unwrap_or([0.0; 3]);
-        let c = PCtx { p, wcs, g92, tlo: self.tlo, start: self.st.mpos };
-        let (name, steps) = match self.probe_kind {
-            ProbeKind::SurfaceZ => (tr("Palpage surface Z"), routines::surface_z(&c)),
-            ProbeKind::Edge(ax, d) => (tr("Palpage d'arête"), routines::edge(&c, ax as usize, d as f64)),
-            ProbeKind::Corner(dx, dy) => (tr("Palpage de coin"), routines::corner(&c, dx as f64, dy as f64)),
-            ProbeKind::Bore => (tr("Centre d'alésage"), routines::bore(&c)),
-            ProbeKind::Boss => (tr("Centre de bossage"), routines::boss(&c)),
+        let name = match self.probe_kind {
+            ProbeKind::SurfaceZ => tr("Palpage surface Z"),
+            ProbeKind::Edge(..) => tr("Palpage d'arête"),
+            ProbeKind::Corner(..) => tr("Palpage de coin"),
+            ProbeKind::Bore => tr("Centre d'alésage"),
+            ProbeKind::Boss => tr("Centre de bossage"),
         };
+        let steps = self.probe_steps(self.probe_kind);
         let inch = self.modal.inch();
         self.start_routine(name.to_string(), steps, inch);
     }
@@ -5035,51 +5049,65 @@ impl App {
         let p = self.settings.probe.clone();
         let wcs = p.wcs.clamp(1, 9);
         let g92 = self.offsets.get("G92").copied().unwrap_or([0.0; 3]);
-        let c = PCtx { p, wcs, g92, tlo: self.tlo, start: self.st.mpos };
-        match k {
+        let c = PCtx { p: p.clone(), wcs, g92, tlo: self.tlo, start: self.st.mpos };
+        let steps = match k {
             ProbeKind::SurfaceZ => routines::surface_z(&c),
             ProbeKind::Edge(ax, d) => routines::edge(&c, ax as usize, d as f64),
             ProbeKind::Corner(dx, dy) => routines::corner(&c, dx as f64, dy as f64),
             ProbeKind::Bore => routines::bore(&c),
             ProbeKind::Boss => routines::boss(&c),
-        }
+        };
+        // macros PROBE START / PROBE END autour du cycle
+        routines::probe_with_macros(&self.macro_text("probe_start"), &self.macro_text("probe_end"), steps, &p)
     }
 
-    /// MACHINE > MACROS : macros du logiciel (comme les macros industrielle). M6 est modifiable ;
-    /// les palpages sont montrés tels qu'ils seront envoyés.
+    /// Texte enregistré d'une macro (ou celui par défaut).
+    fn macro_text(&self, id: &str) -> String {
+        self.macros.get(id).and_then(|m| m.1.clone()).unwrap_or_else(|| macro_default(id))
+    }
+
+    /// MACHINE > MACROS : macros du logiciel (comme les macros industrielle). M6, PROBE START et
+    /// PROBE END sont modifiables ; les cycles de palpage sont montrés tels qu'ils seront envoyés.
     fn screen_macros(&mut self, ui: &mut egui::Ui) {
         let run = self.streaming || self.routine.is_some();
-        let list: [(MacroSel, String); 6] = [
-            (MacroSel::ToolChange, "M6  TOOL CHANGE".into()),
-            (MacroSel::Probe(ProbeKind::SurfaceZ), "PROBE  SURFACE Z".into()),
-            (MacroSel::Probe(ProbeKind::Edge(0, 1)), "PROBE  EDGE X+".into()),
-            (MacroSel::Probe(ProbeKind::Corner(1, 1)), "PROBE  CORNER".into()),
-            (MacroSel::Probe(ProbeKind::Bore), "PROBE  BORE".into()),
-            (MacroSel::Probe(ProbeKind::Boss), "PROBE  BOSS".into()),
-        ];
+        let mut list: Vec<(MacroSel, String)> = EDIT_MACROS.iter().map(|(id, n, _)| (MacroSel::Edit(id), n.to_string())).collect();
+        list.extend([
+            (MacroSel::Probe(ProbeKind::SurfaceZ), "PROBE CYCLE  SURFACE Z".to_string()),
+            (MacroSel::Probe(ProbeKind::Edge(0, 1)), "PROBE CYCLE  EDGE X+".into()),
+            (MacroSel::Probe(ProbeKind::Corner(1, 1)), "PROBE CYCLE  CORNER".into()),
+            (MacroSel::Probe(ProbeKind::Bore), "PROBE CYCLE  BORE".into()),
+            (MacroSel::Probe(ProbeKind::Boss), "PROBE CYCLE  BOSS".into()),
+        ]);
         ui.columns(2, |c| {
             let ui = &mut c[0];
             tc::section(ui, "MACROS");
-            ui.label(RichText::new(t!("Programmes internes du logiciel, comme les macros d'une industrielle. M6 peut être modifié ; les palpages se règlent dans VPS > PROBING.", "Built-in programs of the software, like industrielle macros. M6 can be edited; probing is set in VPS > PROBING.")).color(DIM));
+            ui.label(RichText::new(t!("Programmes internes du logiciel, comme les macros d'une industrielle. ✎ = modifiée. Les cycles de palpage se règlent dans VPS > PROBING ; PROBE START / PROBE END tournent avant / après chacun.", "Built-in programs of the software, like industrielle macros. ✎ = edited. Probing cycles are set in VPS > PROBING; PROBE START / PROBE END run before / after each one.")).color(DIM));
             for (m, name) in &list {
-                let custom = *m == MacroSel::ToolChange && self.m6_saved.is_some();
+                let custom = matches!(m, MacroSel::Edit(id) if self.macros.get(id).is_some_and(|x| x.1.is_some()));
                 let label = if custom { format!("{name}  ✎") } else { name.clone() };
-                tc::choice(ui, &mut self.macro_sel, *m, &label, vec2(320.0, 44.0));
+                tc::choice(ui, &mut self.macro_sel, *m, &label, vec2(320.0, 40.0));
             }
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.label(RichText::new(t!("Étapes qui seront exécutées :", "Steps that will run:")).strong());
             let steps = match self.macro_sel {
-                MacroSel::ToolChange => {
+                MacroSel::Edit("m6") => {
                     let t = self.settings.current_tool.max(1);
                     let h = self.tool_h(t);
                     let desc = self.tools.iter().find(|x| x.num == t).map(|x| x.desc.clone()).unwrap_or_default();
                     let v = routines::M6Vars { tool: t, h, desc: &desc, tc: self.settings.tc_pos, safe_z: self.settings.safe_z };
-                    routines::tool_change_macro(&self.m6_text, &v, true)
+                    routines::tool_change_macro(&self.macros["m6"].0, &v, true)
+                }
+                MacroSel::Edit(id) => {
+                    let p = self.settings.probe.clone();
+                    routines::probe_with_macros(&self.macros[id].0, "", vec![], &p)
                 }
                 MacroSel::Probe(k) => self.probe_steps(k),
             };
             egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("macro-steps").max_height(ui.available_height() - 20.0).auto_shrink([false; 2]).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("macro-steps").max_height((ui.available_height() - 20.0).max(80.0)).auto_shrink([false; 2]).show(ui, |ui| {
+                    if steps.is_empty() {
+                        ui.label(RichText::new(t!("(rien : seulement des commentaires)", "(nothing: comments only)")).color(DIM));
+                    }
                     for (i, s) in steps.iter().enumerate() {
                         ui.label(RichText::new(format!("{:>3}  {}", i + 1, routines::step_text(s))).monospace().color(TEXT));
                     }
@@ -5087,49 +5115,63 @@ impl App {
             });
             let ui = &mut c[1];
             match self.macro_sel {
-                MacroSel::ToolChange => {
-                    tc::section(ui, "M6  TOOL CHANGE");
-                    ui.label(RichText::new(t!(
-                        "Variables : {{T}} outil, {{H}} longueur, {{DESC}} description, {{TC_X}} {{TC_Y}} {{TC_Z}} position de changement (SETTING, machine mm), {{SAFE_Z}}.\nLignes spéciales : SYNC (attendre la fin des mouvements), PROMPT texte (attendre CYCLE START), MSG texte.\nAprès la macro, le logiciel applique la longueur H (G43.1), note l'outil et reprend le programme.",
-                        "Variables: {{T}} tool, {{H}} length, {{DESC}} description, {{TC_X}} {{TC_Y}} {{TC_Z}} tool change position (SETTING, machine mm), {{SAFE_Z}}.\nSpecial lines: SYNC (wait for motion to finish), PROMPT text (wait for CYCLE START), MSG text.\nAfter the macro, the software applies the length H (G43.1), records the tool and resumes the program."
-                    )).color(DIM));
+                MacroSel::Edit(id) => {
+                    let title = EDIT_MACROS.iter().find(|m| m.0 == id).map_or("", |m| m.1);
+                    tc::section(ui, title);
+                    let help = if id == "m6" {
+                        t!(
+                            "Variables : {{T}} outil, {{H}} longueur, {{DESC}} description, {{TC_X}} {{TC_Y}} {{TC_Z}} position de changement (SETTING, machine mm), {{SAFE_Z}}.\nLignes spéciales : SYNC (attendre la fin des mouvements), PROMPT texte (attendre CYCLE START), MSG texte.\nAprès la macro, le logiciel applique la longueur H (G43.1), note l'outil et reprend le programme.",
+                            "Variables: {{T}} tool, {{H}} length, {{DESC}} description, {{TC_X}} {{TC_Y}} {{TC_Z}} tool change position (SETTING, machine mm), {{SAFE_Z}}.\nSpecial lines: SYNC (wait for motion to finish), PROMPT text (wait for CYCLE START), MSG text.\nAfter the macro, the software applies the length H (G43.1), records the tool and resumes the program."
+                        )
+                    } else {
+                        t!(
+                            "Variables : {{WCS}} repère cible (1 = G54), {{TIP_D}} diamètre de la bille, {{CLEAR}} dégagement Z.\nLignes spéciales : SYNC, PROMPT texte (attendre CYCLE START), MSG texte. Tourne pour chaque cycle de palpage.",
+                            "Variables: {{WCS}} target offset (1 = G54), {{TIP_D}} tip diameter, {{CLEAR}} Z clearance.\nSpecial lines: SYNC, PROMPT text (wait for CYCLE START), MSG text. Runs for every probing cycle."
+                        )
+                    };
+                    ui.label(RichText::new(help).color(DIM));
                     let h = (ui.available_height() - 70.0).max(160.0);
+                    let Some((text, saved)) = self.macros.get_mut(id) else { return };
                     egui::Frame::none().fill(FIELD).rounding(6.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
                         ui.add_enabled_ui(!run, |ui| {
-                            ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(&mut self.m6_text).code_editor().font(FontId::monospace(15.0)).frame(false));
+                            ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(text).code_editor().font(FontId::monospace(15.0)).frame(false));
                         });
                     });
+                    let cur = saved.clone().unwrap_or_else(|| macro_default(id));
+                    let dirty = *text != cur;
+                    let mut log = None;
                     ui.horizontal(|ui| {
-                        let saved = self.m6_saved.clone().unwrap_or_else(routines::m6_default);
-                        let dirty = self.m6_text != saved;
                         if tc::btn(ui, "SAVE", vec2(120.0, 44.0), if dirty { GREEN } else { CARD_HI }, dirty && !run).clicked() {
-                            match config::save_macro("m6", &self.m6_text) {
+                            match config::save_macro(id, text) {
                                 Ok(()) => {
-                                    self.m6_saved = Some(self.m6_text.clone());
-                                    self.log(t!("[Macro M6 enregistrée]", "[M6 macro saved]"));
+                                    *saved = Some(text.clone());
+                                    log = Some(t!("[Macro {title} enregistrée]", "[Macro {title} saved]"));
                                 }
-                                Err(e) => self.log(t!("[Macro M6 : enregistrement impossible : {e}]", "[M6 macro: cannot save: {e}]")),
+                                Err(e) => log = Some(t!("[Macro {title} : enregistrement impossible : {e}]", "[Macro {title}: cannot save: {e}]")),
                             }
                         }
                         if tc::btn(ui, "CANCEL", vec2(120.0, 44.0), CARD_HI, dirty).clicked() {
-                            self.m6_text = saved;
+                            *text = cur.clone();
                         }
-                        if tc::btn(ui, "DEFAULT", vec2(120.0, 44.0), CARD_HI, !run && self.m6_saved.is_some())
-                            .on_hover_text(t!("Revenir à la macro M6 d'origine", "Back to the original M6 macro"))
+                        if tc::btn(ui, "DEFAULT", vec2(120.0, 44.0), CARD_HI, !run && saved.is_some())
+                            .on_hover_text(t!("Revenir à la macro d'origine", "Back to the original macro"))
                             .clicked()
                         {
-                            let _ = config::delete_macro("m6");
-                            self.m6_saved = None;
-                            self.m6_text = routines::m6_default();
-                            self.log(t!("[Macro M6 d'origine remise]", "[Original M6 macro restored]"));
+                            let _ = config::delete_macro(id);
+                            *saved = None;
+                            *text = macro_default(id);
+                            log = Some(t!("[Macro {title} d'origine remise]", "[Original macro {title} restored]"));
                         }
                     });
+                    if let Some(l) = log {
+                        self.log(l);
+                    }
                 }
                 MacroSel::Probe(_) => {
-                    tc::section(ui, "PROBE");
+                    tc::section(ui, "PROBE CYCLE");
                     ui.label(RichText::new(t!(
-                        "Cycle de palpage en 2 passes (rapide, puis lente), comme le palpage 2 passes. Aperçu calculé avec la position actuelle et les réglages de VPS > PROBING ; les « calculs » écrivent l'origine pièce (G10 L2) à partir des mesures.",
-                        "Two-pass probing cycle (fast, then slow), like palpage 2 passes. Preview computed from the current position and the VPS > PROBING settings; the “compute” steps write the work offset (G10 L2) from the measurements."
+                        "Cycle de palpage en 2 passes (rapide, puis lente), comme le palpage 2 passes. Aperçu calculé avec la position actuelle et les réglages de VPS > PROBING ; les « calculs » écrivent l'origine pièce (G10 L2) à partir des mesures. Les macros PROBE START et PROBE END sont incluses.",
+                        "Two-pass probing cycle (fast, then slow), like palpage 2 passes. Preview computed from the current position and the VPS > PROBING settings; the “compute” steps write the work offset (G10 L2) from the measurements. PROBE START and PROBE END macros are included."
                     )).color(DIM));
                     let p = &self.settings.probe;
                     egui::Grid::new("probe-vars").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {

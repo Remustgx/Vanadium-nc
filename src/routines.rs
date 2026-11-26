@@ -272,8 +272,9 @@ fn subst(l: &str, v: &M6Vars) -> String {
         .replace("{SAFE_Z}", &f4(v.safe_z))
 }
 
-/// Étapes d'une macro M6 (texte), puis longueur H, outil, reprise.
-pub fn tool_change_macro(tpl: &str, v: &M6Vars, resume: bool) -> Vec<Step> {
+/// Lignes d'une macro texte : G-code, `SYNC`, `PROMPT texte`, `MSG texte` ;
+/// `sub` remplace les variables {…}. Lignes vides et commentaires seuls ignorés.
+pub fn macro_steps(tpl: &str, sub: &dyn Fn(&str) -> String) -> Vec<Step> {
     let mut out = Vec::new();
     for raw in tpl.lines() {
         let l = raw.trim();
@@ -284,13 +285,42 @@ pub fn tool_change_macro(tpl: &str, v: &M6Vars, resume: bool) -> Vec<Step> {
         if up == "SYNC" {
             out.push(Step::Sync);
         } else if up.starts_with("PROMPT") {
-            out.push(Step::Prompt(subst(l[6..].trim(), v)));
+            out.push(Step::Prompt(sub(l[6..].trim())));
         } else if up.starts_with("MSG") {
-            out.push(Step::Msg(subst(l[3..].trim(), v)));
+            out.push(Step::Msg(sub(l[3..].trim())));
         } else {
-            out.push(g(subst(l, v).replace(' ', "")));
+            out.push(g(sub(l).replace(' ', "")));
         }
     }
+    out
+}
+
+/// Macros PROBE START / PROBE END par défaut (rien : à remplir au besoin,
+/// ex. « PROMPT Branche le palpeur, puis CYCLE START »).
+pub fn probe_start_default() -> String {
+    t!(
+        "(PROBE START : avant chaque palpage)\n(exemple : PROMPT Branche le palpeur, puis CYCLE START)\n",
+        "(PROBE START: before each probing cycle)\n(example: PROMPT Plug in the probe, then CYCLE START)\n"
+    )
+}
+
+pub fn probe_end_default() -> String {
+    t!("(PROBE END : après chaque palpage)\n(exemple : PROMPT Retire le palpeur, puis CYCLE START)\n", "(PROBE END: after each probing cycle)\n(example: PROMPT Remove the probe, then CYCLE START)\n")
+}
+
+/// Palpage entouré des macros PROBE START et PROBE END. Variables : {WCS} (1 = G54...),
+/// {TIP_D} diamètre de la bille, {CLEAR} dégagement Z (mm).
+pub fn probe_with_macros(start: &str, end: &str, steps: Vec<Step>, p: &ProbeParams) -> Vec<Step> {
+    let sub = |l: &str| l.replace("{WCS}", &p.wcs.to_string()).replace("{TIP_D}", &f4(p.tip_d)).replace("{CLEAR}", &f4(p.clear));
+    let mut v = macro_steps(start, &sub);
+    v.extend(steps);
+    v.extend(macro_steps(end, &sub));
+    v
+}
+
+/// Étapes d'une macro M6 (texte), puis longueur H, outil, reprise.
+pub fn tool_change_macro(tpl: &str, v: &M6Vars, resume: bool) -> Vec<Step> {
+    let mut out = macro_steps(tpl, &|l| subst(l, v));
     match v.h {
         Some(h) => out.push(g(format!("G43.1Z{}", f4(h)))),
         None => {
@@ -407,5 +437,15 @@ mod tests {
         let d: Vec<String> = tool_change(2, None, "", [0.0; 3], false).iter().map(step_text).collect();
         assert_eq!(&d[..4], &["M5", "M9", "G53G0Z0.0000", "G53G0X0.0000Y0.0000"]);
         assert!(d.contains(&"G49".to_string()));
+    }
+
+    #[test]
+    fn macros_palpage() {
+        let p = ProbeParams::default();
+        let v = probe_with_macros("PROMPT Branche le palpeur (G5{WCS})\n(note)\n", "", vec![Step::Sync], &p);
+        let t: Vec<String> = v.iter().map(step_text).collect();
+        assert_eq!(t, vec![format!("PROMPT Branche le palpeur (G5{})", p.wcs), "SYNC".to_string()]);
+        // macros par défaut : seulement des commentaires, le palpage ne change pas
+        assert_eq!(probe_with_macros(&probe_start_default(), &probe_end_default(), vec![Step::Sync], &p).len(), 1);
     }
 }
