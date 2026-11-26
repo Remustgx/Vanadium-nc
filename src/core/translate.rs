@@ -207,11 +207,13 @@ pub struct Pos {
     pub mode: Mode,
 }
 
+#[derive(Clone)]
 struct Frame {
     exp: Expansion,
     next: usize,
 }
 
+#[derive(Clone)]
 pub struct Translator {
     caps: Capabilities,
     features: &'static [Feature],

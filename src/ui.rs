@@ -934,6 +934,9 @@ pub struct App {
     routine_total: usize,
     /// (ligne, caps_gen, expansion) de la ligne en cours, pour le panneau SOUS-PROGRAMME.
     sub_cache: Option<(usize, u64, Option<Expansion>)>,
+    /// Traducteur avancé jusqu'à une ligne (prochaine ligne, caps_gen) : évite de rejouer
+    /// tout le programme à chaque ligne pour le panneau SOUS-PROGRAMME.
+    sub_tr: Option<(usize, u64, Translator)>,
     cool_guess: Option<((bool, bool), Instant)>,
     mdi_lines: Vec<String>,
     history: Vec<Hist>,
@@ -1051,6 +1054,7 @@ impl App {
             fault: None,
             routine_total: 0,
             sub_cache: None,
+            sub_tr: None,
             cool_guess: None,
             mdi_lines: vec![],
             history: vec![],
@@ -1412,7 +1416,9 @@ impl App {
     /// Vérifie EDIT après chaque modification (et quand les capacités changent).
     fn recheck_edit(&mut self) {
         let key = (self.edit.rev, self.caps_gen);
-        if self.edit_checked != Some(key) {
+        // pendant la frappe : vérification 0,3 s après la dernière touche (gros programmes)
+        let typing = self.edit.last_change.elapsed() < Duration::from_millis(300) && self.edit_checked.is_some_and(|(_, g)| g == self.caps_gen);
+        if self.edit_checked != Some(key) && !typing {
             let lines: Vec<String> = self.edit.text.split('\n').map(str::to_string).collect();
             self.edit_problems = Translator::new(self.caps.clone()).check(&lines);
             self.edit_checked = Some(key);
@@ -3324,7 +3330,17 @@ impl App {
         if matches!(&self.sub_cache, Some((l, g, _)) if *l == line && *g == self.caps_gen) {
             return;
         }
-        let x = self.prog.as_ref().and_then(|p| Translator::new(self.caps.clone()).expansion_at(&p.clean, line)).and_then(|r| r.ok());
+        let Some(p) = self.prog.as_ref() else { return };
+        // repart du traducteur déjà avancé si la ligne est plus loin (cas normal), sinon du début
+        let mut st = match self.sub_tr.take() {
+            Some((next, g, t)) if g == self.caps_gen && next <= line => (next, t),
+            _ => (0, Translator::new(self.caps.clone())),
+        };
+        for i in st.0..line.min(p.clean.len()) {
+            let _ = st.1.translate(i, &p.clean[i]);
+        }
+        let x = p.clean.get(line).and_then(|l| st.1.clone().translate(line, l).ok());
+        self.sub_tr = Some((line, self.caps_gen, st.1));
         self.sub_cache = Some((line, self.caps_gen, x));
     }
 
