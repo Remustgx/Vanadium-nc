@@ -860,6 +860,8 @@ enum UiAct {
     /// Programme VPS enregistré dans le dossier machine (nom, texte), puis montré dans LIST PROG.
     VpsToListProg(String, String),
     GotoListProg,
+    /// Unité changée dans SETTING : envoyer G20 / G21 dès que possible.
+    SyncUnits,
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
     ExportHere(PathBuf, PathBuf),
@@ -944,6 +946,8 @@ pub struct App {
     grbl_ready: bool,
     /// G20 / G21 à envoyer dès que la machine est au repos (bouton MM / INCH, connexion).
     units_pending: bool,
+    /// Recalculer le temps estimé (cinématique du contrôleur reçue ou changée).
+    reanalyze: bool,
     /// Liste BUGS (bandeau du haut), enregistrée dans bugs.txt.
     bugs: Vec<config::Bug>,
     bugs_open: bool,
@@ -1080,6 +1084,7 @@ impl App {
             powered_up: false,
             grbl_ready: false,
             units_pending: false,
+            reanalyze: false,
             bugs: config::load_bugs(),
             bugs_open: false,
             bug_new: String::new(),
@@ -1356,8 +1361,9 @@ impl App {
         }
         let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-        let an = gcode::analyze(&clean, self.settings.rapid);
-        self.log(t!("[MEMORY : {name}, {} lignes, durée estimée {}]", "[MEMORY: {name}, {} lines, estimated time {}]", raw.len(), fmt_secs(an.total)));
+        let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
+        let how = if an.with_accel { t!(" (vitesses et accélérations du contrôleur)", " (controller speeds and accelerations)") } else { String::new() };
+        self.log(t!("[MEMORY : {name}, {} lignes, durée estimée {}{how}]", "[MEMORY: {name}, {} lines, estimated time {}{how}]", raw.len(), fmt_secs(an.total)));
         if sync_edit && !self.edit.dirty {
             self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
         }
@@ -1454,6 +1460,26 @@ impl App {
             }
         }
         (!v.is_empty()).then(|| v.join("\n"))
+    }
+
+    /// Cinématique lue dans le contrôleur ($110-$112, $120-$122, $11), si complète.
+    fn kin(&self) -> Option<gcode::Kin> {
+        let g = |k: u32| self.grbl.get(&k).copied().filter(|v| *v > 0.0);
+        let mut vmax = [g(110)?, g(111)?, g(112)?];
+        let mut accel = [g(120)?, g(121)?, g(122)?];
+        // 2e moteur d'un axe (Mega 5X : AXS XYZXY) : le plus lent des deux limite l'axe
+        let letters: Vec<char> = self.caps.axis_letters.chars().collect();
+        for (k, c) in letters.iter().enumerate().skip(3) {
+            if let Some(i) = ['X', 'Y', 'Z'].iter().position(|x| x == c) {
+                if let Some(v) = g(110 + k as u32) {
+                    vmax[i] = vmax[i].min(v);
+                }
+                if let Some(v) = g(120 + k as u32) {
+                    accel[i] = accel[i].min(v);
+                }
+            }
+        }
+        Some(gcode::Kin { vmax, accel, junction: self.grbl.get(&11).copied().unwrap_or(0.01) })
     }
 
     /// Envoie G20 / G21 selon le bouton MM / INCH, seulement machine au repos et sans
@@ -1845,6 +1871,7 @@ impl App {
                 self.caps = c;
                 self.grbl_ready = true;
                 self.units_pending = true; // unité de l'écran = mode par défaut de la machine
+                self.reanalyze = true; // moteurs doublés (AXS) : temps estimé à refaire
                 self.recheck_mem();
             }
             Event::Rx(l) => self.log(l),
@@ -1895,6 +1922,14 @@ impl App {
                 }
             },
             Event::Setting(k, v) => {
+                if matches!(k, 11 | 110..=112 | 120..=122) && self.grbl.get(&k) != Some(&v) {
+                    self.reanalyze = true; // temps estimé : nouvelles vitesses / accélérations
+                }
+                if (130..=132).contains(&k) && self.settings.env_auto && v > 0.0 {
+                    // course machine du contrôleur (GRBL : de -$13x à 0 en coordonnées machine)
+                    self.settings.env_min[(k - 130) as usize] = -v;
+                    self.settings.env_max[(k - 130) as usize] = 0.0;
+                }
                 // On ne remplace pas une valeur que l'utilisateur est en train de modifier.
                 let old = self.grbl.insert(k, v);
                 let e = self.grbl_edit.entry(k).or_insert(v);
@@ -2289,6 +2324,7 @@ impl App {
                     self.log(tr("[Alarmes effacées, programme à la ligne 1]"));
                 }
                 UiAct::GotoListProg => self.screen = Screen::ListProg,
+                UiAct::SyncUnits => self.units_pending = true,
                 UiAct::VpsToListProg(name, text) => {
                     // nom libre dans le dossier machine : pièce.nc, pièce-2.nc, ...
                     let dir = PathBuf::from(&self.settings.prog_dir);
@@ -2488,6 +2524,17 @@ impl eframe::App for App {
         self.recheck_edit();
         self.refresh_sub_cache();
         self.sync_units();
+        if self.reanalyze && self.kin().is_some() {
+            self.reanalyze = false;
+            let k = self.kin();
+            let rapid = self.settings.rapid;
+            if let Some(p) = self.prog.as_mut() {
+                p.an = gcode::analyze_kin(&p.clean, rapid, k);
+                self.mem_cache = None;
+            }
+            self.mdi_an = None;
+            self.vps_cache = None;
+        }
         match &self.routine {
             Some(r) => self.routine_total = self.routine_total.max(r.steps.len()),
             None => self.routine_total = 0,
@@ -3871,6 +3918,25 @@ impl App {
                 }
             }
         }
+        // Course de la machine (SETTING, ou $130-$132 en AUTO), ramenée au repère pièce
+        let wco = self.st.wco;
+        let env_lo: [f32; 3] = std::array::from_fn(|k| (self.settings.env_min[k] - wco[k]) as f32);
+        let env_hi: [f32; 3] = std::array::from_fn(|k| (self.settings.env_max[k] - wco[k]) as f32);
+        let has_env = (0..3).all(|k| env_hi[k] > env_lo[k]);
+        if has_env {
+            let ec: Vec<[f32; 3]> = (0..8)
+                .map(|i| [if i & 1 == 0 { env_lo[0] } else { env_hi[0] }, if i & 2 == 0 { env_lo[1] } else { env_hi[1] }, if i & 4 == 0 { env_lo[2] } else { env_hi[2] }])
+                .collect();
+            let st = Stroke::new(1.0_f32, theme::VANADIUM.gamma_multiply(0.55));
+            for i in 0..8usize {
+                for b in [1usize, 2, 4] {
+                    if i & b == 0 {
+                        painter.extend(egui::Shape::dashed_line(&[to_s(ec[i]), to_s(ec[i | b])], st, 6.0, 5.0));
+                    }
+                }
+            }
+        }
+        let outside = |v: [f32; 3]| has_env && (0..3).any(|k| v[k] < env_lo[k] - 0.01 || v[k] > env_hi[k] + 0.01);
         // Axes à l'origine pièce
         let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(mx[2] - mn[2]).max(1.0) * 0.12;
         let o = to_s([0.0; 3]);
@@ -3890,6 +3956,9 @@ impl App {
             let (a, b) = (to_s(s.a), to_s(s.b));
             if Some(s.line) == cur_line {
                 painter.line_segment([a, b], Stroke::new(3.5_f32, Color32::from_rgb(255, 255, 255)));
+            } else if outside(s.a) || outside(s.b) {
+                // hors de la course de la machine
+                painter.line_segment([a, b], Stroke::new(2.0_f32, theme::ETAT_ALARME));
             } else if s.rapid {
                 painter.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)), 5.0, 4.0));
             } else {
@@ -4701,7 +4770,7 @@ impl App {
             // Parcours du programme MDI (recalculé quand le texte change) + console
             if self.mdi_an.as_ref().map_or(true, |(t, _)| *t != self.mdi) {
                 let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
-                let an = gcode::analyze(&clean, self.settings.rapid);
+                let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
                 self.mdi_an = Some((self.mdi.clone(), an));
             }
             let rest = ui.available_rect_before_wrap();
@@ -4806,15 +4875,25 @@ impl App {
                 ui.end_row();
                 ui.label(tr("Unités d'affichage (setting 9)"));
                 ui.horizontal(|ui| {
-                    tc::choice(ui, &mut s.inch, false, "MM", vec2(70.0, 40.0));
-                    tc::choice(ui, &mut s.inch, true, "INCH", vec2(90.0, 40.0));
+                    if tc::choice(ui, &mut s.inch, false, "MM", vec2(70.0, 40.0)) | tc::choice(ui, &mut s.inch, true, "INCH", vec2(90.0, 40.0)) {
+                        a.ui.push(UiAct::SyncUnits);
+                    }
                 });
                 ui.end_row();
+                ui.label(t!("Course machine", "Machine travel"));
+                ui.horizontal(|ui| {
+                    tc::choice(ui, &mut s.env_auto, true, "AUTO ($130-$132)", vec2(170.0, 40.0));
+                    tc::choice(ui, &mut s.env_auto, false, "MANUAL", vec2(110.0, 40.0));
+                });
+                ui.end_row();
+                let auto = s.env_auto;
                 for k in 0..3 {
                     ui.label(t!("Course {} (machine) min / max", "Travel {} (machine) min / max", AXES[k]));
-                    ui.horizontal(|ui| {
-                        len_edit(ui, &t!("Course {} minimum", "Travel {} minimum", AXES[k]), &mut s.env_min[k], inch);
-                        len_edit(ui, &t!("Course {} maximum", "Travel {} maximum", AXES[k]), &mut s.env_max[k], inch);
+                    ui.add_enabled_ui(!auto, |ui| {
+                        ui.horizontal(|ui| {
+                            len_edit(ui, &t!("Course {} minimum", "Travel {} minimum", AXES[k]), &mut s.env_min[k], inch);
+                            len_edit(ui, &t!("Course {} maximum", "Travel {} maximum", AXES[k]), &mut s.env_max[k], inch);
+                        });
                     });
                     ui.end_row();
                 }

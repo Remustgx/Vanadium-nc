@@ -68,6 +68,8 @@ pub struct Settings {
     pub baud: u32,
     /// Adresse d'une carte grblHAL réseau (port NETWORK (TCP)).
     pub tcp_addr: String,
+    /// Course machine lue dans le contrôleur ($130-$132) à chaque connexion.
+    pub env_auto: bool,
 }
 
 impl Default for Settings {
@@ -96,6 +98,7 @@ impl Default for Settings {
             port: String::new(),
             baud: 115200,
             tcp_addr: "192.168.5.1:23".into(),
+            env_auto: true,
         }
     }
 }
@@ -146,7 +149,7 @@ impl Settings {
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\n", self.prog_dir, self.english, self.show_keys);
-        s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\n", self.power_up, self.port, self.baud, self.tcp_addr);
+        s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto);
         s += &self.keys.to_text();
         s
     }
@@ -178,6 +181,7 @@ impl Settings {
             power_up: m.get("power_up").map(|v| *v != "false").unwrap_or(true),
             port: m.get("port").map(|v| v.to_string()).unwrap_or_default(),
             baud: m.get("baud").and_then(|v| v.parse().ok()).unwrap_or(115200),
+            env_auto: m.get("env_auto").map(|v| *v != "false").unwrap_or(true),
             tcp_addr: m.get("tcp_addr").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "192.168.5.1:23".into()),
             prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {

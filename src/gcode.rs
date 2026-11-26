@@ -90,6 +90,17 @@ pub struct Seg {
     pub b: [f32; 3],
     pub rapid: bool,
     pub line: u32,
+    /// Avance programmée (mm/min), 0 en rapide.
+    pub feed: f32,
+}
+
+/// Cinématique du contrôleur ($110-$112 vitesses max mm/min, $120-$122 accélérations
+/// mm/s², $11 déviation de jonction mm) : temps estimé comme le planificateur de GRBL.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kin {
+    pub vmax: [f64; 3],
+    pub accel: [f64; 3],
+    pub junction: f64,
 }
 
 /// Résultat de l'analyse. Coordonnées en mm, dans le repère pièce du programme.
@@ -105,16 +116,20 @@ pub struct Analysis {
     pub has_g53: bool,
     pub has_m6: bool,
     pub tools: Vec<u32>,
+    /// Temporisations (ligne, secondes) : arrêt complet.
+    pub dwells: Vec<(usize, f64)>,
+    /// Le temps tient compte de l'accélération du contrôleur.
+    pub with_accel: bool,
 }
 
 impl Analysis {
-    fn push(&mut self, a: [f64; 3], b: [f64; 3], rapid: bool, line: usize) {
+    fn push(&mut self, a: [f64; 3], b: [f64; 3], rapid: bool, line: usize, feed: f64) {
         for k in 0..3 {
             self.min[k] = self.min[k].min(a[k]).min(b[k]);
             self.max[k] = self.max[k].max(a[k]).max(b[k]);
         }
         self.has_motion = true;
-        self.segs.push(Seg { a: a.map(|v| v as f32), b: b.map(|v| v as f32), rapid, line: line as u32 });
+        self.segs.push(Seg { a: a.map(|v| v as f32), b: b.map(|v| v as f32), rapid, line: line as u32, feed: if rapid { 0.0 } else { feed as f32 } });
     }
 }
 
@@ -178,6 +193,105 @@ pub fn arc(start: [f64; 3], end: [f64; 3], ijk: [Option<f64>; 3], r: Option<f64>
 }
 
 /// Analyse un programme nettoyé. `rapid` = vitesse des rapides en mm/min.
+/// Analyse avec, si connue, la cinématique du contrôleur pour le temps estimé.
+pub fn analyze_kin(lines: &[String], rapid: f64, kin: Option<Kin>) -> Analysis {
+    let mut an = analyze(lines, rapid);
+    if let Some(k) = kin {
+        plan_time(&mut an, lines.len(), &k);
+    }
+    an
+}
+
+/// Temps à 100 % des vitesses, comme le planificateur de GRBL : vitesse et accélération
+/// limitées par axe, vitesse de passage aux jonctions (déviation $11), profils trapézoïdaux.
+pub fn plan_time(an: &mut Analysis, nlines: usize, k: &Kin) {
+    struct S {
+        len: f64,
+        u: [f64; 3],
+        v: f64,
+        a: f64,
+        line: usize,
+    }
+    let mut segs: Vec<S> = Vec::new();
+    for sg in &an.segs {
+        let d = [(sg.b[0] - sg.a[0]) as f64, (sg.b[1] - sg.a[1]) as f64, (sg.b[2] - sg.a[2]) as f64];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if len < 1e-6 {
+            continue;
+        }
+        let u = d.map(|x| x / len);
+        let (mut vmax, mut amax) = (f64::MAX, f64::MAX);
+        for i in 0..3 {
+            if u[i].abs() > 1e-9 {
+                vmax = vmax.min(k.vmax[i].max(1.0) / 60.0 / u[i].abs());
+                amax = amax.min(k.accel[i].max(0.1) / u[i].abs());
+            }
+        }
+        let v = if sg.rapid { vmax } else { ((sg.feed as f64) / 60.0).min(vmax).max(1e-3) };
+        segs.push(S { len, u, v, a: amax, line: sg.line as usize });
+    }
+    let n = segs.len();
+    // vitesse maximale à l'entrée de chaque segment (jonction avec le précédent)
+    let dwell_lines: std::collections::HashSet<usize> = an.dwells.iter().map(|d| d.0).collect();
+    let mut entry = vec![0.0f64; n + 1];
+    for i in 1..n {
+        let (p, c) = (&segs[i - 1], &segs[i]);
+        // arrêt complet si une temporisation est entre les deux
+        if (p.line + 1..=c.line).any(|l| dwell_lines.contains(&l)) {
+            continue;
+        }
+        let cos = -(p.u[0] * c.u[0] + p.u[1] * c.u[1] + p.u[2] * c.u[2]);
+        let vj = if cos > 0.999999 {
+            0.0
+        } else if cos < -0.999999 {
+            f64::MAX
+        } else {
+            let sh = ((1.0 - cos) / 2.0).sqrt();
+            (p.a.min(c.a) * k.junction.max(1e-4) * sh / (1.0 - sh)).sqrt()
+        };
+        entry[i] = vj.min(p.v).min(c.v);
+    }
+    // passe arrière (on doit pouvoir freiner), puis passe avant (on doit pouvoir accélérer)
+    for i in (0..n).rev() {
+        let lim = (entry[i + 1].powi(2) + 2.0 * segs[i].a * segs[i].len).sqrt();
+        entry[i] = entry[i].min(lim);
+    }
+    for i in 0..n {
+        let lim = (entry[i].powi(2) + 2.0 * segs[i].a * segs[i].len).sqrt();
+        entry[i + 1] = entry[i + 1].min(lim);
+    }
+    let mut per_line = vec![0.0f64; nlines];
+    for (i, s) in segs.iter().enumerate() {
+        let (v0, v1, vm, a, l) = (entry[i], entry[i + 1], s.v, s.a, s.len);
+        let da = ((vm * vm - v0 * v0) / (2.0 * a)).max(0.0);
+        let dd = ((vm * vm - v1 * v1) / (2.0 * a)).max(0.0);
+        let t = if da + dd <= l {
+            (vm - v0) / a + (vm - v1) / a + (l - da - dd) / vm
+        } else {
+            let vp = ((2.0 * a * l + v0 * v0 + v1 * v1) / 2.0).sqrt();
+            ((vp - v0) / a + (vp - v1) / a).max(0.0)
+        };
+        if let Some(x) = per_line.get_mut(s.line) {
+            *x += t;
+        }
+    }
+    for (l, d) in &an.dwells {
+        if let Some(x) = per_line.get_mut(*l) {
+            *x += d;
+        }
+    }
+    let mut acc = 0.0;
+    an.time_end = per_line
+        .iter()
+        .map(|x| {
+            acc += x;
+            acc
+        })
+        .collect();
+    an.total = acc;
+    an.with_accel = true;
+}
+
 pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
     let mut an = Analysis { min: [f64::MAX; 3], max: [f64::MIN; 3], ..Default::default() };
     let rapid = rapid.max(1.0);
@@ -232,6 +346,7 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
             }
             if nonmodal == Some(40) {
                 t += p.unwrap_or(0.0);
+                an.dwells.push((i, p.unwrap_or(0.0)));
             } else if nonmodal.is_none() && axis.iter().any(|a| a.is_some()) {
                 if g53 {
                     an.has_g53 = true;
@@ -245,13 +360,13 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
                     match motion {
                         0 => {
                             t += dist(pos, tgt) / rapid * 60.0;
-                            an.push(pos, tgt, true, i);
+                            an.push(pos, tgt, true, i, 0.0);
                         }
                         10 | 382 | 383 | 384 | 385 => {
                             if feed > 0.0 {
                                 t += dist(pos, tgt) / feed * 60.0;
                             }
-                            an.push(pos, tgt, false, i);
+                            an.push(pos, tgt, false, i, feed);
                         }
                         20 | 30 => {
                             let pts = arc(pos, tgt, ijk.map(|o| o.map(|v| v * u)), r.map(|v| v * u), motion == 20, plane);
@@ -259,7 +374,7 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
                             let mut len = 0.0;
                             for q in pts {
                                 len += dist(prev, q);
-                                an.push(prev, q, false, i);
+                                an.push(prev, q, false, i, feed);
                                 prev = q;
                             }
                             if feed > 0.0 {
@@ -681,5 +796,26 @@ mod tests {
         assert!(v.iter().any(|i| i.level == Level::Warn && i.msg.contains("M30")));
         assert!(check(&lines(&["G0X1", "M2"])).is_empty());
         assert!(check(&lines(&["GOTO 5", "M30"])).iter().any(|i| i.line == 0));
+    }
+
+    #[test]
+    fn temps_avec_acceleration() {
+        let p: Vec<String> = ["G21G90", "G1X100F6000", "X0"].iter().map(|s| s.to_string()).collect();
+        let simple = analyze(&p, 3000.0).total; // 2 × 100 mm à 6000 mm/min = 2 s
+        assert!((simple - 2.0).abs() < 1e-6);
+        // accélération 100 mm/s² : 100 mm/s atteint après 50 mm → triangle, demi-tour à l'arrêt
+        let k = Kin { vmax: [10000.0; 3], accel: [100.0; 3], junction: 0.01 };
+        let an = analyze_kin(&p, 3000.0, Some(k));
+        assert!(an.with_accel);
+        assert!((an.total - 4.0).abs() < 1e-3, "{}", an.total); // 2 × (2 × 1 s)
+        assert_eq!(an.time_end.len(), 3);
+        // vitesse max de l'axe plus basse que F : limitée par $110
+        let k2 = Kin { vmax: [3000.0; 3], accel: [10000.0; 3], junction: 0.01 };
+        let t2 = analyze_kin(&p, 3000.0, Some(k2)).total;
+        assert!((t2 - 4.0).abs() < 0.05, "{t2}");
+        // ligne droite en 2 segments : pas d'arrêt à la jonction
+        let q: Vec<String> = ["G1X50F6000", "X100"].iter().map(|s| s.to_string()).collect();
+        let tq = analyze_kin(&q, 3000.0, Some(k)).total;
+        assert!((tq - 2.0).abs() < 1e-3, "{tq}");
     }
 }
