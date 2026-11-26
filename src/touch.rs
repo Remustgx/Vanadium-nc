@@ -112,6 +112,33 @@ pub fn tab(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Opti
     r
 }
 
+/// Touche de mode (MEMORY, MDI, EDIT...) : page active en ACIER avec une bordure VANADIUM.
+pub fn mode_key(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Option<Color32>, size: Vec2) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter();
+    let fill = if selected {
+        theme::ACIER
+    } else if r.hovered() {
+        theme::BORDURE
+    } else {
+        theme::PANNEAU_HAUT
+    };
+    p.rect_filled(rect, 3.0, fill);
+    if selected {
+        p.rect_stroke(rect.shrink(1.0), 3.0, Stroke::new(2.0_f32, theme::VANADIUM));
+    } else {
+        p.rect_stroke(rect, 3.0, Stroke::new(1.0_f32, theme::BORDURE));
+    }
+    let col = if selected { Color32::WHITE } else { TEXT };
+    let dy = if key.is_empty() { 0.0 } else { 8.0 };
+    p.text(rect.center() - vec2(0.0, dy), Align2::CENTER_CENTER, text, FontId::proportional(17.0), col);
+    p.text(rect.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, key, FontId::proportional(11.0), if selected { theme::TEXTE_DOUX } else { DIM });
+    if let Some(b) = badge {
+        p.circle_filled(rect.right_top() + vec2(-10.0, 10.0), 5.0, b);
+    }
+    r
+}
+
 // ---------------------------------------------------------------------------
 // Cartes
 // ---------------------------------------------------------------------------

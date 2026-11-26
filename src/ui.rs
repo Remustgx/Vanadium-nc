@@ -762,6 +762,8 @@ pub struct App {
     /// Corrections (%) et arrosage affichés tout de suite après un clic, en attendant
     /// le rapport du contrôleur (« Ov: » / « A: » ne viennent qu'une fois sur 10).
     ov_guess: Option<([u32; 3], Instant)>,
+    /// L'écran de démarrage (logo + Connecter) a été quitté.
+    splash_done: bool,
     cool_guess: Option<((bool, bool), Instant)>,
     mdi_lines: Vec<String>,
     history: Vec<Hist>,
@@ -860,6 +862,7 @@ impl App {
             mdi_hist: vec![],
             mdi_running: false,
             ov_guess: None,
+            splash_done: false,
             cool_guess: None,
             mdi_lines: vec![],
             history: vec![],
@@ -2082,10 +2085,20 @@ impl eframe::App for App {
         self.tick_routine();
 
         let mut a = Acts::default();
+        if !self.splash_done {
+            if self.connected() {
+                self.splash_done = true;
+            } else {
+                self.splash(ctx, &mut a);
+                self.apply(a, ctx);
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+        }
         self.keys(ctx, &mut a);
         self.top_bar(ctx, &mut a);
-        self.nav_bar(ctx);
         self.bottom_panel(ctx, &mut a);
+        self.nav_bar(ctx);
         self.left_panel(ctx, &mut a);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
@@ -2135,21 +2148,48 @@ impl eframe::App for App {
 impl App {
     // ---- Barres et panneaux ---------------------------------------------------------
 
-    fn state_pill(&self, ui: &mut egui::Ui) {
+    /// Bloc d'état machine, de la couleur de l'état (Idle, Run, Hold, Alarm...).
+    fn state_block(&self, ui: &mut egui::Ui) {
         let state = if self.st.sub.is_empty() { self.st.state.clone() } else { format!("{}:{}", self.st.state, self.st.sub) };
-        let col = theme::couleur_etat(&self.st.state);
-        let (rect, _) = ui.allocate_exact_size(vec2(150.0, 40.0), Sense::hover());
+        let state = if self.connected() { state } else { "OFFLINE".to_string() };
+        let col = if self.connected() { theme::couleur_etat(&self.st.state) } else { theme::GRIS };
+        let (rect, _) = ui.allocate_exact_size(vec2(170.0, 36.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 20.0, col.gamma_multiply(0.18));
-        p.rect_stroke(rect, 20.0, Stroke::new(1.5_f32, col));
-        p.circle_filled(rect.left_center() + vec2(18.0, 0.0), 6.0, col);
-        p.text(rect.center() + vec2(9.0, 0.0), Align2::CENTER_CENTER, state.to_uppercase(), FontId::proportional(16.0), Color32::WHITE);
+        p.rect_filled(rect, 3.0, col);
+        let txt = if col == theme::ETAT_HOLD { Color32::BLACK } else { Color32::WHITE };
+        p.text(rect.center(), Align2::CENTER_CENTER, state.to_uppercase(), FontId::proportional(18.0), txt);
     }
 
+    /// Nom de la page active, affiché au centre du bandeau.
+    fn page_title(&self) -> String {
+        let name = MAIN_SCREENS.iter().find(|(s, _)| *s == self.screen).map_or("", |(_, l)| l);
+        if self.screen == Screen::Machine {
+            let sub = MACH_SUBS.iter().find(|(s, _)| *s == self.mach_sub).map_or("", |(_, l)| l);
+            format!("{name}  ›  {sub}")
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// Bandeau du haut. Ligne 1 : logo · page active · état et unité.
+    /// Ligne 2 : RESET ALARM, connexion, SINGLE BLOCK / OPTION STOP / BLOCK DELETE.
     fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let c = self.connected();
         let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(10.0, 8.0));
         egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
+            let row = ui.horizontal(|ui| {
+                ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    tc::choice(ui, &mut self.settings.inch, true, "INCH", vec2(74.0, 36.0));
+                    tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 36.0));
+                    ui.add_space(8.0);
+                    self.state_block(ui);
+                });
+            });
+            let r = row.response.rect;
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, self.page_title(), FontId::proportional(24.0), TEXT);
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let can_rw = c && !self.streaming && self.routine.is_none();
                 if tc::btn(ui, "↺ RESET\nALARM + LINE 1", vec2(150.0, 40.0), theme::ACIER, can_rw)
@@ -2166,25 +2206,8 @@ impl App {
                         a.ui.push(UiAct::Disconnect);
                     }
                 } else {
-                    egui::ComboBox::from_id_salt("port").width(160.0).selected_text(RichText::new(&self.port).strong()).show_ui(ui, |ui| {
-                        for p in &self.ports {
-                            ui.selectable_value(&mut self.port, p.clone(), RichText::new(p).size(17.0));
-                        }
-                    });
-                    egui::ComboBox::from_id_salt("baud").width(86.0).selected_text(self.baud.to_string()).show_ui(ui, |ui| {
-                        for b in [115200u32, 250000, 57600] {
-                            ui.selectable_value(&mut self.baud, b, RichText::new(b.to_string()).size(17.0));
-                        }
-                    });
-                    if ui.add(egui::Button::new(RichText::new("🔄").size(18.0)).min_size(vec2(44.0, 40.0))).on_hover_text(tr("Rafraîchir les ports")).clicked() {
-                        a.ui.push(UiAct::Refresh);
-                    }
-                    if tc::btn(ui, "CONNECT", vec2(130.0, 40.0), GREEN, true).clicked() {
-                        a.ui.push(UiAct::Connect);
-                    }
+                    self.port_picker(ui, a);
                 }
-                vsep(ui, 40.0);
-                self.state_pill(ui);
                 vsep(ui, 40.0);
                 let (sb, opt, bd) = (self.sb, self.opt, self.bd);
                 if tc::lamp(ui, "SINGLE BLOCK", sb, vec2(148.0, 40.0)).on_hover_text(tr("Une ligne à la fois")).clicked() {
@@ -2196,17 +2219,60 @@ impl App {
                 if tc::lamp(ui, "BLOCK DELETE", bd, vec2(148.0, 40.0)).on_hover_text(tr("Saute les lignes /")).clicked() {
                     a.ui.push(UiAct::ToggleBD);
                 }
-                vsep(ui, 40.0);
-                ui.spacing_mut().item_spacing.x = 4.0;
-                tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 40.0));
-                tc::choice(ui, &mut self.settings.inch, true, "INCH", vec2(74.0, 40.0));
             });
         });
     }
 
+    /// Écran de démarrage : logo, version, choix du port et Connecter.
+    fn splash(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::FOND)).show(ctx, |ui| {
+            let h = ui.available_height();
+            ui.vertical_centered(|ui| {
+                ui.add_space((h - 560.0).max(0.0) / 2.0);
+                ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-logo-sombre.png")).fit_to_exact_size(vec2(480.0, 480.0 * 660.0 / 1020.0)));
+                ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(16.0).color(theme::TEXTE_DOUX));
+                ui.add_space(24.0);
+                let w = 520.0;
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
+                    self.port_picker(ui, a);
+                });
+                ui.add_space(14.0);
+                if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true).on_hover_text(tr("Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)")).clicked() {
+                    self.splash_done = true;
+                }
+                if let Some(l) = self.console.back() {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(l).size(14.0).color(DIM));
+                }
+            });
+        });
+    }
+
+    /// Port, vitesse, rafraîchir, CONNECT (bandeau et écran de démarrage).
+    fn port_picker(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        egui::ComboBox::from_id_salt("port").width(160.0).selected_text(RichText::new(&self.port).strong()).show_ui(ui, |ui| {
+            for p in &self.ports {
+                ui.selectable_value(&mut self.port, p.clone(), RichText::new(p).size(17.0));
+            }
+        });
+        egui::ComboBox::from_id_salt("baud").width(86.0).selected_text(self.baud.to_string()).show_ui(ui, |ui| {
+            for b in [115200u32, 250000, 57600] {
+                ui.selectable_value(&mut self.baud, b, RichText::new(b.to_string()).size(17.0));
+            }
+        });
+        if ui.add(egui::Button::new(RichText::new("🔄").size(18.0)).min_size(vec2(44.0, 40.0))).on_hover_text(tr("Rafraîchir les ports")).clicked() {
+            a.ui.push(UiAct::Refresh);
+        }
+        if tc::btn(ui, "CONNECT", vec2(130.0, 40.0), GREEN, true).clicked() {
+            a.ui.push(UiAct::Connect);
+        }
+    }
+
+    /// Rangée des touches de mode, en bas au-dessus du panneau opérateur (style industriel).
     fn nav_bar(&mut self, ctx: &egui::Context) {
-        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 0.0, bottom: 8.0 });
-        egui::TopBottomPanel::top("nav").frame(frame).show(ctx, |ui| {
+        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 8.0, bottom: 0.0 });
+        egui::TopBottomPanel::bottom("nav").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let n = MAIN_SCREENS.len() as f32;
@@ -2214,7 +2280,7 @@ impl App {
                 for (i, (s, label)) in MAIN_SCREENS.into_iter().enumerate() {
                     let badge = self.tab_badge(s);
                     let key = self.key_label(keys::Action::Tab(i as u8));
-                    if tc::tab(ui, label, &key, self.screen == s, badge, vec2(w, 52.0)).clicked() {
+                    if tc::mode_key(ui, label, &key, self.screen == s, badge, vec2(w, 52.0)).clicked() {
                         self.screen = s;
                     }
                 }
@@ -2380,11 +2446,14 @@ impl App {
                         });
                     });
                     for i in 0..3 {
+                        // DRO : monospace, grand, sur fond FOND
+                        egui::Frame::none().fill(theme::FOND).rounding(3.0).inner_margin(egui::Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(AXES[i]).size(27.0).strong().color(AXIS_COL[i]));
+                            ui.label(RichText::new(AXES[i]).size(30.0).monospace().strong().color(AXIS_COL[i]));
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.wpos[i], inch))).size(27.0).monospace().color(CYAN));
+                                ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.wpos[i], inch))).size(30.0).monospace().color(CYAN));
                                 ui.label(RichText::new(format!("MACH {:>10}", fmt_len(self.st.mpos[i], inch))).size(12.0).monospace().color(DIM));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2396,6 +2465,7 @@ impl App {
                                     a.cmds.push(Cmd::Hidden("$#".into()));
                                 }
                             });
+                        });
                         });
                     }
                 });
