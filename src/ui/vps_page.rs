@@ -634,7 +634,12 @@ impl App {
         let run = self.streaming;
         ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
             let Some((_, res, an)) = &self.vps_cache else { return };
-            let foot = 118.0;
+            // bas de colonne : remarques + 2 rangées de boutons + la ligne « dans … »
+            let nwarn = match res {
+                Ok(g) => g.warnings.len(),
+                Err(_) => 1,
+            };
+            let foot = 2.0 * 56.0 + 30.0 + 24.0 * nwarn as f32 + 16.0;
             let h = (ui.available_height() - foot).max(200.0);
             let w = ui.available_width();
             schematic(ui, vec2(w, (h * 0.5).floor()), &self.vps_tpls[kind], &self.vps_c);
@@ -658,9 +663,14 @@ impl App {
                 }
             }
             let ok = res.is_ok() && !run;
+            // 2 boutons par rangée, largeur selon la colonne (rien ne sort de l'écran)
+            let bw = ((ui.available_width() - 8.0) / 2.0).floor().max(150.0);
+            let bs = vec2(bw, 52.0);
+            let name = self.vps_tpls[kind].file_name().to_string();
+            let title = self.vps_tpls[kind].name().to_string();
             ui.horizontal(|ui| {
-                let name = self.vps_tpls[kind].file_name().to_string();
-                if tc::big(ui, "GENERATE TO MDI", vec2(250.0, 52.0), tc::ACCENT_BG, res.is_ok())
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if tc::big(ui, "GENERATE TO MDI", bs, tc::ACCENT_BG, res.is_ok())
                     .on_hover_text(tr("Mettre le programme dans MDI, prêt pour CYCLE START"))
                     .clicked()
                 {
@@ -668,7 +678,7 @@ impl App {
                         a.ui.push(UiAct::VpsToMdi(g.text()));
                     }
                 }
-                if tc::big(ui, "GENERATE TO LIST PROG", vec2(330.0, 52.0), GREEN, ok)
+                if tc::big(ui, "TO LIST PROG", bs, GREEN, ok)
                     .on_hover_text(t!("Enregistrer le programme dans le dossier machine (LIST PROG), puis le charger de là", "Save the program to the machine folder (LIST PROG), then load it from there"))
                     .clicked()
                 {
@@ -676,23 +686,21 @@ impl App {
                         a.ui.push(UiAct::VpsToListProg(name, g.text()));
                     }
                 }
-                if run {
-                    ui.label(RichText::new(tr("Programme en cours")).color(AMBER));
-                }
             });
             // dans le programme de MEMORY (via EDIT) : au curseur, ou avant le M30
+            let line = super::line_of_char(&self.edit.text, self.edit.cursor.1) + 1;
+            ui.label(RichText::new(t!("Insérer dans le programme « {} » (EDIT) :", "Insert into the program “{}” (EDIT):", self.edit.name)).color(DIM));
             ui.horizontal(|ui| {
-                let title = self.vps_tpls[kind].name().to_string();
-                let line = super::line_of_char(&self.edit.text, self.edit.cursor.1) + 1;
-                if tc::big(ui, &t!("INSERT AT CURSOR (L{line})", "INSERT AT CURSOR (L{line})"), vec2(290.0, 52.0), tc::ACCENT_BG, ok)
-                    .on_hover_text(t!("Insérer ce parcours dans le programme (EDIT), à la ligne du curseur ; SAVE met MEMORY à jour", "Insert this toolpath into the program (EDIT), at the cursor line; SAVE updates MEMORY"))
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if tc::big(ui, &format!("INSERT AT L{line}"), bs, tc::ACCENT_BG, ok)
+                    .on_hover_text(t!("Insérer ce parcours à la ligne du curseur d'EDIT ; SAVE met MEMORY à jour", "Insert this toolpath at the EDIT cursor line; SAVE updates MEMORY"))
                     .clicked()
                 {
                     if let Ok(g) = res {
                         a.ui.push(UiAct::VpsInsert(title.clone(), g.lines.clone(), false));
                     }
                 }
-                if tc::big(ui, "INSERT BEFORE M30", vec2(260.0, 52.0), tc::ACCENT_BG, ok)
+                if tc::big(ui, "INSERT BEFORE M30", bs, tc::ACCENT_BG, ok)
                     .on_hover_text(t!("Ajouter ce parcours à la fin du programme (EDIT), avant le M30", "Add this toolpath at the end of the program (EDIT), before M30"))
                     .clicked()
                 {
@@ -700,8 +708,10 @@ impl App {
                         a.ui.push(UiAct::VpsInsert(title, g.lines.clone(), true));
                     }
                 }
-                ui.label(RichText::new(t!("dans « {} »", "into “{}”", self.edit.name)).color(DIM));
             });
+            if run {
+                ui.label(RichText::new(tr("Programme en cours")).color(AMBER));
+            }
         });
         ui.allocate_rect(rest, Sense::hover());
     }
