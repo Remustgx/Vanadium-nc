@@ -155,6 +155,39 @@ pub fn parse_bracket(line: &str) -> Option<Msg> {
     })
 }
 
+/// Description d'un réglage grblHAL (réponse à `$ES`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HalSetting {
+    pub group: u32,
+    pub name: String,
+    pub unit: String,
+    /// 0 booléen, 1-2 champ de bits, 3 choix, 4 masque d'axes, 5 entier, 6 décimal...
+    pub datatype: u32,
+}
+
+/// `SETTING:id|groupe|nom|unité|type|format|min|max` (contenu de `[...]`, `$ES` de grblHAL).
+pub fn parse_hal_setting(t: &str) -> Option<(u32, HalSetting)> {
+    let v = t.strip_prefix("SETTING:")?;
+    let f: Vec<&str> = v.split('|').collect();
+    let id = f.first()?.trim().parse().ok()?;
+    Some((
+        id,
+        HalSetting {
+            group: f.get(1).and_then(|g| g.trim().parse().ok()).unwrap_or(0),
+            name: f.get(2).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?,
+            unit: f.get(3).map(|s| s.trim().to_string()).unwrap_or_default(),
+            datatype: f.get(4).and_then(|d| d.trim().parse().ok()).unwrap_or(6),
+        },
+    ))
+}
+
+/// `SETTINGGROUP:id|parent|nom` (`$EG` de grblHAL).
+pub fn parse_hal_group(t: &str) -> Option<(u32, String)> {
+    let v = t.strip_prefix("SETTINGGROUP:")?;
+    let f: Vec<&str> = v.split('|').collect();
+    Some((f.first()?.trim().parse().ok()?, f.get(2).or(f.get(1))?.trim().to_string()))
+}
+
 /// État modal du parseur GRBL (réponse à `$G`).
 #[derive(Clone, Debug, Default)]
 pub struct Modal {
@@ -287,5 +320,18 @@ fn error_fr(n: u32) -> &'static str {
         37 => "G43.1 permis seulement sur l'axe Z.",
         38 => "Numéro d'outil trop grand.",
         _ => "Erreur inconnue.",
+    }
+}
+
+#[cfg(test)]
+mod hal_tests {
+    use super::*;
+
+    #[test]
+    fn reglages_grblhal() {
+        let (id, h) = parse_hal_setting("SETTING:100|19|X-axis travel resolution|step/mm|6|###0.000|0|0").unwrap();
+        assert_eq!((id, h.group, h.name.as_str(), h.unit.as_str(), h.datatype), (100, 19, "X-axis travel resolution", "step/mm", 6));
+        assert_eq!(parse_hal_group("SETTINGGROUP:19|0|X-axis"), Some((19, "X-axis".to_string())));
+        assert!(parse_hal_setting("MSG:x").is_none());
     }
 }

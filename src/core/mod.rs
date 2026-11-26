@@ -7,6 +7,4 @@ pub mod translate;
 pub mod transport;
 pub mod window;
 
-pub use caps::Capabilities;
-#[cfg(test)]
-pub use caps::Firmware;
+pub use caps::{Capabilities, Firmware};

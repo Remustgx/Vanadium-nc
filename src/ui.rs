@@ -912,6 +912,9 @@ pub struct App {
     bugs_open: bool,
     bug_new: String,
     /// Macro M6 : texte en cours d'édition et version enregistrée (None = macro par défaut).
+    /// Descriptions des réglages fournies par une carte grblHAL ($ES / $EG).
+    hal_settings: BTreeMap<u32, protocol::HalSetting>,
+    hal_groups: BTreeMap<u32, String>,
     m6_text: String,
     m6_saved: Option<String>,
     macro_sel: MacroSel,
@@ -1041,6 +1044,8 @@ impl App {
             bugs: config::load_bugs(),
             bugs_open: false,
             bug_new: String::new(),
+            hal_settings: BTreeMap::new(),
+            hal_groups: BTreeMap::new(),
             m6_text: config::load_macro("m6").unwrap_or_else(routines::m6_default),
             m6_saved: config::load_macro("m6"),
             macro_sel: MacroSel::ToolChange,
@@ -1773,6 +1778,11 @@ impl App {
             }
             Event::Caps(c) => {
                 self.log(t!("[Contrôleur : {}]", "[Controller: {}]", c.summary()));
+                if c.firmware == crate::core::Firmware::GrblHal && self.hal_settings.is_empty() {
+                    // grblHAL décrit ses réglages : noms, unités, groupes
+                    self.send(Cmd::Hidden("$EG".into()));
+                    self.send(Cmd::Hidden("$ES".into()));
+                }
                 self.caps = c;
                 self.grbl_ready = true;
                 self.recheck_mem();
@@ -1817,6 +1827,10 @@ impl App {
                 Msg::Text(t) => {
                     if let Some(m) = t.strip_prefix("MSG:") {
                         self.hist("MSG", 0, m.to_string());
+                    } else if let Some((id, h)) = protocol::parse_hal_setting(&t) {
+                        self.hal_settings.insert(id, h);
+                    } else if let Some((id, g)) = protocol::parse_hal_group(&t) {
+                        self.hal_groups.insert(id, g);
                     }
                 }
             },
@@ -1901,6 +1915,8 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                self.hal_settings.clear();
+                self.hal_groups.clear();
                 // retour à l'écran de démarrage ; au prochain CONNECT, l'écran POWER UP revient
                 self.splash_done = false;
                 self.powered_up = false;
@@ -2427,6 +2443,7 @@ impl eframe::App for App {
             }
         }
         if self.connected() && !self.powered_up && self.settings.power_up {
+            self.power_up_keys(ctx, &mut a);
             self.power_up(ctx, &mut a);
             self.apply(a, ctx);
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -2595,6 +2612,29 @@ impl App {
         });
     }
 
+    /// Clavier sur l'écran POWER UP : RESET, FEED HOLD, et CYCLE START = HOME ALL.
+    fn power_up_keys(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        let pressed: Vec<(egui::Key, egui::Modifiers)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        let homing = self.st.state == "Home";
+        let hom_off = self.grbl.get(&22).is_some_and(|v| *v == 0.0);
+        for (k, m) in pressed {
+            match self.settings.keys.find(k, m) {
+                Some(keys::Action::Reset) => a.ui.push(UiAct::Reset),
+                Some(keys::Action::FeedHold) => a.cmds.push(Cmd::Realtime(rt::FEED_HOLD)),
+                Some(keys::Action::CycleStart) if self.grbl_ready && !homing && !hom_off => a.cmds.push(Cmd::Line("$H".into())),
+                _ => {}
+            }
+        }
+    }
+
     /// Écran POWER UP (comme la industrielle) : après la connexion, ZERO RETURN ($H) avant tout
     /// mouvement. Sans fins de course ($22=0) : déverrouiller ($X) pour continuer.
     fn power_up(&mut self, ctx: &egui::Context, a: &mut Acts) {
@@ -2638,7 +2678,8 @@ impl App {
                 ui.add_space(20.0);
                 if !hom_off {
                     let r = tc::big(ui, "⌂ HOME ALL\n$H", vec2(300.0, 90.0), GREEN, ready && !homing)
-                        .on_hover_text(t!("Retour machine de tous les axes ($H)", "Home all axes ($H)"));
+                        .on_hover_text(t!("Retour machine de tous les axes ($H) — touche CYCLE START", "Home all axes ($H) — CYCLE START key"));
+                    self.key_hint(ui, &r, keys::Action::CycleStart);
                     if r.clicked() {
                         a.cmds.push(Cmd::Line("$H".into()));
                     }
@@ -2656,7 +2697,9 @@ impl App {
                         self.powered_up = true;
                         self.log(t!("[POWER UP passé sans homing ($X)]", "[POWER UP skipped without homing ($X)]"));
                     }
-                    if tc::btn(ui, "⏹ RESET", vec2(180.0, 48.0), RED, true).clicked() {
+                    let r = tc::btn(ui, "⏹ RESET", vec2(180.0, 48.0), RED, true);
+                    self.key_hint(ui, &r, keys::Action::Reset);
+                    if r.clicked() {
                         a.ui.push(UiAct::Reset);
                     }
                     if tc::btn(ui, "DISCONNECT", vec2(180.0, 48.0), CARD_HI, !homing).clicked() {
@@ -4894,8 +4937,27 @@ impl App {
             if !hal.is_empty() {
                 groups.push(("grblHAL".into(), hal));
             }
-            if !others.is_empty() {
-                groups.push((tr("Autres").into(), others.iter().map(|n| (*n, tr("Paramètre non documenté ici").into(), PK::Num, String::new())).collect()));
+            // réglages que seule la carte connaît : description envoyée par grblHAL ($ES), par groupe ($EG)
+            let mut by_group: BTreeMap<String, Vec<(u32, String, PK, String)>> = BTreeMap::new();
+            let mut rest = Vec::new();
+            for n in &others {
+                match self.hal_settings.get(n) {
+                    Some(h) => {
+                        let kind = match h.datatype {
+                            0 => PK::Bool,
+                            4 => PK::Mask,
+                            6 => PK::Num,
+                            _ => PK::Int,
+                        };
+                        let g = self.hal_groups.get(&h.group).cloned().unwrap_or_else(|| "grblHAL".into());
+                        by_group.entry(format!("grblHAL · {g}")).or_default().push((*n, h.name.clone(), kind, h.unit.clone()));
+                    }
+                    None => rest.push((*n, tr("Paramètre non documenté ici").to_string(), PK::Num, String::new())),
+                }
+            }
+            groups.extend(by_group);
+            if !rest.is_empty() {
+                groups.push((tr("Autres").into(), rest));
             }
             // vérification des valeurs de la carte
             let notes = param_notes(&self.grbl, &letters, self.settings.rpm);
@@ -4920,6 +4982,11 @@ impl App {
                         let v = self.grbl_edit.entry(n).or_insert(cur);
                         ui.label(RichText::new(format!("${n}")).monospace().strong());
                         let text = tr(&text).to_string();
+                        // nom donné par la carte grblHAL, en info-bulle
+                        let text = match self.hal_settings.get(&n) {
+                            Some(h) if h.name != text => format!("{text}  ·  {}", h.name),
+                            _ => text,
+                        };
                         ui.label(&text);
                         let title = format!("${n} · {text}");
                         match kind {

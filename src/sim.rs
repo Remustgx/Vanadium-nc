@@ -373,6 +373,24 @@ impl Sim {
                 }
                 Ok(true)
             }
+            "$EG" if self.hal => {
+                for g in ["[SETTINGGROUP:1|0|General]", "[SETTINGGROUP:5|0|Homing]", "[SETTINGGROUP:19|0|Axes]"] {
+                    self.say(g);
+                }
+                Ok(true)
+            }
+            "$ES" if self.hal => {
+                for s in [
+                    "[SETTING:0|1|Step pulse time|microseconds|6|#0.0|2.0|]",
+                    "[SETTING:22|5|Homing cycle|||0|||]",
+                    "[SETTING:100|19|X-axis travel resolution|step/mm|6|###0.000||]",
+                    "[SETTING:101|19|Y-axis travel resolution|step/mm|6|###0.000||]",
+                    "[SETTING:102|19|Z-axis travel resolution|step/mm|6|###0.000||]",
+                ] {
+                    self.say(s);
+                }
+                Ok(true)
+            }
             "$I" if self.hal => {
                 self.say("[VER:1.1f.SIMULATION:]");
                 self.say("[OPT:VNMSL,35,1024,3,0]");
