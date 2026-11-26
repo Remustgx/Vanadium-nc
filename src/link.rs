@@ -1,44 +1,32 @@
 //! Fil de communication : port série ou simulateur.
-//! Gère le tampon de 128 octets de GRBL (« character counting »), l'envoi
+//! Gère le tampon de réception du contrôleur (« character counting », taille lue
+//! dans les Capabilities : 128 sur GRBL 1.1), la détection par `$I`, l'envoi
 //! de programme avec SINGLE BLOCK, OPTION STOP (M01), BLOCK DELETE (/)
 //! et l'arrêt au M6 pour le changement d'outil.
 
+use crate::core::transport::SerialT;
+pub use crate::core::transport::Transport;
+use crate::core::translate::{Pos, Translator};
+use crate::core::window::RxWindow;
+use crate::core::Capabilities;
 use crate::gcode::{self, SYNC};
 use crate::protocol::{self, Msg, Status, StatusParser};
 use crate::sim::Sim;
 use eframe::egui;
 use std::collections::VecDeque;
-use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub const SIM_PORT: &str = "SIMULATION";
-const RX_BUFFER: usize = 127;
+/// Simulateur qui se présente comme grblHAL (tampon de 1024, M6 natif).
+pub const SIM_HAL_PORT: &str = "SIMULATION grblHAL";
 const POLL: Duration = Duration::from_millis(150);
-
-pub trait Transport: Send {
-    fn send(&mut self, d: &[u8]) -> io::Result<()>;
-    fn recv(&mut self, b: &mut [u8]) -> io::Result<usize>;
-}
-
-struct SerialT(Box<dyn serialport::SerialPort>);
-
-impl Transport for SerialT {
-    fn send(&mut self, d: &[u8]) -> io::Result<()> {
-        self.0.write_all(d)
-    }
-    fn recv(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        match self.0.read(b) {
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(0),
-            r => r,
-        }
-    }
-}
 
 pub enum Target {
     Serial(String, u32),
     Sim,
+    SimHal,
 }
 
 pub enum Cmd {
@@ -64,6 +52,8 @@ pub enum Pause {
 
 pub enum Event {
     Connected(String),
+    /// Réponse à `$I` : ce que le contrôleur sait faire.
+    Caps(Capabilities),
     Rx(String),
     Tx(String),
     Status(Status),
@@ -84,7 +74,9 @@ pub enum Event {
 enum Kind {
     Manual,
     Hidden,
-    File(usize),
+    /// Réponse à `$I` en cours de lecture.
+    Caps,
+    File(Pos),
     Preamble,
     Sync(u64),
     StreamSync,
@@ -101,6 +93,10 @@ struct Stream {
     ending: bool,
     last_t: u32,
     sent: usize,
+    /// Expansions de la ligne source en cours.
+    tr: Translator,
+    /// M6 de la ligne source en cours : pause une fois toutes ses lignes envoyées.
+    m6_after: Option<Pause>,
 }
 
 pub fn spawn(target: Target, ctx: egui::Context) -> (Sender<Cmd>, Receiver<Event>) {
@@ -118,6 +114,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
 
     let opened: Result<(Box<dyn Transport>, String), String> = match target {
         Target::Sim => Ok((Box::new(Sim::new()) as Box<dyn Transport>, SIM_PORT.to_string())),
+        Target::SimHal => Ok((Box::new(Sim::new_hal()) as Box<dyn Transport>, SIM_HAL_PORT.to_string())),
         Target::Serial(n, b) => serialport::new(&n, b)
             .timeout(Duration::from_millis(10))
             .open()
@@ -135,7 +132,9 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
     emit(Event::Connected(name));
 
     let mut manual: VecDeque<(Kind, String)> = VecDeque::new();
-    let mut in_flight: VecDeque<(Kind, usize)> = VecDeque::new();
+    let mut caps = Capabilities::default();
+    let mut caps_rx = Capabilities::default();
+    let mut in_flight: RxWindow<Kind> = RxWindow::new(caps.rx_buffer);
     let mut stream: Option<Stream> = None;
     let (mut sb, mut opt, mut bd) = (false, false, false);
     let mut rxb: Vec<u8> = Vec::new();
@@ -157,6 +156,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
     }
 
     let queries = |m: &mut VecDeque<(Kind, String)>| {
+        m.push_back((Kind::Caps, "$I".to_string()));
         for q in ["$$", "$#", "$G"] {
             m.push_back((Kind::Hidden, q.to_string()));
         }
@@ -186,6 +186,8 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                         ending: false,
                         last_t: tool,
                         sent: start,
+                        tr: Translator::new(caps.clone()),
+                        m6_after: None,
                     });
                 }
                 Ok(Cmd::ResumeFile) => {
@@ -220,7 +222,30 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 if let Some(p) = s.preamble.pop_front() {
                     s.pending.push_back((Kind::Preamble, p));
                 } else {
-                    while s.pending.is_empty() && s.next < s.lines.len() {
+                    while s.pending.is_empty() {
+                        // a) lignes de l'expansion en cours
+                        if let Some((pos, l)) = s.tr.next_line() {
+                            s.pending.push_back((Kind::File(pos), l));
+                            if s.tr.is_idle() && s.m6_after.is_some() {
+                                s.pending.push_back((Kind::StreamSync, SYNC.to_string()));
+                                s.waiting = s.m6_after.take();
+                            } else if sb {
+                                // SINGLE BLOCK : une ligne envoyée (native ou émulée) par CYCLE START
+                                s.pending.push_back((Kind::StreamSync, SYNC.to_string()));
+                                s.waiting = Some(Pause::SingleBlock);
+                            }
+                            continue;
+                        }
+                        // b) ligne source réduite à rien (« M6 » seul) : pause directe
+                        if let Some(p) = s.m6_after.take() {
+                            s.pending.push_back((Kind::StreamSync, SYNC.to_string()));
+                            s.waiting = Some(p);
+                            break;
+                        }
+                        // c) ligne source suivante, traduite au moment de l'envoyer
+                        if s.next >= s.lines.len() {
+                            break;
+                        }
                         let idx = s.next;
                         s.next += 1;
                         let mut l = s.lines[idx].clone();
@@ -247,19 +272,13 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                                 l.push_str("M0");
                             }
                         }
-                        let has = !l.is_empty();
-                        if has {
-                            s.pending.push_back((Kind::File(idx), l));
-                        }
                         if m6 {
-                            s.pending.push_back((Kind::StreamSync, SYNC.to_string()));
-                            s.waiting = Some(Pause::ToolChange { tool: s.last_t, line: idx });
-                        } else if sb && has {
-                            s.pending.push_back((Kind::StreamSync, SYNC.to_string()));
-                            s.waiting = Some(Pause::SingleBlock);
+                            s.m6_after = Some(Pause::ToolChange { tool: s.last_t, line: idx });
                         }
+                        let e = s.tr.translate(idx, &l);
+                        s.tr.push(e);
                     }
-                    if s.pending.is_empty() && s.next >= s.lines.len() && !s.ending {
+                    if s.pending.is_empty() && s.next >= s.lines.len() && s.tr.is_idle() && s.waiting.is_none() && !s.ending {
                         // Dernière synchro : la fin est annoncée quand la machine a vraiment fini.
                         s.pending.push_back((Kind::EndSync, SYNC.to_string()));
                         s.ending = true;
@@ -270,7 +289,6 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
 
         // 3) Remplir le tampon de GRBL
         loop {
-            let used: usize = in_flight.iter().map(|(_, n)| *n).sum();
             let from_manual = !manual.is_empty();
             let front = if from_manual {
                 manual.front().cloned()
@@ -279,7 +297,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             };
             let Some((kind, line)) = front else { break };
             let n = line.len() + 1;
-            if n > RX_BUFFER {
+            if in_flight.too_long(n) {
                 emit(Event::Error(format!("Ligne trop longue ignorée : {line}")));
                 if from_manual {
                     manual.pop_front();
@@ -288,19 +306,19 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 }
                 continue;
             }
-            if used + n > RX_BUFFER {
+            if !in_flight.fits(n) {
                 break;
             }
             if from_manual {
                 manual.pop_front();
             } else if let Some(s) = stream.as_mut() {
                 s.pending.pop_front();
-                if let Kind::File(i) = kind {
-                    s.sent = i;
+                if let Kind::File(p) = kind {
+                    s.sent = p.source;
                 }
             }
             out!(format!("{line}\n").as_bytes());
-            in_flight.push_back((kind, n));
+            in_flight.push(kind, n);
             if kind == Kind::Manual {
                 emit(Event::Tx(line));
             }
@@ -322,7 +340,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             if line.is_empty() {
                 continue;
             }
-            let front_hidden = matches!(in_flight.front(), Some((Kind::Hidden, _)));
+            let front_hidden = matches!(in_flight.front(), Some(Kind::Hidden | Kind::Caps));
 
             if line.starts_with('<') {
                 if let Some(st) = parser.parse(&line) {
@@ -330,8 +348,15 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 }
             } else if line == "ok" || line.starts_with("error:") {
                 let code = line.strip_prefix("error:").and_then(|c| c.trim().parse::<u32>().ok());
-                match in_flight.pop_front().map(|x| x.0) {
-                    Some(Kind::File(i)) => {
+                match in_flight.pop() {
+                    Some(Kind::Caps) => {
+                        // fin de $I (ou « error » d'une carte qui ne le connaît pas : valeurs prudentes)
+                        caps = std::mem::take(&mut caps_rx);
+                        in_flight.set_size(caps.rx_buffer);
+                        emit(Event::Caps(caps.clone()));
+                    }
+                    Some(Kind::File(p)) => {
+                        let i = p.source;
                         let mut cmd = String::new();
                         if let Some(s) = stream.as_ref() {
                             cmd = s.lines.get(i).cloned().unwrap_or_default();
@@ -373,6 +398,9 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                     }
                 }
             } else if line.starts_with('[') {
+                if matches!(in_flight.front(), Some(Kind::Caps)) {
+                    caps_rx.feed(&line);
+                }
                 if let Some(m) = protocol::parse_bracket(&line) {
                     emit(Event::Msg(m));
                 }
@@ -399,6 +427,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 // Démarrage ou reset : le tampon de GRBL est vide.
                 in_flight.clear();
                 manual.clear();
+                caps_rx = Capabilities::default();
                 greeted = true;
                 if stream.take().is_some() {
                     emit(Event::FileEnd { ok: false, msg: "Programme arrêté : GRBL a redémarré.".into() });
@@ -420,7 +449,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             greeted = true; // carte qui ne redémarre pas à l'ouverture
             queries(&mut manual);
         }
-        let hidden_busy = in_flight.iter().any(|(k, _)| *k == Kind::Hidden) || manual.iter().any(|(k, _)| *k == Kind::Hidden);
+        let hidden_busy = in_flight.kinds().any(|k| matches!(k, Kind::Hidden | Kind::Caps)) || manual.iter().any(|(k, _)| matches!(k, Kind::Hidden | Kind::Caps));
         if greeted && !hidden_busy && last_gc.elapsed() >= Duration::from_secs(1) {
             manual.push_back((Kind::Hidden, "$G".to_string()));
             last_gc = Instant::now();

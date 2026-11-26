@@ -1,4 +1,6 @@
 //! Simulateur GRBL 1.1 pour tester l'interface sans machine (port « SIMULATION »).
+//! Mode « faux grblHAL » (port « SIMULATION grblHAL ») : `$I` répond
+//! [FIRMWARE:grblHAL], tampon de 1024, M6 natif.
 //! Il répond comme GRBL : ok/error, rapports d'état, $G, $#, $$, jog,
 //! G10, G43.1, G92, G28/G30, palpage G38.2 (contact à 60 % de la course), M0.
 
@@ -51,6 +53,8 @@ pub struct Sim {
     reports: u32,
     blocked: bool,
     check: bool,
+    /// Se présente comme grblHAL.
+    hal: bool,
 }
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -105,11 +109,30 @@ impl Sim {
             reports: 0,
             blocked: false,
             check: false,
+            hal: false,
         };
-        s.say("");
-        s.say("Grbl 1.1h ['$' for help]");
+        s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
         s
+    }
+
+    /// Faux grblHAL : mêmes mouvements, autre identité et capacités.
+    pub fn new_hal() -> Self {
+        let mut s = Self::new();
+        s.hal = true;
+        s.out.clear();
+        s.greet();
+        s.say("[MSG:'$H'|'$X' to unlock]");
+        s
+    }
+
+    fn greet(&mut self) {
+        self.say("");
+        if self.hal {
+            self.say("GrblHAL 1.1f ['$' or '$HELP' for help]");
+        } else {
+            self.say("Grbl 1.1h ['$' for help]");
+        }
     }
 
     fn say(&mut self, s: &str) {
@@ -192,8 +215,7 @@ impl Sim {
             self.alarm = true;
             self.say("ALARM:3");
         }
-        self.say("");
-        self.say("Grbl 1.1h ['$' for help]");
+        self.greet();
         if self.alarm {
             self.say("[MSG:'$H'|'$X' to unlock]");
         }
@@ -350,6 +372,14 @@ impl Sim {
                 }
                 Ok(true)
             }
+            "$I" if self.hal => {
+                self.say("[VER:1.1f.SIMULATION:]");
+                self.say("[OPT:VNMSL,35,1024,3,0]");
+                self.say("[AXS:3:XYZ]");
+                self.say("[NEWOPT:ENUMS,RT+,HOME,TC]");
+                self.say("[FIRMWARE:grblHAL]");
+                Ok(true)
+            }
             "$I" => {
                 self.say("[VER:1.1h.SIMULATION:]");
                 self.say("[OPT:V,15,128]");
@@ -447,6 +477,7 @@ impl Sim {
                         self.flood = false;
                         self.mist = false;
                     }
+                    6 if self.hal => {} // M6 natif (l'outil est déjà pris par T)
                     _ => return Err(20), // M6 n'existe pas dans GRBL : l'envoyeur l'intercepte
                 },
                 'X' => axis[0] = Some(v),
@@ -732,5 +763,30 @@ mod tests {
         s.send(b"?").unwrap();
         let o = run(&mut s, 30);
         assert!(o.contains("<Idle|MPos:"), "{o}");
+    }
+
+    /// $I du simulateur → Capabilities : GRBL 1.1 et faux grblHAL.
+    fn caps_of(mut s: Sim) -> (crate::core::Capabilities, String) {
+        let hello = run(&mut s, 20);
+        s.send(b"$I\n").unwrap();
+        let o = run(&mut s, 30);
+        (crate::core::Capabilities::from_lines(o.lines()), hello)
+    }
+
+    #[test]
+    fn detection_11_et_grblhal() {
+        use crate::core::Firmware;
+        let (c, hello) = caps_of(Sim::new());
+        assert!(hello.contains("Grbl 1.1h"));
+        assert_eq!((c.firmware, c.rx_buffer, c.native_m6), (Firmware::Grbl, 128, false));
+        let (c, hello) = caps_of(Sim::new_hal());
+        assert!(hello.contains("GrblHAL"));
+        assert_eq!((c.firmware, c.rx_buffer, c.native_m6), (Firmware::GrblHal, 1024, true));
+        // M6 : refusé par GRBL 1.1, accepté par le faux grblHAL
+        for (mut s, want) in [(Sim::new(), "error:20"), (Sim::new_hal(), "ok")] {
+            s.send(b"$X\nT2M6\n").unwrap();
+            let o = run(&mut s, 30);
+            assert!(o.lines().last().unwrap_or("").contains(want), "{o}");
+        }
     }
 }

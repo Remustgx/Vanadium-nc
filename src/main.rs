@@ -3,6 +3,7 @@
 #[macro_use]
 mod i18n;
 mod config;
+mod core;
 mod gcode;
 mod keys;
 mod link;

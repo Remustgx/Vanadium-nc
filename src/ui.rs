@@ -8,7 +8,8 @@ use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
 use crate::keys;
 use crate::theme;
-use crate::link::{self, Cmd, Event, Pause, Target, SIM_PORT};
+use crate::core::Capabilities;
+use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::routines::{self, PCtx, Routine, Step, Wait};
 use crate::vps::{self, Anchor, Side, Template};
@@ -764,6 +765,8 @@ pub struct App {
     ov_guess: Option<([u32; 3], Instant)>,
     /// L'écran de démarrage (logo + Connecter) a été quitté.
     splash_done: bool,
+    /// Ce que le contrôleur branché sait faire (réponse à $I).
+    caps: Capabilities,
     cool_guess: Option<((bool, bool), Instant)>,
     mdi_lines: Vec<String>,
     history: Vec<Hist>,
@@ -863,6 +866,7 @@ impl App {
             mdi_running: false,
             ov_guess: None,
             splash_done: false,
+            caps: Capabilities::default(),
             cool_guess: None,
             mdi_lines: vec![],
             history: vec![],
@@ -1055,19 +1059,25 @@ impl App {
             .map(|v| v.into_iter().map(|p| p.port_name).collect())
             .unwrap_or_default();
         v.push(SIM_PORT.to_string());
+        v.push(SIM_HAL_PORT.to_string());
         self.ports = v;
         if !self.ports.contains(&self.port) {
             self.port = self
                 .ports
                 .iter()
                 .find(|p| p.contains("ttyUSB") || p.contains("ttyACM"))
-                .unwrap_or(&self.ports[self.ports.len() - 1])
+                .unwrap_or(&self.ports[self.ports.len() - 2])
                 .clone();
         }
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
-        let target = if self.port == SIM_PORT { Target::Sim } else { Target::Serial(self.port.clone(), self.baud) };
+        let target = match self.port.as_str() {
+            SIM_PORT => Target::Sim,
+            SIM_HAL_PORT => Target::SimHal,
+            _ => Target::Serial(self.port.clone(), self.baud),
+        };
+        self.caps = Capabilities::default();
         let (tx, rx) = link::spawn(target, ctx.clone());
         self.tx = Some(tx);
         self.rx = Some(rx);
@@ -1523,6 +1533,10 @@ impl App {
             Event::Connected(n) => {
                 self.log(t!("[Connecté : {n}]", "[Connected: {n}]"));
                 self.conn_name = n;
+            }
+            Event::Caps(c) => {
+                self.log(t!("[Contrôleur : {}]", "[Controller: {}]", c.summary()));
+                self.caps = c;
             }
             Event::Rx(l) => self.log(l),
             Event::Tx(l) => self.log(format!("> {l}")),
