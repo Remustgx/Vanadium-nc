@@ -3,6 +3,7 @@
 //! écrans secondaires : GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING LOGICIEL,
 //! PARAMÈTRES MACHINE (Alt + 1 à 5) ; panneau opérateur et manivelle.
 
+use crate::calib;
 use crate::i18n::tr;
 use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
@@ -268,15 +269,37 @@ enum MachSub {
     Alarms,
     Current,
     Macros,
+    Calibration,
 }
 
-const MACH_SUBS: [(MachSub, &str); 5] = [
+const MACH_SUBS: [(MachSub, &str); 6] = [
     (MachSub::Parameters, "PARAMETERS"),
     (MachSub::Setting, "SETTING"),
     (MachSub::Alarms, "ALARMS"),
     (MachSub::Current, "CURRENT COMMANDS"),
     (MachSub::Macros, "MACROS"),
+    (MachSub::Calibration, "CALIBRATION"),
 ];
+
+/// État de la page CALIBRATION.
+struct Calib {
+    /// Axe calibré (lettre) et distance demandée (mm).
+    axis: char,
+    dist: f64,
+    feed: f64,
+    /// Distance mesurée pour chaque moteur (index d'axe GRBL 0..9).
+    measured: [f64; 9],
+    /// Équerrage : côté D, largeur du portique, mesures P1-P2, P2-P3, P1-P3.
+    sq_d: f64,
+    sq_w: f64,
+    sq: [f64; 3],
+}
+
+impl Default for Calib {
+    fn default() -> Self {
+        Self { axis: 'X', dist: 100.0, feed: 500.0, measured: [100.0; 9], sq_d: 200.0, sq_w: 500.0, sq: [200.0, 200.0, 200.0 * std::f64::consts::SQRT_2] }
+    }
+}
 
 /// Macro affichée dans MACHINE > MACROS.
 #[derive(Clone, Copy, PartialEq)]
@@ -442,8 +465,8 @@ fn param_notes(g: &BTreeMap<u32, f64>, letters: &str, rpm: f64) -> Vec<String> {
                 if let (Some(a), Some(b)) = (g.get(&(base + j as u32)), g.get(&(base + k as u32))) {
                     if (a - b).abs() > 1e-6 {
                         v.push(t!(
-                            "{} : ${} = {} mais ${} = {} ({} du 2e moteur). Pour un axe à 2 moteurs, mets la même valeur, sinon un côté avance plus que l'autre (portique de travers).",
-                            "{}: ${} = {} but ${} = {} ({} of the 2nd motor). On a dual-motor axis use the same value, otherwise one side moves more than the other (racked gantry).",
+                            "{} : ${} = {} et ${} = {} ({} du 2e moteur). Normal si chaque moteur a été calibré séparément (CALIBRATION) ; sinon un côté avance plus que l'autre.",
+                            "{}: ${} = {} and ${} = {} ({} of the 2nd motor). Normal if each motor was calibrated separately (CALIBRATION); otherwise one side moves more than the other.",
                             l[k],
                             base + j as u32,
                             fmt_param(*a),
@@ -930,6 +953,7 @@ pub struct App {
     /// Macros texte : id → (texte en cours d'édition, version enregistrée ; None = par défaut).
     macros: BTreeMap<&'static str, (String, Option<String>)>,
     macro_sel: MacroSel,
+    calib: Calib,
     /// Ce que le contrôleur branché sait faire (réponse à $I).
     caps: Capabilities,
     /// Lignes du programme MEMORY que ce contrôleur ne peut pas exécuter : CYCLE START bloqué.
@@ -1066,6 +1090,7 @@ impl App {
                 })
                 .collect(),
             macro_sel: MacroSel::Edit("m6"),
+            calib: Calib::default(),
             caps: Capabilities::default(),
             problems: vec![],
             edit_problems: vec![],
@@ -2805,7 +2830,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             for (sub, label) in MACH_SUBS {
                 let badge = (sub == MachSub::Alarms && self.alarm.is_some()).then_some(theme::ETAT_ALARME);
-                if tc::tab(ui, label, "", self.mach_sub == sub, badge, vec2(200.0, 40.0)).clicked() {
+                if tc::tab(ui, label, "", self.mach_sub == sub, badge, vec2(172.0, 40.0)).clicked() {
                     self.mach_sub = sub;
                 }
             }
@@ -2823,6 +2848,9 @@ impl App {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_current(ui, a));
             }
             MachSub::Macros => self.screen_macros(ui),
+            MachSub::Calibration => {
+                ui.add_enabled_ui(!self.streaming, |ui| self.screen_calibration(ui, a));
+            }
         }
     }
 
@@ -5189,6 +5217,165 @@ impl App {
                             ui.end_row();
                         }
                     });
+                }
+            }
+        });
+    }
+
+    /// MACHINE > CALIBRATION : pas par mm de chaque moteur (axes à 1 ou 2 moteurs) et
+    /// équerrage X/Y par 3 points, comme l'assistant de gSender.
+    fn screen_calibration(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let free = self.can_move() && self.st.state == "Idle";
+        let can_write = self.connected() && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
+        let letters: Vec<char> = self.caps.axis_letters.chars().collect();
+        let mut uniq: Vec<char> = Vec::new();
+        for c in &letters {
+            if !uniq.contains(c) {
+                uniq.push(*c);
+            }
+        }
+        let doubled: Vec<char> = uniq.iter().copied().filter(|c| letters.iter().filter(|x| *x == c).count() > 1).collect();
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            // ---------------- 1) pas par mm
+            tc::section(ui, &t!("1) PAS PAR MM (STEPS/MM)", "1) STEPS PER MM"));
+            ui.label(RichText::new(t!(
+                "Marque la position de l'outil (crayon, ruban), MOVE avance de la distance demandée, mesure la distance réellement parcourue avec une règle ou un pied à coulisse. Axe à 2 moteurs : mesure de chaque côté, chaque moteur a sa valeur.",
+                "Mark the tool position (pen, tape), MOVE travels the requested distance, measure the real distance with a ruler or calipers. Dual-motor axis: measure on each side, each motor gets its own value."
+            )).color(DIM));
+            let c = &mut self.calib;
+            ui.horizontal(|ui| {
+                ui.label(t!("Axe", "Axis"));
+                for l in &uniq {
+                    let lab = if doubled.contains(l) { format!("{l} ×2") } else { l.to_string() };
+                    tc::choice(ui, &mut c.axis, *l, &lab, vec2(70.0, 40.0));
+                }
+                ui.add_space(12.0);
+                ui.label(t!("Distance", "Distance"));
+                tc::num_field(ui, &mut c.dist, &NumSpec::new(t!("Distance demandée", "Requested distance"), 2).suffix("mm").range(1.0, 2000.0).width(110.0));
+                ui.label(t!("Avance", "Feed"));
+                tc::num_field(ui, &mut c.feed, &NumSpec::new(t!("Avance", "Feed"), 0).suffix("mm/min").range(10.0, 10000.0).width(130.0));
+            });
+            let (ax, d, f) = (c.axis, c.dist, c.feed);
+            ui.horizontal(|ui| {
+                for (lab, sign) in [(format!("MOVE {ax}+{}", fmt_param(d)), 1.0), (format!("MOVE {ax}−{}", fmt_param(d)), -1.0)] {
+                    if tc::btn(ui, &lab, vec2(170.0, 44.0), tc::ACCENT_BG, free).on_hover_text(t!("Déplacement relatif (G91 G1), puis retour en G90", "Relative move (G91 G1), then back to G90")).clicked() {
+                        a.ui.push(UiAct::Mm(format!("G91G1{ax}{}F{}", fmt_param(sign * d), fmt_param(f))));
+                        a.ui.push(UiAct::Mm("G90".into()));
+                    }
+                }
+            });
+            egui::Grid::new("calib-steps").striped(true).num_columns(5).spacing([14.0, 8.0]).show(ui, |ui| {
+                for t in [t!("Moteur", "Motor"), t!("Mesuré", "Measured"), t!("Actuel", "Current"), t!("Nouveau", "New"), String::new()] {
+                    ui.label(head(&t));
+                }
+                ui.end_row();
+                for (k, l) in letters.iter().enumerate() {
+                    if *l != ax {
+                        continue;
+                    }
+                    let id = 100 + k as u32;
+                    ui.label(RichText::new(format!("{}  (${id})", axis_name(&self.caps.axis_letters, k))).strong());
+                    tc::num_field(ui, &mut self.calib.measured[k], &NumSpec::new(t!("Distance mesurée", "Measured distance"), 3).suffix("mm").range(0.001, 5000.0).width(120.0));
+                    let old = self.grbl.get(&id).copied();
+                    ui.monospace(old.map_or("—".into(), fmt_param));
+                    // garde-fou : une mesure à plus de 20 % de la distance demandée est sûrement une erreur de saisie
+                    let m = self.calib.measured[k];
+                    let plausible = m > d * 0.8 && m < d * 1.25;
+                    let new = old.and_then(|o| calib::steps_per_mm(o, d, m)).filter(|_| plausible);
+                    if !plausible {
+                        ui.label(RichText::new(t!("mesure à plus de 20 % de {} mm ?", "measurement more than 20 % from {} mm?", fmt_param(d))).color(AMBER));
+                        ui.label("");
+                        ui.end_row();
+                        continue;
+                    }
+                    ui.monospace(RichText::new(new.map_or("—".into(), |n| format!("{n:.3}"))).color(CYAN));
+                    let changed = matches!((old, new), (Some(o), Some(n)) if (o - n).abs() > 0.0005);
+                    if tc::btn(ui, &format!("APPLY ${id}"), vec2(140.0, 40.0), if changed { AMBER } else { CARD_HI }, can_write && changed)
+                        .on_hover_text(t!("Écrire la nouvelle valeur dans la carte GRBL", "Write the new value to the GRBL board"))
+                        .clicked()
+                    {
+                        if let Some(n) = new {
+                            a.cmds.push(Cmd::Line(format!("${id}={n:.3}")));
+                            a.cmds.push(Cmd::Hidden("$$".into()));
+                            self.calib.measured[k] = d;
+                        }
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.label(RichText::new(t!("Refais la mesure après APPLY : la nouvelle valeur doit donner la distance demandée.", "Measure again after APPLY: the new value should give the requested distance.")).color(DIM));
+
+            // ---------------- 2) équerrage
+            ui.add_space(14.0);
+            tc::section(ui, &t!("2) ÉQUERRAGE X / Y (SQUARING)", "2) X / Y SQUARING"));
+            ui.label(RichText::new(t!(
+                "Marque P1 sous l'outil, va à P2 (X+D) et marque, va à P3 (Y+D) et marque. Mesure P1–P2, P2–P3 et la diagonale P1–P3 : le logiciel calcule l'erreur d'équerre.",
+                "Mark P1 under the tool, go to P2 (X+D) and mark, go to P3 (Y+D) and mark. Measure P1–P2, P2–P3 and the diagonal P1–P3: the software computes the squareness error."
+            )).color(DIM));
+            let c = &mut self.calib;
+            ui.horizontal(|ui| {
+                ui.label("D");
+                tc::num_field(ui, &mut c.sq_d, &NumSpec::new(t!("Côté D", "Side D"), 1).suffix("mm").range(10.0, 2000.0).width(110.0));
+                ui.label(t!("Largeur du portique", "Gantry width"));
+                tc::num_field(ui, &mut c.sq_w, &NumSpec::new(t!("Distance entre les 2 côtés du portique", "Distance between the 2 gantry sides"), 0).suffix("mm").range(10.0, 5000.0).width(110.0));
+                if tc::btn(ui, &t!("MESURES = IDÉAL", "RESET VALUES"), vec2(170.0, 40.0), CARD_HI, true).clicked() {
+                    c.sq = [c.sq_d, c.sq_d, c.sq_d * std::f64::consts::SQRT_2];
+                }
+            });
+            let d = c.sq_d;
+            ui.horizontal(|ui| {
+                for (lab, cmd) in [
+                    (t!("→ P2 (X+D)", "→ P2 (X+D)"), format!("G91G0X{}", fmt_param(d))),
+                    (t!("→ P3 (Y+D)", "→ P3 (Y+D)"), format!("G91G0Y{}", fmt_param(d))),
+                    (t!("→ P1 (retour)", "→ P1 (back)"), format!("G91G0X{}Y{}", fmt_param(-d), fmt_param(-d))),
+                ] {
+                    if tc::btn(ui, &lab, vec2(170.0, 44.0), tc::ACCENT_BG, free).on_hover_text(t!("Rapide relatif en X/Y à la hauteur actuelle : lève Z avant si besoin", "Relative rapid in X/Y at the current height: raise Z first if needed")).clicked() {
+                        a.ui.push(UiAct::Mm(cmd));
+                        a.ui.push(UiAct::Mm("G90".into()));
+                    }
+                }
+            });
+            egui::Grid::new("calib-sq").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                for (i, lab) in ["P1 – P2".to_string(), "P2 – P3".to_string(), t!("P1 – P3 (diagonale)", "P1 – P3 (diagonal)")].into_iter().enumerate() {
+                    ui.label(&lab);
+                    tc::num_field(ui, &mut c.sq[i], &NumSpec::new(lab, 3).suffix("mm").range(1.0, 5000.0).width(130.0));
+                    ui.end_row();
+                }
+            });
+            match calib::square(c.sq[0], c.sq[1], c.sq[2], c.sq_w) {
+                None => {
+                    ui.label(RichText::new(t!("Mesures impossibles : vérifie les 3 distances.", "Impossible measurements: check the 3 distances.")).color(theme::ETAT_ALARME));
+                }
+                Some(r) => {
+                    let ok = r.offset.abs() < 0.1;
+                    let col = if ok { theme::ETAT_RUN } else { AMBER };
+                    ui.label(RichText::new(t!("Angle en P2 : {:.3}°  ·  erreur d'équerre : {:+.3}°", "Angle at P2: {:.3}°  ·  squareness error: {:+.3}°", r.angle, r.skew)).size(17.0).strong().color(col));
+                    ui.label(RichText::new(t!("Sur {} mm de Y : {:+.2} mm d'écart  ·  sur la largeur du portique ({} mm) : {:+.2} mm", "Over {} mm of Y: {:+.2} mm off  ·  over the gantry width ({} mm): {:+.2} mm", fmt_param(c.sq[1]), r.over_d, fmt_param(c.sq_w), r.offset)).color(TEXT));
+                    let tip = if ok {
+                        t!("Équerre correcte (moins de 0,1 mm sur la largeur du portique).", "Square (less than 0.1 mm over the gantry width).")
+                    } else if doubled.contains(&'Y') {
+                        let side = if r.skew > 0.0 { t!("droit (X+)", "right (X+)") } else { t!("gauche (X−)", "left (X−)") };
+                        t!(
+                            "Y à 2 moteurs : le côté {side} du portique est en avance de {:.2} mm en Y. Machine éteinte, recule ce côté de {:.2} mm (ou, avec un homing qui équerre, déplace la fin de course Y de ce côté de {:.2} mm), puis refais la mesure.",
+                            "Dual-motor Y: the {side} side of the gantry is {:.2} mm ahead in Y. With the machine off, move that side back {:.2} mm (or, with squaring homing, move that side's Y limit switch {:.2} mm), then measure again.",
+                            r.offset.abs(),
+                            r.offset.abs(),
+                            r.offset.abs()
+                        )
+                    } else if doubled.contains(&'X') {
+                        t!(
+                            "X à 2 moteurs : décale un côté de X de {:.2} mm (fin de course ou mécanique), puis refais la mesure.",
+                            "Dual-motor X: shift one X side by {:.2} mm (limit switch or mechanics), then measure again.",
+                            r.offset.abs()
+                        )
+                    } else {
+                        t!(
+                            "Axes à 1 moteur : corrige mécaniquement (desserre et tourne le rail ou le portique) de {:.2} mm sur la largeur, puis refais la mesure.",
+                            "Single-motor axes: correct mechanically (loosen and turn the rail or gantry) by {:.2} mm over the width, then measure again.",
+                            r.offset.abs()
+                        )
+                    };
+                    ui.label(RichText::new(tip).color(DIM));
                 }
             }
         });

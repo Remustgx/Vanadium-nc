@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod i18n;
+mod calib;
 mod config;
 mod core;
 mod gcode;
