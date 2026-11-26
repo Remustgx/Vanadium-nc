@@ -332,3 +332,23 @@ mod bug_tests {
         assert_eq!(bugs_from_text("note libre\n\n")[0].text, "note libre");
     }
 }
+
+/// Macro modifiée par l'utilisateur (~/.config/grbl-sender/macros/<nom>.nc), ou None.
+pub fn load_macro(name: &str) -> Option<String> {
+    std::fs::read_to_string(dir().join("macros").join(format!("{name}.nc"))).ok()
+}
+
+pub fn save_macro(name: &str, text: &str) -> std::io::Result<()> {
+    let d = dir().join("macros");
+    std::fs::create_dir_all(&d)?;
+    std::fs::write(d.join(format!("{name}.nc")), text)
+}
+
+/// Revient à la macro par défaut.
+pub fn delete_macro(name: &str) -> std::io::Result<()> {
+    let p = dir().join("macros").join(format!("{name}.nc"));
+    if p.exists() {
+        std::fs::remove_file(p)?;
+    }
+    Ok(())
+}

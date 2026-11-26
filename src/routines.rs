@@ -241,29 +241,89 @@ pub fn boss(c: &PCtx) -> Vec<Step> {
     v
 }
 
-/// Changement d'outil manuel (pas de magasin) : broche arrêtée, va à la
-/// position de changement, attend CYCLE START, applique la longueur H.
-pub fn tool_change(tool: u32, h: Option<f64>, desc: &str, tc: [f64; 3], resume: bool) -> Vec<Step> {
-    let mut v = vec![
-        g("M5"),
-        g("M9"),
-        g(format!("G53G0Z{}", f4(tc[2]))),
-        g(format!("G53G0X{}Y{}", f4(tc[0]), f4(tc[1]))),
-        Step::Sync,
-        Step::Prompt(t!("CHANGEMENT D'OUTIL : installez T{tool} {desc}, puis CYCLE START", "TOOL CHANGE: install T{tool} {desc}, then CYCLE START")),
-    ];
-    match h {
-        Some(h) => v.push(g(format!("G43.1Z{}", f4(h)))),
-        None => {
-            v.push(g("G49"));
-            v.push(Step::Msg(t!("T{tool} n'est pas dans la table : aucune correction de longueur (G49)", "T{tool} is not in the table: no length offset (G49)")));
+/// Macro M6 par défaut (modifiable dans MACHINE > MACROS, enregistrée dans macros/m6.nc).
+/// Lignes : G-code avec variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z} (mm, machine),
+/// `SYNC` = attendre la fin des mouvements, `PROMPT texte` = attendre CYCLE START,
+/// `MSG texte` = message dans la console. Après la macro, le logiciel applique
+/// la longueur H (G43.1), note l'outil et reprend le programme.
+pub fn m6_default() -> String {
+    t!(
+        "(M6 : changement d'outil manuel)\nM5\nM9\nG53 G0 Z{{TC_Z}}\nG53 G0 X{{TC_X}} Y{{TC_Y}}\nSYNC\nPROMPT CHANGEMENT D'OUTIL : installez T{{T}} {{DESC}}, puis CYCLE START\n",
+        "(M6: manual tool change)\nM5\nM9\nG53 G0 Z{{TC_Z}}\nG53 G0 X{{TC_X}} Y{{TC_Y}}\nSYNC\nPROMPT TOOL CHANGE: install T{{T}} {{DESC}}, then CYCLE START\n"
+    )
+}
+
+/// Variables de la macro M6.
+pub struct M6Vars<'a> {
+    pub tool: u32,
+    pub h: Option<f64>,
+    pub desc: &'a str,
+    pub tc: [f64; 3],
+    pub safe_z: f64,
+}
+
+fn subst(l: &str, v: &M6Vars) -> String {
+    l.replace("{T}", &v.tool.to_string())
+        .replace("{H}", &v.h.map(f4).unwrap_or_default())
+        .replace("{DESC}", v.desc)
+        .replace("{TC_X}", &f4(v.tc[0]))
+        .replace("{TC_Y}", &f4(v.tc[1]))
+        .replace("{TC_Z}", &f4(v.tc[2]))
+        .replace("{SAFE_Z}", &f4(v.safe_z))
+}
+
+/// Étapes d'une macro M6 (texte), puis longueur H, outil, reprise.
+pub fn tool_change_macro(tpl: &str, v: &M6Vars, resume: bool) -> Vec<Step> {
+    let mut out = Vec::new();
+    for raw in tpl.lines() {
+        let l = raw.trim();
+        let up = l.to_ascii_uppercase();
+        if l.is_empty() || (l.starts_with('(') && l.ends_with(')')) || l.starts_with(';') {
+            continue;
+        }
+        if up == "SYNC" {
+            out.push(Step::Sync);
+        } else if up.starts_with("PROMPT") {
+            out.push(Step::Prompt(subst(l[6..].trim(), v)));
+        } else if up.starts_with("MSG") {
+            out.push(Step::Msg(subst(l[3..].trim(), v)));
+        } else {
+            out.push(g(subst(l, v).replace(' ', "")));
         }
     }
-    v.push(Step::SetTool(tool));
-    if resume {
-        v.push(Step::ResumeFile);
+    match v.h {
+        Some(h) => out.push(g(format!("G43.1Z{}", f4(h)))),
+        None => {
+            let tool = v.tool;
+            out.push(g("G49"));
+            out.push(Step::Msg(t!("T{tool} n'est pas dans la table : aucune correction de longueur (G49)", "T{tool} is not in the table: no length offset (G49)")));
+        }
     }
-    v
+    out.push(Step::SetTool(v.tool));
+    if resume {
+        out.push(Step::ResumeFile);
+    }
+    out
+}
+
+/// Changement d'outil manuel (pas de magasin), macro par défaut.
+#[cfg(test)]
+pub fn tool_change(tool: u32, h: Option<f64>, desc: &str, tc: [f64; 3], resume: bool) -> Vec<Step> {
+    tool_change_macro(&m6_default(), &M6Vars { tool, h, desc, tc, safe_z: tc[2] }, resume)
+}
+
+/// Texte d'une étape, pour l'affichage (MACROS, SOUS-PROGRAMME).
+pub fn step_text(s: &Step) -> String {
+    match s {
+        Step::G(g) => g.clone(),
+        Step::Probe { gcode, key } => format!("{gcode}  (PROBE → {key})"),
+        Step::Sync => "SYNC".into(),
+        Step::Prompt(m) => format!("PROMPT {m}"),
+        Step::Compute(_) => t!("(calcul à partir des mesures)", "(compute from the measurements)"),
+        Step::SetTool(t) => t!("(outil actif : T{t})", "(active tool: T{t})"),
+        Step::ResumeFile => t!("(reprise du programme)", "(resume program)"),
+        Step::Msg(m) => format!("MSG {m}"),
+    }
 }
 
 #[cfg(test)]
@@ -329,5 +389,23 @@ mod tests {
         assert_eq!(names.first().unwrap(), "G21");
         let i = names.iter().position(|n| n == "RESUME").unwrap();
         assert_eq!(names[i - 1], "G20");
+    }
+
+    #[test]
+    fn macro_m6_modifiee() {
+        let tpl = "(ma macro)\nM5\nG53 G0 Z{TC_Z}\nSYNC\nPROMPT Mets T{T} ({DESC}) H={H}\nG4 P1\n";
+        let v = M6Vars { tool: 3, h: Some(12.5), desc: "fraise 6", tc: [-10.0, -20.0, -2.0], safe_z: -2.0 };
+        let s: Vec<String> = tool_change_macro(tpl, &v, true).iter().map(step_text).collect();
+        assert_eq!(s[0], "M5");
+        assert_eq!(s[1], "G53G0Z-2.0000");
+        assert_eq!(s[2], "SYNC");
+        assert_eq!(s[3], "PROMPT Mets T3 (fraise 6) H=12.5000");
+        assert_eq!(s[4], "G4P1");
+        assert_eq!(s[5], "G43.1Z12.5000");
+        assert!(s[7].contains("reprise"));
+        // la macro par défaut donne les mêmes étapes qu'avant
+        let d: Vec<String> = tool_change(2, None, "", [0.0; 3], false).iter().map(step_text).collect();
+        assert_eq!(&d[..4], &["M5", "M9", "G53G0Z0.0000", "G53G0X0.0000Y0.0000"]);
+        assert!(d.contains(&"G49".to_string()));
     }
 }

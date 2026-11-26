@@ -267,14 +267,23 @@ enum MachSub {
     Setting,
     Alarms,
     Current,
+    Macros,
 }
 
-const MACH_SUBS: [(MachSub, &str); 4] = [
+const MACH_SUBS: [(MachSub, &str); 5] = [
     (MachSub::Parameters, "PARAMETERS"),
     (MachSub::Setting, "SETTING"),
     (MachSub::Alarms, "ALARMS"),
     (MachSub::Current, "CURRENT COMMANDS"),
+    (MachSub::Macros, "MACROS"),
 ];
+
+/// Macro affichée dans MACHINE > MACROS.
+#[derive(Clone, Copy, PartialEq)]
+enum MacroSel {
+    ToolChange,
+    Probe(ProbeKind),
+}
 
 /// Vues de MEMORY.
 #[derive(Clone, Copy, PartialEq)]
@@ -902,6 +911,10 @@ pub struct App {
     bugs: Vec<config::Bug>,
     bugs_open: bool,
     bug_new: String,
+    /// Macro M6 : texte en cours d'édition et version enregistrée (None = macro par défaut).
+    m6_text: String,
+    m6_saved: Option<String>,
+    macro_sel: MacroSel,
     /// Ce que le contrôleur branché sait faire (réponse à $I).
     caps: Capabilities,
     /// Lignes du programme MEMORY que ce contrôleur ne peut pas exécuter : CYCLE START bloqué.
@@ -1025,6 +1038,9 @@ impl App {
             bugs: config::load_bugs(),
             bugs_open: false,
             bug_new: String::new(),
+            m6_text: config::load_macro("m6").unwrap_or_else(routines::m6_default),
+            m6_saved: config::load_macro("m6"),
+            macro_sel: MacroSel::ToolChange,
             caps: Capabilities::default(),
             problems: vec![],
             edit_problems: vec![],
@@ -1517,7 +1533,10 @@ impl App {
     fn tool_change(&mut self, t: u32, from_file: bool, inch: Option<bool>) {
         let h = self.tool_h(t);
         let desc = self.tools.iter().find(|x| x.num == t).map(|x| x.desc.clone()).unwrap_or_default();
-        let steps = routines::tool_change(t, h, &desc, self.settings.tc_pos, from_file);
+        // macro M6 : celle de MACHINE > MACROS si elle a été modifiée
+        let tpl = self.m6_saved.clone().unwrap_or_else(routines::m6_default);
+        let v = routines::M6Vars { tool: t, h, desc: &desc, tc: self.settings.tc_pos, safe_z: self.settings.safe_z };
+        let steps = routines::tool_change_macro(&tpl, &v, from_file);
         let inch = inch.unwrap_or_else(|| self.modal.inch());
         self.start_routine(t!("Changement d'outil T{t}", "Tool change T{t}"), steps, inch);
     }
@@ -2732,6 +2751,7 @@ impl App {
             MachSub::Current => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_current(ui, a));
             }
+            MachSub::Macros => self.screen_macros(ui),
         }
     }
 
@@ -4915,6 +4935,128 @@ impl App {
                         ui.end_row();
                     }
                 });
+            }
+        });
+    }
+
+    /// Étapes d'un palpage avec les réglages actuels (aperçu, rien n'est envoyé).
+    fn probe_steps(&self, k: ProbeKind) -> Vec<routines::Step> {
+        let p = self.settings.probe.clone();
+        let wcs = p.wcs.clamp(1, 9);
+        let g92 = self.offsets.get("G92").copied().unwrap_or([0.0; 3]);
+        let c = PCtx { p, wcs, g92, tlo: self.tlo, start: self.st.mpos };
+        match k {
+            ProbeKind::SurfaceZ => routines::surface_z(&c),
+            ProbeKind::Edge(ax, d) => routines::edge(&c, ax as usize, d as f64),
+            ProbeKind::Corner(dx, dy) => routines::corner(&c, dx as f64, dy as f64),
+            ProbeKind::Bore => routines::bore(&c),
+            ProbeKind::Boss => routines::boss(&c),
+        }
+    }
+
+    /// MACHINE > MACROS : macros du logiciel (comme les macros industrielle). M6 est modifiable ;
+    /// les palpages sont montrés tels qu'ils seront envoyés.
+    fn screen_macros(&mut self, ui: &mut egui::Ui) {
+        let run = self.streaming || self.routine.is_some();
+        let list: [(MacroSel, String); 6] = [
+            (MacroSel::ToolChange, "M6  TOOL CHANGE".into()),
+            (MacroSel::Probe(ProbeKind::SurfaceZ), "PROBE  SURFACE Z".into()),
+            (MacroSel::Probe(ProbeKind::Edge(0, 1)), "PROBE  EDGE X+".into()),
+            (MacroSel::Probe(ProbeKind::Corner(1, 1)), "PROBE  CORNER".into()),
+            (MacroSel::Probe(ProbeKind::Bore), "PROBE  BORE".into()),
+            (MacroSel::Probe(ProbeKind::Boss), "PROBE  BOSS".into()),
+        ];
+        ui.columns(2, |c| {
+            let ui = &mut c[0];
+            tc::section(ui, "MACROS");
+            ui.label(RichText::new(t!("Programmes internes du logiciel, comme les macros d'une industrielle. M6 peut être modifié ; les palpages se règlent dans VPS > PROBING.", "Built-in programs of the software, like industrielle macros. M6 can be edited; probing is set in VPS > PROBING.")).color(DIM));
+            for (m, name) in &list {
+                let custom = *m == MacroSel::ToolChange && self.m6_saved.is_some();
+                let label = if custom { format!("{name}  ✎") } else { name.clone() };
+                tc::choice(ui, &mut self.macro_sel, *m, &label, vec2(320.0, 44.0));
+            }
+            ui.add_space(10.0);
+            ui.label(RichText::new(t!("Étapes qui seront exécutées :", "Steps that will run:")).strong());
+            let steps = match self.macro_sel {
+                MacroSel::ToolChange => {
+                    let t = self.settings.current_tool.max(1);
+                    let h = self.tool_h(t);
+                    let desc = self.tools.iter().find(|x| x.num == t).map(|x| x.desc.clone()).unwrap_or_default();
+                    let v = routines::M6Vars { tool: t, h, desc: &desc, tc: self.settings.tc_pos, safe_z: self.settings.safe_z };
+                    routines::tool_change_macro(&self.m6_text, &v, true)
+                }
+                MacroSel::Probe(k) => self.probe_steps(k),
+            };
+            egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("macro-steps").max_height(ui.available_height() - 20.0).auto_shrink([false; 2]).show(ui, |ui| {
+                    for (i, s) in steps.iter().enumerate() {
+                        ui.label(RichText::new(format!("{:>3}  {}", i + 1, routines::step_text(s))).monospace().color(TEXT));
+                    }
+                });
+            });
+            let ui = &mut c[1];
+            match self.macro_sel {
+                MacroSel::ToolChange => {
+                    tc::section(ui, "M6  TOOL CHANGE");
+                    ui.label(RichText::new(t!(
+                        "Variables : {{T}} outil, {{H}} longueur, {{DESC}} description, {{TC_X}} {{TC_Y}} {{TC_Z}} position de changement (SETTING, machine mm), {{SAFE_Z}}.\nLignes spéciales : SYNC (attendre la fin des mouvements), PROMPT texte (attendre CYCLE START), MSG texte.\nAprès la macro, le logiciel applique la longueur H (G43.1), note l'outil et reprend le programme.",
+                        "Variables: {{T}} tool, {{H}} length, {{DESC}} description, {{TC_X}} {{TC_Y}} {{TC_Z}} tool change position (SETTING, machine mm), {{SAFE_Z}}.\nSpecial lines: SYNC (wait for motion to finish), PROMPT text (wait for CYCLE START), MSG text.\nAfter the macro, the software applies the length H (G43.1), records the tool and resumes the program."
+                    )).color(DIM));
+                    let h = (ui.available_height() - 70.0).max(160.0);
+                    egui::Frame::none().fill(FIELD).rounding(6.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+                        ui.add_enabled_ui(!run, |ui| {
+                            ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(&mut self.m6_text).code_editor().font(FontId::monospace(15.0)).frame(false));
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        let saved = self.m6_saved.clone().unwrap_or_else(routines::m6_default);
+                        let dirty = self.m6_text != saved;
+                        if tc::btn(ui, "SAVE", vec2(120.0, 44.0), if dirty { GREEN } else { CARD_HI }, dirty && !run).clicked() {
+                            match config::save_macro("m6", &self.m6_text) {
+                                Ok(()) => {
+                                    self.m6_saved = Some(self.m6_text.clone());
+                                    self.log(t!("[Macro M6 enregistrée]", "[M6 macro saved]"));
+                                }
+                                Err(e) => self.log(t!("[Macro M6 : enregistrement impossible : {e}]", "[M6 macro: cannot save: {e}]")),
+                            }
+                        }
+                        if tc::btn(ui, "CANCEL", vec2(120.0, 44.0), CARD_HI, dirty).clicked() {
+                            self.m6_text = saved;
+                        }
+                        if tc::btn(ui, "DEFAULT", vec2(120.0, 44.0), CARD_HI, !run && self.m6_saved.is_some())
+                            .on_hover_text(t!("Revenir à la macro M6 d'origine", "Back to the original M6 macro"))
+                            .clicked()
+                        {
+                            let _ = config::delete_macro("m6");
+                            self.m6_saved = None;
+                            self.m6_text = routines::m6_default();
+                            self.log(t!("[Macro M6 d'origine remise]", "[Original M6 macro restored]"));
+                        }
+                    });
+                }
+                MacroSel::Probe(_) => {
+                    tc::section(ui, "PROBE");
+                    ui.label(RichText::new(t!(
+                        "Cycle de palpage en 2 passes (rapide, puis lente), comme le palpage 2 passes. Aperçu calculé avec la position actuelle et les réglages de VPS > PROBING ; les « calculs » écrivent l'origine pièce (G10 L2) à partir des mesures.",
+                        "Two-pass probing cycle (fast, then slow), like palpage 2 passes. Preview computed from the current position and the VPS > PROBING settings; the “compute” steps write the work offset (G10 L2) from the measurements."
+                    )).color(DIM));
+                    let p = &self.settings.probe;
+                    egui::Grid::new("probe-vars").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+                        for (k, v) in [
+                            (t!("Diamètre de la bille", "Tip diameter"), p.tip_d),
+                            (t!("Avance rapide", "Fast feed"), p.fast),
+                            (t!("Avance lente", "Slow feed"), p.slow),
+                            (t!("Distance max", "Max distance"), p.dist),
+                            (t!("Recul", "Back-off"), p.backoff),
+                            (t!("Dégagement Z", "Z clearance"), p.clear),
+                            (t!("Profondeur des côtés", "Side depth"), p.depth),
+                        ] {
+                            ui.label(k);
+                            ui.monospace(fmt_param(v));
+                            ui.end_row();
+                        }
+                    });
+                }
             }
         });
     }
