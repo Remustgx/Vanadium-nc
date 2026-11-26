@@ -10,7 +10,7 @@ sudo apt install libudev-dev pkg-config      # requis par la crate serialport
 sudo usermod -aG dialout $USER               # accès au port série (se reconnecter ensuite)
 cargo run --release
 ```
-Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Pour essayer sans machine, choisis le port **SIMULATION** puis **CONNECT**. Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
+Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, l'écran **POWER UP — ZERO RETURN** demande le retour machine (**HOME ALL**, `$H`) avant tout mouvement ; sans fins de course (`$22=0`), **UNLOCK ($X)** permet de continuer. Pour essayer sans machine, choisis le port **SIMULATION** puis **CONNECT**. Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
 
 ## Structure
 ```

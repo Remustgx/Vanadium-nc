@@ -813,6 +813,8 @@ pub struct App {
     ov_guess: Option<([u32; 3], Instant)>,
     /// L'écran de démarrage (logo + Connecter) a été quitté.
     splash_done: bool,
+    /// Écran POWER UP passé : homing fait ($H) ou machine déverrouillée ($X).
+    powered_up: bool,
     /// Ce que le contrôleur branché sait faire (réponse à $I).
     caps: Capabilities,
     /// Lignes du programme MEMORY que ce contrôleur ne peut pas exécuter : CYCLE START bloqué.
@@ -931,6 +933,7 @@ impl App {
             mdi_running: false,
             ov_guess: None,
             splash_done: false,
+            powered_up: false,
             caps: Capabilities::default(),
             problems: vec![],
             edit_problems: vec![],
@@ -1656,6 +1659,10 @@ impl App {
                     self.alarm = None;
                 }
                 let idle = s.state == "Idle";
+                if idle && self.st.state == "Home" && !self.powered_up {
+                    self.powered_up = true;
+                    self.log(t!("[ZERO RETURN terminé : machine prête]", "[ZERO RETURN done: machine ready]"));
+                }
                 self.st = s;
                 self.apply_guesses();
                 if self.streaming && !self.mdi_running {
@@ -1769,6 +1776,7 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                self.powered_up = false;
                 self.tx = None;
                 self.rx = None;
                 self.mdi_running = false;
@@ -2274,6 +2282,12 @@ impl eframe::App for App {
                 return;
             }
         }
+        if self.connected() && !self.powered_up {
+            self.power_up(ctx, &mut a);
+            self.apply(a, ctx);
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
         self.keys(ctx, &mut a);
         self.top_bar(ctx, &mut a);
         self.nav_bar(ctx);
@@ -2422,6 +2436,72 @@ impl App {
                 }
                 if let Some(l) = self.console.back() {
                     ui.add_space(10.0);
+                    ui.label(RichText::new(l).size(14.0).color(DIM));
+                }
+            });
+        });
+    }
+
+    /// Écran POWER UP (comme la industrielle) : après la connexion, ZERO RETURN ($H) avant tout
+    /// mouvement. Sans fins de course ($22=0) : déverrouiller ($X) pour continuer.
+    fn power_up(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        let state = self.st.state.clone();
+        let homing = state == "Home";
+        let hom_off = self.grbl.get(&22).is_some_and(|v| *v == 0.0);
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::FOND)).show(ctx, |ui| {
+            let h = ui.available_height();
+            ui.vertical_centered(|ui| {
+                ui.add_space((h - 600.0).max(0.0) / 2.0);
+                ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-logo-sombre.png")).fit_to_exact_size(vec2(300.0, 300.0 * 660.0 / 1020.0)));
+                ui.add_space(10.0);
+                ui.label(RichText::new("POWER UP — ZERO RETURN").size(30.0).strong().color(TEXT));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 170.0).max(0.0) / 2.0);
+                    self.state_block(ui);
+                });
+                ui.add_space(10.0);
+                let msg = if homing {
+                    t!("Retour machine en cours… les axes vont vers leurs fins de course.", "Homing in progress… the axes are moving to their limit switches.")
+                } else if hom_off {
+                    t!("Homing désactivé dans GRBL ($22=0) : pas de fins de course. Vérifie la position, puis UNLOCK ($X) pour continuer.", "Homing is disabled in GRBL ($22=0): no limit switches. Check the position, then UNLOCK ($X) to continue.")
+                } else {
+                    t!("Fais le retour machine (ZERO RETURN) avant d'usiner : il donne les origines machine et la course.\nDégage la zone, puis appuie sur HOME ALL.", "Home the machine (ZERO RETURN) before machining: it sets the machine origins and travel.\nClear the area, then press HOME ALL.")
+                };
+                ui.label(RichText::new(msg).size(17.0).color(theme::TEXTE_DOUX));
+                if let Some(n) = self.alarm {
+                    ui.label(RichText::new(format!("ALARM:{n}  {}", protocol::alarm_text(n))).size(16.0).color(theme::ETAT_ALARME));
+                }
+                ui.add_space(20.0);
+                if !hom_off {
+                    let r = tc::big(ui, "⌂ HOME ALL\n$H", vec2(300.0, 90.0), GREEN, !homing)
+                        .on_hover_text(t!("Retour machine de tous les axes ($H)", "Home all axes ($H)"));
+                    if r.clicked() {
+                        a.cmds.push(Cmd::Line("$H".into()));
+                    }
+                    ui.add_space(14.0);
+                }
+                ui.horizontal(|ui| {
+                    let w = 3.0 * 190.0;
+                    ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
+                    let fill = if hom_off { GREEN } else { CARD_HI };
+                    if tc::btn(ui, "UNLOCK ($X)", vec2(180.0, 48.0), fill, !homing)
+                        .on_hover_text(t!("Continuer sans homing : déverrouille la machine (positions machine non garanties)", "Continue without homing: unlocks the machine (machine positions not guaranteed)"))
+                        .clicked()
+                    {
+                        a.cmds.push(Cmd::Line("$X".into()));
+                        self.powered_up = true;
+                        self.log(t!("[POWER UP passé sans homing ($X)]", "[POWER UP skipped without homing ($X)]"));
+                    }
+                    if tc::btn(ui, "⏹ RESET", vec2(180.0, 48.0), RED, true).clicked() {
+                        a.ui.push(UiAct::Reset);
+                    }
+                    if tc::btn(ui, "DISCONNECT", vec2(180.0, 48.0), CARD_HI, !homing).clicked() {
+                        a.ui.push(UiAct::Disconnect);
+                    }
+                });
+                if let Some(l) = self.console.back() {
+                    ui.add_space(12.0);
                     ui.label(RichText::new(l).size(14.0).color(DIM));
                 }
             });
