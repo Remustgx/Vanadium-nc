@@ -7,6 +7,7 @@ use crate::i18n::tr;
 use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
 use crate::keys;
+use crate::theme;
 use crate::link::{self, Cmd, Event, Pause, Target, SIM_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::routines::{self, PCtx, Routine, Step, Wait};
@@ -22,9 +23,9 @@ use std::time::{Duration, Instant};
 mod listprog;
 mod vps_page;
 
-const GREEN: Color32 = Color32::from_rgb(30, 150, 60);
-const AMBER: Color32 = Color32::from_rgb(205, 145, 20);
-const RED: Color32 = Color32::from_rgb(185, 35, 35);
+const GREEN: Color32 = theme::CYCLE_START;
+const AMBER: Color32 = theme::FEED_HOLD;
+const RED: Color32 = theme::RESET;
 const GRAY: Color32 = Color32::from_rgb(68, 74, 84);
 const CYAN: Color32 = Color32::from_rgb(120, 220, 255);
 const MAX_CONSOLE: usize = 800;
@@ -124,26 +125,9 @@ fn dist_seg(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     norm([ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t])
 }
 
-/// Style pour l'écran tactile : cibles de 40 px minimum, texte plus grand,
-/// barres de défilement larges.
+/// Polices et espacements pour l'écran tactile (les couleurs viennent de theme.rs) :
+/// cibles de 40 px minimum, texte plus grand, barres de défilement larges.
 fn touch_style(mut style: egui::Style) -> egui::Style {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = tc::PANEL;
-    v.window_fill = Color32::from_rgb(30, 35, 44);
-    v.extreme_bg_color = FIELD;
-    v.faint_bg_color = Color32::from_rgb(28, 33, 41);
-    v.window_rounding = 12.0.into();
-    v.selection.bg_fill = tc::ACCENT_BG;
-    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
-        w.rounding = 6.0.into();
-    }
-    v.widgets.inactive.weak_bg_fill = CARD_HI;
-    v.widgets.inactive.bg_fill = CARD_HI;
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(55, 64, 79);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(66, 77, 95);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    style.visuals = v;
     use egui::TextStyle as T;
     style.text_styles.insert(T::Body, FontId::proportional(16.0));
     style.text_styles.insert(T::Button, FontId::proportional(16.0));
@@ -163,15 +147,6 @@ fn touch_style(mut style: egui::Style) -> egui::Style {
     style
 }
 
-fn state_color(state: &str) -> Color32 {
-    match state {
-        "Idle" => Color32::from_rgb(70, 200, 90),
-        "Run" | "Jog" | "Home" => Color32::from_rgb(80, 150, 255),
-        "Hold" | "Door" | "Check" => Color32::from_rgb(240, 180, 40),
-        "Alarm" => Color32::from_rgb(240, 70, 70),
-        _ => Color32::GRAY,
-    }
-}
 
 fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none().fill(fill).inner_margin(10.0).rounding(8.0).show(ui, |ui| {
@@ -859,6 +834,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::appliquer(&cc.egui_ctx);
         cc.egui_ctx.set_style(touch_style((*cc.egui_ctx.style()).clone()));
 
         let (settings, tools) = config::load();
@@ -2161,7 +2137,7 @@ impl App {
 
     fn state_pill(&self, ui: &mut egui::Ui) {
         let state = if self.st.sub.is_empty() { self.st.state.clone() } else { format!("{}:{}", self.st.state, self.st.sub) };
-        let col = state_color(&self.st.state);
+        let col = theme::couleur_etat(&self.st.state);
         let (rect, _) = ui.allocate_exact_size(vec2(150.0, 40.0), Sense::hover());
         let p = ui.painter();
         p.rect_filled(rect, 20.0, col.gamma_multiply(0.18));
@@ -2176,7 +2152,7 @@ impl App {
         egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let can_rw = c && !self.streaming && self.routine.is_none();
-                if tc::btn(ui, "↺ RESET\nALARM + LINE 1", vec2(150.0, 40.0), Color32::from_rgb(40, 70, 110), can_rw)
+                if tc::btn(ui, "↺ RESET\nALARM + LINE 1", vec2(150.0, 40.0), theme::ACIER, can_rw)
                     .on_hover_text(tr("Efface les alarmes ($X) et remet le programme à la ligne 1, sans couper les moteurs (les origines sont gardées)"))
                     .clicked()
                 {
@@ -2184,7 +2160,7 @@ impl App {
                 }
                 vsep(ui, 40.0);
                 if c {
-                    tc::dot(ui, Color32::from_rgb(70, 210, 100));
+                    tc::dot(ui, theme::ETAT_RUN);
                     ui.label(RichText::new(&self.port).strong().size(16.0).color(TEXT));
                     if tc::btn(ui, "DISCONNECT", vec2(140.0, 40.0), CARD_HI, !self.streaming).clicked() {
                         a.ui.push(UiAct::Disconnect);
@@ -2247,9 +2223,9 @@ impl App {
     }
 
     fn tab_badge(&self, s: Screen) -> Option<Color32> {
-        let run_col = if self.paused || self.st.state == "Hold" { tc::LAMP } else { Color32::from_rgb(70, 210, 100) };
+        let run_col = if self.paused || self.st.state == "Hold" { tc::LAMP } else { theme::ETAT_RUN };
         match s {
-            Screen::Machine if self.alarm.is_some() => Some(Color32::from_rgb(255, 70, 70)),
+            Screen::Machine if self.alarm.is_some() => Some(theme::ETAT_ALARME),
             Screen::Memory if self.streaming && !self.mdi_running => Some(run_col),
             Screen::Mdi if self.mdi_running => Some(run_col),
             Screen::Edit if self.edit.dirty => Some(tc::LAMP),
@@ -2262,7 +2238,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for (sub, label) in MACH_SUBS {
-                let badge = (sub == MachSub::Alarms && self.alarm.is_some()).then_some(Color32::from_rgb(255, 70, 70));
+                let badge = (sub == MachSub::Alarms && self.alarm.is_some()).then_some(theme::ETAT_ALARME);
                 if tc::tab(ui, label, "", self.mach_sub == sub, badge, vec2(200.0, 40.0)).clicked() {
                     self.mach_sub = sub;
                 }
@@ -3152,8 +3128,8 @@ impl App {
         let t = to_s(wp);
         let top = to_s([wp[0], wp[1], wp[2] + len * 0.9]);
         painter.line_segment([t, top], Stroke::new(4.0_f32, Color32::from_rgb(255, 90, 90).gamma_multiply(0.7)));
-        painter.circle_filled(t, 5.0, Color32::from_rgb(255, 70, 70));
-        painter.circle_stroke(t, 11.0, Stroke::new(1.5_f32, Color32::from_rgb(255, 70, 70)));
+        painter.circle_filled(t, 5.0, theme::ETAT_ALARME);
+        painter.circle_stroke(t, 11.0, Stroke::new(1.5_f32, theme::ETAT_ALARME));
         let inch = self.settings.inch;
         if view == GView::Check {
             painter.text(rect.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, tr("PARCOURS"), FontId::proportional(12.5), DIM);
@@ -3181,8 +3157,8 @@ impl App {
             ui.colored_label(Color32::from_rgb(90, 170, 255), tr("— avance à faire"));
             ui.colored_label(Color32::from_rgb(60, 200, 90), tr("— avance faite"));
             ui.colored_label(Color32::WHITE, tr("— bloc en cours"));
-            tc::dot(ui, Color32::from_rgb(255, 70, 70));
-            ui.colored_label(Color32::from_rgb(255, 70, 70), tr("outil"));
+            tc::dot(ui, theme::ETAT_ALARME);
+            ui.colored_label(theme::ETAT_ALARME, tr("outil"));
             ui.label(RichText::new(tr("· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer")).color(DIM));
         });
         let sz = ui.available_size();
@@ -3811,7 +3787,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(head(tr("MDI : PETIT PROGRAMME, EXÉCUTÉ PAR CYCLE START")));
                     if self.mdi_running {
-                        ui.label(RichText::new(tr("● en cours")).strong().color(Color32::from_rgb(70, 210, 100)));
+                        ui.label(RichText::new(tr("● en cours")).strong().color(theme::ETAT_RUN));
                     }
                 });
                 let font = FontId::monospace(19.0);

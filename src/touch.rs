@@ -3,23 +3,25 @@
 //! accidentel) et coloration du G-code.
 
 use crate::i18n::tr;
+use crate::theme;
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense, Stroke, TextFormat, Vec2};
 
 // ---------------------------------------------------------------------------
 // Palette
 // ---------------------------------------------------------------------------
 
-pub const BG: Color32 = Color32::from_rgb(15, 18, 23);
-pub const PANEL: Color32 = Color32::from_rgb(23, 27, 34);
-pub const CARD: Color32 = Color32::from_rgb(31, 36, 45);
-pub const CARD_HI: Color32 = Color32::from_rgb(43, 50, 62);
-pub const FIELD: Color32 = Color32::from_rgb(11, 14, 18);
-pub const LINE: Color32 = Color32::from_rgb(56, 64, 78);
-pub const DIM: Color32 = Color32::from_rgb(135, 146, 162);
-pub const TEXT: Color32 = Color32::from_rgb(226, 231, 238);
-pub const ACCENT: Color32 = Color32::from_rgb(0, 168, 255);
-pub const ACCENT_BG: Color32 = Color32::from_rgb(0, 84, 135);
-pub const LAMP: Color32 = Color32::from_rgb(235, 178, 30);
+// Palette VANADIUM NC (voir theme.rs)
+pub const BG: Color32 = theme::FOND;
+pub const PANEL: Color32 = theme::PANNEAU;
+pub const CARD: Color32 = theme::CARTE;
+pub const CARD_HI: Color32 = theme::PANNEAU_HAUT;
+pub const FIELD: Color32 = theme::CHAMP;
+pub const LINE: Color32 = theme::BORDURE;
+pub const DIM: Color32 = theme::TEXTE_DIM;
+pub const TEXT: Color32 = theme::TEXTE;
+pub const ACCENT: Color32 = theme::VANADIUM;
+pub const ACCENT_BG: Color32 = theme::ACIER;
+pub const LAMP: Color32 = theme::ETAT_HOLD;
 
 // ---------------------------------------------------------------------------
 // Boutons

@@ -9,6 +9,7 @@ mod link;
 mod protocol;
 mod routines;
 mod sim;
+mod theme;
 mod touch;
 mod ui;
 mod vps;
