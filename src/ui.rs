@@ -5457,13 +5457,19 @@ impl App {
                 BrowseFor::Export => t!("COPY OUT : {}", "COPY OUT: {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
                 BrowseFor::SaveAs => tr("Enregistrer sous").to_string(),
             };
-            egui::Window::new(RichText::new(title).size(18.0).strong())
+            // titre de taille normale (un grand titre débordait sur le contenu), hauteur limitée à l'écran
+            let max_h = (ctx.screen_rect().height() - 140.0).max(300.0);
+            egui::Window::new(RichText::new(&title).strong())
                 .id(egui::Id::new("file-browser"))
                 .open(&mut open)
                 .collapsible(false)
-                .default_size([640.0, 600.0])
+                .default_size([660.0, max_h.min(600.0)])
+                .max_height(max_h)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(&title).size(18.0).strong().color(TEXT));
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if tc::btn(ui, "⬆ PARENT", vec2(120.0, 44.0), CARD_HI, b.dir.parent().is_some()).clicked() {
                             if let Some(p) = b.dir.parent() {
@@ -5477,8 +5483,9 @@ impl App {
                         if tc::btn(ui, "USB", vec2(80.0, 44.0), CARD_HI, usb.is_dir()).on_hover_text(tr("Clés USB montées dans /media")).clicked() {
                             nav = Some(usb);
                         }
-                        ui.label(RichText::new(b.dir.display().to_string()).monospace().color(DIM));
                     });
+                    // chemin sur sa propre ligne, coupé s'il est long
+                    ui.add(egui::Label::new(RichText::new(b.dir.display().to_string()).monospace().color(DIM)).wrap());
                     if b.purpose == BrowseFor::Export {
                         ui.horizontal(|ui| {
                             ui.label(tr("Copier dans ce dossier :"));
