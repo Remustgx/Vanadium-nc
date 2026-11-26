@@ -70,6 +70,10 @@ pub struct Settings {
     pub tcp_addr: String,
     /// Course machine lue dans le contrôleur ($130-$132) à chaque connexion.
     pub env_auto: bool,
+    /// Plage de la broche (tr/min) ; en AUTO, lue dans le contrôleur ($30 max, $31 min).
+    pub spindle_auto: bool,
+    pub spindle_min: f64,
+    pub spindle_max: f64,
 }
 
 impl Default for Settings {
@@ -99,6 +103,9 @@ impl Default for Settings {
             baud: 115200,
             tcp_addr: "192.168.5.1:23".into(),
             env_auto: true,
+            spindle_auto: true,
+            spindle_min: 0.0,
+            spindle_max: 24000.0,
         }
     }
 }
@@ -149,7 +156,7 @@ impl Settings {
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\n", self.prog_dir, self.english, self.show_keys);
-        s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto);
+        s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         s += &self.keys.to_text();
         s
     }
@@ -182,6 +189,9 @@ impl Settings {
             port: m.get("port").map(|v| v.to_string()).unwrap_or_default(),
             baud: m.get("baud").and_then(|v| v.parse().ok()).unwrap_or(115200),
             env_auto: m.get("env_auto").map(|v| *v != "false").unwrap_or(true),
+            spindle_auto: m.get("spindle_auto").map(|v| *v != "false").unwrap_or(true),
+            spindle_min: f("spindle_min", d.spindle_min),
+            spindle_max: f("spindle_max", d.spindle_max),
             tcp_addr: m.get("tcp_addr").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "192.168.5.1:23".into()),
             prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {

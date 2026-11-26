@@ -1462,6 +1462,31 @@ impl App {
         (!v.is_empty()).then(|| v.join("\n"))
     }
 
+    /// AUTO : course ($130-$132) et broche ($30-$31) suivent les valeurs du contrôleur
+    /// (aussi quand on repasse de MANUAL à AUTO).
+    fn apply_auto_limits(&mut self) {
+        let st = &mut self.settings;
+        if st.spindle_auto {
+            if let Some(v) = self.grbl.get(&30).copied().filter(|v| *v > 0.0) {
+                st.spindle_max = v;
+            }
+            if let Some(v) = self.grbl.get(&31).copied() {
+                st.spindle_min = v.max(0.0).min(st.spindle_max);
+            }
+            if st.rpm > st.spindle_max {
+                st.rpm = st.spindle_max;
+            }
+        }
+        if st.env_auto {
+            for k in 0..3 {
+                if let Some(v) = self.grbl.get(&(130 + k as u32)).copied().filter(|v| *v > 0.0) {
+                    st.env_min[k] = -v;
+                    st.env_max[k] = 0.0;
+                }
+            }
+        }
+    }
+
     /// Cinématique lue dans le contrôleur ($110-$112, $120-$122, $11), si complète.
     fn kin(&self) -> Option<gcode::Kin> {
         let g = |k: u32| self.grbl.get(&k).copied().filter(|v| *v > 0.0);
@@ -2524,6 +2549,7 @@ impl eframe::App for App {
         self.recheck_edit();
         self.refresh_sub_cache();
         self.sync_units();
+        self.apply_auto_limits();
         if self.reanalyze && self.kin().is_some() {
             self.reanalyze = false;
             let k = self.kin();
@@ -2998,7 +3024,8 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(head(tr("BROCHE")));
                         ui.add_enabled_ui(!self.streaming, |ui| {
-                            tc::num_field(ui, &mut self.settings.rpm, &NumSpec::new(tr("Vitesse de broche"), 0).suffix(tr("tr/min")).range(0.0, 60000.0).width(130.0));
+                            let hi = self.settings.spindle_max.max(1.0);
+                            tc::num_field(ui, &mut self.settings.rpm, &NumSpec::new(tr("Vitesse de broche"), 0).suffix(tr("tr/min")).range(0.0, hi).width(130.0));
                         });
                     });
                     ui.horizontal(|ui| {
@@ -3723,7 +3750,7 @@ impl App {
         } else {
             (tr("ARRÊT"), DIM)
         };
-        let smax = self.grbl.get(&30).copied().filter(|v| *v > 0.0).unwrap_or(24000.0);
+        let smax = self.settings.spindle_max.max(1.0);
         let cur_t = self.settings.current_tool;
         let tool = self.tools.iter().find(|t| t.num == cur_t).map(|t| (t.desc.clone(), t.dia, t.h));
         let total = self.prog.as_ref().map_or(0.0, |p| p.an.total);
@@ -4884,6 +4911,16 @@ impl App {
                 ui.horizontal(|ui| {
                     tc::choice(ui, &mut s.env_auto, true, "AUTO ($130-$132)", vec2(170.0, 40.0));
                     tc::choice(ui, &mut s.env_auto, false, "MANUAL", vec2(110.0, 40.0));
+                });
+                ui.end_row();
+                ui.label(t!("Broche min / max", "Spindle min / max"));
+                ui.horizontal(|ui| {
+                    tc::choice(ui, &mut s.spindle_auto, true, "AUTO ($30-$31)", vec2(170.0, 40.0));
+                    tc::choice(ui, &mut s.spindle_auto, false, "MANUAL", vec2(110.0, 40.0));
+                    ui.add_enabled_ui(!s.spindle_auto, |ui| {
+                        tc::num_field(ui, &mut s.spindle_min, &NumSpec::new(t!("Broche minimum", "Spindle minimum"), 0).suffix(tr("tr/min")).range(0.0, 100000.0).width(120.0));
+                        tc::num_field(ui, &mut s.spindle_max, &NumSpec::new(t!("Broche maximum", "Spindle maximum"), 0).suffix(tr("tr/min")).range(1.0, 100000.0).width(120.0));
+                    });
                 });
                 ui.end_row();
                 let auto = s.env_auto;
