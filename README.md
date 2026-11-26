@@ -11,7 +11,7 @@ sudo usermod -aG dialout $USER               # accès au port série (se reconne
 cargo run --release
 ./install-desktop.sh                         # icône et nom « VANADIUM NC » dans le menu et le dock d'Ubuntu
 ```
-Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, l'écran **POWER UP — ZERO RETURN** demande le retour machine (**HOME ALL**, `$H`) avant tout mouvement ; sans fins de course (`$22=0`), **UNLOCK ($X)** permet de continuer. Pour essayer sans machine, choisis le port **SIMULATION** puis **CONNECT**. Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
+Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, l'écran **POWER UP — ZERO RETURN** demande le retour machine (**HOME ALL**, `$H`) avant tout mouvement ; sans fins de course (`$22=0`), **UNLOCK ($X)** permet de continuer. Pour essayer sans machine, choisis le port **SIMULATION** puis **CONNECT**. Carte grblHAL réseau : port **NETWORK (TCP)** et son adresse (ex. `192.168.5.1:23`). Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
 
 ## Structure
 ```
@@ -50,7 +50,7 @@ Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/
 | TOOL | Ctrl+5 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
 | VPS | Ctrl+6 | a) Probing (cycles type palpage 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI, ou GENERATE TO LIST PROG qui l'enregistre dans le dossier machine) |
 | LIST PROG | Ctrl+7 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
-| MACHINE | Ctrl+8 | **MACROS** : macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
+| MACHINE | Ctrl+8 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START et PROBE END modifiables ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
 
 ## VPS : parcours
 Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de coin), poche circulaire (entrée en hélice), contour rectangle et cercle (intérieur / extérieur), rainure A → B, perçage en grille et cercle de trous (simple ou débourrage).
