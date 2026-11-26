@@ -418,8 +418,6 @@ enum BrowseFor {
     Import,
     /// Copier le programme `src` vers le dossier choisi
     Export,
-    /// Ouvrir dans EDIT
-    Edit,
     /// Enregistrer sous (EDIT)
     SaveAs,
 }
@@ -734,7 +732,9 @@ enum UiAct {
     VpsToMdi(String),
     /// Efface les alarmes et remet le programme à la ligne 1 (sans reset des moteurs)
     Rewind,
-    VpsToMemory(String, String),
+    /// Programme VPS enregistré dans le dossier machine (nom, texte), puis montré dans LIST PROG.
+    VpsToListProg(String, String),
+    GotoListProg,
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
     ExportHere(PathBuf, PathBuf),
@@ -1251,7 +1251,7 @@ impl App {
         let last = PathBuf::from(&self.settings.last_dir);
         let d = match purpose {
             BrowseFor::Import | BrowseFor::Export => last,
-            BrowseFor::SaveAs | BrowseFor::Edit => self.edit.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.prog_dir()),
+            BrowseFor::SaveAs => self.edit.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.prog_dir()),
         };
         let d = if d.is_dir() { d } else { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) };
         let name = if purpose == BrowseFor::SaveAs { self.edit.name.clone() } else { String::new() };
@@ -2089,10 +2089,26 @@ impl App {
                     self.mem_cache = None;
                     self.log(tr("[Alarmes effacées, programme à la ligne 1]"));
                 }
-                UiAct::VpsToMemory(name, text) => {
-                    if !self.streaming {
-                        self.load_text(name, None, &text, true);
-                        self.screen = Screen::Memory;
+                UiAct::GotoListProg => self.screen = Screen::ListProg,
+                UiAct::VpsToListProg(name, text) => {
+                    // nom libre dans le dossier machine : pièce.nc, pièce-2.nc, ...
+                    let dir = PathBuf::from(&self.settings.prog_dir);
+                    let (stem, ext) = name.rsplit_once('.').map_or((name.clone(), "nc".to_string()), |(a, b)| (a.to_string(), b.to_string()));
+                    let mut file = format!("{stem}.{ext}");
+                    let mut k = 2;
+                    while dir.join(&file).exists() {
+                        file = format!("{stem}-{k}.{ext}");
+                        k += 1;
+                    }
+                    let _ = std::fs::create_dir_all(&dir);
+                    match std::fs::write(dir.join(&file), &text) {
+                        Ok(()) => {
+                            self.log(t!("[VPS : {file} enregistré dans LIST PROG]", "[VPS: {file} saved to LIST PROG]"));
+                            self.lp_scan();
+                            self.lp_select(file);
+                            self.screen = Screen::ListProg;
+                        }
+                        Err(e) => self.log(t!("[VPS : impossible d'enregistrer {file} : {e}]", "[VPS: cannot save {file}: {e}]")),
                     }
                 }
                 UiAct::SaveAsPath(p) => {
@@ -3024,7 +3040,7 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("MEMORY").size(44.0).strong().color(ACCENT));
                 ui.label(RichText::new(tr("Aucun programme en mémoire")).size(22.0).color(TEXT));
-                ui.label(RichText::new(tr("Ouvre un fichier, ou écris-le dans EDIT (Ctrl+1), ou génère-le dans VPS (Ctrl+6).")).color(DIM));
+                ui.label(RichText::new(t!("Les programmes entrent par LIST PROG : NEW, IMPORT, ou un programme VPS enregistré.", "Programs come in through LIST PROG: NEW, IMPORT, or a saved VPS program.")).color(DIM));
                 ui.add_space(16.0);
                 if tc::btn(ui, "📂  LIST PROG", vec2(320.0, 64.0), tc::ACCENT_BG, !self.streaming).on_hover_text(tr("Choisir un programme dans la machine")).clicked() {
                     self.screen = Screen::ListProg;
@@ -3931,11 +3947,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let sz = vec2(118.0, 44.0);
-            if tc::btn(ui, "NEW", sz, CARD_HI, can).clicked() {
-                a.ui.push(UiAct::EditNew);
-            }
-            if tc::btn(ui, "📂 OPEN", sz, CARD_HI, can).clicked() {
-                a.ui.push(UiAct::OpenBrowser(BrowseFor::Edit));
+            // les programmes entrent seulement par LIST PROG (NEW, IMPORT, LOAD)
+            if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, true).on_hover_text(t!("Nouveau programme, importer ou ouvrir : dans LIST PROG", "New program, import or open: in LIST PROG")).clicked() {
+                a.ui.push(UiAct::GotoListProg);
             }
             let save_fill = if e.dirty { GREEN } else { CARD_HI };
             if tc::btn(ui, "SAVE", vec2(136.0, 44.0), save_fill, can).on_hover_text(tr("Enregistre le fichier et le recharge dans MEMORY")).clicked() {
@@ -4385,13 +4399,6 @@ impl App {
                     if tc::lamp(ui, "GRAPHICS", self.mdi_graphics, vec2(136.0, 50.0)).on_hover_text(tr("Parcours du programme MDI et position de l'outil")).clicked() {
                         self.mdi_graphics = !self.mdi_graphics;
                     }
-                    if tc::btn(ui, "→ EDIT", vec2(110.0, 50.0), CARD_HI, !self.edit.dirty && !self.streaming && !self.mdi.trim().is_empty())
-                        .on_hover_text(tr("Copier ce programme dans EDIT (nouveau programme)"))
-                        .clicked()
-                    {
-                        self.edit.set_doc("mdi.nc".into(), None, self.mdi.clone(), false);
-                        self.screen = Screen::Edit;
-                    }
                     ui.label(RichText::new(tr("SINGLE BLOCK, OPTION STOP, BLOCK DELETE et M6 s'appliquent aussi en MDI.")).color(DIM));
                 });
             });
@@ -4770,7 +4777,6 @@ impl App {
             let title = match b.purpose {
                 BrowseFor::Import => tr("COPY IN : copier un programme dans la machine").to_string(),
                 BrowseFor::Export => t!("COPY OUT : {}", "COPY OUT: {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
-                BrowseFor::Edit => tr("Ouvrir un programme dans EDIT").to_string(),
                 BrowseFor::SaveAs => tr("Enregistrer sous").to_string(),
             };
             egui::Window::new(RichText::new(title).size(18.0).strong())
@@ -4841,7 +4847,6 @@ impl App {
                                         match b.purpose {
                                             BrowseFor::Import => a.ui.push(UiAct::ImportFile(p)),
                                             BrowseFor::Export => {}
-                                            BrowseFor::Edit => a.ui.push(UiAct::EditOpen(p)),
                                             BrowseFor::SaveAs => b.name = name.clone(),
                                         }
                                     }

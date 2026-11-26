@@ -42,13 +42,13 @@ Touches de mode en haut, sous le bandeau, comme les touches de mode de une comma
 
 | Page | Raccourci par défaut | Contenu |
 |---|---|---|
-| EDIT | Ctrl+1 | Éditeur : numéros de ligne, couleurs, NEW, OPEN, SAVE, SAVE AS, UNDO / REDO, FIND / REPLACE, aller à la ligne N, **CHECK** (ce que GRBL ne supporte pas). SAVE recharge le programme dans MEMORY. Lecture seule pendant qu'un programme roule. |
+| EDIT | Ctrl+1 | Éditeur du programme de MEMORY : numéros de ligne, couleurs, SAVE, SAVE AS, UNDO / REDO, FIND / REPLACE, aller à la ligne N, **CHECK** (ce que GRBL ne supporte pas). SAVE recharge le programme dans MEMORY. Lecture seule pendant qu'un programme roule. |
 | MEMORY | Ctrl+2 | Vues PROGRAM, GRAPHICS et PROGRAM CHECK (programme + graphique + distance to go), progression, temps restant, reprise à la ligne N |
 | MDI | Ctrl+3 | Petit programme exécuté par CYCLE START, historique, $$ $# $G $I $C, console, option GRAPHICS |
 | OFFSET | Ctrl+4 | G54 à G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
 | TOOL | Ctrl+5 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
-| VPS | Ctrl+6 | a) Probing (cycles type palpage 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL |
-| LIST PROG | Ctrl+7 | Programmes du dossier de la machine (`~/grbl-programmes`) : COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
+| VPS | Ctrl+6 | a) Probing (cycles type palpage 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI, ou GENERATE TO LIST PROG qui l'enregistre dans le dossier machine) |
+| LIST PROG | Ctrl+7 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
 | MACHINE | Ctrl+8 | PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
 
 ## VPS : parcours

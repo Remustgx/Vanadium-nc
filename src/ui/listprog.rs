@@ -108,7 +108,7 @@ impl App {
         self.lp.scanned = Some(Instant::now());
     }
 
-    fn lp_select(&mut self, name: String) {
+    pub(super) fn lp_select(&mut self, name: String) {
         self.lp.rename = name.clone();
         self.lp.sel = Some(name);
         self.lp.preview = None;

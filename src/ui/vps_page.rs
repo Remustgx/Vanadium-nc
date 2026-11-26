@@ -668,9 +668,12 @@ impl App {
                         a.ui.push(UiAct::VpsToMdi(g.text()));
                     }
                 }
-                if tc::big(ui, "GENERATE + LOAD MEMORY", vec2(360.0, 52.0), GREEN, ok).clicked() {
+                if tc::big(ui, "GENERATE TO LIST PROG", vec2(330.0, 52.0), GREEN, ok)
+                    .on_hover_text(t!("Enregistrer le programme dans le dossier machine (LIST PROG), puis le charger de là", "Save the program to the machine folder (LIST PROG), then load it from there"))
+                    .clicked()
+                {
                     if let Ok(g) = res {
-                        a.ui.push(UiAct::VpsToMemory(name, g.text()));
+                        a.ui.push(UiAct::VpsToListProg(name, g.text()));
                     }
                 }
                 if run {
