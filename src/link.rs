@@ -22,6 +22,11 @@ pub const SIM_PORT: &str = "SIMULATION";
 /// Simulateur qui se présente comme grblHAL (tampon de 1024, M6 natif).
 pub const SIM_HAL_PORT: &str = "SIMULATION grblHAL";
 const POLL: Duration = Duration::from_millis(150);
+/// Silence après l'ouverture du port, le temps que la carte redémarre : le bootloader
+/// d'un Arduino Mega reste bloqué si on lui envoie quoi que ce soit (« ? » compris).
+/// On attend le bonjour « Grbl ... » ; sans bonjour après ce délai (carte qui ne
+/// redémarre pas à l'ouverture), on commence quand même.
+const BOOT_WAIT: Duration = Duration::from_millis(6000);
 
 pub enum Target {
     Serial(String, u32),
@@ -277,7 +282,11 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 Ok(Cmd::Line(l)) => manual.push_back((Kind::Manual, l)),
                 Ok(Cmd::Hidden(l)) => manual.push_back((Kind::Hidden, l)),
                 Ok(Cmd::Sync(id)) => manual.push_back((Kind::Sync(id), SYNC.to_string())),
-                Ok(Cmd::Realtime(b)) => out!(&[b]),
+                Ok(Cmd::Realtime(b)) => {
+                    if greeted {
+                        out!(&[b]); // pendant le démarrage de la carte : rien n'est envoyé
+                    }
+                }
                 Ok(Cmd::SetOpts { sb: a, opt: b, bd: c }) => {
                     sb = a;
                     opt = b;
@@ -323,8 +332,8 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             }
         }
 
-        // 3) Remplir le tampon de GRBL
-        loop {
+        // 3) Remplir le tampon de GRBL (pas pendant le démarrage de la carte)
+        while greeted {
             let from_manual = !manual.is_empty();
             let front = if from_manual {
                 manual.front().cloned()
@@ -478,11 +487,11 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
         }
 
         // 5) Interrogations périodiques
-        if last_poll.elapsed() >= POLL {
+        if greeted && last_poll.elapsed() >= POLL {
             out!(b"?");
             last_poll = Instant::now();
         }
-        if !greeted && t0.elapsed() > Duration::from_millis(2500) {
+        if !greeted && t0.elapsed() > BOOT_WAIT {
             greeted = true; // carte qui ne redémarre pas à l'ouverture
             queries(&mut manual);
         }
