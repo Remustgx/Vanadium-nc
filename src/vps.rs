@@ -188,6 +188,41 @@ impl Generated {
     }
 }
 
+/// Où mettre un bloc VPS dans un programme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Insert {
+    /// Avant la ligne n (0..) : la ligne du curseur dans EDIT.
+    AtLine(usize),
+    /// Avant le M30 / M2 de fin (ou à la fin s'il n'y en a pas).
+    BeforeEnd,
+}
+
+/// Insère un parcours VPS dans un programme : le bloc perd sa fin de programme
+/// (M30 / M2, %) et est encadré de commentaires. Retourne le texte et la ligne du bloc.
+pub fn insert_block(prog: &str, block: &[String], title: &str, at: Insert) -> (String, usize) {
+    let mut lines: Vec<String> = if prog.is_empty() { vec![] } else { prog.split('\n').map(str::to_string).collect() };
+    let is_end = |l: &str| {
+        let c = crate::gcode::clean_line(l);
+        c == "%" || crate::gcode::has_m(&c, 30.0) || crate::gcode::has_m(&c, 2.0)
+    };
+    let mut body: Vec<String> = block.iter().filter(|l| !is_end(l) && l.trim() != "%").cloned().collect();
+    while body.last().is_some_and(|l| l.trim().is_empty()) {
+        body.pop();
+    }
+    let mut ins = vec![format!("(--- VPS : {title} ---)")];
+    ins.extend(body);
+    ins.push(format!("(--- fin VPS : {title} ---)"));
+    let n = match at {
+        Insert::AtLine(n) => n.min(lines.len()),
+        Insert::BeforeEnd => lines.iter().rposition(|l| is_end(l) && l.trim() != "%").unwrap_or_else(|| {
+            // sans M30 : après la dernière ligne non vide
+            lines.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |i| i + 1)
+        }),
+    };
+    lines.splice(n..n, ins);
+    (lines.join("\n"), n)
+}
+
 /// Niveaux de Z (négatifs) en passes égales jusqu'à -depth.
 pub fn z_levels(depth: f64, step: f64) -> Vec<f64> {
     if depth <= 0.0 || step <= 0.0 {
@@ -908,5 +943,25 @@ mod tests {
         assert!(g.lines.iter().any(|l| l.contains("Z-0.1")));
         let mm = c.scaled(25.4);
         assert!(close(mm.tool_dia, 6.35) && close(mm.feed, 762.0));
+    }
+
+    #[test]
+    fn inserer_dans_un_programme() {
+        let block: Vec<String> = ["(VPS poche)", "G21G90", "M3S1000", "G0X0Y0", "G1Z-1F100", "M5", "M30", "%"].iter().map(|s| s.to_string()).collect();
+        let prog = "G21\nG0Z5\nG1X10F300\nM30";
+        let (t, n) = insert_block(prog, &block, "poche", Insert::BeforeEnd);
+        let l: Vec<&str> = t.split('\n').collect();
+        assert_eq!(n, 3);
+        assert_eq!(l[3], "(--- VPS : poche ---)");
+        assert_eq!(*l.last().unwrap(), "M30", "le M30 du programme reste à la fin");
+        assert_eq!(l.iter().filter(|x| x.contains("M30")).count(), 1, "le M30 du bloc est retiré");
+        assert!(l.contains(&"M5"));
+        let (t, n) = insert_block(prog, &block, "poche", Insert::AtLine(1));
+        assert_eq!(n, 1);
+        assert_eq!(t.split('\n').nth(1), Some("(--- VPS : poche ---)"));
+        assert_eq!(t.split('\n').last(), Some("M30"));
+        // programme vide : le bloc seul
+        let (t, _) = insert_block("", &block, "p", Insert::BeforeEnd);
+        assert!(t.starts_with("(--- VPS : p ---)"));
     }
 }

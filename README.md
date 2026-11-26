@@ -48,7 +48,7 @@ Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/
 | MDI | Ctrl+3 | Petit programme exécuté par CYCLE START, historique, $$ $# $G $I $C, console, option GRAPHICS |
 | OFFSET | Ctrl+4 | G54 à G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
 | TOOL | Ctrl+5 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
-| VPS | Ctrl+6 | a) Probing (cycles type palpage 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI, ou GENERATE TO LIST PROG qui l'enregistre dans le dossier machine) |
+| VPS | Ctrl+6 | a) Probing (cycles type palpage 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI ; GENERATE TO LIST PROG qui l'enregistre dans le dossier machine ; INSERT AT CURSOR / INSERT BEFORE M30 qui l'ajoute au programme de MEMORY dans EDIT, sans son M30, puis SAVE) |
 | LIST PROG | Ctrl+7 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
 | MACHINE | Ctrl+8 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START et PROBE END modifiables ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
 

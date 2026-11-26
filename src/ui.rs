@@ -859,6 +859,8 @@ enum UiAct {
     GotoListProg,
     /// Unité changée dans SETTING : envoyer G20 / G21 dès que possible.
     SyncUnits,
+    /// Parcours VPS dans le programme d'EDIT : (titre, lignes, avant M30 sinon au curseur).
+    VpsInsert(String, Vec<String>, bool),
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
     ExportHere(PathBuf, PathBuf),
@@ -2347,6 +2349,25 @@ impl App {
                 }
                 UiAct::GotoListProg => self.screen = Screen::ListProg,
                 UiAct::SyncUnits => self.units_pending = true,
+                UiAct::VpsInsert(title, lines, end) => {
+                    if self.streaming {
+                        continue;
+                    }
+                    // EDIT montre le programme de MEMORY s'il n'y a rien d'autre en cours
+                    if let Some(p) = &self.prog {
+                        let same = self.edit.name == p.name && self.edit.path == p.path;
+                        if !same && !self.edit.dirty {
+                            self.edit.set_doc(p.name.clone(), p.path.clone(), p.raw.join("\n"), p.path.is_some());
+                        }
+                    }
+                    let at = if end { vps::Insert::BeforeEnd } else { vps::Insert::AtLine(line_of_char(&self.edit.text, self.edit.cursor.1)) };
+                    let (text, n) = vps::insert_block(&self.edit.text, &lines, &title, at);
+                    self.edit.replace_text(text);
+                    self.edit.goto_line(n);
+                    self.edit.status = t!("Parcours VPS inséré ligne {} : SAVE pour mettre MEMORY à jour", "VPS toolpath inserted at line {}: SAVE to update MEMORY", n + 1);
+                    self.log(t!("[VPS : {title} inséré dans {} ligne {}]", "[VPS: {title} inserted into {} at line {}]", self.edit.name, n + 1));
+                    self.screen = Screen::Edit;
+                }
                 UiAct::VpsToListProg(name, text) => {
                     // nom libre dans le dossier machine : pièce.nc, pièce-2.nc, ...
                     let dir = PathBuf::from(&self.settings.prog_dir);

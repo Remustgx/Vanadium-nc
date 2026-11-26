@@ -680,6 +680,28 @@ impl App {
                     ui.label(RichText::new(tr("Programme en cours")).color(AMBER));
                 }
             });
+            // dans le programme de MEMORY (via EDIT) : au curseur, ou avant le M30
+            ui.horizontal(|ui| {
+                let title = self.vps_tpls[kind].name().to_string();
+                let line = super::line_of_char(&self.edit.text, self.edit.cursor.1) + 1;
+                if tc::big(ui, &t!("INSERT AT CURSOR (L{line})", "INSERT AT CURSOR (L{line})"), vec2(290.0, 52.0), tc::ACCENT_BG, ok)
+                    .on_hover_text(t!("Insérer ce parcours dans le programme (EDIT), à la ligne du curseur ; SAVE met MEMORY à jour", "Insert this toolpath into the program (EDIT), at the cursor line; SAVE updates MEMORY"))
+                    .clicked()
+                {
+                    if let Ok(g) = res {
+                        a.ui.push(UiAct::VpsInsert(title.clone(), g.lines.clone(), false));
+                    }
+                }
+                if tc::big(ui, "INSERT BEFORE M30", vec2(260.0, 52.0), tc::ACCENT_BG, ok)
+                    .on_hover_text(t!("Ajouter ce parcours à la fin du programme (EDIT), avant le M30", "Add this toolpath at the end of the program (EDIT), before M30"))
+                    .clicked()
+                {
+                    if let Ok(g) = res {
+                        a.ui.push(UiAct::VpsInsert(title, g.lines.clone(), true));
+                    }
+                }
+                ui.label(RichText::new(t!("dans « {} »", "into “{}”", self.edit.name)).color(DIM));
+            });
         });
         ui.allocate_rect(rest, Sense::hover());
     }
