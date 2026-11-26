@@ -942,6 +942,8 @@ pub struct App {
     powered_up: bool,
     /// GRBL a répondu (bonjour + $I) : les commandes ne seront plus perdues au redémarrage de la carte.
     grbl_ready: bool,
+    /// G20 / G21 à envoyer dès que la machine est au repos (bouton MM / INCH, connexion).
+    units_pending: bool,
     /// Liste BUGS (bandeau du haut), enregistrée dans bugs.txt.
     bugs: Vec<config::Bug>,
     bugs_open: bool,
@@ -1077,6 +1079,7 @@ impl App {
             splash_done: false,
             powered_up: false,
             grbl_ready: false,
+            units_pending: false,
             bugs: config::load_bugs(),
             bugs_open: false,
             bug_new: String::new(),
@@ -1453,6 +1456,23 @@ impl App {
         (!v.is_empty()).then(|| v.join("\n"))
     }
 
+    /// Envoie G20 / G21 selon le bouton MM / INCH, seulement machine au repos et sans
+    /// programme ni routine (le mode d'un programme en cours n'est jamais touché).
+    fn sync_units(&mut self) {
+        if !self.units_pending || !self.connected() || !self.grbl_ready {
+            return;
+        }
+        if self.streaming || self.routine.is_some() || self.st.state != "Idle" {
+            return;
+        }
+        self.units_pending = false;
+        if self.modal.inch() != self.settings.inch || self.modal.words.is_empty() {
+            let g = if self.settings.inch { "G20" } else { "G21" };
+            self.send(Cmd::Line(g.into()));
+            self.send(Cmd::Hidden("$G".into()));
+        }
+    }
+
     /// Vérifie le programme MEMORY avec les capacités du contrôleur.
     fn recheck_mem(&mut self) {
         self.problems = match &self.prog {
@@ -1824,6 +1844,7 @@ impl App {
                 }
                 self.caps = c;
                 self.grbl_ready = true;
+                self.units_pending = true; // unité de l'écran = mode par défaut de la machine
                 self.recheck_mem();
             }
             Event::Rx(l) => self.log(l),
@@ -2466,6 +2487,7 @@ impl eframe::App for App {
 
         self.recheck_edit();
         self.refresh_sub_cache();
+        self.sync_units();
         match &self.routine {
             Some(r) => self.routine_total = self.routine_total.max(r.steps.len()),
             None => self.routine_total = 0,
@@ -2574,8 +2596,10 @@ impl App {
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    tc::choice(ui, &mut self.settings.inch, true, "INCH", vec2(74.0, 36.0));
-                    tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 36.0));
+                    // affichage + mode de la machine (G20 / G21, envoyé dès qu'elle est au repos)
+                    if tc::choice(ui, &mut self.settings.inch, true, "INCH", vec2(74.0, 36.0)) | tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 36.0)) {
+                        self.units_pending = true;
+                    }
                     ui.add_space(8.0);
                     self.state_block(ui);
                     ui.add_space(8.0);

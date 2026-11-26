@@ -39,7 +39,7 @@ assets/          logos, icônes et bandeaux VANADIUM NC (sombre, clair, mono)
 ```
 
 ## Pages
-Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/.config/grbl-sender/bugs.txt`). Touches de mode en haut, sous le bandeau, comme les touches de mode de une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
+Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/.config/grbl-sender/bugs.txt`). **MM / INCH** change l'affichage et envoie aussi `G21` / `G20` à la machine dès qu'elle est au repos (et à chaque connexion), jamais pendant un programme. Touches de mode en haut, sous le bandeau, comme les touches de mode de une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
 
 | Page | Raccourci par défaut | Contenu |
 |---|---|---|
