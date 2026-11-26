@@ -15,6 +15,8 @@ pub struct Capabilities {
     /// Texte de `[VER:...]`.
     pub version: String,
     pub axes: u8,
+    /// Lettres des axes (`[AXS:5:XYZXY]`) : une lettre répétée = 2e moteur du même axe.
+    pub axis_letters: String,
     /// Taille du tampon de réception série (octets).
     pub rx_buffer: usize,
     /// M6 exécuté par le contrôleur.
@@ -40,6 +42,7 @@ impl Default for Capabilities {
             firmware: Firmware::Grbl,
             version: String::new(),
             axes: 3,
+            axis_letters: "XYZ".into(),
             rx_buffer: 128,
             native_m6: false,
             tool_table: false,
@@ -94,10 +97,14 @@ impl Capabilities {
                 }
             }
             "AXS" => {
-                if let Some(n) = val.split(':').next().and_then(|v| v.parse::<u8>().ok()) {
+                let mut it = val.split(':');
+                if let Some(n) = it.next().and_then(|v| v.parse::<u8>().ok()) {
                     if (1..=9).contains(&n) {
                         self.axes = n;
                     }
+                }
+                if let Some(l) = it.next().filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphabetic())) {
+                    self.axis_letters = l.to_ascii_uppercase();
                 }
             }
             _ => {}
@@ -167,6 +174,10 @@ mod tests {
         assert_eq!(c.firmware, Firmware::GrblHal);
         assert_eq!(c.rx_buffer, 1024);
         assert_eq!(c.axes, 4);
+        assert_eq!(c.axis_letters, "XYZA");
+        // GRBL Mega 5X d'une MPCNC : X et Y doubles
+        let m = Capabilities::from_lines(["[VER:1.1l.20190605:]", "[AXS:5:XYZXY]", "[OPT:VNM,35,255,48]"]);
+        assert_eq!((m.firmware, m.axes, m.axis_letters.as_str(), m.rx_buffer), (Firmware::Grbl, 5, "XYZXY", 255));
         assert!(c.native_m6 && c.drill_cycles && c.single_block && c.optional_stop);
         assert!(!c.tool_table && !c.spindle_sync, "décidé sur NEWOPT / OPT, pas sur la version");
         let ss = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,100]", "[NEWOPT:SS]"]);

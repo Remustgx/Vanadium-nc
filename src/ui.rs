@@ -371,7 +371,85 @@ const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
 ];
 
 fn known_param(n: u32) -> bool {
-    GRBL_PARAMS.iter().any(|(_, l)| l.iter().any(|p| p.0 == n))
+    GRBL_PARAMS.iter().any(|(_, l)| l.iter().any(|p| p.0 == n)) || GRBLHAL_PARAMS.iter().any(|p| p.0 == n) || (100..140).contains(&n)
+}
+
+/// Réglages courants de grblHAL (affichés seulement si la carte les envoie).
+const GRBLHAL_PARAMS: &[(u32, &str, PK, &str)] = &[
+    (14, "Inverser les entrées de commande (cycle start, feed hold, reset)", PK::Int, ""),
+    (15, "Inverser les sorties d'arrosage", PK::Int, ""),
+    (16, "Inverser les sorties de broche", PK::Int, ""),
+    (17, "Désactiver le pull-up des entrées de commande", PK::Int, ""),
+    (18, "Désactiver le pull-up des fins de course", PK::Mask, ""),
+    (19, "Désactiver le pull-up du palpeur", PK::Bool, ""),
+    (28, "Retrait du cycle G73", PK::Num, "mm"),
+    (33, "Fréquence PWM de la broche", PK::Num, "Hz"),
+    (34, "PWM broche : valeur arrêt", PK::Num, "%"),
+    (35, "PWM broche : valeur minimale", PK::Num, "%"),
+    (36, "PWM broche : valeur maximale", PK::Num, "%"),
+    (37, "Moteurs gardés actifs (masque)", PK::Mask, ""),
+    (39, "Commandes temps réel imprimables (?, !, ~)", PK::Bool, ""),
+    (40, "Jog limité par les limites logicielles", PK::Bool, ""),
+    (43, "Nombre de passes de homing", PK::Int, ""),
+    (44, "Homing : axes du cycle 1", PK::Mask, ""),
+    (45, "Homing : axes du cycle 2", PK::Mask, ""),
+    (46, "Homing : axes du cycle 3", PK::Mask, ""),
+    (62, "Mise en veille activée", PK::Bool, ""),
+    (63, "Feed hold : arrêter broche et arrosage", PK::Int, ""),
+    (64, "Alarme forcée au démarrage", PK::Bool, ""),
+];
+
+/// Nom d'un axe (index 0..) d'après `[AXS:...]` : « Y (2e moteur) » si la lettre se répète.
+fn axis_name(letters: &str, k: usize) -> String {
+    let l: Vec<char> = letters.chars().collect();
+    match l.get(k) {
+        Some(c) if l[..k].contains(c) => t!("{c} (2e moteur)", "{c} (2nd motor)"),
+        Some(c) => c.to_string(),
+        None => format!("#{}", k + 1),
+    }
+}
+
+/// Remarques sur les paramètres lus dans la carte (pour SETTING / PARAMETERS).
+fn param_notes(g: &BTreeMap<u32, f64>, letters: &str, rpm: f64) -> Vec<String> {
+    let mut v = Vec::new();
+    let l: Vec<char> = letters.chars().collect();
+    let names = ["pas par mm ($10x)", "vitesse max ($11x)", "accélération ($12x)", "course ($13x)"];
+    // 2e moteur d'un axe (MPCNC, Mega 5X) : mêmes réglages que le 1er, sinon l'axe se met de travers
+    for k in 0..l.len() {
+        if let Some(j) = l[..k].iter().position(|c| *c == l[k]) {
+            for (gi, base) in [100u32, 110, 120, 130].into_iter().enumerate() {
+                if let (Some(a), Some(b)) = (g.get(&(base + j as u32)), g.get(&(base + k as u32))) {
+                    if (a - b).abs() > 1e-6 {
+                        v.push(t!(
+                            "{} : ${} = {} mais ${} = {} ({} du 2e moteur). Pour un axe à 2 moteurs, mets la même valeur, sinon un côté avance plus que l'autre (portique de travers).",
+                            "{}: ${} = {} but ${} = {} ({} of the 2nd motor). On a dual-motor axis use the same value, otherwise one side moves more than the other (racked gantry).",
+                            l[k],
+                            base + j as u32,
+                            fmt_param(*a),
+                            base + k as u32,
+                            fmt_param(*b),
+                            names[gi]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if g.get(&20) == Some(&1.0) && g.get(&22) != Some(&1.0) {
+        v.push(t!("$20=1 (limites logicielles) exige le homing ($22=1).", "$20=1 (soft limits) requires homing ($22=1)."));
+    }
+    if g.get(&22) == Some(&1.0) && g.get(&21) == Some(&0.0) {
+        v.push(t!("$21=0 : fins de course présentes mais limites matérielles coupées. $21=1 arrête la machine si une fin de course est touchée pendant l'usinage.", "$21=0: limit switches present but hard limits off. $21=1 stops the machine if a switch is hit while machining."));
+    }
+    if g.get(&13) == Some(&1.0) {
+        v.push(t!("$13=1 : rapports en pouces. Ce logiciel attend des mm : mets $13=0.", "$13=1: reports in inches. This software expects mm: set $13=0."));
+    }
+    if let Some(m) = g.get(&30) {
+        if rpm > *m + 0.5 {
+            v.push(t!("Vitesse de broche de SETTING ({} tr/min) au-dessus de $30 = {} : GRBL plafonne S à {}.", "Spindle speed in SETTING ({} rpm) above $30 = {}: GRBL caps S at {}.", fmt_param(rpm), fmt_param(*m), fmt_param(*m)));
+        }
+    }
+    v
 }
 
 fn fmt_param(v: f64) -> String {
@@ -820,6 +898,10 @@ pub struct App {
     powered_up: bool,
     /// GRBL a répondu (bonjour + $I) : les commandes ne seront plus perdues au redémarrage de la carte.
     grbl_ready: bool,
+    /// Liste BUGS (bandeau du haut), enregistrée dans bugs.txt.
+    bugs: Vec<config::Bug>,
+    bugs_open: bool,
+    bug_new: String,
     /// Ce que le contrôleur branché sait faire (réponse à $I).
     caps: Capabilities,
     /// Lignes du programme MEMORY que ce contrôleur ne peut pas exécuter : CYCLE START bloqué.
@@ -940,6 +1022,9 @@ impl App {
             splash_done: false,
             powered_up: false,
             grbl_ready: false,
+            bugs: config::load_bugs(),
+            bugs_open: false,
+            bug_new: String::new(),
             caps: Capabilities::default(),
             problems: vec![],
             edit_problems: vec![],
@@ -1018,6 +1103,10 @@ impl App {
         if app.settings.inch {
             app.vps_set_inch(true);
         }
+        if !app.settings.port.is_empty() {
+            app.port = app.settings.port.clone();
+        }
+        app.baud = app.settings.baud;
         app.refresh_ports();
         app.log(tr("Bienvenue. Choisis un port (ou SIMULATION) puis Connecter."));
         app
@@ -1161,6 +1250,8 @@ impl App {
             _ => Target::Serial(self.port.clone(), self.baud),
         };
         self.caps = Capabilities::default();
+        self.settings.port = self.port.clone();
+        self.settings.baud = self.baud;
         self.recheck_mem();
         let (tx, rx) = link::spawn(target, ctx.clone());
         self.tx = Some(tx);
@@ -2308,7 +2399,7 @@ impl eframe::App for App {
                 return;
             }
         }
-        if self.connected() && !self.powered_up {
+        if self.connected() && !self.powered_up && self.settings.power_up {
             self.power_up(ctx, &mut a);
             self.apply(a, ctx);
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -2404,6 +2495,15 @@ impl App {
                     tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 36.0));
                     ui.add_space(8.0);
                     self.state_block(ui);
+                    ui.add_space(8.0);
+                    let open = self.bugs.iter().filter(|b| !b.done).count();
+                    let fill = if open > 0 { theme::ETAT_HOLD.gamma_multiply(0.55) } else { CARD_HI };
+                    if tc::btn(ui, &format!("🐞 BUGS {open}"), vec2(104.0, 36.0), fill, true)
+                        .on_hover_text(t!("Noter un bug ou une idée, pour le corriger plus tard", "Note a bug or an idea, to fix it later"))
+                        .clicked()
+                    {
+                        self.bugs_open = !self.bugs_open;
+                    }
                 });
             });
             let r = row.response.rect;
@@ -4602,6 +4702,15 @@ impl App {
             ui.label(RichText::new(tr("La vitesse des rapides sert au temps estimé : recharge le programme après l'avoir changée.")).color(DIM));
 
             ui.add_space(12.0);
+            tc::section(ui, &t!("DÉMARRAGE", "START-UP"));
+            ui.horizontal(|ui| {
+                ui.label(t!("Écran POWER UP (homing) après CONNECT", "POWER UP screen (homing) after CONNECT"));
+                tc::choice(ui, &mut self.settings.power_up, true, "ON", vec2(80.0, 40.0));
+                tc::choice(ui, &mut self.settings.power_up, false, "OFF", vec2(80.0, 40.0));
+            });
+            ui.label(RichText::new(t!("Le dernier port et la vitesse utilisés sont repris au démarrage.", "The last port and baud rate are selected at start-up.")).color(DIM));
+
+            ui.add_space(12.0);
             self.keys_setting(ui);
         });
     }
@@ -4723,10 +4832,42 @@ impl App {
                 .iter()
                 .map(|(g, l)| (g.to_string(), l.iter().map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string())).collect()))
                 .collect();
+            // axes 4, 5... (Mega 5X, grblHAL) : ajoutés aux groupes d'axes, nommés d'après $I
+            let letters = self.caps.axis_letters.clone();
+            for (_, list) in groups.iter_mut() {
+                let Some(base) = list.first().map(|p| p.0).filter(|b| matches!(b, 100 | 110 | 120 | 130)) else { continue };
+                for (k, p) in list.iter_mut().enumerate() {
+                    p.1 = axis_name(&letters, k);
+                }
+                let unit = list[0].3.clone();
+                for k in 3..10u32 {
+                    if self.grbl.contains_key(&(base + k)) {
+                        list.push((base + k, axis_name(&letters, k as usize), PK::Num, unit.clone()));
+                    }
+                }
+            }
+            let hal: Vec<(u32, String, PK, String)> = GRBLHAL_PARAMS.iter().filter(|p| self.grbl.contains_key(&p.0)).map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string())).collect();
+            if !hal.is_empty() {
+                groups.push(("grblHAL".into(), hal));
+            }
             if !others.is_empty() {
                 groups.push((tr("Autres").into(), others.iter().map(|n| (*n, tr("Paramètre non documenté ici").into(), PK::Num, String::new())).collect()));
             }
+            // vérification des valeurs de la carte
+            let notes = param_notes(&self.grbl, &letters, self.settings.rpm);
+            if !notes.is_empty() {
+                banner_frame(ui, Color32::from_rgb(90, 62, 10), |ui| {
+                    ui.label(RichText::new(t!("VÉRIFICATION DES PARAMÈTRES", "SETTINGS CHECK")).strong().color(Color32::WHITE));
+                    for n in &notes {
+                        ui.label(RichText::new(format!("• {n}")).color(Color32::WHITE));
+                    }
+                });
+            }
+            let nmask = letters.chars().count().max(3);
             for (gname, list) in groups {
+                if !list.iter().any(|p| self.grbl.contains_key(&p.0)) {
+                    continue;
+                }
                 ui.add_space(6.0);
                 ui.label(RichText::new(tr(&gname)).strong().size(17.0).color(CYAN));
                 egui::Grid::new(format!("g_{}", list[0].0)).striped(true).num_columns(4).spacing([14.0, 6.0]).min_col_width(60.0).show(ui, |ui| {
@@ -4748,7 +4889,9 @@ impl App {
                             PK::Mask => {
                                 ui.horizontal(|ui| {
                                     let mut m = *v as u32;
-                                    for (bit, ax) in [(1u32, "X"), (2, "Y"), (4, "Z")] {
+                                    for k in 0..nmask {
+                                        let bit = 1u32 << k;
+                                        let ax = axis_name(&letters, k);
                                         let mut on = m & bit != 0;
                                         if ui.checkbox(&mut on, ax).changed() {
                                             m = if on { m | bit } else { m & !bit };
@@ -4776,7 +4919,73 @@ impl App {
         });
     }
 
+    /// Fenêtre BUGS : notes à corriger plus tard (bugs.txt).
+    fn bugs_window(&mut self, ctx: &egui::Context) {
+        if !self.bugs_open {
+            return;
+        }
+        let mut open = true;
+        let mut changed = false;
+        let mut remove = None;
+        egui::Window::new("🐞 BUGS").open(&mut open).default_width(620.0).default_pos(pos2(400.0, 120.0)).show(ctx, |ui| {
+            ui.label(RichText::new(t!("Note ce qui ne va pas ou ce qui manque : la liste est gardée dans ~/.config/grbl-sender/bugs.txt.", "Note what is wrong or missing: the list is kept in ~/.config/grbl-sender/bugs.txt.")).color(DIM));
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.bug_new).hint_text(t!("Nouveau bug ou idée…", "New bug or idea…")).desired_width(440.0).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (tc::btn(ui, "ADD", vec2(90.0, 40.0), GREEN, !self.bug_new.trim().is_empty()).clicked() || enter) && !self.bug_new.trim().is_empty() {
+                    let page = self.page_title();
+                    self.bugs.push(config::Bug { done: false, text: format!("[{page}] {}", self.bug_new.trim()) });
+                    self.bug_new.clear();
+                    changed = true;
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                if self.bugs.is_empty() {
+                    ui.label(RichText::new(t!("Aucune note.", "No notes.")).color(DIM));
+                }
+                for (i, b) in self.bugs.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut b.done, "").changed() {
+                            changed = true;
+                        }
+                        let col = if b.done { DIM } else { TEXT };
+                        let mut t = RichText::new(&b.text).size(15.0).color(col);
+                        if b.done {
+                            t = t.strikethrough();
+                        }
+                        ui.add(egui::Label::new(t).wrap());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if tc::btn(ui, "✕", vec2(36.0, 30.0), CARD_HI, true).clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    });
+                }
+            });
+            ui.horizontal(|ui| {
+                if tc::btn(ui, &t!("EFFACER LES CORRIGÉS", "CLEAR FIXED"), vec2(200.0, 36.0), CARD_HI, self.bugs.iter().any(|b| b.done)).clicked() {
+                    self.bugs.retain(|b| !b.done);
+                    changed = true;
+                }
+            });
+        });
+        if let Some(i) = remove {
+            self.bugs.remove(i);
+            changed = true;
+        }
+        if changed {
+            if let Err(e) = config::save_bugs(&self.bugs) {
+                self.log(t!("[BUGS : enregistrement impossible : {e}]", "[BUGS: cannot save: {e}]"));
+            }
+        }
+        if !open {
+            self.bugs_open = false;
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        self.bugs_window(ctx);
         let mut close_browser = false;
         if let Some(b) = &mut self.browser {
             let mut open = true;
@@ -4901,6 +5110,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_parametres_mpcnc() {
+        // valeurs lues sur la MPCNC (GRBL Mega 5X, X et Y doubles)
+        let g: BTreeMap<u32, f64> = [(13, 0.0), (20, 1.0), (21, 0.0), (22, 1.0), (30, 1000.0), (100, 198.342), (101, 198.342), (103, 200.0), (104, 200.0), (110, 4000.0), (113, 6000.0), (130, 620.0), (133, 620.0)]
+            .into_iter()
+            .collect();
+        let n = param_notes(&g, "XYZXY", 12000.0);
+        assert!(n.iter().any(|m| m.contains("$100") && m.contains("$103")), "{n:?}");
+        assert!(n.iter().any(|m| m.contains("$101") && m.contains("$104")));
+        assert!(n.iter().any(|m| m.contains("$110") && m.contains("$113")));
+        assert!(!n.iter().any(|m| m.contains("$130")), "même course : rien à dire");
+        assert!(n.iter().any(|m| m.contains("$21=0")));
+        assert!(n.iter().any(|m| m.contains("$30")));
+        assert_eq!(axis_name("XYZXY", 3), "X (2e moteur)");
+        assert_eq!(axis_name("XYZ", 4), "#5");
+    }
 
     #[test]
     fn recherche_et_lignes() {

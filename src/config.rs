@@ -61,6 +61,11 @@ pub struct Settings {
     /// Écrire le raccourci clavier sur les boutons.
     pub show_keys: bool,
     pub keys: KeyMap,
+    /// Écran POWER UP (homing) après chaque connexion.
+    pub power_up: bool,
+    /// Dernier port et vitesse utilisés (repris au démarrage).
+    pub port: String,
+    pub baud: u32,
 }
 
 impl Default for Settings {
@@ -85,6 +90,9 @@ impl Default for Settings {
             english: false,
             show_keys: true,
             keys: KeyMap::default(),
+            power_up: true,
+            port: String::new(),
+            baud: 115200,
         }
     }
 }
@@ -135,6 +143,7 @@ impl Settings {
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\n", self.prog_dir, self.english, self.show_keys);
+        s += &format!("power_up={}\nport={}\nbaud={}\n", self.power_up, self.port, self.baud);
         s += &self.keys.to_text();
         s
     }
@@ -163,6 +172,9 @@ impl Settings {
             english: m.get("english").map(|v| *v == "true").unwrap_or(false),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
             keys: KeyMap::from_lines(|k| m.get(k).copied()),
+            power_up: m.get("power_up").map(|v| *v != "false").unwrap_or(true),
+            port: m.get("port").map(|v| v.to_string()).unwrap_or_default(),
+            baud: m.get("baud").and_then(|v| v.parse().ok()).unwrap_or(115200),
             prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {
                 tip_d: f("p_tip_d", dp.tip_d),
@@ -270,5 +282,53 @@ mod tests {
         n.flutes = 4;
         n.material = "HSS".into();
         assert_eq!(tools_from_text(&tools_to_text(&[n.clone()])), vec![n]);
+    }
+}
+
+/// Une note de la liste BUGS (bandeau du haut).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bug {
+    pub done: bool,
+    pub text: String,
+}
+
+/// bugs.txt : une note par ligne, « [ ] texte » ou « [x] texte ».
+pub fn bugs_from_text(t: &str) -> Vec<Bug> {
+    t.lines()
+        .filter_map(|l| {
+            let l = l.trim_end();
+            if let Some(r) = l.strip_prefix("[x] ").or_else(|| l.strip_prefix("[X] ")) {
+                Some(Bug { done: true, text: r.to_string() })
+            } else if let Some(r) = l.strip_prefix("[ ] ") {
+                Some(Bug { done: false, text: r.to_string() })
+            } else {
+                (!l.trim().is_empty()).then(|| Bug { done: false, text: l.trim().to_string() })
+            }
+        })
+        .collect()
+}
+
+pub fn bugs_to_text(b: &[Bug]) -> String {
+    b.iter().map(|b| format!("[{}] {}\n", if b.done { 'x' } else { ' ' }, b.text.replace('\n', " "))).collect()
+}
+
+pub fn load_bugs() -> Vec<Bug> {
+    std::fs::read_to_string(dir().join("bugs.txt")).map(|t| bugs_from_text(&t)).unwrap_or_default()
+}
+
+pub fn save_bugs(b: &[Bug]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir())?;
+    std::fs::write(dir().join("bugs.txt"), bugs_to_text(b))
+}
+
+#[cfg(test)]
+mod bug_tests {
+    use super::*;
+
+    #[test]
+    fn liste_bugs() {
+        let b = vec![Bug { done: false, text: "HOME ALL grisé".into() }, Bug { done: true, text: "icône".into() }];
+        assert_eq!(bugs_from_text(&bugs_to_text(&b)), b);
+        assert_eq!(bugs_from_text("note libre\n\n")[0].text, "note libre");
     }
 }
