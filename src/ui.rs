@@ -815,6 +815,8 @@ pub struct App {
     splash_done: bool,
     /// Écran POWER UP passé : homing fait ($H) ou machine déverrouillée ($X).
     powered_up: bool,
+    /// GRBL a répondu (bonjour + $I) : les commandes ne seront plus perdues au redémarrage de la carte.
+    grbl_ready: bool,
     /// Ce que le contrôleur branché sait faire (réponse à $I).
     caps: Capabilities,
     /// Lignes du programme MEMORY que ce contrôleur ne peut pas exécuter : CYCLE START bloqué.
@@ -934,6 +936,7 @@ impl App {
             ov_guess: None,
             splash_done: false,
             powered_up: false,
+            grbl_ready: false,
             caps: Capabilities::default(),
             problems: vec![],
             edit_problems: vec![],
@@ -1650,6 +1653,7 @@ impl App {
             Event::Caps(c) => {
                 self.log(t!("[Contrôleur : {}]", "[Controller: {}]", c.summary()));
                 self.caps = c;
+                self.grbl_ready = true;
                 self.recheck_mem();
             }
             Event::Rx(l) => self.log(l),
@@ -1777,6 +1781,7 @@ impl App {
             }
             Event::Disconnected => {
                 self.powered_up = false;
+                self.grbl_ready = false;
                 self.tx = None;
                 self.rx = None;
                 self.mdi_running = false;
@@ -2447,7 +2452,9 @@ impl App {
     fn power_up(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let state = self.st.state.clone();
         let homing = state == "Home";
-        let hom_off = self.grbl.get(&22).is_some_and(|v| *v == 0.0);
+        let ready = self.grbl_ready;
+        let h22 = self.grbl.get(&22).copied();
+        let hom_off = h22.is_some_and(|v| v == 0.0);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::FOND)).show(ctx, |ui| {
             let h = ui.available_height();
             ui.vertical_centered(|ui| {
@@ -2461,7 +2468,9 @@ impl App {
                     self.state_block(ui);
                 });
                 ui.add_space(10.0);
-                let msg = if homing {
+                let msg = if !ready {
+                    t!("Connexion à GRBL… (une carte Mega redémarre à l'ouverture du port, environ 2 s)", "Connecting to GRBL… (a Mega board restarts when the port opens, about 2 s)")
+                } else if homing {
                     t!("Retour machine en cours… les axes vont vers leurs fins de course.", "Homing in progress… the axes are moving to their limit switches.")
                 } else if hom_off {
                     t!("Homing désactivé dans GRBL ($22=0) : pas de fins de course. Vérifie la position, puis UNLOCK ($X) pour continuer.", "Homing is disabled in GRBL ($22=0): no limit switches. Check the position, then UNLOCK ($X) to continue.")
@@ -2469,12 +2478,18 @@ impl App {
                     t!("Fais le retour machine (ZERO RETURN) avant d'usiner : il donne les origines machine et la course.\nDégage la zone, puis appuie sur HOME ALL.", "Home the machine (ZERO RETURN) before machining: it sets the machine origins and travel.\nClear the area, then press HOME ALL.")
                 };
                 ui.label(RichText::new(msg).size(17.0).color(theme::TEXTE_DOUX));
+                let p22 = match h22 {
+                    Some(v) if v != 0.0 => t!("$22 = 1 : homing activé dans GRBL", "$22 = 1: homing enabled in GRBL"),
+                    Some(_) => t!("$22 = 0 : homing désactivé dans GRBL", "$22 = 0: homing disabled in GRBL"),
+                    None => t!("$22 : lecture des paramètres…", "$22: reading settings…"),
+                };
+                ui.label(RichText::new(p22).size(15.0).color(CYAN));
                 if let Some(n) = self.alarm {
                     ui.label(RichText::new(format!("ALARM:{n}  {}", protocol::alarm_text(n))).size(16.0).color(theme::ETAT_ALARME));
                 }
                 ui.add_space(20.0);
                 if !hom_off {
-                    let r = tc::big(ui, "⌂ HOME ALL\n$H", vec2(300.0, 90.0), GREEN, !homing)
+                    let r = tc::big(ui, "⌂ HOME ALL\n$H", vec2(300.0, 90.0), GREEN, ready && !homing)
                         .on_hover_text(t!("Retour machine de tous les axes ($H)", "Home all axes ($H)"));
                     if r.clicked() {
                         a.cmds.push(Cmd::Line("$H".into()));
@@ -2482,10 +2497,10 @@ impl App {
                     ui.add_space(14.0);
                 }
                 ui.horizontal(|ui| {
-                    let w = 3.0 * 190.0;
+                    let w = 4.0 * 190.0;
                     ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
                     let fill = if hom_off { GREEN } else { CARD_HI };
-                    if tc::btn(ui, "UNLOCK ($X)", vec2(180.0, 48.0), fill, !homing)
+                    if tc::btn(ui, "UNLOCK ($X)", vec2(180.0, 48.0), fill, ready && !homing)
                         .on_hover_text(t!("Continuer sans homing : déverrouille la machine (positions machine non garanties)", "Continue without homing: unlocks the machine (machine positions not guaranteed)"))
                         .clicked()
                     {
@@ -2499,11 +2514,26 @@ impl App {
                     if tc::btn(ui, "DISCONNECT", vec2(180.0, 48.0), CARD_HI, !homing).clicked() {
                         a.ui.push(UiAct::Disconnect);
                     }
+                    if tc::btn(ui, "VIEW (LOCKED)", vec2(180.0, 48.0), CARD_HI, !homing)
+                        .on_hover_text(t!("Entrer dans l'interface sans homing ni déverrouillage : la machine reste en alarme (aucun mouvement), mais PARAMETERS, MDI ($$, $22=…) et la console sont accessibles", "Enter the interface without homing or unlocking: the machine stays in alarm (no motion), but PARAMETERS, MDI ($$, $22=…) and the console are available"))
+                        .clicked()
+                    {
+                        self.powered_up = true;
+                        self.screen = Screen::Machine;
+                        self.mach_sub = MachSub::Parameters;
+                        self.log(t!("[POWER UP : interface ouverte sans homing, machine verrouillée]", "[POWER UP: interface opened without homing, machine locked]"));
+                    }
                 });
-                if let Some(l) = self.console.back() {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(l).size(14.0).color(DIM));
-                }
+                // console : erreurs (error:5 = homing désactivé, ALARM...) visibles ici
+                ui.add_space(12.0);
+                egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
+                    ui.set_width(760.0);
+                    let n = self.console.len();
+                    for l in self.console.iter().skip(n.saturating_sub(8)) {
+                        let col = if l.contains("error") || l.contains("ALARM") { theme::ETAT_ALARME } else { DIM };
+                        ui.label(RichText::new(l).monospace().size(13.0).color(col));
+                    }
+                });
             });
         });
     }
