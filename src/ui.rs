@@ -784,6 +784,10 @@ pub struct App {
     mdi_hist: Vec<String>,
     /// Un programme MDI est envoyé (au lieu de MEMORY).
     mdi_running: bool,
+    /// Corrections (%) et arrosage affichés tout de suite après un clic, en attendant
+    /// le rapport du contrôleur (« Ov: » / « A: » ne viennent qu'une fois sur 10).
+    ov_guess: Option<([u32; 3], Instant)>,
+    cool_guess: Option<((bool, bool), Instant)>,
     mdi_lines: Vec<String>,
     history: Vec<Hist>,
     t0: Instant,
@@ -879,6 +883,8 @@ impl App {
             mdi: String::new(),
             mdi_hist: vec![],
             mdi_running: false,
+            ov_guess: None,
+            cool_guess: None,
             mdi_lines: vec![],
             history: vec![],
             t0: Instant::now(),
@@ -955,6 +961,69 @@ impl App {
 
     fn connected(&self) -> bool {
         self.tx.is_some()
+    }
+
+    /// Prévoit l'effet d'une commande de correction / d'arrosage pour l'afficher sans attendre.
+    fn guess_from(&mut self, c: &Cmd) {
+        let mut ov = self.st.ov;
+        let bump = |v: &mut u32, d: i32| *v = (*v as i32 + d).clamp(10, 200) as u32;
+        match c {
+            Cmd::Realtime(b) => {
+                match *b {
+                    rt::FEED_100 => ov[0] = 100,
+                    rt::FEED_PLUS_10 => bump(&mut ov[0], 10),
+                    rt::FEED_MINUS_10 => bump(&mut ov[0], -10),
+                    rt::RAPID_100 => ov[1] = 100,
+                    rt::RAPID_50 => ov[1] = 50,
+                    rt::RAPID_25 => ov[1] = 25,
+                    rt::SPINDLE_100 => ov[2] = 100,
+                    rt::SPINDLE_PLUS_10 => bump(&mut ov[2], 10),
+                    rt::SPINDLE_MINUS_10 => bump(&mut ov[2], -10),
+                    _ => return,
+                }
+                self.ov_guess = Some((ov, Instant::now()));
+            }
+            Cmd::Line(l) => {
+                let (mut f, mut m) = (self.st.acc.contains('F'), self.st.acc.contains('M'));
+                match l.trim().to_ascii_uppercase().as_str() {
+                    "M8" => f = true,
+                    "M7" => m = true,
+                    "M9" => (f, m) = (false, false),
+                    _ => return,
+                }
+                self.cool_guess = Some(((f, m), Instant::now()));
+            }
+            _ => return,
+        }
+        self.apply_guesses();
+    }
+
+    /// Remplace les valeurs du dernier rapport par la prévision, jusqu'à ce que le
+    /// contrôleur la confirme (ou 3 s sans confirmation).
+    fn apply_guesses(&mut self) {
+        let live = |t: &Instant| t.elapsed() < Duration::from_secs(3);
+        if let Some((ov, t)) = self.ov_guess {
+            if self.st.ov == ov || !live(&t) {
+                self.ov_guess = None;
+            } else {
+                self.st.ov = ov;
+            }
+        }
+        if let Some(((f, m), t)) = self.cool_guess {
+            let acc = &self.st.acc;
+            if (acc.contains('F'), acc.contains('M')) == (f, m) || !live(&t) {
+                self.cool_guess = None;
+            } else {
+                let mut a: String = acc.chars().filter(|c| *c != 'F' && *c != 'M').collect();
+                if f {
+                    a.push('F');
+                }
+                if m {
+                    a.push('M');
+                }
+                self.st.acc = a;
+            }
+        }
     }
 
     fn send(&self, c: Cmd) {
@@ -1484,6 +1553,7 @@ impl App {
                 }
                 let idle = s.state == "Idle";
                 self.st = s;
+                self.apply_guesses();
                 if self.streaming && !self.mdi_running {
                     self.track_exec();
                 }
@@ -1969,6 +2039,7 @@ impl App {
             }
         }
         for c in a.cmds {
+            self.guess_from(&c);
             self.send(c);
         }
     }
@@ -2295,14 +2366,17 @@ impl App {
                             a.cmds.push(Cmd::Line(format!("M4S{rpm:.0}")));
                         }
                         ui.add_space(6.0);
-                        let cool = Color32::from_rgb(30, 80, 110);
-                        if tc::btn(ui, "M8", sz, cool, free).on_hover_text(tr("Arrosage liquide")).clicked() {
+                        // allumé = couleur, éteint = gris
+                        let (flood, mist) = (self.st.acc.contains('F'), self.st.acc.contains('M'));
+                        let csz = vec2(84.0, 40.0);
+                        let on = |b: bool| if b { Color32::from_rgb(25, 120, 190) } else { CARD_HI };
+                        if tc::btn(ui, "COOLANT\nON", csz, on(flood), free).on_hover_text(tr("M8 : arrosage liquide")).clicked() {
                             a.cmds.push(Cmd::Line("M8".into()));
                         }
-                        if tc::btn(ui, "M7", sz, cool, free).on_hover_text(tr("Brouillard")).clicked() {
+                        if tc::btn(ui, "MIST\nON", csz, on(mist), free).on_hover_text(tr("M7 : brouillard")).clicked() {
                             a.cmds.push(Cmd::Line("M7".into()));
                         }
-                        if tc::btn(ui, "M9", sz, CARD_HI, free).on_hover_text(tr("Arrosage arrêté")).clicked() {
+                        if tc::btn(ui, "COOLANT\nOFF", csz, CARD_HI, free).on_hover_text(tr("M9 : arrosage arrêté")).clicked() {
                             a.cmds.push(Cmd::Line("M9".into()));
                         }
                     });
