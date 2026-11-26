@@ -34,7 +34,7 @@ assets/          logos, icônes et bandeaux VANADIUM NC (sombre, clair, mono)
 ```
 
 ## Pages
-Touches de mode en bas de l'écran, au-dessus de CYCLE START / FEED HOLD / RESET, comme une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
+Touches de mode en haut, sous le bandeau, comme les touches de mode de une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
 
 | Page | Raccourci par défaut | Contenu |
 |---|---|---|

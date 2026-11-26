@@ -2097,8 +2097,8 @@ impl eframe::App for App {
         }
         self.keys(ctx, &mut a);
         self.top_bar(ctx, &mut a);
-        self.bottom_panel(ctx, &mut a);
         self.nav_bar(ctx);
+        self.bottom_panel(ctx, &mut a);
         self.left_panel(ctx, &mut a);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
@@ -2269,10 +2269,10 @@ impl App {
         }
     }
 
-    /// Rangée des touches de mode, en bas au-dessus du panneau opérateur (style industriel).
+    /// Rangée des touches de mode, en haut sous le bandeau.
     fn nav_bar(&mut self, ctx: &egui::Context) {
-        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 8.0, bottom: 0.0 });
-        egui::TopBottomPanel::bottom("nav").frame(frame).show(ctx, |ui| {
+        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 0.0, bottom: 8.0 });
+        egui::TopBottomPanel::top("nav").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let n = MAIN_SCREENS.len() as f32;
