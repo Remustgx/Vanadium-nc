@@ -1413,16 +1413,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "grbl-sender"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui_extras",
- "image",
- "serialport",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3295,6 +3285,16 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "vanadium-nc"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui_extras",
+ "image",
+ "serialport",
+]
 
 [[package]]
 name = "version_check"

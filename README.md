@@ -1,4 +1,6 @@
-# GRBL — commande style industriel (Rust)
+# VANADIUM NC — commande style industriel (Rust)
+
+![VANADIUM NC](assets/vanadium-bandeau-sombre.png)
 
 Programme pour piloter une fraiseuse CNC sous GRBL 1.1 depuis Linux, avec une interface inspirée de la commande commande industrielle, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
 
@@ -8,12 +10,13 @@ sudo apt install libudev-dev pkg-config      # requis par la crate serialport
 sudo usermod -aG dialout $USER               # accès au port série (se reconnecter ensuite)
 cargo run --release
 ```
-Pour essayer sans machine, choisis le port **SIMULATION** puis **Connecter**. Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
+Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Pour essayer sans machine, choisis le port **SIMULATION** puis **CONNECT**. Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
 
 ## Structure
 ```
 src/
-├── main.rs      démarrage
+├── main.rs      démarrage (titre, icône, chargeurs d'images)
+├── theme.rs     thème VANADIUM NC : couleurs, couleurs d'état
 ├── ui.rs        interface (pages, panneau, manivelle)
 ├── ui/vps_page.rs  page VPS « Toolpaths » : formulaire, schéma coté, aperçu
 ├── ui/listprog.rs  page LIST PROG
@@ -27,10 +30,11 @@ src/
 ├── routines.rs  changement d'outil et palpage type palpage 2 passes
 ├── protocol.rs  messages GRBL, alarmes et erreurs en français
 └── config.rs    réglages et table d'outils (~/.config/grbl-sender/)
+assets/          logos, icônes et bandeaux VANADIUM NC (sombre, clair, mono)
 ```
 
 ## Pages
-Onglets principaux, comme les touches de mode de une commande industrielle. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
+Touches de mode en bas de l'écran, au-dessus de CYCLE START / FEED HOLD / RESET, comme une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
 
 | Page | Raccourci par défaut | Contenu |
 |---|---|---|

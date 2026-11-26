@@ -1,8 +1,8 @@
 [package]
-name = "grbl-sender"
+name = "vanadium-nc"
 version = "0.1.0"
 edition = "2021"
-description = "Envoyeur G-code pour GRBL 1.1 (CNC routeur) - Linux"
+description = "VANADIUM NC — commande CNC style industriel pour GRBL 1.1 (Linux)"
 
 [dependencies]
 eframe = "0.29"
