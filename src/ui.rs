@@ -482,9 +482,6 @@ fn param_notes(g: &BTreeMap<u32, f64>, letters: &str, rpm: f64) -> Vec<String> {
     if g.get(&20) == Some(&1.0) && g.get(&22) != Some(&1.0) {
         v.push(t!("$20=1 (limites logicielles) exige le homing ($22=1).", "$20=1 (soft limits) requires homing ($22=1)."));
     }
-    if g.get(&22) == Some(&1.0) && g.get(&21) == Some(&0.0) {
-        v.push(t!("$21=0 : fins de course présentes mais limites matérielles coupées. $21=1 arrête la machine si une fin de course est touchée pendant l'usinage.", "$21=0: limit switches present but hard limits off. $21=1 stops the machine if a switch is hit while machining."));
-    }
     if g.get(&13) == Some(&1.0) {
         v.push(t!("$13=1 : rapports en pouces. Ce logiciel attend des mm : mets $13=0.", "$13=1: reports in inches. This software expects mm: set $13=0."));
     }
@@ -5731,7 +5728,7 @@ mod tests {
         assert!(n.iter().any(|m| m.contains("$101") && m.contains("$104")));
         assert!(n.iter().any(|m| m.contains("$110") && m.contains("$113")));
         assert!(!n.iter().any(|m| m.contains("$130")), "même course : rien à dire");
-        assert!(n.iter().any(|m| m.contains("$21=0")));
+        assert!(!n.iter().any(|m| m.contains("$21")), "$21=0 est un choix, pas une erreur");
         assert!(n.iter().any(|m| m.contains("$30")));
         assert_eq!(axis_name("XYZXY", 3), "X (2e moteur)");
         assert_eq!(axis_name("XYZ", 4), "#5");
