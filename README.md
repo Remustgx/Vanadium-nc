@@ -9,6 +9,7 @@ Programme pour piloter une fraiseuse CNC sous GRBL 1.1 depuis Linux, avec une in
 sudo apt install libudev-dev pkg-config      # requis par la crate serialport
 sudo usermod -aG dialout $USER               # accès au port série (se reconnecter ensuite)
 cargo run --release
+./install-desktop.sh                         # icône et nom « VANADIUM NC » dans le menu et le dock d'Ubuntu
 ```
 Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, l'écran **POWER UP — ZERO RETURN** demande le retour machine (**HOME ALL**, `$H`) avant tout mouvement ; sans fins de course (`$22=0`), **UNLOCK ($X)** permet de continuer. Pour essayer sans machine, choisis le port **SIMULATION** puis **CONNECT**. Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
 
@@ -38,7 +39,7 @@ assets/          logos, icônes et bandeaux VANADIUM NC (sombre, clair, mono)
 ```
 
 ## Pages
-Touches de mode en haut, sous le bandeau, comme les touches de mode de une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
+Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/.config/grbl-sender/bugs.txt`). Touches de mode en haut, sous le bandeau, comme les touches de mode de une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
 
 | Page | Raccourci par défaut | Contenu |
 |---|---|---|
@@ -49,7 +50,7 @@ Touches de mode en haut, sous le bandeau, comme les touches de mode de une comma
 | TOOL | Ctrl+5 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
 | VPS | Ctrl+6 | a) Probing (cycles type palpage 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI, ou GENERATE TO LIST PROG qui l'enregistre dans le dossier machine) |
 | LIST PROG | Ctrl+7 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
-| MACHINE | Ctrl+8 | PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
+| MACHINE | Ctrl+8 | **MACROS** : macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
 
 ## VPS : parcours
 Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de coin), poche circulaire (entrée en hélice), contour rectangle et cercle (intérieur / extérieur), rainure A → B, perçage en grille et cercle de trous (simple ou débourrage).
