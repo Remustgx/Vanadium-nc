@@ -19,6 +19,7 @@ src/
 ├── theme.rs     thème VANADIUM NC : couleurs, couleurs d'état
 ├── core/        sans egui : caps.rs (capacités lues par $I), transport.rs (série, TCP prévu),
 │                translate.rs (traducteur, registre des fonctions étendues, vérification),
+│                cycles.rs (état modal, émulation des cycles de perçage),
 │                window.rs (tampon de réception selon les capacités)
 ├── ui.rs        interface (pages, panneau, manivelle)
 ├── ui/vps_page.rs  page VPS « Toolpaths » : formulaire, schéma coté, aperçu
@@ -66,6 +67,7 @@ Chaque ligne du programme est **traduite au moment de l'envoyer** : elle part te
 - **Vérification au chargement** (et à chaque connexion) : les lignes impossibles avec ce contrôleur (ex. « G76 : nécessite grblHAL avec synchro broche ») bloquent CYCLE START et RESTART. Un bandeau rouge les liste ; toucher une ligne l'ouvre dans EDIT, surlignée en rouge. EDIT se revérifie après chaque modification.
 - **COMMENT LINE** (EDIT) : `G76 …` devient `(G76 … — désactivé)`. **VIEW EMULATION** montre les lignes qui seraient envoyées pour la ligne sous le curseur, sans rien envoyer.
 - **Filet** : si une ligne impossible arrive en cours d'usinage (MDI par exemple), FEED HOLD et alarme avant de l'envoyer.
+- **Cycles de perçage** : sur GRBL 1.1, G73, G81, G82, G83, G85, G86 et G89 (plan G17) sont émulés en G0/G1/G4, un trou = une expansion visible dans SOUS-PROGRAMME. Cycle modal (lignes « X20 » jusqu'à G80 ou G0/G1/G2/G3), G98 (Z initial) / G99 (R), G91 avec L, dégagement G73/G83 de 0,25 mm (G21) ou 0,010 po (G20). Vérifié au chargement : Z sous R, Q > 0 (G73/G83), F défini, plan G17. G84 (taraudage), G87 et G88 restent bloqués. Sur grblHAL avec cycles natifs, les lignes partent telles quelles. La reprise sur une ligne de trou reconstruit le cycle et refait le trou au complet.
 - **SOUS-PROGRAMME** (MEMORY) : panneau à droite du programme quand la ligne en cours est émulée (ligne en cours surlignée, progression 5/40), native étendue (« exécuté par le contrôleur ») ou pendant un changement d'outil / palpage. SINGLE BLOCK : un CYCLE START = une ligne émulée. La reprise repart toujours au début d'une ligne du programme.
 
 ## Correspondance industrielle

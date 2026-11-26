@@ -1,0 +1,668 @@
+//! État modal suivi par le traducteur et émulation des cycles de perçage
+//! (G73, G81, G82, G83, G85, G86, G89) en G0 / G1 / G4 pour GRBL 1.1.
+//!
+//! GRBL ne connaît pas les cycles : c'est le traducteur qui garde le cycle
+//! actif (modal), R, Q, Z, P, G98/G99, et la position, pour refaire un trou
+//! à chaque ligne « X20 » jusqu'à G80 ou un autre code de mouvement.
+//! Positions gardées en mm, repère pièce ; lignes générées dans l'unité courante.
+
+const MM: f64 = 25.4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cyc {
+    G73,
+    G81,
+    G82,
+    G83,
+    G85,
+    G86,
+    G89,
+}
+
+impl Cyc {
+    /// Depuis le code × 10 (G81 = 810).
+    pub fn from10(c: i32) -> Option<Self> {
+        Some(match c {
+            730 => Cyc::G73,
+            810 => Cyc::G81,
+            820 => Cyc::G82,
+            830 => Cyc::G83,
+            850 => Cyc::G85,
+            860 => Cyc::G86,
+            890 => Cyc::G89,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Cyc::G73 => "G73",
+            Cyc::G81 => "G81",
+            Cyc::G82 => "G82",
+            Cyc::G83 => "G83",
+            Cyc::G85 => "G85",
+            Cyc::G86 => "G86",
+            Cyc::G89 => "G89",
+        }
+    }
+
+    pub fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Cyc::G73 => ("brise-copeaux", "chip breaking"),
+            Cyc::G81 => ("perçage", "drilling"),
+            Cyc::G82 => ("perçage avec temporisation", "drilling with dwell"),
+            Cyc::G83 => ("débourrage", "peck drilling"),
+            Cyc::G85 => ("alésage, retour en avance", "boring, feed out"),
+            Cyc::G86 => ("alésage, arrêt broche", "boring, spindle stop"),
+            Cyc::G89 => ("alésage, temporisation, retour en avance", "boring, dwell, feed out"),
+        }
+    }
+
+    fn pecks(self) -> bool {
+        matches!(self, Cyc::G73 | Cyc::G83)
+    }
+}
+
+/// Tous les codes G liés aux cycles (× 10).
+pub fn is_cycle_g(c: i32) -> bool {
+    matches!(c, 730 | 800 | 810..=890 | 980 | 990) && c % 10 == 0
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cycle {
+    pub kind: Cyc,
+    /// R et Z : absolus (G90) ou relatifs (G91), en mm.
+    pub r: Option<f64>,
+    pub z: Option<f64>,
+    /// Palier, mm.
+    pub q: Option<f64>,
+    /// Temporisation au fond, secondes.
+    pub p: f64,
+    /// Z avant le premier trou (mm, repère pièce), s'il est connu.
+    pub initial_z: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Modal {
+    pub inch: bool,
+    pub abs: bool,
+    pub plane: u8,
+    /// Mouvement modal (code × 10) : 0, 10, 20, 30, 800 (aucun), ou un cycle.
+    pub motion: i32,
+    /// Avance, mm/min.
+    pub feed: Option<f64>,
+    /// Position connue (mm, repère pièce).
+    pub pos: [Option<f64>; 3],
+    /// 3, 4 ou 5.
+    pub spindle: u8,
+    pub s: f64,
+    /// G99 : retour à R ; sinon G98 (Z initial).
+    pub g99: bool,
+    pub cycle: Option<Cycle>,
+}
+
+impl Default for Modal {
+    fn default() -> Self {
+        Self { inch: false, abs: true, plane: 17, motion: 0, feed: None, pos: [None; 3], spindle: 5, s: 0.0, g99: false, cycle: None }
+    }
+}
+
+fn get(w: &[(char, f64)], c: char) -> Option<f64> {
+    w.iter().find(|(l, _)| *l == c).map(|(_, v)| *v)
+}
+
+fn gs(w: &[(char, f64)]) -> Vec<i32> {
+    w.iter().filter(|(c, _)| *c == 'G').map(|(_, v)| (v * 10.0).round() as i32).collect()
+}
+
+/// Nombre court : « 12.5 », « -0.25 », « 3 ».
+pub fn num(v: f64, dec: usize) -> String {
+    let mut s = format!("{v:.dec$}");
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "-0" {
+        s = "0".into();
+    }
+    s
+}
+
+/// Lignes générées pour un trou, avec suivi de Z (absolu en G90, delta en G91).
+struct Gen<'a> {
+    m: &'a Modal,
+    out: Vec<String>,
+    /// Z courant (mm). En G91 sans position connue : repère virtuel (0 au départ).
+    z: f64,
+}
+
+impl Gen<'_> {
+    fn u(&self) -> f64 {
+        if self.m.inch {
+            MM
+        } else {
+            1.0
+        }
+    }
+    fn n(&self, mm: f64) -> String {
+        num(mm / self.u(), if self.m.inch { 4 } else { 3 })
+    }
+    fn zword(&self, target: f64) -> String {
+        if self.m.abs {
+            format!("Z{}", self.n(target))
+        } else {
+            format!("Z{}", self.n(target - self.z))
+        }
+    }
+    fn rapid_z(&mut self, target: f64) {
+        if (target - self.z).abs() > 1e-9 {
+            let l = format!("G0{}", self.zword(target));
+            self.out.push(l);
+            self.z = target;
+        }
+    }
+    fn feed_z(&mut self, target: f64, f: Option<f64>) {
+        let fw = f.map(|f| format!("F{}", num(f / self.u(), 3))).unwrap_or_default();
+        let l = format!("G1{}{fw}", self.zword(target));
+        self.out.push(l);
+        self.z = target;
+    }
+}
+
+impl Modal {
+    fn u(&self) -> f64 {
+        if self.inch {
+            MM
+        } else {
+            1.0
+        }
+    }
+
+    pub fn cycle_active(&self) -> bool {
+        self.cycle.is_some()
+    }
+
+    /// Mots modaux d'une ligne (unités, distances, plan, retrait, F, S, M3/M4/M5).
+    fn modal_words(&mut self, w: &[(char, f64)]) {
+        for g in gs(w) {
+            match g {
+                170 => self.plane = 17,
+                180 => self.plane = 18,
+                190 => self.plane = 19,
+                200 => self.inch = true,
+                210 => self.inch = false,
+                900 => self.abs = true,
+                910 => self.abs = false,
+                980 => self.g99 = false,
+                990 => self.g99 = true,
+                _ => {}
+            }
+        }
+        if let Some(f) = get(w, 'F') {
+            self.feed = Some(f * self.u());
+        }
+        if let Some(s) = get(w, 'S') {
+            self.s = s;
+        }
+        for (c, v) in w {
+            if *c == 'M' {
+                match v.round() as i32 {
+                    3 => self.spindle = 3,
+                    4 => self.spindle = 4,
+                    5 | 2 | 30 => self.spindle = 5,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Suit une ligne envoyée telle quelle (position, mouvement modal).
+    fn track_native(&mut self, w: &[(char, f64)]) {
+        let g = gs(w);
+        let u = self.u();
+        let axes = |w: &[(char, f64)]| [get(w, 'X'), get(w, 'Y'), get(w, 'Z')];
+        if g.iter().any(|c| matches!(c, 280 | 281 | 300 | 301 | 540 | 550 | 560 | 570 | 580 | 590 | 921 | 922)) {
+            self.pos = [None; 3];
+            return;
+        }
+        if g.contains(&431) || g.contains(&490) {
+            self.pos[2] = None;
+        }
+        if g.contains(&920) || (g.contains(&100) && get(w, 'L') == Some(20.0)) {
+            // G92 / G10 L20 : la position actuelle devient la valeur donnée
+            for (k, v) in axes(w).into_iter().enumerate() {
+                if let Some(v) = v {
+                    self.pos[k] = Some(v * u);
+                }
+            }
+            return;
+        }
+        if g.contains(&100) {
+            self.pos = [None; 3];
+            return;
+        }
+        for c in &g {
+            if matches!(c, 0 | 10 | 20 | 30 | 800) {
+                self.motion = *c;
+            }
+        }
+        let probe = g.iter().any(|c| (382..=385).contains(c));
+        let g53 = g.contains(&530);
+        let moves = probe || g53 || matches!(self.motion, 0 | 10 | 20 | 30);
+        if !moves {
+            return;
+        }
+        for (k, v) in axes(w).into_iter().enumerate() {
+            if let Some(v) = v {
+                self.pos[k] = if probe || g53 {
+                    None
+                } else if self.abs {
+                    Some(v * u)
+                } else {
+                    self.pos[k].map(|p| p + v * u)
+                };
+            }
+        }
+    }
+
+    /// Une ligne du programme. `emulate` : générer les cycles (sinon le contrôleur
+    /// les exécute et on ne fait que suivre l'état).
+    /// Ok(Some(lignes)) : lignes générées ; Ok(None) : ligne envoyée telle quelle.
+    pub fn line(&mut self, w: &[(char, f64)], text: &str, emulate: bool) -> Result<Option<Vec<String>>, String> {
+        self.modal_words(w);
+        let g = gs(w);
+        let new_cyc = g.iter().find_map(|c| Cyc::from10(*c));
+        let g80 = g.contains(&800);
+        let other_motion = g.iter().any(|c| matches!(c, 0 | 10 | 20 | 30 | 382 | 383 | 384 | 385));
+        let has_axis = w.iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'R' | 'Q' | 'P' | 'L'));
+
+        if let Some(k) = new_cyc {
+            let prev = self.cycle.take();
+            let keep = |f: fn(&Cycle) -> Option<f64>| prev.as_ref().and_then(f);
+            self.cycle = Some(Cycle {
+                kind: k,
+                r: get(w, 'R').map(|v| v * self.u()).or(keep(|c| c.r)),
+                z: get(w, 'Z').map(|v| v * self.u()).or(keep(|c| c.z)),
+                q: get(w, 'Q').map(|v| v * self.u()).or(keep(|c| c.q)),
+                p: get(w, 'P').or(prev.as_ref().map(|c| c.p)).unwrap_or(0.0),
+                // Z initial : celui d'avant le premier trou du cycle
+                initial_z: prev.as_ref().map_or(self.pos[2], |c| c.initial_z),
+            });
+            self.motion = (k.name()[1..].parse::<i32>().unwrap_or(81)) * 10;
+        } else if self.cycle.is_some() && !g80 && !other_motion && has_axis {
+            let u = self.u();
+            let c = self.cycle.as_mut().unwrap();
+            if let Some(v) = get(w, 'R') {
+                c.r = Some(v * u);
+            }
+            if let Some(v) = get(w, 'Z') {
+                c.z = Some(v * u);
+            }
+            if let Some(v) = get(w, 'Q') {
+                c.q = Some(v * u);
+            }
+            if let Some(v) = get(w, 'P') {
+                c.p = v;
+            }
+        } else {
+            if g80 || other_motion {
+                self.cycle = None;
+            }
+            if g80 && emulate {
+                // G80 : rien à envoyer pour lui ; le reste de la ligne part tel quel
+                self.track_native(w);
+                self.motion = 800;
+                let rest = strip(text, w, |c, v| c == 'G' && v == 800);
+                return Ok(Some(if rest.is_empty() { vec![] } else { vec![rest] }));
+            }
+            self.track_native(w);
+            return Ok(None);
+        }
+
+        // --- un ou plusieurs trous
+        let res = self.holes(w, text);
+        match res {
+            Ok(lines) => Ok(emulate.then_some(lines)),
+            Err(e) if emulate => Err(e),
+            Err(_) => {
+                self.pos = [None; 3];
+                Ok(None)
+            }
+        }
+    }
+
+    /// Lignes de la ligne courante du cycle : mots non liés au cycle, puis les trous.
+    fn holes(&mut self, w: &[(char, f64)], text: &str) -> Result<Vec<String>, String> {
+        let c = self.cycle.clone().expect("cycle actif");
+        let k = c.kind;
+        let en = crate::i18n::en();
+        let e = |fr: &str, eng: &str| format!("{} : {}", k.name(), if en { eng } else { fr });
+        if self.plane != 17 {
+            return Err(e(&format!("plan G{} actif : cycles de perçage en G17 seulement", self.plane), &format!("plane G{} active: drilling cycles in G17 only", self.plane)));
+        }
+        let Some(f) = self.feed else { return Err(e("avance F non définie", "feed F not set")) };
+        let Some(r) = c.r else { return Err(e("plan de retrait R non défini", "retract plane R not set")) };
+        let Some(z) = c.z else { return Err(e("profondeur Z non définie", "depth Z not set")) };
+        if k.pecks() && !c.q.is_some_and(|q| q > 0.0) {
+            return Err(e("Q (palier) absent ou nul", "Q (peck) missing or zero"));
+        }
+        let u = self.u();
+        let reps = get(w, 'L').map_or(1, |l| l.round().max(1.0) as usize);
+        let clear = if self.inch { 0.010 * MM } else { 0.25 };
+
+        // Z de départ : connu, ou repère virtuel (seulement utile en G91)
+        let z_known = self.pos[2].is_some();
+        let z0 = self.pos[2].unwrap_or(0.0);
+        let (r_abs, bottom) = if self.abs { (r, z) } else { (z0 + r, z0 + r + z) };
+        if bottom >= r_abs - 1e-9 {
+            return Err(e("Z doit être sous R", "Z must be below R"));
+        }
+        let initial = if self.abs { c.initial_z } else { Some(c.initial_z.unwrap_or(z0)) };
+        let ret = if self.g99 { r_abs } else { initial.map_or(r_abs, |i| i.max(r_abs)) };
+
+        let mut g = Gen { m: self, out: vec![], z: z0 };
+        // mots de la ligne qui ne sont pas du cycle (M3, S, T, M8...)
+        let rest = strip(text, w, |c, v| (c == 'G' && is_cycle_g(v)) || matches!(c, 'X' | 'Y' | 'Z' | 'R' | 'Q' | 'P' | 'L' | 'F' | 'N'));
+        if !rest.is_empty() {
+            g.out.push(rest);
+        }
+        let (xw, yw) = (get(w, 'X'), get(w, 'Y'));
+        for _ in 0..reps {
+            // 1) sous R : remonter d'abord à R (Z inconnu en G90 : on y va par sécurité)
+            if !z_known && self.abs {
+                g.out.push(format!("G0{}", g.zword(r_abs)));
+                g.z = r_abs;
+            } else if g.z < r_abs - 1e-9 {
+                g.rapid_z(r_abs);
+            }
+            // 2) rapide en XY sur le trou
+            let mut xy = String::new();
+            if let Some(x) = xw {
+                xy += &format!("X{}", g.n(x * u));
+            }
+            if let Some(y) = yw {
+                xy += &format!("Y{}", g.n(y * u));
+            }
+            if !xy.is_empty() {
+                g.out.push(format!("G0{xy}"));
+            }
+            // 3) rapide jusqu'à R
+            g.rapid_z(r_abs);
+            // 4) le cycle
+            match k {
+                Cyc::G81 | Cyc::G82 => {
+                    g.feed_z(bottom, Some(f));
+                    if k == Cyc::G82 && c.p > 0.0 {
+                        g.out.push(format!("G4P{}", num(c.p, 3)));
+                    }
+                    g.rapid_z(ret);
+                }
+                Cyc::G83 | Cyc::G73 => {
+                    let q = c.q.unwrap_or(1.0);
+                    let mut depth = r_abs;
+                    let mut first = true;
+                    loop {
+                        let next = (depth - q).max(bottom);
+                        if !first {
+                            if k == Cyc::G83 {
+                                g.rapid_z(r_abs);
+                            }
+                            // retour rapide au fond précédent, moins le dégagement
+                            g.rapid_z(depth + clear);
+                        }
+                        g.feed_z(next, first.then_some(f));
+                        first = false;
+                        depth = next;
+                        if depth <= bottom + 1e-9 {
+                            break;
+                        }
+                    }
+                    g.rapid_z(ret);
+                }
+                Cyc::G85 | Cyc::G89 => {
+                    g.feed_z(bottom, Some(f));
+                    if k == Cyc::G89 && c.p > 0.0 {
+                        g.out.push(format!("G4P{}", num(c.p, 3)));
+                    }
+                    g.feed_z(r_abs, None);
+                    g.rapid_z(ret);
+                }
+                Cyc::G86 => {
+                    g.feed_z(bottom, Some(f));
+                    g.out.push("M5".into());
+                    g.rapid_z(ret);
+                    if matches!(self.spindle, 3 | 4) {
+                        g.out.push(format!("M{}S{}", self.spindle, num(self.s, 1)));
+                    }
+                }
+            }
+        }
+        let (out, zend) = (g.out, g.z);
+        // position après le(s) trou(s)
+        for (k, v) in [xw, yw].into_iter().enumerate() {
+            if let Some(v) = v {
+                self.pos[k] = if self.abs { Some(v * u) } else { self.pos[k].map(|p| p + v * u * reps as f64) };
+            }
+        }
+        self.pos[2] = (z_known || self.abs).then_some(zend);
+        if let Some(cy) = self.cycle.as_mut() {
+            cy.initial_z = initial;
+        }
+        Ok(out)
+    }
+}
+
+/// Texte de la ligne sans certains mots.
+fn strip(text: &str, _w: &[(char, f64)], drop: impl Fn(char, i32) -> bool) -> String {
+    let mut out = String::new();
+    for (c, v, a, b) in crate::gcode::tokens(text) {
+        if !drop(c, (v * 10.0).round() as i32) {
+            out += &text[a..b];
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::core::translate::{Expansion, Mode, Translator};
+    use crate::core::Capabilities;
+    use crate::link::Transport;
+    use crate::sim::Sim;
+    use std::time::{Duration, Instant};
+
+    /// Traduit tout le programme ; une Expansion par ligne source.
+    fn run(prog: &[&str]) -> Vec<Expansion> {
+        let mut t = Translator::new(Capabilities::default());
+        prog.iter().enumerate().map(|(i, l)| t.translate(i, l).unwrap_or_else(|p| panic!("ligne {i} : {}", p.reason))).collect()
+    }
+
+    fn lines(e: &Expansion) -> Vec<&str> {
+        e.lines.iter().map(String::as_str).collect()
+    }
+
+    /// Passe les lignes générées au simulateur GRBL 1.1 : aucune erreur, fin au repos.
+    fn on_sim(ex: &[Expansion]) {
+        let mut s = Sim::new();
+        let mut all = String::from("$X\n");
+        for e in ex {
+            for l in &e.lines {
+                assert!(l.len() < 80, "ligne trop longue : {l}");
+                all += l;
+                all += "\n";
+            }
+        }
+        s.send(all.as_bytes()).unwrap();
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let n = s.recv(&mut buf).unwrap();
+            out.extend_from_slice(&buf[..n]);
+            s.send(b"?").unwrap();
+            let o = String::from_utf8_lossy(&out);
+            let done = o.matches("ok").count() >= ex.iter().map(|e| e.lines.len()).sum::<usize>() + 1;
+            let idle = o.rsplit('<').next().is_some_and(|l| l.starts_with("Idle"));
+            if (done && idle) || o.contains("error") || Instant::now() > end {
+                break;
+            }
+        }
+        let o = String::from_utf8_lossy(&out);
+        assert!(!o.contains("error"), "{o}");
+    }
+
+    const HEAD: [&str; 2] = ["G21G90G17", "G0X0Y0Z10"];
+
+    fn hole(cycle: &str) -> Vec<Expansion> {
+        let mut p: Vec<&str> = HEAD.to_vec();
+        p.push(cycle);
+        let ex = run(&p);
+        on_sim(&ex);
+        ex
+    }
+
+    #[test]
+    fn g81_g98_et_g99() {
+        let ex = hole("G98G81X10Y5Z-5R2F100");
+        assert_eq!(ex[2].mode, Mode::Emulated);
+        assert_eq!(lines(&ex[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G0Z10"]);
+        assert!(ex[2].description.starts_with("G81"));
+        let ex = hole("G99G81X10Y5Z-5R2F100");
+        assert_eq!(lines(&ex[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G0Z2"], "G99 : retour à R");
+    }
+
+    #[test]
+    fn g82_temporisation() {
+        assert_eq!(lines(&hole("G82X10Y5Z-5R2P0.5F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P0.5", "G0Z10"]);
+        assert_eq!(lines(&hole("G99G82X10Y5Z-5R2P0.5F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P0.5", "G0Z2"]);
+    }
+
+    #[test]
+    fn g83_debourrage_dernier_palier_plus_court() {
+        // 7 mm de R à Z, Q2 : paliers 2, 2, 2, puis 1
+        let ex = hole("G83X10Y5Z-5R2Q2F100");
+        assert_eq!(
+            lines(&ex[2]),
+            ["G0X10Y5", "G0Z2", "G1Z0F100", "G0Z2", "G0Z0.25", "G1Z-2", "G0Z2", "G0Z-1.75", "G1Z-4", "G0Z2", "G0Z-3.75", "G1Z-5", "G0Z10"]
+        );
+        let ex = hole("G99G83X10Y5Z-5R2Q2F100");
+        assert_eq!(lines(&ex[2]).last(), Some(&"G0Z2"), "G99 : retour à R");
+        assert_eq!(lines(&ex[2]).len(), 13);
+        assert_eq!(lines(&ex[2])[11], "G1Z-5");
+    }
+
+    #[test]
+    fn g73_brise_copeaux() {
+        assert_eq!(
+            lines(&hole("G73X10Y5Z-5R2Q2F100")[2]),
+            ["G0X10Y5", "G0Z2", "G1Z0F100", "G0Z0.25", "G1Z-2", "G0Z-1.75", "G1Z-4", "G0Z-3.75", "G1Z-5", "G0Z10"]
+        );
+        assert_eq!(lines(&hole("G99G73X10Y5Z-5R2Q2F100")[2]).last(), Some(&"G0Z2"));
+    }
+
+    #[test]
+    fn g85_g89_retour_en_avance() {
+        assert_eq!(lines(&hole("G85X10Y5Z-5R2F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G1Z2", "G0Z10"]);
+        assert_eq!(lines(&hole("G99G85X10Y5Z-5R2F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G1Z2"]);
+        assert_eq!(lines(&hole("G89X10Y5Z-5R2P1F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P1", "G1Z2", "G0Z10"]);
+        assert_eq!(lines(&hole("G99G89X10Y5Z-5R2P1F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P1", "G1Z2"]);
+    }
+
+    #[test]
+    fn g86_arret_et_remise_en_marche_broche() {
+        let p = ["G21G90G17", "M4S1200", "G0X0Y0Z10", "G86X10Y5Z-5R2F100", "G99X20"];
+        let ex = run(&p);
+        on_sim(&ex);
+        assert_eq!(lines(&ex[3]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "M5", "G0Z10", "M4S1200"]);
+        // G99 sur la ligne modale : retour à R ; même sens et même S
+        assert_eq!(lines(&ex[4]), ["G0X20", "G0Z2", "G1Z-5F100", "M5", "G0Z2", "M4S1200"]);
+    }
+
+    #[test]
+    fn cycle_modal_trois_trous_puis_g80() {
+        let p = ["G21G90G17", "G0X0Y0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "X30", "G80", "G0Z10"];
+        let ex = run(&p);
+        on_sim(&ex);
+        assert_eq!(lines(&ex[2])[..3], ["G0X10Y0", "G0Z2", "G1Z-1F100"]);
+        // chaque trou : sa propre Expansion, rattachée à sa ligne source
+        assert_eq!((ex[3].source, ex[4].source), (3, 4));
+        assert_eq!(ex[3].mode, Mode::Emulated);
+        assert_eq!(lines(&ex[3]), ["G0X20", "G1Z-1F100", "G0Z2", "G0Z-0.75", "G1Z-4", "G0Z2", "G0Z-3.75", "G1Z-5", "G0Z2"]);
+        assert_eq!(lines(&ex[4])[0], "G0X30");
+        assert!(ex[5].lines.is_empty(), "G80 : rien n'est envoyé");
+        assert_eq!((ex[6].mode, lines(&ex[6])), (Mode::Native, vec!["G0Z10"]));
+    }
+
+    #[test]
+    fn g91_avec_l3() {
+        let p = ["G21G90G17", "G0X0Y0Z10", "G91G81X10Z-5R-8L3F100", "G90G80"];
+        let ex = run(&p);
+        on_sim(&ex);
+        // R-8 depuis Z10 : R à Z2 ; Z-5 sous R : fond à Z-3 ; G98 : retour à Z10 (+13)
+        let h = ["G0X10", "G0Z-8", "G1Z-5F100", "G0Z13"];
+        let mut want = vec!["G91"];
+        for _ in 0..3 {
+            want.extend(h);
+        }
+        assert_eq!(lines(&ex[2]), want);
+        assert_eq!(lines(&ex[3]), ["G90"]);
+    }
+
+    #[test]
+    fn g20_et_g21_degagement() {
+        let ex = run(&["G20G90G17", "G0X0Y0Z0.5", "G83X1Y1Z-0.3R0.1Q0.15F10"]);
+        on_sim(&ex);
+        assert_eq!(lines(&ex[2]), ["G0X1Y1", "G0Z0.1", "G1Z-0.05F10", "G0Z0.1", "G0Z-0.04", "G1Z-0.2", "G0Z0.1", "G0Z-0.19", "G1Z-0.3", "G0Z0.5"]);
+        let ex = run(&["G21G90G17", "G0X0Y0Z5", "G83X1Y1Z-3R1Q1.5F200"]);
+        assert_eq!(lines(&ex[2])[4], "G0Z-0.25", "0,25 mm en G21");
+    }
+
+    #[test]
+    fn erreurs_claires() {
+        let t = Translator::new(Capabilities::default());
+        let pb = |p: &[&str]| t.check(p).into_iter().map(|p| (p.line, p.reason)).collect::<Vec<_>>();
+        let r = pb(&["G0Z10", "G81X0Y0Z5R2F100"]);
+        assert!(r.len() == 1 && r[0].1.contains("Z doit être sous R"), "{r:?}");
+        let r = pb(&["G0Z10", "G83X0Y0Z-5R2F100"]);
+        assert!(r[0].1.contains("Q (palier) absent ou nul"), "{r:?}");
+        let r = pb(&["G0Z10", "G83X0Y0Z-5R2Q0F100"]);
+        assert!(r[0].1.contains("Q (palier) absent ou nul"), "{r:?}");
+        let r = pb(&["G18", "G0Z10", "G81X0Y0Z-5R2F100"]);
+        assert!(r[0].1.contains("G17 seulement"), "{r:?}");
+        let r = pb(&["G0Z10", "G81X0Y0Z-5R2"]);
+        assert!(r[0].1.contains("F non définie"), "{r:?}");
+        let r = pb(&["G0Z10", "G84X0Y0Z-5R2F100"]);
+        assert!(r[0].1.contains("taraudage : nécessite synchro broche"), "{r:?}");
+        // programme correct : rien
+        assert!(pb(&["G0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "G80", "M30"]).is_empty());
+    }
+
+    #[test]
+    fn faux_grblhal_ligne_telle_quelle() {
+        let hal = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,0]", "[NEWOPT:ENUMS,RT+,HOME,TC]", "[FIRMWARE:grblHAL]"]);
+        let mut t = Translator::new(hal);
+        let p = ["G0X0Y0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "G80"];
+        assert!(t.check(&p).is_empty());
+        let ex: Vec<Expansion> = p.iter().enumerate().map(|(i, l)| t.translate(i, l).unwrap()).collect();
+        for (e, l) in ex.iter().zip(p) {
+            assert_eq!((e.mode, lines(e)), (Mode::Native, vec![l]));
+        }
+        assert!(ex[1].description.starts_with("G83"));
+    }
+
+    #[test]
+    fn reprise_sur_une_ligne_de_trou() {
+        let p = ["G21G90G17", "G0X0Y0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "X30", "G80"];
+        // état reconstruit depuis le début, machine remontée à Z50 par le préambule
+        let mut t = Translator::new(Capabilities::default());
+        t.replay(&p[..3]);
+        t.set_pos([10.0, 0.0, 50.0]);
+        let e = t.translate(3, p[3]).unwrap();
+        assert_eq!(lines(&e)[..3], ["G0X20", "G0Z2", "G1Z-1F100"], "trou refait au complet");
+        assert_eq!(t.expansion_at(&p, 4).unwrap().unwrap().lines[0], "G0X30");
+    }
+}

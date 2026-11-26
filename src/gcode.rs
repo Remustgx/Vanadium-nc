@@ -464,11 +464,17 @@ pub(crate) fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
             code / 10
         )),
         430 => e(tr("G43 non supporté : GRBL n'accepte que G43.1 ; la longueur H de la table TOOL est appliquée par le logiciel au M6").into()),
-        730 | 740 | 760 | 810..=890 if code % 10 == 0 => e(t!(
-            "cycle fixe G{} non supporté par GRBL : développe-le en G0/G1 (VPS « Perçage » le fait)", "canned cycle G{} not supported by GRBL: expand it into G0/G1 (VPS drilling does it)",
+        // cycles de perçage émulés par le traducteur (core/cycles.rs)
+        730 | 810 | 820 | 830 | 850 | 860 | 890 => Some((
+            Level::Info,
+            t!("cycle G{} : émulé par le logiciel en G0/G1/G4 (sur grblHAL : exécuté par le contrôleur)", "cycle G{}: emulated by the software with G0/G1/G4 (on grblHAL: executed by the controller)", code / 10),
+        )),
+        980 | 990 => None,
+        840 => e(tr("G84 : taraudage : nécessite synchro broche (non émulé)").into()),
+        740 | 760 | 870 | 880 => e(t!(
+            "cycle fixe G{} non supporté par GRBL (non émulé)", "canned cycle G{} not supported by GRBL (not emulated)",
             code / 10
         )),
-        980 | 990 => e(t!("G{} (plan de retrait des cycles fixes) non supporté par GRBL", "G{} (canned cycle retract plane) not supported by GRBL", code / 10)),
         120 | 130 => e(t!("G{} (poche circulaire industrielle) non supporté : utilise VPS « Poche circulaire »", "G{} (industrielle circular pocket) not supported: use VPS “CIRC POCKET”", code / 10)),
         640 => e(tr("G64 non supporté : GRBL travaille toujours en G61 (arrêt exact)").into()),
         650 => e(tr("G65 (appel de macro) non supporté par GRBL").into()),
@@ -544,8 +550,13 @@ pub fn check(raw: &[String]) -> Vec<Issue> {
                 }
             }
         }
+        // mots du cycle de perçage (R, Q, P, L) : pris en charge par l'émulation
+        let drill = words(&cl).iter().any(|(c, v)| *c == 'G' && matches!((v * 10.0).round() as i32, 730 | 810 | 820 | 830 | 850 | 860 | 890));
         for (c, v) in words(&cl) {
             let code = (v * 10.0).round() as i32;
+            if drill && matches!(c, 'Q' | 'R' | 'P' | 'L') {
+                continue;
+            }
             let issue = match c {
                 'G' => g_issue(code, &cl),
                 'M' => {
@@ -650,9 +661,9 @@ mod tests {
         assert!(at(3).iter().any(|i| i.msg.contains("G43 non supporté")));
         assert!(at(3).iter().any(|i| i.msg.contains("mot H")));
         assert!(at(4).iter().any(|i| i.msg.contains("G41")));
-        assert!(at(5).iter().any(|i| i.msg.contains("G81")));
-        assert!(at(6).iter().any(|i| i.msg.contains("G83")));
-        assert!(at(6).iter().any(|i| i.msg.contains("mot Q")));
+        assert!(at(5).iter().any(|i| i.msg.contains("G81") && i.level == Level::Info), "G81 émulé");
+        assert!(at(6).iter().any(|i| i.msg.contains("G83") && i.level == Level::Info));
+        assert!(!at(6).iter().any(|i| i.msg.contains("mot Q")), "Q fait partie du cycle émulé");
         assert!(at(7).is_empty(), "G43.1 est supporté");
         assert!(at(8).is_empty(), "block delete accepté");
         assert!(at(9).is_empty());

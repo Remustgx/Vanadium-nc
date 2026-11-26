@@ -96,6 +96,7 @@ const TABLE: &[(&str, &str)] = &[
     ("M8 : arrosage liquide", "M8: flood coolant"),
     ("M7 : brouillard", "M7: mist"),
     ("M9 : arrosage arrêté", "M9: coolant off"),
+    ("G84 : taraudage : nécessite synchro broche (non émulé)", "G84: tapping: requires spindle sync (not emulated)"),
     ("Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)", "Open the interface without a machine (edit, VPS, LIST PROG)"),
     ("Arrosage liquide", "Flood coolant"),
     ("Arrêt", "Off"),

@@ -830,6 +830,8 @@ pub struct App {
     fault: Option<String>,
     /// Nombre d'étapes de la routine en cours (panneau SOUS-PROGRAMME).
     routine_total: usize,
+    /// (ligne, caps_gen, expansion) de la ligne en cours, pour le panneau SOUS-PROGRAMME.
+    sub_cache: Option<(usize, u64, Option<Expansion>)>,
     cool_guess: Option<((bool, bool), Instant)>,
     mdi_lines: Vec<String>,
     history: Vec<Hist>,
@@ -938,6 +940,7 @@ impl App {
             emu_view: None,
             fault: None,
             routine_total: 0,
+            sub_cache: None,
             cool_guess: None,
             mdi_lines: vec![],
             history: vec![],
@@ -2046,13 +2049,13 @@ impl App {
                     }
                 }
                 UiAct::ViewEmulation => {
+                    // état modal reconstruit depuis le début (cycle actif, R, Q, Z...)
                     let e = &self.edit;
                     let n = line_of_char(&e.text, e.cursor.1);
-                    let raw = e.text.split('\n').nth(n).unwrap_or("");
-                    let cl = gcode::clean_line(raw);
-                    let cl = cl.strip_prefix('/').unwrap_or(&cl).to_string();
-                    let r = Translator::new(self.caps.clone()).translate(n, &cl);
-                    self.emu_view = Some((n, r));
+                    let lines: Vec<&str> = e.text.split('\n').collect();
+                    if let Some(r) = Translator::new(self.caps.clone()).expansion_at(&lines, n) {
+                        self.emu_view = Some((n, r));
+                    }
                 }
                 UiAct::Rewind => {
                     if self.streaming || self.routine.is_some() {
@@ -2255,6 +2258,7 @@ impl eframe::App for App {
         self.tick_routine();
 
         self.recheck_edit();
+        self.refresh_sub_cache();
         match &self.routine {
             Some(r) => self.routine_total = self.routine_total.max(r.steps.len()),
             None => self.routine_total = 0,
@@ -3029,27 +3033,48 @@ impl App {
         if !self.streaming || self.mdi_running {
             return None;
         }
-        let p = self.prog.as_ref()?;
         let line = self.active_line();
-        let raw = p.clean.get(line)?;
-        let tr = Translator::new(self.caps.clone());
-        let uses = tr.uses(raw);
-        let u = uses.first()?;
+        let x = match &self.sub_cache {
+            Some((l, g, x)) if *l == line && *g == self.caps_gen => x.clone()?,
+            _ => return None,
+        };
         let title = t!("SOUS-PROGRAMME — ligne {}", "SUBPROGRAM — line {}", line + 1);
-        let desc = format!("{} {}", u.feature.code, if crate::i18n::en() { u.feature.description.1 } else { u.feature.description.0 });
-        match u.mode {
-            Some(Mode::Emulated) => {
-                let x = tr.translate(line, raw).ok()?;
+        match x.mode {
+            Mode::Emulated => {
                 let n = x.lines.len();
+                if n == 0 {
+                    return None;
+                }
                 // sous-ligne en cours : celle qui suit la dernière terminée
                 let cur = match self.sub_at {
-                    Some(at) if at.source == line => (at.sub + 1).min(n.saturating_sub(1)),
+                    Some(at) if at.source == line => (at.sub + 1).min(n - 1),
                     _ => 0,
                 };
-                Some(SubInfo { title, lines: x.lines, cur: Some(cur), progress: format!("{}/{n}", cur + 1), note: Some(desc) })
+                Some(SubInfo { title, lines: x.lines, cur: Some(cur), progress: format!("{}/{n}", cur + 1), note: Some(x.description) })
             }
-            _ => Some(SubInfo { title, lines: vec![raw.clone()], cur: None, progress: String::new(), note: Some(format!("{desc} · {}", t!("exécuté par le contrôleur (natif)", "executed by the controller (native)"))) }),
+            Mode::Native if !x.description.is_empty() => Some(SubInfo {
+                title,
+                lines: x.lines,
+                cur: None,
+                progress: String::new(),
+                note: Some(format!("{} · {}", x.description, t!("exécuté par le contrôleur (natif)", "executed by the controller (native)"))),
+            }),
+            Mode::Native => None,
         }
+    }
+
+    /// Expansion de la ligne en cours, état modal reconstruit (recalculée quand la ligne change).
+    fn refresh_sub_cache(&mut self) {
+        if !self.streaming || self.mdi_running {
+            self.sub_cache = None;
+            return;
+        }
+        let line = self.active_line();
+        if matches!(&self.sub_cache, Some((l, g, _)) if *l == line && *g == self.caps_gen) {
+            return;
+        }
+        let x = self.prog.as_ref().and_then(|p| Translator::new(self.caps.clone()).expansion_at(&p.clean, line)).and_then(|r| r.ok());
+        self.sub_cache = Some((line, self.caps_gen, x));
     }
 
     fn sub_panel(&self, ui: &mut egui::Ui) {

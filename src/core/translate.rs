@@ -10,6 +10,7 @@
 //! `FEATURES` (codes au-delà de GRBL 1.1) et du contrôle GRBL de base.
 
 use super::caps::{Capabilities, Firmware};
+use super::cycles::{self, Modal};
 use crate::gcode::{self, Level};
 
 fn has(w: &[(char, f64)], c: char, code10: i32) -> bool {
@@ -38,12 +39,29 @@ pub struct Feature {
     pub native: fn(&Capabilities) -> bool,
     /// (fr, en) : ce qu'il faut pour l'exécuter, ex. « nécessite grblHAL avec synchro broche ».
     pub requires: (&'static str, &'static str),
-    /// Émulation : lignes GRBL 1.1 équivalentes (None = pas encore d'émulation).
-    pub emulate: Option<fn(&str) -> Vec<String>>,
+    /// Émulation possible quand ce n'est pas natif.
+    pub emulate: Emu,
+}
+
+#[derive(Clone, Copy)]
+pub enum Emu {
+    /// Pas d'émulation : bloqué si ce n'est pas natif.
+    No,
+    /// Lignes équivalentes, sans état (prévu pour les prochaines émulations ; utilisé par les tests).
+    #[allow(dead_code)]
+    Lines(fn(&str) -> Vec<String>),
+    /// Cycles de perçage : générés par l'état modal du traducteur (cycles.rs).
+    Drill,
+}
+
+impl Emu {
+    pub fn is_some(&self) -> bool {
+        !matches!(self, Emu::No)
+    }
 }
 
 fn drill(w: &[(char, f64)]) -> bool {
-    w.iter().any(|(c, v)| *c == 'G' && matches!((v * 10.0).round() as i32, 730 | 810 | 820 | 830 | 840 | 850 | 860 | 870 | 880 | 890 | 980 | 990))
+    w.iter().any(|(c, v)| *c == 'G' && cycles::Cyc::from10((v * 10.0).round() as i32).is_some())
 }
 
 /// Registre des fonctions étendues. Les émulations s'ajoutent ici.
@@ -55,7 +73,7 @@ pub static FEATURES: &[Feature] = &[
         consumes: |c, v| (c == 'G' && v == 760) || matches!(c, 'P' | 'Q' | 'R' | 'H' | 'E' | 'L' | 'I' | 'J' | 'K'),
         native: |c| c.spindle_sync,
         requires: ("nécessite grblHAL avec synchro broche", "requires grblHAL with spindle sync"),
-        emulate: None,
+        emulate: Emu::No,
     },
     Feature {
         code: "G33",
@@ -64,16 +82,34 @@ pub static FEATURES: &[Feature] = &[
         consumes: |c, v| (c == 'G' && v == 330) || c == 'K',
         native: |c| c.spindle_sync,
         requires: ("nécessite grblHAL avec synchro broche", "requires grblHAL with spindle sync"),
-        emulate: None,
+        emulate: Emu::No,
     },
     Feature {
-        code: "G73/G81-G89",
+        code: "G73/G81-G83/G85/G86/G89",
         description: ("cycle de perçage", "drilling cycle"),
         matches: drill,
-        consumes: |c, v| (c == 'G' && matches!(v, 730 | 800 | 810 | 820 | 830 | 840 | 850 | 860 | 870 | 880 | 890 | 980 | 990)) || matches!(c, 'Q' | 'R' | 'L' | 'P'),
+        consumes: |c, v| (c == 'G' && cycles::is_cycle_g(v)) || matches!(c, 'Q' | 'R' | 'L' | 'P'),
         native: |c| c.drill_cycles,
-        requires: ("nécessite un contrôleur avec cycles de perçage (grblHAL)", "requires a controller with drilling cycles (grblHAL)"),
-        emulate: None,
+        requires: ("", ""),
+        emulate: Emu::Drill,
+    },
+    Feature {
+        code: "G84",
+        description: ("taraudage", "tapping"),
+        matches: |w| has(w, 'G', 840),
+        consumes: |c, v| (c == 'G' && cycles::is_cycle_g(v)) || matches!(c, 'Q' | 'R' | 'L' | 'P'),
+        native: |c| c.drill_cycles && c.spindle_sync,
+        requires: ("taraudage : nécessite synchro broche (non émulé)", "tapping: requires spindle sync (not emulated)"),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "G87/G88",
+        description: ("alésage arrière / arrêt manuel", "back boring / manual stop"),
+        matches: |w| has(w, 'G', 870) || has(w, 'G', 880),
+        consumes: |c, v| (c == 'G' && cycles::is_cycle_g(v)) || matches!(c, 'Q' | 'R' | 'L' | 'P'),
+        native: |c| c.drill_cycles,
+        requires: ("non émulé : nécessite un contrôleur avec cycles natifs (grblHAL)", "not emulated: requires a controller with native cycles (grblHAL)"),
+        emulate: Emu::No,
     },
     Feature {
         code: "G43 H / G10 L1 / M61",
@@ -82,7 +118,7 @@ pub static FEATURES: &[Feature] = &[
         consumes: |c, v| (c == 'G' && matches!(v, 430 | 100)) || (c == 'M' && v == 610) || matches!(c, 'H' | 'L' | 'P' | 'Q'),
         native: |c| c.tool_table,
         requires: ("nécessite un contrôleur avec table d'outils (grblHAL)", "requires a controller with a tool table (grblHAL)"),
-        emulate: None,
+        emulate: Emu::No,
     },
     Feature {
         code: "G5/G5.1",
@@ -91,7 +127,7 @@ pub static FEATURES: &[Feature] = &[
         consumes: |c, v| (c == 'G' && matches!(v, 50 | 51)) || matches!(c, 'I' | 'J' | 'P' | 'Q'),
         native: |c| c.firmware == Firmware::GrblHal,
         requires: ("nécessite grblHAL", "requires grblHAL"),
-        emulate: None,
+        emulate: Emu::No,
     },
     Feature {
         code: "G50/G51",
@@ -100,7 +136,7 @@ pub static FEATURES: &[Feature] = &[
         consumes: |c, v| (c == 'G' && matches!(v, 500 | 510)) || matches!(c, 'I' | 'J' | 'K' | 'P'),
         native: |c| c.firmware == Firmware::GrblHal,
         requires: ("nécessite grblHAL", "requires grblHAL"),
-        emulate: None,
+        emulate: Emu::No,
     },
 ];
 
@@ -171,6 +207,8 @@ pub struct Translator {
     caps: Capabilities,
     features: &'static [Feature],
     stack: Vec<Frame>,
+    /// État modal du programme (cycle actif, position, unités...).
+    m: Modal,
 }
 
 /// Fonction étendue utilisée par une ligne, et comment elle sera exécutée.
@@ -186,7 +224,31 @@ impl Translator {
     }
 
     pub fn with_features(caps: Capabilities, features: &'static [Feature]) -> Self {
-        Self { caps, features, stack: Vec::new() }
+        Self { caps, features, stack: Vec::new(), m: Modal::default() }
+    }
+
+    /// Même contrôleur, état modal neuf (pour vérifier ou rejouer un programme).
+    fn fresh(&self) -> Self {
+        Self::with_features(self.caps.clone(), self.features)
+    }
+
+    /// Position actuelle de la machine (mm, repère pièce), lue dans le dernier rapport d'état.
+    pub fn set_pos(&mut self, p: [f64; 3]) {
+        self.m.pos = p.map(Some);
+    }
+
+    /// Rejoue des lignes sans rien envoyer : reconstruit l'état modal (reprise de programme).
+    pub fn replay<S: AsRef<str>>(&mut self, lines: &[S]) {
+        for (i, l) in lines.iter().enumerate() {
+            let _ = self.translate(i, l.as_ref());
+        }
+    }
+
+    /// Expansion de la ligne `n` d'un programme, état modal reconstruit depuis le début.
+    pub fn expansion_at<S: AsRef<str>>(&self, lines: &[S], n: usize) -> Option<Result<Expansion, Problem>> {
+        let mut t = self.fresh();
+        t.replay(&lines[..n.min(lines.len())]);
+        Some(t.translate(n, lines.get(n)?.as_ref()))
     }
 
     /// Fonctions étendues utilisées par la ligne.
@@ -209,8 +271,9 @@ impl Translator {
             .collect()
     }
 
-    /// Problèmes d'une ligne source (index `n`).
-    pub fn check_line(&self, n: usize, raw: &str) -> Vec<Problem> {
+    /// Problèmes d'une ligne source (index `n`), sans l'état modal.
+    /// `in_cycle` : un cycle de perçage est actif (R, Q, P, L sont alors des mots du cycle).
+    fn check_line(&self, n: usize, raw: &str, in_cycle: bool) -> Vec<Problem> {
         let mut out: Vec<Problem> = Vec::new();
         let mut push = |code: String, reason: String| {
             if !out.iter().any(|p| p.reason == reason) {
@@ -243,6 +306,9 @@ impl Translator {
             if uses.iter().any(|u| (u.feature.consumes)(c, code)) {
                 continue;
             }
+            if in_cycle && (matches!(c, 'R' | 'Q' | 'P' | 'L') || (c == 'G' && cycles::is_cycle_g(code))) {
+                continue;
+            }
             let issue = match c {
                 'G' => gcode::g_issue(code, &cl),
                 'M' if code % 10 != 0 => Some((Level::Error, t!("M{v} non supporté", "M{v} not supported"))),
@@ -257,29 +323,52 @@ impl Translator {
         out
     }
 
-    /// Tout le programme : la liste des lignes qui bloquent CYCLE START.
-    pub fn check(&self, lines: &[String]) -> Vec<Problem> {
-        lines.iter().enumerate().flat_map(|(n, l)| self.check_line(n, l)).collect()
+    /// Tout le programme : la liste des lignes qui bloquent CYCLE START
+    /// (avec l'état modal : cycles actifs, validation de R, Z, Q, F, plan).
+    pub fn check<S: AsRef<str>>(&self, lines: &[S]) -> Vec<Problem> {
+        let mut t = self.fresh();
+        lines.iter().enumerate().filter_map(|(n, l)| t.translate(n, l.as_ref()).err()).collect()
     }
 
     /// Expansion d'une ligne source (déjà débarrassée de « / », M1 et M6 par l'envoyeur).
-    /// Erreur : la ligne est impossible avec ce contrôleur (le filet de sécurité
-    /// arrête tout avant de l'envoyer).
-    pub fn translate(&self, source: usize, line: &str) -> Result<Expansion, Problem> {
-        if let Some(p) = self.check_line(source, line).into_iter().next() {
+    /// Met à jour l'état modal. Erreur : la ligne est impossible avec ce contrôleur
+    /// (le filet de sécurité arrête tout avant de l'envoyer).
+    pub fn translate(&mut self, source: usize, line: &str) -> Result<Expansion, Problem> {
+        let cl = gcode::clean_line(line);
+        let cl = cl.strip_prefix('/').unwrap_or(&cl).to_string();
+        if cl.is_empty() || cl.starts_with('$') {
+            return Ok(Expansion::native(source, line));
+        }
+        let w = gcode::words(&cl);
+        let in_cycle = self.m.cycle_active() || drill(&w);
+        let emulate = !self.caps.drill_cycles;
+        if let Some(p) = self.check_line(source, &cl, in_cycle).into_iter().next() {
+            let _ = self.m.line(&w, &cl, emulate); // l'état suit quand même
             return Err(p);
         }
-        for u in self.uses(line) {
-            if let (Some(Mode::Emulated), Some(emu)) = (u.mode, u.feature.emulate) {
-                let f = u.feature;
-                return Ok(Expansion { source, description: format!("{} {}", f.code, txt(f.description.0, f.description.1)), mode: Mode::Emulated, lines: emu(line) });
+        let desc = |m: &Modal| m.cycle.as_ref().map(|c| format!("{} {}", c.kind.name(), txt(c.kind.label().0, c.kind.label().1)));
+        match self.m.line(&w, &cl, emulate) {
+            Err(reason) => {
+                let code = self.m.cycle.as_ref().map_or("G8x", |c| c.kind.name()).to_string();
+                Err(Problem { line: source, code, reason })
+            }
+            Ok(Some(lines)) => Ok(Expansion { source, description: desc(&self.m).unwrap_or_else(|| "G80".into()), mode: Mode::Emulated, lines }),
+            Ok(None) => {
+                for u in self.uses(&cl) {
+                    if let (Some(Mode::Emulated), Emu::Lines(emu)) = (u.mode, u.feature.emulate) {
+                        let f = u.feature;
+                        return Ok(Expansion { source, description: format!("{} {}", f.code, txt(f.description.0, f.description.1)), mode: Mode::Emulated, lines: emu(line) });
+                    }
+                }
+                let mut e = Expansion::native(source, line);
+                if let Some(d) = desc(&self.m).filter(|_| in_cycle) {
+                    e.description = d; // cycle natif (grblHAL)
+                } else if let Some(u) = self.uses(&cl).into_iter().next() {
+                    e.description = format!("{} {}", u.feature.code, txt(u.feature.description.0, u.feature.description.1));
+                }
+                Ok(e)
             }
         }
-        let mut e = Expansion::native(source, line);
-        if let Some(u) = self.uses(line).into_iter().next() {
-            e.description = format!("{} {}", u.feature.code, txt(u.feature.description.0, u.feature.description.1));
-        }
-        Ok(e)
     }
 
     /// Empile une expansion : ses lignes passent avant le reste.
@@ -323,7 +412,7 @@ mod tests {
 
     #[test]
     fn natif_passe_tel_quel() {
-        let t = Translator::new(Capabilities::default());
+        let mut t = Translator::new(Capabilities::default());
         let e = t.translate(4, "G1X10F300").unwrap();
         assert_eq!(e.mode, Mode::Native);
         assert_eq!(e.lines, vec!["G1X10F300".to_string()]);
@@ -336,7 +425,8 @@ mod tests {
         let prog = ["G0X0", "G1X1", "", "G1X2"];
         let mut seen = vec![];
         for (i, l) in prog.iter().enumerate() {
-            t.push(t.translate(i, l).unwrap());
+            let e = t.translate(i, l).unwrap();
+            t.push(e);
             while let Some((p, l)) = t.next_line() {
                 seen.push((p.source, p.sub, p.of, l));
             }
@@ -362,7 +452,7 @@ mod tests {
     #[test]
     fn g76_bloque_sur_grbl_11() {
         let p = prog(&["G21G90", "G0X0Z2", "G76X-10Z-20P1.5K0.9", "M30"]);
-        let t = Translator::new(Capabilities::default());
+        let mut t = Translator::new(Capabilities::default());
         let pb = t.check(&p);
         assert_eq!(pb.len(), 1, "{pb:?}");
         assert_eq!((pb[0].line, pb[0].code.as_str()), (2, "G76"));
@@ -385,12 +475,12 @@ mod tests {
         // les capacités le permettent : autorisé, envoyé en natif
         let mut ss = hal;
         ss.spindle_sync = true;
-        let t = Translator::new(ss);
+        let mut t = Translator::new(ss);
         assert!(t.check(&p).is_empty());
         let e = t.translate(1, &p[1]).unwrap();
         assert_eq!((e.mode, e.lines.len()), (Mode::Native, 1));
         assert!(e.description.starts_with("G76"));
-        // sur GRBL 1.1 : G76 et G81 bloqués
-        assert_eq!(Translator::new(Capabilities::default()).check(&p).len(), 2);
+        // sur GRBL 1.1 : G76 bloqué, G81 émulé
+        assert_eq!(Translator::new(Capabilities::default()).check(&p).len(), 1);
     }
 }

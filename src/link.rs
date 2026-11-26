@@ -104,8 +104,15 @@ struct Stream {
 
 impl Stream {
     /// `start` est toujours une ligne source : la reprise repart au début de la ligne,
-    /// jamais au milieu d'une expansion.
-    fn new(lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, tr: Translator) -> Self {
+    /// jamais au milieu d'une expansion. L'état modal (cycle de perçage actif, R, Q,
+    /// Z, G98/G99, F) est reconstruit en rejouant les lignes d'avant ; `pos` est la
+    /// position de la machine (dernier rapport d'état), suivie à travers le préambule.
+    fn new(lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, mut tr: Translator, pos: Option<[f64; 3]>) -> Self {
+        tr.replay(&lines[..start.min(lines.len())]);
+        if let Some(p) = pos {
+            tr.set_pos(p);
+        }
+        tr.replay(&preamble);
         Self {
             lines,
             next: start,
@@ -232,6 +239,8 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
 
     let mut manual: VecDeque<(Kind, String)> = VecDeque::new();
     let mut caps = Capabilities::default();
+    // position pièce du dernier rapport d'état (mm) : point de départ du suivi des cycles
+    let mut last_wpos: Option<[f64; 3]> = None;
     let mut caps_rx = Capabilities::default();
     let mut in_flight: RxWindow<Kind> = RxWindow::new(caps.rx_buffer);
     let mut stream: Option<Stream> = None;
@@ -275,7 +284,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                     bd = c;
                 }
                 Ok(Cmd::StartFile { lines, start, preamble, tool }) => {
-                    stream = Some(Stream::new(lines, start, preamble, tool, Translator::new(caps.clone())));
+                    stream = Some(Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()), last_wpos));
                 }
                 Ok(Cmd::ResumeFile) => {
                     if let Some(s) = stream.as_mut() {
@@ -371,6 +380,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
 
             if line.starts_with('<') {
                 if let Some(st) = parser.parse(&line) {
+                    last_wpos = Some(st.wpos);
                     emit(Event::Status(st));
                 }
             } else if line == "ok" || line.starts_with("error:") {
@@ -487,7 +497,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::translate::{Feature, Mode, FEATURES};
+    use crate::core::translate::{Emu, Feature, Mode, FEATURES};
 
     /// Émulation de test : M100 → 3 lignes.
     static TEST_FEATURES: &[Feature] = &[Feature {
@@ -497,12 +507,12 @@ mod tests {
         consumes: |c, v| c == 'M' && v == 1000,
         native: |_| false,
         requires: ("", ""),
-        emulate: Some(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
+        emulate: Emu::Lines(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
     }];
 
     fn stream(lines: &[&str], start: usize, features: &'static [Feature]) -> Stream {
         let lines = lines.iter().map(|s| s.to_string()).collect();
-        Stream::new(lines, start, vec![], 0, Translator::with_features(Capabilities::default(), features))
+        Stream::new(lines, start, vec![], 0, Translator::with_features(Capabilities::default(), features), None)
     }
 
     /// Tout ce que `prepare` produit, sans pause (comme si chaque pause était reprise).
@@ -580,6 +590,30 @@ mod tests {
         let e = s.prepare(false, false, false).unwrap_err();
         assert_eq!(e.line, 1);
         assert!(s.pending.is_empty());
+    }
+
+    #[test]
+    fn single_block_g83_emule() {
+        // GRBL 1.1 : G83 émulé ; un CYCLE START = une ligne générée
+        let mut s = stream(&["G21G90G17", "G0X0Y0Z10", "G83X10Y0Z-5R2Q3F100"], 2, FEATURES);
+        let mut sent = vec![];
+        for _ in 0..50 {
+            s.prepare(true, false, false).unwrap();
+            let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
+            if v.iter().any(|(k, _)| *k == Kind::EndSync) {
+                break;
+            }
+            assert_eq!(v.len(), 2, "une ligne puis la pause : {v:?}");
+            assert!(matches!(s.waiting, Some(Pause::SingleBlock)));
+            if let (Kind::File(p), l) = &v[0] {
+                assert_eq!((p.source, p.mode), (2, Mode::Emulated));
+                sent.push((p.sub, l.clone()));
+            }
+            s.waiting = None; // CYCLE START
+        }
+        assert_eq!(sent.len(), 10);
+        assert_eq!(sent[0], (0, "G0X10Y0".to_string()));
+        assert_eq!(sent.iter().map(|x| x.0).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>());
     }
 
     #[test]
