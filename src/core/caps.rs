@@ -29,6 +29,8 @@ pub struct Capabilities {
     pub single_block: bool,
     /// M1 (OPTION STOP) géré par le contrôleur.
     pub optional_stop: bool,
+    /// Repères G59.1, G59.2, G59.3 (en plus de G54 à G59).
+    pub extra_wcs: bool,
 }
 
 impl Default for Capabilities {
@@ -45,6 +47,7 @@ impl Default for Capabilities {
             spindle_sync: false,
             single_block: false,
             optional_stop: false,
+            extra_wcs: false,
         }
     }
 }
@@ -107,6 +110,7 @@ impl Capabilities {
         self.drill_cycles = true;
         self.single_block = true;
         self.optional_stop = true;
+        self.extra_wcs = true;
     }
 
     #[cfg(test)]
@@ -125,7 +129,7 @@ impl Capabilities {
             Firmware::GrblHal => "grblHAL",
         };
         let mut s = format!("{fw} {} · {} axes · RX {}", self.version, self.axes, self.rx_buffer);
-        for (on, name) in [(self.native_m6, "M6"), (self.tool_table, "TOOLS"), (self.drill_cycles, "G81-89"), (self.spindle_sync, "SPINDLE SYNC")] {
+        for (on, name) in [(self.native_m6, "M6"), (self.tool_table, "TOOLS"), (self.drill_cycles, "G81-89"), (self.spindle_sync, "SPINDLE SYNC"), (self.extra_wcs, "G59.1-G59.3")] {
             if on {
                 s += " · ";
                 s += name;

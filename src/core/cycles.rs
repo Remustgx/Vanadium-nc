@@ -225,7 +225,7 @@ impl Modal {
         let g = gs(w);
         let u = self.u();
         let axes = |w: &[(char, f64)]| [get(w, 'X'), get(w, 'Y'), get(w, 'Z')];
-        if g.iter().any(|c| matches!(c, 280 | 281 | 300 | 301 | 540 | 550 | 560 | 570 | 580 | 590 | 921 | 922)) {
+        if g.iter().any(|c| matches!(c, 280 | 281 | 300 | 301 | 540 | 550 | 560 | 570 | 580 | 590 | 591 | 592 | 593 | 921 | 922)) {
             self.pos = [None; 3];
             return;
         }

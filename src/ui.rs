@@ -224,6 +224,9 @@ fn wcs_index(k: &str) -> Option<usize> {
         "G57" => Some(3),
         "G58" => Some(4),
         "G59" => Some(5),
+        "G59.1" => Some(6),
+        "G59.2" => Some(7),
+        "G59.3" => Some(8),
         _ => None,
     }
 }
@@ -889,8 +892,8 @@ pub struct App {
     track_prev: [f64; 3],
     mem_cache: Option<(usize, MemInfo)>,
 
-    wcs_edit: [[f64; 3]; 6],
-    wcs_dirty: [bool; 6],
+    wcs_edit: [[f64; 3]; 9],
+    wcs_dirty: [bool; 9],
 
     tools: Vec<Tool>,
     settings: Settings,
@@ -991,8 +994,8 @@ impl App {
             exec_line: None,
             track_prev: [0.0; 3],
             mem_cache: None,
-            wcs_edit: [[0.0; 3]; 6],
-            wcs_dirty: [false; 6],
+            wcs_edit: [[0.0; 3]; 9],
+            wcs_dirty: [false; 9],
             tools,
             settings,
             saved,
@@ -1780,6 +1783,8 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                // retour à l'écran de démarrage ; au prochain CONNECT, l'écran POWER UP revient
+                self.splash_done = false;
                 self.powered_up = false;
                 self.grbl_ready = false;
                 self.tx = None;
@@ -3798,8 +3803,10 @@ impl App {
                     ui.label(head(t));
                 }
                 ui.end_row();
-                for n in 0..6 {
-                    let name = format!("G{}", 54 + n);
+                // G59.1 à G59.3 : seulement si le contrôleur les a (grblHAL)
+                let n_wcs = if self.caps.extra_wcs { 9 } else { 6 };
+                for n in 0..n_wcs {
+                    let name = if n < 6 { format!("G{}", 54 + n) } else { format!("G59.{}", n - 5) };
                     let on = active == name;
                     let fill = if on { tc::ACCENT_BG } else { CARD_HI };
                     if tc::btn(ui, &name, vec2(70.0, 42.0), fill, free || on).on_hover_text(tr("Activer ce repère")).clicked() && free && !on {

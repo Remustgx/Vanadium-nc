@@ -121,6 +121,15 @@ pub static FEATURES: &[Feature] = &[
         emulate: Emu::No,
     },
     Feature {
+        code: "G59.1/G59.2/G59.3",
+        description: ("repères pièce supplémentaires", "extra work offsets"),
+        matches: |w| has(w, 'G', 591) || has(w, 'G', 592) || has(w, 'G', 593),
+        consumes: |c, v| c == 'G' && matches!(v, 591 | 592 | 593),
+        native: |c| c.extra_wcs,
+        requires: ("nécessite grblHAL (9 repères)", "requires grblHAL (9 work offsets)"),
+        emulate: Emu::No,
+    },
+    Feature {
         code: "G5/G5.1",
         description: ("spline", "spline"),
         matches: |w| has(w, 'G', 50) || has(w, 'G', 51),
@@ -482,5 +491,14 @@ mod tests {
         assert!(e.description.starts_with("G76"));
         // sur GRBL 1.1 : G76 bloqué, G81 émulé
         assert_eq!(Translator::new(Capabilities::default()).check(&p).len(), 1);
+    }
+
+    #[test]
+    fn g59_1_selon_les_capacites() {
+        let p = prog(&["G59.1", "G10L2P7X0Y0Z0", "G0X0"]);
+        assert_eq!(Translator::new(Capabilities::default()).check(&p).len(), 1, "GRBL 1.1 : G59.1 bloqué");
+        let hal = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,0]", "[FIRMWARE:grblHAL]"]);
+        assert!(hal.extra_wcs);
+        assert!(Translator::new(hal).check(&p).is_empty());
     }
 }

@@ -28,7 +28,7 @@ pub struct Sim {
     last: Instant,
     mpos: [f64; 3],
     plan: [f64; 3],
-    wcs: [[f64; 3]; 6],
+    wcs: [[f64; 3]; 9],
     active: usize,
     g92: [f64; 3],
     tlo: f64,
@@ -84,7 +84,7 @@ impl Sim {
             last: Instant::now(),
             mpos: [-120.0, -80.0, -20.0],
             plan: [-120.0, -80.0, -20.0],
-            wcs: [[-200.0, -150.0, -60.0], [-100.0, -100.0, -50.0], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]],
+            wcs: [[-200.0, -150.0, -60.0], [-100.0, -100.0, -50.0], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]],
             active: 0,
             g92: [0.0; 3],
             tlo: 0.0,
@@ -348,9 +348,10 @@ impl Sim {
                 Ok(true)
             }
             "$#" => {
-                for i in 0..6 {
+                for i in 0..if self.hal { 9 } else { 6 } {
                     let w = self.wcs[i];
-                    self.say(&format!("[G{}:{:.3},{:.3},{:.3}]", 54 + i, w[0], w[1], w[2]));
+                    let name = if i < 6 { format!("G{}", 54 + i) } else { format!("G59.{}", i - 5) };
+                    self.say(&format!("[{name}:{:.3},{:.3},{:.3}]", w[0], w[1], w[2]));
                 }
                 let (a, b, c, p) = (self.g28, self.g30, self.g92, self.prb);
                 self.say(&format!("[G28:{:.3},{:.3},{:.3}]", a[0], a[1], a[2]));
@@ -459,6 +460,7 @@ impl Sim {
                         900 => self.abs = true,
                         910 => self.abs = false,
                         540 | 550 | 560 | 570 | 580 | 590 => self.active = ((g - 540) / 10) as usize,
+                        591 | 592 | 593 if self.hal => self.active = (g - 585) as usize,
                         530 => g53 = true,
                         40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 => non = Some(g),
                         930 | 940 | 400 | 610 | 901 | 911 => {}
@@ -513,7 +515,11 @@ impl Sim {
                 }
                 100 => {
                     let pn = pw.unwrap_or(0.0) as usize;
-                    let idx = if pn == 0 { self.active } else { (pn - 1).min(5) };
+                    let max = if self.hal { 8 } else { 5 };
+                    if pn > max + 1 {
+                        return Err(29);
+                    }
+                    let idx = if pn == 0 { self.active } else { pn - 1 };
                     match lw {
                         Some(2) => {
                             for k in 0..3 {

@@ -143,7 +143,7 @@ pub fn parse_bracket(line: &str) -> Option<Msg> {
     let (k, v) = inner.split_once(':')?;
     Some(match k {
         "GC" => Msg::Gc(v.split_whitespace().map(|s| s.to_string()).collect()),
-        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G28" | "G30" | "G92" => {
+        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3" | "G28" | "G30" | "G92" => {
             Msg::Offset(k.to_string(), parse3(v)?)
         }
         "TLO" => Msg::Tlo(v.trim().parse().ok()?),
@@ -171,7 +171,7 @@ impl Modal {
     pub fn wcs(&self) -> String {
         self.words
             .iter()
-            .find(|w| w.len() == 3 && w.starts_with("G5") && w != &"G53")
+            .find(|w| w.starts_with("G5") && (w.len() == 3 || w.starts_with("G59.")) && w != &"G53")
             .cloned()
             .unwrap_or_else(|| "G54".into())
     }
@@ -191,7 +191,7 @@ fn describe_fr(w: &str) -> (&'static str, &'static str) {
         "G3" => ("Mouvement", "Arc anti-horaire"),
         "G38.2" | "G38.3" | "G38.4" | "G38.5" => ("Mouvement", "Palpage"),
         "G80" => ("Mouvement", "Annulé"),
-        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" => ("Repère pièce", "Origine pièce active"),
+        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3" => ("Repère pièce", "Origine pièce active"),
         "G17" => ("Plan", "XY"),
         "G18" => ("Plan", "XZ"),
         "G19" => ("Plan", "YZ"),
