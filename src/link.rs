@@ -4,7 +4,7 @@
 //! de programme avec SINGLE BLOCK, OPTION STOP (M01), BLOCK DELETE (/)
 //! et l'arrêt au M6 pour le changement d'outil.
 
-use crate::core::transport::SerialT;
+use crate::core::transport::{SerialT, TcpT};
 pub use crate::core::transport::Transport;
 use crate::core::translate::{Pos, Problem, Translator};
 use crate::core::window::RxWindow;
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 pub const SIM_PORT: &str = "SIMULATION";
 /// Simulateur qui se présente comme grblHAL (tampon de 1024, M6 natif).
 pub const SIM_HAL_PORT: &str = "SIMULATION grblHAL";
+/// Entrée de la liste des ports : carte grblHAL par le réseau (adresse dans SETTING / à côté).
+pub const TCP_PORT: &str = "NETWORK (TCP)";
 const POLL: Duration = Duration::from_millis(150);
 /// Silence après l'ouverture du port, le temps que la carte redémarre : le bootloader
 /// d'un Arduino Mega reste bloqué si on lui envoie quoi que ce soit (« ? » compris).
@@ -32,6 +34,8 @@ pub enum Target {
     Serial(String, u32),
     Sim,
     SimHal,
+    /// grblHAL Ethernet / WiFi : « 192.168.5.1:23 ».
+    Tcp(String),
 }
 
 pub enum Cmd {
@@ -223,6 +227,8 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
         ctx.request_repaint();
     };
 
+    // réseau : pas de redémarrage de carte à l'ouverture, pas besoin d'attendre longtemps
+    let boot_wait = if matches!(target, Target::Tcp(_)) { Duration::from_millis(500) } else { BOOT_WAIT };
     let opened: Result<(Box<dyn Transport>, String), String> = match target {
         Target::Sim => Ok((Box::new(Sim::new()) as Box<dyn Transport>, SIM_PORT.to_string())),
         Target::SimHal => Ok((Box::new(Sim::new_hal()) as Box<dyn Transport>, SIM_HAL_PORT.to_string())),
@@ -231,6 +237,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             .open()
             .map(|p| (Box::new(SerialT(p)) as Box<dyn Transport>, format!("{n} @ {b}")))
             .map_err(|e| format!("Impossible d'ouvrir {n} : {e}")),
+        Target::Tcp(a) => TcpT::open(&a).map(|t| (Box::new(t) as Box<dyn Transport>, format!("tcp://{a}"))).map_err(|e| format!("Impossible de joindre {a} : {e}")),
     };
     let (mut port, name) = match opened {
         Ok(v) => v,
@@ -491,7 +498,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             out!(b"?");
             last_poll = Instant::now();
         }
-        if !greeted && t0.elapsed() > BOOT_WAIT {
+        if !greeted && t0.elapsed() > boot_wait {
             greeted = true; // carte qui ne redémarre pas à l'ouverture
             queries(&mut manual);
         }

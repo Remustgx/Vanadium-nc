@@ -10,7 +10,7 @@ use crate::keys;
 use crate::theme;
 use crate::core::translate::{Expansion, Mode, Pos, Problem, Translator};
 use crate::core::Capabilities;
-use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT};
+use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT, TCP_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::routines::{self, PCtx, Routine, Step, Wait};
 use crate::vps::{self, Anchor, Side, Template};
@@ -1250,6 +1250,7 @@ impl App {
         let mut v: Vec<String> = serialport::available_ports()
             .map(|v| v.into_iter().map(|p| p.port_name).collect())
             .unwrap_or_default();
+        v.push(TCP_PORT.to_string());
         v.push(SIM_PORT.to_string());
         v.push(SIM_HAL_PORT.to_string());
         self.ports = v;
@@ -1267,6 +1268,7 @@ impl App {
         let target = match self.port.as_str() {
             SIM_PORT => Target::Sim,
             SIM_HAL_PORT => Target::SimHal,
+            TCP_PORT => Target::Tcp(self.settings.tcp_addr.trim().to_string()),
             _ => Target::Serial(self.port.clone(), self.baud),
         };
         self.caps = Capabilities::default();
@@ -2691,11 +2693,17 @@ impl App {
                 ui.selectable_value(&mut self.port, p.clone(), RichText::new(p).size(17.0));
             }
         });
-        egui::ComboBox::from_id_salt("baud").width(86.0).selected_text(self.baud.to_string()).show_ui(ui, |ui| {
-            for b in [115200u32, 250000, 57600] {
-                ui.selectable_value(&mut self.baud, b, RichText::new(b.to_string()).size(17.0));
-            }
-        });
+        if self.port == TCP_PORT {
+            // carte grblHAL réseau : adresse au lieu de la vitesse
+            ui.add(egui::TextEdit::singleline(&mut self.settings.tcp_addr).hint_text("192.168.5.1:23").desired_width(170.0).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center))
+                .on_hover_text(t!("Adresse IP de la carte grblHAL (port 23 si absent)", "IP address of the grblHAL board (port 23 if omitted)"));
+        } else {
+            egui::ComboBox::from_id_salt("baud").width(86.0).selected_text(self.baud.to_string()).show_ui(ui, |ui| {
+                for b in [115200u32, 250000, 57600] {
+                    ui.selectable_value(&mut self.baud, b, RichText::new(b.to_string()).size(17.0));
+                }
+            });
+        }
         if ui.add(egui::Button::new(RichText::new("🔄").size(18.0)).min_size(vec2(44.0, 40.0))).on_hover_text(tr("Rafraîchir les ports")).clicked() {
             a.ui.push(UiAct::Refresh);
         }

@@ -66,6 +66,8 @@ pub struct Settings {
     /// Dernier port et vitesse utilisés (repris au démarrage).
     pub port: String,
     pub baud: u32,
+    /// Adresse d'une carte grblHAL réseau (port NETWORK (TCP)).
+    pub tcp_addr: String,
 }
 
 impl Default for Settings {
@@ -93,6 +95,7 @@ impl Default for Settings {
             power_up: true,
             port: String::new(),
             baud: 115200,
+            tcp_addr: "192.168.5.1:23".into(),
         }
     }
 }
@@ -143,7 +146,7 @@ impl Settings {
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\n", self.prog_dir, self.english, self.show_keys);
-        s += &format!("power_up={}\nport={}\nbaud={}\n", self.power_up, self.port, self.baud);
+        s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\n", self.power_up, self.port, self.baud, self.tcp_addr);
         s += &self.keys.to_text();
         s
     }
@@ -175,6 +178,7 @@ impl Settings {
             power_up: m.get("power_up").map(|v| *v != "false").unwrap_or(true),
             port: m.get("port").map(|v| v.to_string()).unwrap_or_default(),
             baud: m.get("baud").and_then(|v| v.parse().ok()).unwrap_or(115200),
+            tcp_addr: m.get("tcp_addr").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "192.168.5.1:23".into()),
             prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {
                 tip_d: f("p_tip_d", dp.tip_d),

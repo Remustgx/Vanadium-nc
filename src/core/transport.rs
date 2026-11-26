@@ -25,14 +25,15 @@ impl Transport for SerialT {
     }
 }
 
-/// grblHAL par le réseau (« telnet » brut). Prévu : pas encore proposé dans l'interface.
-#[allow(dead_code)]
+/// grblHAL par le réseau (« telnet » brut, port 23 par défaut).
 pub struct TcpT(pub TcpStream);
 
-#[allow(dead_code)]
 impl TcpT {
     pub fn open(addr: &str) -> io::Result<Self> {
-        let s = TcpStream::connect(addr)?;
+        use std::net::ToSocketAddrs;
+        let addr = if addr.contains(':') { addr.to_string() } else { format!("{addr}:23") };
+        let sa = addr.to_socket_addrs()?.next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "adresse introuvable"))?;
+        let s = TcpStream::connect_timeout(&sa, Duration::from_secs(3))?;
         s.set_read_timeout(Some(Duration::from_millis(10)))?;
         s.set_nodelay(true)?;
         Ok(Self(s))
