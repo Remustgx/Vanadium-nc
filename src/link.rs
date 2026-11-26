@@ -6,7 +6,7 @@
 
 use crate::core::transport::SerialT;
 pub use crate::core::transport::Transport;
-use crate::core::translate::{Pos, Translator};
+use crate::core::translate::{Pos, Problem, Translator};
 use crate::core::window::RxWindow;
 use crate::core::Capabilities;
 use crate::gcode::{self, SYNC};
@@ -60,7 +60,10 @@ pub enum Event {
     Msg(Msg),
     Setting(u32, f64),
     Synced(u64),
-    Progress { sent: usize, acked: usize },
+    /// `at` : position (ligne source, sous-ligne) de la dernière ligne terminée.
+    Progress { sent: usize, acked: usize, at: Pos },
+    /// Ligne impossible rencontrée en cours d'usinage : feed hold envoyé, rien d'envoyé d'elle.
+    Fault { line: usize, msg: String },
     Paused(Pause),
     FileEnd { ok: bool, msg: String },
     Alarm(u32),
@@ -97,6 +100,102 @@ struct Stream {
     tr: Translator,
     /// M6 de la ligne source en cours : pause une fois toutes ses lignes envoyées.
     m6_after: Option<Pause>,
+}
+
+impl Stream {
+    /// `start` est toujours une ligne source : la reprise repart au début de la ligne,
+    /// jamais au milieu d'une expansion.
+    fn new(lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, tr: Translator) -> Self {
+        Self {
+            lines,
+            next: start,
+            preamble: preamble.into(),
+            pending: VecDeque::new(),
+            paused: false,
+            waiting: None,
+            ending: false,
+            last_t: tool,
+            sent: start,
+            tr,
+            m6_after: None,
+        }
+    }
+
+    /// Remplit `pending` avec la ou les prochaines lignes à envoyer.
+    /// Erreur : la prochaine ligne source est impossible (rien n'est envoyé d'elle).
+    fn prepare(&mut self, sb: bool, opt: bool, bd: bool) -> Result<(), Problem> {
+        if !self.pending.is_empty() || self.paused || self.waiting.is_some() {
+            return Ok(());
+        }
+        if let Some(p) = self.preamble.pop_front() {
+            self.pending.push_back((Kind::Preamble, p));
+            return Ok(());
+        }
+        while self.pending.is_empty() {
+            // a) lignes de l'expansion en cours
+            if let Some((pos, l)) = self.tr.next_line() {
+                self.pending.push_back((Kind::File(pos), l));
+                if self.tr.is_idle() && self.m6_after.is_some() {
+                    self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
+                    self.waiting = self.m6_after.take();
+                } else if sb {
+                    // SINGLE BLOCK : une ligne envoyée (native ou émulée) par CYCLE START
+                    self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
+                    self.waiting = Some(Pause::SingleBlock);
+                }
+                continue;
+            }
+            // b) ligne source réduite à rien (« M6 » seul) : pause directe
+            if let Some(p) = self.m6_after.take() {
+                self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
+                self.waiting = Some(p);
+                break;
+            }
+            // c) ligne source suivante, traduite maintenant
+            if self.next >= self.lines.len() {
+                break;
+            }
+            let idx = self.next;
+            let mut l = self.lines[idx].clone();
+            if l.starts_with('/') {
+                if bd {
+                    self.next += 1;
+                    continue; // BLOCK DELETE actif : on saute la ligne
+                }
+                l = l[1..].to_string();
+            }
+            if l.is_empty() {
+                self.next += 1;
+                continue;
+            }
+            let m6 = gcode::has_m(&l, 6.0);
+            if m6 {
+                l = gcode::remove_m(&l, 6.0);
+            }
+            if gcode::has_m(&l, 1.0) {
+                // GRBL ignore M1 : on le remplace par M0 si OPTION STOP est actif
+                l = gcode::remove_m(&l, 1.0);
+                if opt {
+                    l.push_str("M0");
+                }
+            }
+            let e = self.tr.translate(idx, &l)?;
+            self.next += 1;
+            if let Some(t) = gcode::t_word(&l) {
+                self.last_t = t;
+            }
+            if m6 {
+                self.m6_after = Some(Pause::ToolChange { tool: self.last_t, line: idx });
+            }
+            self.tr.push(e);
+        }
+        if self.pending.is_empty() && self.next >= self.lines.len() && self.tr.is_idle() && self.waiting.is_none() && !self.ending {
+            // Dernière synchro : la fin est annoncée quand la machine a vraiment fini.
+            self.pending.push_back((Kind::EndSync, SYNC.to_string()));
+            self.ending = true;
+        }
+        Ok(())
+    }
 }
 
 pub fn spawn(target: Target, ctx: egui::Context) -> (Sender<Cmd>, Receiver<Event>) {
@@ -176,19 +275,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                     bd = c;
                 }
                 Ok(Cmd::StartFile { lines, start, preamble, tool }) => {
-                    stream = Some(Stream {
-                        lines,
-                        next: start,
-                        preamble: preamble.into(),
-                        pending: VecDeque::new(),
-                        paused: false,
-                        waiting: None,
-                        ending: false,
-                        last_t: tool,
-                        sent: start,
-                        tr: Translator::new(caps.clone()),
-                        m6_after: None,
-                    });
+                    stream = Some(Stream::new(lines, start, preamble, tool, Translator::new(caps.clone())));
                 }
                 Ok(Cmd::ResumeFile) => {
                     if let Some(s) = stream.as_mut() {
@@ -216,74 +303,14 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             }
         }
 
-        // 2) Préparer les lignes du programme
+        // 2) Préparer les lignes du programme (traduites au moment de les envoyer)
         if let Some(s) = stream.as_mut() {
-            if s.pending.is_empty() && !s.paused && s.waiting.is_none() {
-                if let Some(p) = s.preamble.pop_front() {
-                    s.pending.push_back((Kind::Preamble, p));
-                } else {
-                    while s.pending.is_empty() {
-                        // a) lignes de l'expansion en cours
-                        if let Some((pos, l)) = s.tr.next_line() {
-                            s.pending.push_back((Kind::File(pos), l));
-                            if s.tr.is_idle() && s.m6_after.is_some() {
-                                s.pending.push_back((Kind::StreamSync, SYNC.to_string()));
-                                s.waiting = s.m6_after.take();
-                            } else if sb {
-                                // SINGLE BLOCK : une ligne envoyée (native ou émulée) par CYCLE START
-                                s.pending.push_back((Kind::StreamSync, SYNC.to_string()));
-                                s.waiting = Some(Pause::SingleBlock);
-                            }
-                            continue;
-                        }
-                        // b) ligne source réduite à rien (« M6 » seul) : pause directe
-                        if let Some(p) = s.m6_after.take() {
-                            s.pending.push_back((Kind::StreamSync, SYNC.to_string()));
-                            s.waiting = Some(p);
-                            break;
-                        }
-                        // c) ligne source suivante, traduite au moment de l'envoyer
-                        if s.next >= s.lines.len() {
-                            break;
-                        }
-                        let idx = s.next;
-                        s.next += 1;
-                        let mut l = s.lines[idx].clone();
-                        if l.starts_with('/') {
-                            if bd {
-                                continue; // BLOCK DELETE actif : on saute la ligne
-                            }
-                            l = l[1..].to_string();
-                        }
-                        if l.is_empty() {
-                            continue;
-                        }
-                        if let Some(t) = gcode::t_word(&l) {
-                            s.last_t = t;
-                        }
-                        let m6 = gcode::has_m(&l, 6.0);
-                        if m6 {
-                            l = gcode::remove_m(&l, 6.0);
-                        }
-                        if gcode::has_m(&l, 1.0) {
-                            // GRBL ignore M1 : on le remplace par M0 si OPTION STOP est actif
-                            l = gcode::remove_m(&l, 1.0);
-                            if opt {
-                                l.push_str("M0");
-                            }
-                        }
-                        if m6 {
-                            s.m6_after = Some(Pause::ToolChange { tool: s.last_t, line: idx });
-                        }
-                        let e = s.tr.translate(idx, &l);
-                        s.tr.push(e);
-                    }
-                    if s.pending.is_empty() && s.next >= s.lines.len() && s.tr.is_idle() && s.waiting.is_none() && !s.ending {
-                        // Dernière synchro : la fin est annoncée quand la machine a vraiment fini.
-                        s.pending.push_back((Kind::EndSync, SYNC.to_string()));
-                        s.ending = true;
-                    }
-                }
+            if let Err(p) = s.prepare(sb, opt, bd) {
+                // Filet : ligne impossible en cours d'usinage → arrêt AVANT de l'envoyer
+                out!(&[protocol::rt::FEED_HOLD]);
+                emit(Event::Fault { line: p.line, msg: p.reason.clone() });
+                stream = None;
+                emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté avant la ligne {} : {}", p.line + 1, p.reason) });
             }
         }
 
@@ -360,7 +387,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                         let mut cmd = String::new();
                         if let Some(s) = stream.as_ref() {
                             cmd = s.lines.get(i).cloned().unwrap_or_default();
-                            emit(Event::Progress { sent: s.sent, acked: i });
+                            emit(Event::Progress { sent: s.sent, acked: i, at: p });
                         }
                         if let Some(c) = code {
                             emit(Event::GrblError { code: c, line: Some(i), cmd });
@@ -454,5 +481,114 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             manual.push_back((Kind::Hidden, "$G".to_string()));
             last_gc = Instant::now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::translate::{Feature, Mode, FEATURES};
+
+    /// Émulation de test : M100 → 3 lignes.
+    static TEST_FEATURES: &[Feature] = &[Feature {
+        code: "M100",
+        description: ("test", "test"),
+        matches: |w| w.iter().any(|(c, v)| *c == 'M' && *v == 100.0),
+        consumes: |c, v| c == 'M' && v == 1000,
+        native: |_| false,
+        requires: ("", ""),
+        emulate: Some(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
+    }];
+
+    fn stream(lines: &[&str], start: usize, features: &'static [Feature]) -> Stream {
+        let lines = lines.iter().map(|s| s.to_string()).collect();
+        Stream::new(lines, start, vec![], 0, Translator::with_features(Capabilities::default(), features))
+    }
+
+    /// Tout ce que `prepare` produit, sans pause (comme si chaque pause était reprise).
+    fn drain(s: &mut Stream, sb: bool) -> Vec<(Kind, String)> {
+        let mut out = vec![];
+        for _ in 0..100 {
+            s.prepare(sb, false, false).unwrap();
+            if s.pending.is_empty() {
+                break;
+            }
+            out.extend(s.pending.drain(..));
+            s.waiting = None;
+            if s.ending {
+                break;
+            }
+        }
+        out
+    }
+
+    fn files(v: &[(Kind, String)]) -> Vec<(usize, usize, usize)> {
+        v.iter()
+            .filter_map(|(k, _)| match k {
+                Kind::File(p) => Some((p.source, p.sub, p.of)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn index_pendant_une_expansion() {
+        let mut s = stream(&["G0X0", "M100", "G1X5"], 0, TEST_FEATURES);
+        let v = drain(&mut s, false);
+        assert_eq!(files(&v), vec![(0, 0, 1), (1, 0, 3), (1, 1, 3), (1, 2, 3), (2, 0, 1)]);
+        let sent: Vec<&str> = v.iter().filter(|(k, _)| matches!(k, Kind::File(_))).map(|(_, l)| l.as_str()).collect();
+        assert_eq!(sent, vec!["G0X0", "G0Z5", "G1X1F100", "G1X2", "G1X5"]);
+        assert!(v.iter().any(|(k, _)| *k == Kind::EndSync));
+        let modes: Vec<Mode> = v.iter().filter_map(|(k, _)| if let Kind::File(p) = k { Some(p.mode) } else { None }).collect();
+        assert_eq!(modes[1], Mode::Emulated);
+        assert_eq!(modes[0], Mode::Native);
+    }
+
+    #[test]
+    fn single_block_dans_une_expansion() {
+        let mut s = stream(&["M100", "G0X1"], 0, TEST_FEATURES);
+        // chaque CYCLE START : une seule ligne envoyée, puis une synchro et une pause
+        let mut steps = vec![];
+        for _ in 0..4 {
+            s.prepare(true, false, false).unwrap();
+            let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
+            assert_eq!(v.len(), 2, "{v:?}");
+            assert!(matches!(v[1].0, Kind::StreamSync));
+            assert!(matches!(s.waiting, Some(Pause::SingleBlock)));
+            steps.push(files(&v)[0]);
+            s.waiting = None; // CYCLE START
+        }
+        assert_eq!(steps, vec![(0, 0, 3), (0, 1, 3), (0, 2, 3), (1, 0, 1)]);
+    }
+
+    #[test]
+    fn reprise_au_debut_de_la_ligne_source() {
+        // la reprise donne une ligne source : l'expansion repart à sa 1re sous-ligne
+        let mut s = stream(&["G0X0", "M100", "G1X5"], 1, TEST_FEATURES);
+        let v = drain(&mut s, false);
+        assert_eq!(files(&v)[0], (1, 0, 3));
+        assert_eq!(files(&v).len(), 4);
+    }
+
+    #[test]
+    fn filet_ligne_impossible() {
+        let mut s = stream(&["G0X0", "G76X-10Z-20P1.5K0.9", "G0X1"], 0, FEATURES);
+        s.prepare(false, false, false).unwrap();
+        let first: Vec<(Kind, String)> = s.pending.drain(..).collect();
+        assert_eq!(files(&first), vec![(0, 0, 1)]);
+        // la ligne G76 est refusée avant d'être mise dans la file d'envoi
+        let e = s.prepare(false, false, false).unwrap_err();
+        assert_eq!(e.line, 1);
+        assert!(s.pending.is_empty());
+    }
+
+    #[test]
+    fn m6_apres_l_expansion() {
+        let mut s = stream(&["T2M6", "G0X1"], 0, FEATURES);
+        s.prepare(false, false, false).unwrap();
+        let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
+        assert_eq!(v[0].1, "T2");
+        assert!(matches!(v[1].0, Kind::StreamSync));
+        assert!(matches!(s.waiting, Some(Pause::ToolChange { tool: 2, line: 0 })));
     }
 }

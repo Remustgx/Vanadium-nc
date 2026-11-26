@@ -17,6 +17,9 @@ Au lancement, l'écran de démarrage montre le logo, la version et le choix du p
 src/
 ├── main.rs      démarrage (titre, icône, chargeurs d'images)
 ├── theme.rs     thème VANADIUM NC : couleurs, couleurs d'état
+├── core/        sans egui : caps.rs (capacités lues par $I), transport.rs (série, TCP prévu),
+│                translate.rs (traducteur, registre des fonctions étendues, vérification),
+│                window.rs (tampon de réception selon les capacités)
 ├── ui.rs        interface (pages, panneau, manivelle)
 ├── ui/vps_page.rs  page VPS « Toolpaths » : formulaire, schéma coté, aperçu
 ├── ui/listprog.rs  page LIST PROG
@@ -54,6 +57,16 @@ Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de co
 - GRBL n'a ni G41/G42 ni cycles G81-G83 : tout est développé en G0/G1/G2/G3 et la compensation de rayon est calculée par le logiciel.
 - Programme : entête commentée, `T M6`, `S M3`, parcours, `M5`, `M30`. Z0 = dessus de la pièce.
 - Chaque gabarit montre un schéma coté et un aperçu du parcours ; « GENERATE TO MDI » (petit programme prêt pour CYCLE START dans MDI) ou « GENERATE + LOAD MEMORY ».
+
+## GRBL 1.1 et grblHAL
+Au branchement, `$I` remplit les **capacités** du contrôleur : firmware, nombre d'axes, taille du tampon de réception (128 sur GRBL 1.1, souvent 1024 sur grblHAL), M6 natif, table d'outils, cycles de perçage, synchro broche. Les décisions se prennent sur ces capacités, jamais sur la version. Le port **SIMULATION grblHAL** simule un grblHAL (tampon de 1024, M6 natif).
+
+Chaque ligne du programme est **traduite au moment de l'envoyer** : elle part telle quelle (natif) ou devient plusieurs lignes (émulé). Les émulations s'ajoutent dans le registre `FEATURES` de `core/translate.rs`.
+
+- **Vérification au chargement** (et à chaque connexion) : les lignes impossibles avec ce contrôleur (ex. « G76 : nécessite grblHAL avec synchro broche ») bloquent CYCLE START et RESTART. Un bandeau rouge les liste ; toucher une ligne l'ouvre dans EDIT, surlignée en rouge. EDIT se revérifie après chaque modification.
+- **COMMENT LINE** (EDIT) : `G76 …` devient `(G76 … — désactivé)`. **VIEW EMULATION** montre les lignes qui seraient envoyées pour la ligne sous le curseur, sans rien envoyer.
+- **Filet** : si une ligne impossible arrive en cours d'usinage (MDI par exemple), FEED HOLD et alarme avant de l'envoyer.
+- **SOUS-PROGRAMME** (MEMORY) : panneau à droite du programme quand la ligne en cours est émulée (ligne en cours surlignée, progression 5/40), native étendue (« exécuté par le contrôleur ») ou pendant un changement d'outil / palpage. SINGLE BLOCK : un CYCLE START = une ligne émulée. La reprise repart toujours au début d'une ligne du programme.
 
 ## Correspondance industrielle
 | industrielle | Ici |

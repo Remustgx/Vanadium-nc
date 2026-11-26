@@ -8,6 +8,7 @@ use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
 use crate::keys;
 use crate::theme;
+use crate::core::translate::{Expansion, Mode, Pos, Problem, Translator};
 use crate::core::Capabilities;
 use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
@@ -15,7 +16,7 @@ use crate::routines::{self, PCtx, Routine, Step, Wait};
 use crate::vps::{self, Anchor, Side, Template};
 use crate::touch::{self as tc, NumSpec, ACCENT, CARD, CARD_HI, DIM, FIELD, LINE, TEXT};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
@@ -148,6 +149,42 @@ fn touch_style(mut style: egui::Style) -> egui::Style {
     style
 }
 
+
+/// Panneau SOUS-PROGRAMME.
+struct SubInfo {
+    title: String,
+    lines: Vec<String>,
+    cur: Option<usize>,
+    progress: String,
+    note: Option<String>,
+}
+
+fn routine_step_label(s: &Step) -> String {
+    match s {
+        Step::G(g) => g.clone(),
+        Step::Probe { gcode, .. } => format!("{gcode}  (PROBE)"),
+        Step::Sync => t!("(attendre la fin des mouvements)", "(wait for motion to finish)"),
+        Step::Prompt(m) => format!("▶ CYCLE START : {m}"),
+        Step::Compute(_) => t!("(calcul)", "(compute)"),
+        Step::SetTool(t) => format!("T{t}"),
+        Step::ResumeFile => t!("(reprise du programme)", "(resume program)"),
+        Step::Msg(m) => format!("({m})"),
+    }
+}
+
+/// Fond coloré sur les lignes `lines` (index 0..) d'un texte mis en forme.
+fn mark_lines(job: &mut egui::text::LayoutJob, text: &str, lines: &HashSet<usize>, bg: Color32) {
+    if lines.is_empty() {
+        return;
+    }
+    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let line_of = |b: usize| starts.partition_point(|&s| s <= b).saturating_sub(1);
+    for sec in &mut job.sections {
+        if lines.contains(&line_of(sec.byte_range.start)) {
+            sec.format.background = bg;
+        }
+    }
+}
 
 fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none().fill(fill).inner_margin(10.0).rounding(8.0).show(ui, |ui| {
@@ -445,6 +482,8 @@ struct Editor {
     scroll_to: Option<usize>,
     issues: Option<Vec<gcode::Issue>>,
     status: String,
+    /// Incrémenté à chaque modification (nouvelle vérification).
+    rev: u64,
 }
 
 impl Editor {
@@ -467,6 +506,7 @@ impl Editor {
             scroll_to: None,
             issues: None,
             status: String::new(),
+            rev: 0,
         }
     }
 
@@ -481,6 +521,7 @@ impl Editor {
         self.undo.clear();
         self.redo.clear();
         self.issues = None;
+        self.rev += 1;
         self.cursor = (0, 0);
         self.pending_sel = Some((0, 0));
         self.scroll_to = Some(0);
@@ -489,6 +530,7 @@ impl Editor {
     fn changed(&mut self) {
         self.dirty = self.text != self.saved;
         self.issues = None;
+        self.rev += 1;
     }
 
     /// Modification faite par un bouton (remplacer...) : toujours annulable.
@@ -716,6 +758,12 @@ enum UiAct {
     WriteGrbl,
     RevertGrbl,
     ExportGrbl,
+    /// Ouvre EDIT à cette ligne du programme MEMORY (problème de compatibilité).
+    GotoProblem(usize),
+    /// EDIT : met la ligne sous le curseur en commentaire.
+    CommentLine,
+    /// EDIT : montre l'expansion de la ligne sous le curseur (rien n'est envoyé).
+    ViewEmulation,
 }
 
 /// Infos du bloc en cours pour l'écran MEM (recalculées quand la ligne change).
@@ -767,6 +815,21 @@ pub struct App {
     splash_done: bool,
     /// Ce que le contrôleur branché sait faire (réponse à $I).
     caps: Capabilities,
+    /// Lignes du programme MEMORY que ce contrôleur ne peut pas exécuter : CYCLE START bloqué.
+    problems: Vec<Problem>,
+    /// Mêmes problèmes pour le texte d'EDIT (lignes surlignées en rouge).
+    edit_problems: Vec<Problem>,
+    edit_checked: Option<(u64, u64)>,
+    /// Change à chaque nouvelle vérification de MEMORY (connexion, chargement).
+    caps_gen: u64,
+    /// Dernière position terminée (ligne source, sous-ligne) du programme.
+    sub_at: Option<Pos>,
+    /// EDIT : expansion montrée par VIEW EMULATION.
+    emu_view: Option<(usize, Result<Expansion, Problem>)>,
+    /// Ligne impossible rencontrée en cours d'usinage (filet de sécurité).
+    fault: Option<String>,
+    /// Nombre d'étapes de la routine en cours (panneau SOUS-PROGRAMME).
+    routine_total: usize,
     cool_guess: Option<((bool, bool), Instant)>,
     mdi_lines: Vec<String>,
     history: Vec<Hist>,
@@ -867,6 +930,14 @@ impl App {
             ov_guess: None,
             splash_done: false,
             caps: Capabilities::default(),
+            problems: vec![],
+            edit_problems: vec![],
+            edit_checked: None,
+            caps_gen: 0,
+            sub_at: None,
+            emu_view: None,
+            fault: None,
+            routine_total: 0,
             cool_guess: None,
             mdi_lines: vec![],
             history: vec![],
@@ -1078,6 +1149,7 @@ impl App {
             _ => Target::Serial(self.port.clone(), self.baud),
         };
         self.caps = Capabilities::default();
+        self.recheck_mem();
         let (tx, rx) = link::spawn(target, ctx.clone());
         self.tx = Some(tx);
         self.rx = Some(rx);
@@ -1115,6 +1187,7 @@ impl App {
             self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
         }
         self.prog = Some(Prog { name, path, raw, clean, an });
+        self.recheck_mem();
         self.restart_line = 0;
         self.mem_cache = None;
         self.exec_line = None;
@@ -1208,7 +1281,41 @@ impl App {
         (!v.is_empty()).then(|| v.join("\n"))
     }
 
+    /// Vérifie le programme MEMORY avec les capacités du contrôleur.
+    fn recheck_mem(&mut self) {
+        self.problems = match &self.prog {
+            Some(p) => Translator::new(self.caps.clone()).check(&p.raw),
+            None => vec![],
+        };
+        self.caps_gen += 1;
+    }
+
+    /// Vérifie EDIT après chaque modification (et quand les capacités changent).
+    fn recheck_edit(&mut self) {
+        let key = (self.edit.rev, self.caps_gen);
+        if self.edit_checked != Some(key) {
+            let lines: Vec<String> = self.edit.text.split('\n').map(str::to_string).collect();
+            self.edit_problems = Translator::new(self.caps.clone()).check(&lines);
+            self.edit_checked = Some(key);
+        }
+    }
+
+    /// Raison du blocage de CYCLE START et de la reprise (None = programme exécutable).
+    fn blocked(&self) -> Option<String> {
+        if self.problems.is_empty() {
+            return None;
+        }
+        let n = self.problems.iter().map(|p| p.line).collect::<HashSet<_>>().len();
+        Some(t!("PROGRAMME BLOQUÉ — {n} lignes incompatibles", "PROGRAM BLOCKED — {n} incompatible lines"))
+    }
+
     fn start_file(&mut self, start: usize, preamble: Vec<String>, tool: u32) {
+        if let Some(b) = self.blocked() {
+            self.log(format!("[{b}]"));
+            return;
+        }
+        self.sub_at = None;
+        self.fault = None;
         let Some(p) = &self.prog else { return };
         let lines = p.clean.clone();
         let first_seg = p.an.segs.iter().position(|sg| sg.line as usize >= start).unwrap_or(p.an.segs.len());
@@ -1537,6 +1644,7 @@ impl App {
             Event::Caps(c) => {
                 self.log(t!("[Contrôleur : {}]", "[Controller: {}]", c.summary()));
                 self.caps = c;
+                self.recheck_mem();
             }
             Event::Rx(l) => self.log(l),
             Event::Tx(l) => self.log(format!("> {l}")),
@@ -1586,11 +1694,17 @@ impl App {
                 }
             }
             Event::Synced(id) => self.on_synced(id),
-            Event::Progress { sent, acked } => {
+            Event::Progress { sent, acked, at } => {
                 if !self.mdi_running {
                     self.sent = sent;
                     self.acked = acked;
+                    self.sub_at = Some(at);
                 }
+            }
+            Event::Fault { line, msg } => {
+                let m = t!("Ligne {} impossible avec ce contrôleur : {msg}. FEED HOLD envoyé, la ligne n'a pas été envoyée.", "Line {} impossible with this controller: {msg}. FEED HOLD sent, the line was not sent.", line + 1);
+                self.log(format!("[{m}]"));
+                self.fault = Some(m);
             }
             Event::Paused(p) => match p {
                 Pause::SingleBlock => self.paused = true,
@@ -1899,6 +2013,47 @@ impl App {
                         self.screen = Screen::Mdi;
                     }
                 }
+                UiAct::GotoProblem(l) => {
+                    // EDIT doit montrer le programme MEMORY (sauf modification en cours d'un autre)
+                    if let Some(p) = &self.prog {
+                        let same = self.edit.name == p.name && self.edit.path == p.path;
+                        if !same && !self.edit.dirty {
+                            let text = p.raw.join("\n");
+                            self.edit.set_doc(p.name.clone(), p.path.clone(), text, p.path.is_some());
+                        }
+                    }
+                    self.screen = Screen::Edit;
+                    self.edit.goto_line(l);
+                }
+                UiAct::CommentLine => {
+                    if self.streaming {
+                        continue;
+                    }
+                    let e = &mut self.edit;
+                    let n = line_of_char(&e.text, e.cursor.1);
+                    let mut lines: Vec<String> = e.text.split('\n').map(str::to_string).collect();
+                    if let Some(l) = lines.get(n) {
+                        let t = l.trim();
+                        let already = t.starts_with('(') && t.ends_with(')') && t.matches('(').count() == 1;
+                        if !t.is_empty() && !already {
+                            // GRBL n'accepte pas de parenthèses imbriquées dans un commentaire
+                            let body: String = t.chars().filter(|c| *c != '(' && *c != ')').collect();
+                            lines[n] = t!("({body} — désactivé)", "({body} — disabled)");
+                            e.replace_text(lines.join("\n"));
+                            e.goto_line(n);
+                            e.status = t!("Ligne {} mise en commentaire", "Line {} commented out", n + 1);
+                        }
+                    }
+                }
+                UiAct::ViewEmulation => {
+                    let e = &self.edit;
+                    let n = line_of_char(&e.text, e.cursor.1);
+                    let raw = e.text.split('\n').nth(n).unwrap_or("");
+                    let cl = gcode::clean_line(raw);
+                    let cl = cl.strip_prefix('/').unwrap_or(&cl).to_string();
+                    let r = Translator::new(self.caps.clone()).translate(n, &cl);
+                    self.emu_view = Some((n, r));
+                }
                 UiAct::Rewind => {
                     if self.streaming || self.routine.is_some() {
                         continue;
@@ -1908,6 +2063,7 @@ impl App {
                         self.send(Cmd::Line("$X".into()));
                     }
                     self.alarm = None;
+                    self.fault = None;
                     self.paused = false;
                     self.restart_line = 0;
                     self.sent = 0;
@@ -2098,6 +2254,11 @@ impl eframe::App for App {
         self.poll_events();
         self.tick_routine();
 
+        self.recheck_edit();
+        match &self.routine {
+            Some(r) => self.routine_total = self.routine_total.max(r.steps.len()),
+            None => self.routine_total = 0,
+        }
         let mut a = Acts::default();
         if !self.splash_done {
             if self.connected() {
@@ -2365,7 +2526,14 @@ impl App {
         egui::TopBottomPanel::bottom("panel").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let bh = 78.0;
-                let r = tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c);
+                // Programme bloqué : CYCLE START ne peut que reprendre / continuer, pas démarrer MEMORY
+                let starts_mem = !self.streaming && !self.paused && self.routine.is_none() && self.screen != Screen::Mdi && self.st.state != "Hold";
+                let why = self.blocked().filter(|_| starts_mem);
+                let r = tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c && why.is_none());
+                let r = match why {
+                    Some(w) => r.on_disabled_hover_text(t!("{w} : corrige ou commente ces lignes dans EDIT", "{w}: fix or comment out these lines in EDIT")),
+                    None => r,
+                };
                 self.key_hint(ui, &r, keys::Action::CycleStart);
                 if r.clicked() {
                     a.ui.push(UiAct::CycleStart);
@@ -2660,6 +2828,32 @@ impl App {
 
     fn banner(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let white = |t: String, size: f32| RichText::new(t).strong().size(size).color(Color32::WHITE);
+        if let Some(f) = self.fault.clone() {
+            banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(white(t!("ALARME : {f}", "ALARM: {f}"), 16.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if tc::btn(ui, "OK", vec2(80.0, 40.0), Color32::from_rgb(70, 20, 20), true).clicked() {
+                            self.fault = None;
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(b) = self.blocked().filter(|_| matches!(self.screen, Screen::Memory | Screen::Edit | Screen::ListProg)) {
+            banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
+                ui.label(white(b, 18.0));
+                ui.label(RichText::new(t!("CYCLE START et la reprise sont désactivés. Toucher une ligne pour l'ouvrir dans EDIT.", "CYCLE START and restart are disabled. Tap a line to open it in EDIT.")).color(Color32::WHITE));
+                egui::ScrollArea::vertical().id_salt("blocked-list").max_height(110.0).show(ui, |ui| {
+                    for p in &self.problems {
+                        let t = t!("ligne {:<5}  {}", "line {:<5}  {}", p.line + 1, p.reason);
+                        if ui.add(egui::SelectableLabel::new(false, RichText::new(t).monospace().color(Color32::from_rgb(255, 205, 205)))).clicked() {
+                            a.ui.push(UiAct::GotoProblem(p.line));
+                        }
+                    }
+                });
+            });
+        }
         if let Some(n) = self.alarm {
             banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
                 ui.horizontal(|ui| {
@@ -2751,7 +2945,13 @@ impl App {
                     self.restart_line = line1.max(1) as usize - 1;
                 }
             });
-            if tc::btn(ui, "RESTART…", vec2(110.0, 44.0), CARD_HI, !run && conn).on_hover_text(tr("Démarrer à la ligne N : dégagement, modes, outil, broche, approche")).clicked() {
+            let why = self.blocked();
+            let r = tc::btn(ui, "RESTART…", vec2(110.0, 44.0), CARD_HI, !run && conn && why.is_none()).on_hover_text(tr("Démarrer à la ligne N : dégagement, modes, outil, broche, approche"));
+            let r = match why {
+                Some(w) => r.on_disabled_hover_text(w),
+                None => r,
+            };
+            if r.clicked() {
                 a.ui.push(UiAct::PrepareRestart);
             }
             if tc::lamp(ui, "FOLLOW", self.follow, vec2(104.0, 44.0)).on_hover_text(tr("Suivre la ligne active")).clicked() {
@@ -2768,7 +2968,11 @@ impl App {
         let rest = ui.available_rect_before_wrap();
         match self.mem_view {
             MemView::Program => {
-                ui.allocate_new_ui(UiBuilder::new().max_rect(rest), |ui| self.memory_listing(ui));
+                let (list_r, sub_r) = Self::split_sub(rest, self.sub_info().is_some());
+                ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| self.memory_listing(ui));
+                if let Some(r) = sub_r {
+                    ui.allocate_new_ui(UiBuilder::new().max_rect(r), |ui| self.sub_panel(ui));
+                }
             }
             MemView::Graphics => {
                 ui.allocate_new_ui(UiBuilder::new().max_rect(rest), |ui| self.memory_graphics(ui));
@@ -2782,7 +2986,11 @@ impl App {
                 let list_r = Rect::from_min_size(left.min, vec2(lw, (left.height() - dtg_h - gap).max(120.0)));
                 let dtg_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
                 let right = Rect::from_min_max(pos2(left.max.x + gap, rest.min.y), rest.max);
+                let (list_r, sub_r) = Self::split_sub(list_r, self.sub_info().is_some());
                 ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| self.memory_listing(ui));
+                if let Some(r) = sub_r {
+                    ui.allocate_new_ui(UiBuilder::new().max_rect(r), |ui| self.sub_panel(ui));
+                }
                 ui.allocate_new_ui(UiBuilder::new().max_rect(dtg_r), |ui| self.dtg_card(ui));
                 ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
                     ui.horizontal(|ui| {
@@ -2795,6 +3003,79 @@ impl App {
             }
         }
         ui.allocate_rect(rest, Sense::hover());
+    }
+
+    /// Programme à gauche, panneau SOUS-PROGRAMME à droite (s'il est visible).
+    fn split_sub(r: Rect, show: bool) -> (Rect, Option<Rect>) {
+        if !show {
+            return (r, None);
+        }
+        let w = (r.width() * 0.42).clamp(220.0, 360.0);
+        let left = Rect::from_min_max(r.min, pos2(r.max.x - w - 10.0, r.max.y));
+        (left, Some(Rect::from_min_max(pos2(r.max.x - w, r.min.y), r.max)))
+    }
+
+    /// Contenu du panneau SOUS-PROGRAMME : routine (M6, palpage) ou ligne en cours
+    /// qui utilise une fonction étendue (émulée ou native).
+    fn sub_info(&self) -> Option<SubInfo> {
+        if let Some(r) = &self.routine {
+            let left = r.steps.len();
+            let total = self.routine_total.max(left);
+            let done = total - left;
+            let mut lines: Vec<String> = (0..done).map(|_| "✓".to_string()).collect();
+            lines.extend(r.steps.iter().map(routine_step_label));
+            return Some(SubInfo { title: t!("SOUS-PROGRAMME — {}", "SUBPROGRAM — {}", r.name), lines, cur: Some(done), progress: format!("{}/{}", (done + 1).min(total), total), note: None });
+        }
+        if !self.streaming || self.mdi_running {
+            return None;
+        }
+        let p = self.prog.as_ref()?;
+        let line = self.active_line();
+        let raw = p.clean.get(line)?;
+        let tr = Translator::new(self.caps.clone());
+        let uses = tr.uses(raw);
+        let u = uses.first()?;
+        let title = t!("SOUS-PROGRAMME — ligne {}", "SUBPROGRAM — line {}", line + 1);
+        let desc = format!("{} {}", u.feature.code, if crate::i18n::en() { u.feature.description.1 } else { u.feature.description.0 });
+        match u.mode {
+            Some(Mode::Emulated) => {
+                let x = tr.translate(line, raw).ok()?;
+                let n = x.lines.len();
+                // sous-ligne en cours : celle qui suit la dernière terminée
+                let cur = match self.sub_at {
+                    Some(at) if at.source == line => (at.sub + 1).min(n.saturating_sub(1)),
+                    _ => 0,
+                };
+                Some(SubInfo { title, lines: x.lines, cur: Some(cur), progress: format!("{}/{n}", cur + 1), note: Some(desc) })
+            }
+            _ => Some(SubInfo { title, lines: vec![raw.clone()], cur: None, progress: String::new(), note: Some(format!("{desc} · {}", t!("exécuté par le contrôleur (natif)", "executed by the controller (native)"))) }),
+        }
+    }
+
+    fn sub_panel(&self, ui: &mut egui::Ui) {
+        let Some(info) = self.sub_info() else { return };
+        tc::card(ui, "", |ui| {
+            ui.set_min_size(ui.available_size() - vec2(24.0, 20.0));
+            ui.horizontal(|ui| {
+                ui.label(head(&info.title));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(&info.progress).size(18.0).strong().color(CYAN));
+                });
+            });
+            if let Some(n) = &info.note {
+                ui.label(RichText::new(n).color(DIM));
+            }
+            egui::ScrollArea::vertical().id_salt("sub-lines").auto_shrink([false; 2]).show(ui, |ui| {
+                for (i, l) in info.lines.iter().enumerate() {
+                    let on = info.cur == Some(i);
+                    let txt = RichText::new(format!("{:>4}  {l}", i + 1)).monospace().color(if on { Color32::WHITE } else { TEXT });
+                    let r = ui.add(egui::Label::new(if on { txt.background_color(tc::ACCENT_BG) } else { txt }));
+                    if on && self.follow {
+                        r.scroll_to_me(Some(egui::Align::Center));
+                    }
+                }
+            });
+        });
     }
 
     /// Liste du programme : ligne active (bleu) ou ligne de départ (jaune), toucher = choisir N.
@@ -3505,6 +3786,10 @@ impl App {
     fn screen_edit(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let run = self.streaming;
         let can = !run;
+        // lignes incompatibles avec ce contrôleur : surlignées en rouge
+        let bad: HashSet<usize> = self.edit_problems.iter().map(|p| p.line).collect();
+        let mut close_emu = false;
+        let emu = self.emu_view.clone();
         let e = &mut self.edit;
 
         // --- Barre de fichier et d'édition
@@ -3571,6 +3856,20 @@ impl App {
         let line = line_of_char(&e.text, e.cursor.1) + 1;
         let nlines = e.text.split('\n').count();
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if tc::btn(ui, "COMMENT LINE", vec2(150.0, 40.0), if bad.contains(&(line - 1)) { RED } else { CARD_HI }, can)
+                .on_hover_text(t!("Commenter la ligne : « G76 … » devient « (G76 … — désactivé) »", "Comment out the line: “G76 …” becomes “(G76 … — disabled)”"))
+                .clicked()
+            {
+                a.ui.push(UiAct::CommentLine);
+            }
+            if tc::btn(ui, "VIEW EMULATION", vec2(160.0, 40.0), CARD_HI, true)
+                .on_hover_text(t!("Voir l'émulation : les lignes envoyées pour la ligne sous le curseur (rien n'est envoyé à la machine)", "View emulation: the lines sent for the line under the cursor (nothing is sent to the machine)"))
+                .clicked()
+            {
+                a.ui.push(UiAct::ViewEmulation);
+            }
+            vsep(ui, 40.0);
             ui.label(RichText::new(&e.name).strong().size(17.0));
             if e.dirty {
                 ui.label(RichText::new(tr("● modifié")).color(tc::LAMP));
@@ -3584,6 +3883,42 @@ impl App {
                 ui.label(RichText::new(format!("· {}", e.status)).color(CYAN));
             }
         });
+
+        // --- VIEW EMULATION
+        if let Some((n, r)) = &emu {
+            tc::card(ui, "", |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(head(&t!("ÉMULATION — ligne {}", "EMULATION — line {}", n + 1)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if tc::btn(ui, "✕", vec2(40.0, 32.0), CARD_HI, true).clicked() {
+                            close_emu = true;
+                        }
+                    });
+                });
+                match r {
+                    Err(p) => {
+                        ui.label(RichText::new(&p.reason).strong().color(Color32::from_rgb(255, 95, 95)));
+                    }
+                    Ok(x) if x.lines.is_empty() => {
+                        ui.label(RichText::new(t!("Rien n'est envoyé (ligne vide ou commentaire).", "Nothing is sent (empty line or comment).")).color(DIM));
+                    }
+                    Ok(x) => {
+                        let mode = match x.mode {
+                            Mode::Native => t!("natif : exécuté par le contrôleur", "native: executed by the controller"),
+                            Mode::Emulated => t!("émulé : {} ligne(s) envoyée(s)", "emulated: {} line(s) sent", x.lines.len()),
+                        };
+                        let d = if x.description.is_empty() { String::new() } else { format!("{}  ·  ", x.description) };
+                        ui.label(RichText::new(format!("{d}{mode}")).color(CYAN));
+                        egui::ScrollArea::vertical().id_salt("emu-lines").max_height(120.0).show(ui, |ui| {
+                            for (i, l) in x.lines.iter().enumerate() {
+                                ui.label(RichText::new(format!("{:>4}  {l}", i + 1)).monospace().color(TEXT));
+                            }
+                        });
+                    }
+                }
+            });
+        }
 
         // --- Zone de texte avec numéros de ligne
         let issues_h = if e.issues.as_ref().is_some_and(|v| !v.is_empty()) { 170.0 } else { 0.0 };
@@ -3603,6 +3938,9 @@ impl App {
             }
         }
         let mut marks: HashMap<usize, gcode::Level> = HashMap::new();
+        for l in &bad {
+            marks.insert(*l, gcode::Level::Error);
+        }
         if let Some(v) = &e.issues {
             for i in v {
                 let l = marks.entry(i.line).or_insert(i.level);
@@ -3639,7 +3977,11 @@ impl App {
                         ui.label(gut);
                     });
                     ui.add_space(6.0);
-                    let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| ui.fonts(|f| f.layout_job(tc::gcode_text_job(text, font.clone())));
+                    let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| {
+                        let mut job = tc::gcode_text_job(text, font.clone());
+                        mark_lines(&mut job, text, &bad, Color32::from_rgb(105, 22, 22));
+                        ui.fonts(|f| f.layout_job(job))
+                    };
                     let out = egui::TextEdit::multiline(&mut e.text)
                         .id(id)
                         .code_editor()
@@ -3691,6 +4033,9 @@ impl App {
                     e.goto_line(l);
                 }
             }
+        }
+        if close_emu {
+            self.emu_view = None;
         }
     }
 

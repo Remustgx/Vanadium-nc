@@ -19,10 +19,6 @@ impl<K: Clone> RxWindow<K> {
         self.size = size;
     }
 
-    pub fn size(&self) -> usize {
-        self.size
-    }
-
     /// Place utile : un octet de marge (comme 127 sur 128).
     fn room(&self) -> usize {
         self.size.saturating_sub(1)

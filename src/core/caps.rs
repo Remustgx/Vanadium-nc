@@ -109,6 +109,7 @@ impl Capabilities {
         self.optional_stop = true;
     }
 
+    #[cfg(test)]
     pub fn from_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
         let mut c = Self::default();
         for l in lines {

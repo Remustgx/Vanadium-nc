@@ -445,7 +445,7 @@ pub struct Issue {
     pub msg: String,
 }
 
-fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
+pub(crate) fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
     let e = |m: String| Some((Level::Error, m));
     match code {
         // Pris en charge par GRBL 1.1
@@ -482,7 +482,7 @@ fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
     }
 }
 
-fn m_issue(code: i32) -> Option<(Level, String)> {
+pub(crate) fn m_issue(code: i32) -> Option<(Level, String)> {
     match code {
         0 | 1 | 2 | 30 | 3 | 4 | 5 | 7 | 8 | 9 | 56 => None,
         6 => Some((
@@ -494,7 +494,7 @@ fn m_issue(code: i32) -> Option<(Level, String)> {
     }
 }
 
-fn letter_issue(c: char) -> Option<String> {
+pub(crate) fn letter_issue(c: char) -> Option<String> {
     match c {
         'F' | 'G' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'P' | 'R' | 'S' | 'T' | 'X' | 'Y' | 'Z' => None,
         'O' => Some(tr("numéro de programme O non supporté par GRBL : retire-le").into()),
