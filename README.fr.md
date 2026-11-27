@@ -4,6 +4,19 @@
 
 🇬🇧 [English version](README.md)
 
+| | |
+|---|---|
+| ![PROGRAM CHECK](docs/screenshots/check.png) **MEMORY · PROGRAM CHECK** | ![JOG](docs/screenshots/jog.png) **JOG** |
+| ![VPS](docs/screenshots/vps.png) **VPS · parcours** | ![MDI](docs/screenshots/mdi.png) **MDI** |
+
+**En bref**
+- GRBL 1.1, grblHAL et Smoothieware (USB, réseau, simulateurs intégrés), cartes détectées et nommées automatiquement.
+- Vérification du programme selon ce que le contrôleur sait faire ; cycles de perçage G73/G81–G89 émulés sur GRBL 1.1.
+- Fenêtre POWER UP (homing), page JOG avec positions OPERATOR / WORK / MACHINE, manivelle et GO TO aux coins.
+- VPS : cycles de palpage et gabarits de parcours (poches, contours, surfaçage, perçage) avec schéma et aperçu 3D.
+- Table d'outils, macros M6 et palpage, calibration pas/mm et équerrage, raccourcis modifiables.
+- Fenêtre REPORT : bugs et demandes de fonction envoyés directement sur GitHub avec captures.
+
 Programme pour piloter une fraiseuse CNC sous GRBL 1.1, grblHAL ou Smoothieware depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
 
 ## Installation (Ubuntu)

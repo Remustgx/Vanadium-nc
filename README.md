@@ -4,6 +4,19 @@
 
 🇫🇷 [Version française](README.fr.md)
 
+| | |
+|---|---|
+| ![PROGRAM CHECK](docs/screenshots/check.png) **MEMORY · PROGRAM CHECK** | ![JOG](docs/screenshots/jog.png) **JOG** |
+| ![VPS](docs/screenshots/vps.png) **VPS · toolpaths** | ![MDI](docs/screenshots/mdi.png) **MDI** |
+
+**Highlights**
+- GRBL 1.1, grblHAL and Smoothieware (USB, network, built-in simulators), boards detected and named automatically.
+- Program check against what the controller can run; drilling cycles G73/G81–G89 emulated on GRBL 1.1.
+- POWER UP homing window, JOG page with OPERATOR / WORK / MACHINE positions, handwheel and GO TO corners.
+- VPS: probing cycles and toolpath templates (pockets, contours, facing, drilling) with sketch and 3D preview.
+- Tool table, M6 and probing macros, steps/mm and squaring calibration, editable shortcuts.
+- REPORT window: bugs and feature requests sent straight to GitHub with screenshots.
+
 Software to drive a GRBL 1.1 / grblHAL / Smoothieware CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
 
 ## Installation (Ubuntu)
