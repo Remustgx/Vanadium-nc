@@ -9,6 +9,7 @@ use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
 use crate::keys;
 use crate::report;
+use crate::update;
 use crate::theme;
 use crate::core::translate::{Expansion, Mode, Pos, Problem, Translator};
 use crate::core::Capabilities;
@@ -587,6 +588,24 @@ fn find_smoothie_sd() -> Option<PathBuf> {
 /// Smoothieware stepper names, in axis order (X, Y, Z, A, B, C).
 const SMOOTHIE_MOTORS: [&str; 6] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
 
+/// In-app updates (GitHub releases).
+#[derive(Default)]
+struct UpdateState {
+    started: bool,
+    checking: Option<std::sync::mpsc::Receiver<Result<update::Latest, String>>>,
+    installing: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+    /// Latest release seen on GitHub.
+    latest: Option<update::Latest>,
+    status: String,
+}
+
+impl UpdateState {
+    /// A newer version than this one is available.
+    fn available(&self) -> Option<&update::Latest> {
+        self.latest.as_ref().filter(|l| update::newer(update::VERSION, &l.version))
+    }
+}
+
 /// State of the REPORT window.
 struct ReportForm {
     open: bool,
@@ -894,6 +913,8 @@ enum ConfirmAct {
     Restart { start: usize, pre: Vec<String>, tool: u32 },
     /// GO TO lines (G53, mm) that need a confirmation (Z down).
     Goto(Vec<String>),
+    /// Install the latest version and restart.
+    Update,
 }
 
 struct Confirm {
@@ -919,6 +940,10 @@ enum UiAct {
     Goto(Vec<String>),
     /// RAPIDS 5 % on (feed mm/min) or off.
     SlowRapid(Option<f64>),
+    /// Check GitHub for a newer version.
+    CheckUpdate,
+    /// Confirm, then install the newer version.
+    AskUpdate,
     OpenFile(PathBuf),
     EditNew,
     EditOpen(PathBuf),
@@ -1045,6 +1070,8 @@ pub struct App {
     reanalyze: bool,
     /// REPORT window (GitHub issues, no local list).
     report: ReportForm,
+    /// Updates from GitHub.
+    upd: UpdateState,
     /// M6 macro: text being edited and saved version (None = default macro).
     /// Setting descriptions provided by a grblHAL board ($ES / $EG).
     hal_settings: BTreeMap<u32, protocol::HalSetting>,
@@ -1191,6 +1218,7 @@ impl App {
             units_pending: false,
             reanalyze: false,
             report: ReportForm::default(),
+            upd: UpdateState::default(),
             hal_settings: BTreeMap::new(),
             hal_groups: BTreeMap::new(),
             macros: EDIT_MACROS
@@ -2569,6 +2597,7 @@ impl App {
                                 ConfirmAct::Overwrite(p) => self.edit_write(&p),
                                 ConfirmAct::Import(p) => self.lp_import(&p, true),
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
+                                ConfirmAct::Update => self.start_update_install(),
                                 ConfirmAct::Goto(lines) => {
                                     for l in lines {
                                         self.send_mm(l);
@@ -2579,6 +2608,25 @@ impl App {
                     }
                 }
                 UiAct::Mm(s) => self.send_mm(s),
+                UiAct::CheckUpdate => self.start_update_check(),
+                UiAct::AskUpdate => {
+                    if let Some(l) = self.upd.available().cloned() {
+                        if self.streaming || self.routine.is_some() {
+                            self.log(t!("[Mise à jour : attends la fin du programme]", "[Update: wait for the program to end]"));
+                        } else {
+                            self.confirm = Some(Confirm {
+                                title: format!("UPDATE {}", l.version),
+                                text: t!(
+                                    "Installer VANADIUM NC {} (version actuelle {}) et redémarrer ?\n\nLa machine sera déconnectée ; les réglages sont gardés.",
+                                    "Install VANADIUM NC {} (current version {}) and restart?\n\nThe machine will be disconnected; settings are kept.",
+                                    l.version,
+                                    update::VERSION
+                                ),
+                                action: ConfirmAct::Update,
+                            });
+                        }
+                    }
+                }
                 UiAct::SlowRapid(v) => {
                     self.rapid5 = v.is_some();
                     self.send(Cmd::SlowRapid(v));
@@ -2733,6 +2781,7 @@ impl eframe::App for App {
         self.refresh_sub_cache();
         self.sync_units();
         self.poll_report(ctx);
+        self.poll_update(ctx);
         self.apply_auto_limits();
         if self.reanalyze && self.kin().is_some() {
             self.reanalyze = false;
@@ -2865,6 +2914,15 @@ impl App {
                     ui.add_space(8.0);
                     self.state_block(ui);
                     ui.add_space(8.0);
+                    if let Some(l) = self.upd.available().cloned() {
+                        if tc::btn(ui, &format!("UPDATE {}", l.version), vec2(140.0, 36.0), GREEN, self.upd.installing.is_none())
+                            .on_hover_text(t!("Nouvelle version disponible : l'installer et redémarrer", "New version available: install it and restart"))
+                            .clicked()
+                        {
+                            a.ui.push(UiAct::AskUpdate);
+                        }
+                        ui.add_space(6.0);
+                    }
                     let fill = if self.report.open { tc::ACCENT_BG } else { CARD_HI };
                     if tc::btn(ui, "🐞 REPORT", vec2(118.0, 36.0), fill, true)
                         .on_hover_text(t!("Signaler un bug ou demander une fonction sur GitHub", "Report a bug or request a feature on GitHub"))
@@ -5461,6 +5519,25 @@ impl App {
             ui.label(RichText::new(tr("La vitesse des rapides sert au temps estimé : recharge le programme après l'avoir changée.")).color(DIM));
 
             ui.add_space(12.0);
+            tc::section(ui, "UPDATES");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("VANADIUM NC {}", update::VERSION)).strong());
+                if tc::btn(ui, "CHECK", vec2(110.0, 40.0), CARD_HI, self.upd.checking.is_none() && self.upd.installing.is_none()).clicked() {
+                    a.ui.push(UiAct::CheckUpdate);
+                }
+                if let Some(l) = self.upd.available() {
+                    if tc::btn(ui, &format!("INSTALL {}", l.version), vec2(170.0, 40.0), GREEN, self.upd.installing.is_none() && !self.streaming).clicked() {
+                        a.ui.push(UiAct::AskUpdate);
+                    }
+                }
+                ui.label(RichText::new(&self.upd.status).color(DIM));
+            });
+            ui.label(RichText::new(t!(
+                "Les versions viennent des releases GitHub du projet (via gh s'il est connecté, sinon curl).",
+                "Versions come from the project's GitHub releases (through gh when logged in, otherwise curl)."
+            ))
+            .color(DIM));
+            ui.add_space(12.0);
             tc::section(ui, &t!("DÉMARRAGE", "START-UP"));
             ui.horizontal(|ui| {
                 ui.label(t!("Écran POWER UP (homing) après CONNECT", "POWER UP screen (homing) after CONNECT"));
@@ -6280,6 +6357,87 @@ impl App {
             Err(e) => {
                 self.log(t!("[Envoi direct impossible : {e}]", "[Direct send failed: {e}]"));
                 self.report.done = Some(Err(e));
+            }
+        }
+    }
+
+    fn start_update_check(&mut self) {
+        if self.upd.checking.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::check());
+        });
+        self.upd.checking = Some(rx);
+        self.upd.started = true;
+        self.upd.status = t!("Recherche d'une mise à jour…", "Checking for updates…");
+    }
+
+    fn start_update_install(&mut self) {
+        let Some(l) = self.upd.available().cloned() else { return };
+        if self.streaming || self.routine.is_some() {
+            return;
+        }
+        if self.connected() {
+            self.send(Cmd::Disconnect);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = l.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::install(&job));
+        });
+        self.upd.installing = Some(rx);
+        self.upd.status = t!("Téléchargement et installation de {}…", "Downloading and installing {}…", l.version);
+        self.log(format!("[{}]", self.upd.status));
+    }
+
+    /// Update check at start-up (once), then the replies of the check / install threads.
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        if !self.upd.started {
+            self.start_update_check();
+        }
+        if let Some(rx) = &self.upd.checking {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.upd.checking = None;
+                    match r {
+                        Ok(l) => {
+                            self.upd.status = if update::newer(update::VERSION, &l.version) {
+                                t!("Nouvelle version {} disponible.", "New version {} available.", l.version)
+                            } else {
+                                t!("À jour (version {}).", "Up to date (version {}).", update::VERSION)
+                            };
+                            if update::newer(update::VERSION, &l.version) {
+                                self.log(format!("[{}]", self.upd.status));
+                            }
+                            self.upd.latest = Some(l);
+                        }
+                        Err(e) => self.upd.status = t!("Vérification impossible : {e}", "Check failed: {e}"),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(300)),
+                Err(_) => self.upd.checking = None,
+            }
+        }
+        if let Some(rx) = &self.upd.installing {
+            match rx.try_recv() {
+                Ok(Ok(exe)) => {
+                    self.upd.installing = None;
+                    // settings saved, new program started, this one quits
+                    let _ = config::save(&self.settings, &self.tools);
+                    match update::restart(&exe) {
+                        Ok(()) => std::process::exit(0),
+                        Err(e) => self.upd.status = t!("Installé, mais redémarrage impossible ({e}) : relance le programme.", "Installed, but restart failed ({e}): start the program again."),
+                    }
+                }
+                Ok(Err(e)) => {
+                    self.upd.installing = None;
+                    self.upd.status = t!("Mise à jour impossible : {e}", "Update failed: {e}");
+                    self.log(format!("[{}]", self.upd.status));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(300)),
+                Err(_) => self.upd.installing = None,
             }
         }
     }

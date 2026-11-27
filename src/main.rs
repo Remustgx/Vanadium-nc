@@ -10,6 +10,7 @@ mod keys;
 mod link;
 mod protocol;
 mod report;
+mod update;
 mod routines;
 mod sim;
 mod theme;
