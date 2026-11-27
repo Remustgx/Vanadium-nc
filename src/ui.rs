@@ -3424,18 +3424,25 @@ impl App {
         let c = self.connected();
         let wcs = self.modal.wcs();
         let dec = if inch { 4 } else { 3 };
-        let val = |v: f64| RichText::new(format!("{:>9}", fmt_len(v, inch))).size(28.0).monospace().color(CYAN);
+        // OFFSET page (edit_work): a bit more compact so that the whole page fits
+        let (vsize, cell_h, bh) = if edit_work { (20.0, 30.0, 28.0) } else { (28.0, 44.0, 40.0) };
+        let val = |v: f64| RichText::new(format!("{:>9}", fmt_len(v, inch))).size(vsize).monospace().color(CYAN);
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(head("POSITIONS"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{wcs}  ·  {}", ulabel(inch))).strong().color(CYAN));
+            if edit_work {
+                ui.spacing_mut().item_spacing.y = 2.0;
+            }
+            if !edit_work {
+                ui.horizontal(|ui| {
+                    ui.label(head("POSITIONS"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{wcs}  ·  {}", ulabel(inch))).strong().color(CYAN));
+                    });
                 });
-            });
+            }
             let col = ((ui.available_width() - 48.0) / 3.0).floor();
             let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
-                ui.allocate_ui_with_layout(vec2(w, 44.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(vec2(w, cell_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_min_width(w);
                     add(ui);
                 });
@@ -3451,6 +3458,9 @@ impl App {
                 });
                 cell(ui, col, &mut |ui| {
                     ui.label(head(&format!("WORK ({wcs})")));
+                    if edit_work {
+                        ui.label(RichText::new(ulabel(inch)).color(CYAN));
+                    }
                 });
                 cell(ui, col, &mut |ui| {
                     ui.label(head("MACHINE"));
@@ -3469,10 +3479,10 @@ impl App {
                     let op_zero = &mut self.op_zero[i];
                     cell(ui, col, &mut |ui| {
                         ui.label(val(op));
-                        if tc::btn(ui, "ZERO", vec2(66.0, 40.0), CARD_HI, c).clicked() {
+                        if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, c).clicked() {
                             *op_zero = mpos;
                         }
-                        if let Some(v) = tc::pad_button(ui, "SET", op / u, &spec, vec2(56.0, 40.0), c) {
+                        if let Some(v) = tc::pad_button(ui, "SET", op / u, &spec, vec2(56.0, bh), c) {
                             *op_zero = mpos - v * u;
                         }
                     });
@@ -3482,14 +3492,14 @@ impl App {
                         ui.label(val(wpos));
                         if edit_work {
                             let spec = NumSpec::new(format!("WORK {} ({wcs})", AXES[i]), dec).suffix(ulabel(inch));
-                            if tc::btn(ui, "ZERO", vec2(66.0, 40.0), CARD_HI, free)
+                            if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, free)
                                 .on_hover_text(tr("PART ZERO SET : cet axe devient 0 dans le repère actif"))
                                 .clicked()
                             {
                                 a.ui.push(UiAct::Mm(format!("G10L20P0{}0", AXES[i])));
                                 a.cmds.push(Cmd::Hidden("$#".into()));
                             }
-                            if let Some(v) = tc::pad_button(ui, "SET", wpos / u, &spec, vec2(56.0, 40.0), free) {
+                            if let Some(v) = tc::pad_button(ui, "SET", wpos / u, &spec, vec2(56.0, bh), free) {
                                 a.ui.push(UiAct::Mm(format!("G10L20P0{}{:.4}", AXES[i], v * u)));
                                 a.cmds.push(Cmd::Hidden("$#".into()));
                             }
@@ -4702,95 +4712,117 @@ impl App {
         });
     }
 
+    /// OFFSET page, everything visible without scrolling: positions on top, work offsets
+    /// on the left, the other positions (G28, G30, G92, TLO, probe) on the right.
     fn screen_offset(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let inch = self.settings.inch;
         let u = unit_f(inch);
         let free = self.can_move();
         let active = self.modal.wcs();
-        egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
+        // vertical scrolling only as a last resort on a very small window
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             self.positions_table(ui, a, true);
-            ui.add_space(8.0);
-            tc::section(ui, tr("DÉCALAGES DE TRAVAIL (WORK OFFSETS)"));
-            ui.label(RichText::new(tr("Valeurs en coordonnées machine. Toucher une valeur, puis ÉCRIRE (G10 L2), ou « Zéro ici » à la position actuelle (G10 L20).")).color(DIM));
-            egui::Grid::new("wcs").striped(true).num_columns(7).spacing([10.0, 8.0]).show(ui, |ui| {
-                for t in ["", "X", "Y", "Z", "", tr("Zéro ici")] {
-                    ui.label(head(t));
-                }
-                ui.end_row();
-                // G59.1 to G59.3: only if the controller has them (grblHAL)
-                let n_wcs = if self.caps.extra_wcs { 9 } else { 6 };
-                for n in 0..n_wcs {
-                    let name = if n < 6 { format!("G{}", 54 + n) } else { format!("G59.{}", n - 5) };
-                    let on = active == name;
-                    let fill = if on { tc::ACCENT_BG } else { CARD_HI };
-                    if tc::btn(ui, &name, vec2(70.0, 42.0), fill, free || on).on_hover_text(tr("Activer ce repère")).clicked() && free && !on {
-                        a.cmds.push(Cmd::Line(name.clone()));
-                    }
-                    for k in 0..3 {
-                        let mut d = self.wcs_edit[n][k] / u;
-                        let spec = NumSpec::new(format!("{name} {}", AXES[k]), if inch { 4 } else { 3 }).width(118.0);
-                        if tc::num_field(ui, &mut d, &spec) {
-                            self.wcs_edit[n][k] = d * u;
-                            self.wcs_dirty[n] = true;
-                        }
-                    }
-                    let wf = if self.wcs_dirty[n] { tc::LAMP.gamma_multiply(0.6) } else { CARD_HI };
-                    if tc::btn(ui, "WRITE", vec2(90.0, 42.0), wf, free && self.wcs_dirty[n]).clicked() {
-                        let v = self.wcs_edit[n];
-                        a.ui.push(UiAct::Mm(format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", n + 1, v[0], v[1], v[2])));
-                        a.cmds.push(Cmd::Hidden("$#".into()));
-                        self.wcs_dirty[n] = false;
-                    }
+            ui.add_space(6.0);
+            let total = ui.available_width();
+            let lw = (total * 0.64).floor().clamp(620.0, 820.0).min(total - 260.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                // ---------------- work offsets
+                ui.vertical(|ui| {
+                    ui.set_width(lw);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for ax in ["X", "Y", "Z", "XYZ"] {
-                            if tc::btn(ui, &format!("{ax}0"), vec2(if ax == "XYZ" { 66.0 } else { 46.0 }, 42.0), CARD_HI, free).clicked() {
-                                let axes: String = if ax == "XYZ" { "X0Y0Z0".into() } else { format!("{ax}0") };
-                                a.ui.push(UiAct::Mm(format!("G10L20P{}{axes}", n + 1)));
-                                a.cmds.push(Cmd::Hidden("$#".into()));
+                        tc::section(ui, tr("DÉCALAGES DE TRAVAIL (WORK OFFSETS)"));
+                        ui.label(RichText::new("X · Y · Z").color(DIM));
+                        ui.label(RichText::new("(?)").color(DIM)).on_hover_text(t!(
+                            "Coordonnées machine. Toucher une valeur puis WRITE (G10 L2), ou X0…XYZ0 : zéro à la position actuelle (G10 L20).",
+                            "Machine coordinates. Tap a value then WRITE (G10 L2), or X0…XYZ0: zero at the current position (G10 L20)."
+                        ));
+                    });
+                    // field width from the column: everything on one line, no horizontal bar
+                    let fw = ((lw - 64.0 - 76.0 - 3.0 * 38.0 - 52.0 - 9.0 * 6.0) / 3.0).floor().clamp(84.0, 130.0);
+                    egui::Grid::new("wcs").striped(true).num_columns(6).spacing([6.0, 2.0]).show(ui, |ui| {
+                        // G59.1 to G59.3: only if the controller has them (grblHAL)
+                        let n_wcs = if self.caps.extra_wcs { 9 } else { 6 };
+                        for n in 0..n_wcs {
+                            let name = if n < 6 { format!("G{}", 54 + n) } else { format!("G59.{}", n - 5) };
+                            let on = active == name;
+                            let fill = if on { tc::ACCENT_BG } else { CARD_HI };
+                            if tc::btn(ui, &name, vec2(64.0, 30.0), fill, free || on).on_hover_text(tr("Activer ce repère")).clicked() && free && !on {
+                                a.cmds.push(Cmd::Line(name.clone()));
                             }
+                            for k in 0..3 {
+                                let mut d = self.wcs_edit[n][k] / u;
+                                let spec = NumSpec::new(format!("{name} {}", AXES[k]), if inch { 4 } else { 3 }).width(fw).height(30.0);
+                                if tc::num_field(ui, &mut d, &spec) {
+                                    self.wcs_edit[n][k] = d * u;
+                                    self.wcs_dirty[n] = true;
+                                }
+                            }
+                            let wf = if self.wcs_dirty[n] { tc::LAMP.gamma_multiply(0.6) } else { CARD_HI };
+                            if tc::btn(ui, "WRITE", vec2(76.0, 30.0), wf, free && self.wcs_dirty[n]).clicked() {
+                                let v = self.wcs_edit[n];
+                                a.ui.push(UiAct::Mm(format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", n + 1, v[0], v[1], v[2])));
+                                a.cmds.push(Cmd::Hidden("$#".into()));
+                                self.wcs_dirty[n] = false;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for ax in ["X", "Y", "Z", "XYZ"] {
+                                    if tc::btn(ui, &format!("{ax}0"), vec2(if ax == "XYZ" { 52.0 } else { 38.0 }, 30.0), CARD_HI, free)
+                                        .on_hover_text(tr("Zéro ici"))
+                                        .clicked()
+                                    {
+                                        let axes: String = if ax == "XYZ" { "X0Y0Z0".into() } else { format!("{ax}0") };
+                                        a.ui.push(UiAct::Mm(format!("G10L20P{}{axes}", n + 1)));
+                                        a.cmds.push(Cmd::Hidden("$#".into()));
+                                    }
+                                }
+                            });
+                            ui.end_row();
                         }
                     });
-                    ui.end_row();
-                }
-            });
-            ui.add_space(10.0);
-            tc::section(ui, tr("AUTRES POSITIONS"));
-            egui::Grid::new("other").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                for k in ["G28", "G30", "G92"] {
-                    ui.label(RichText::new(k).strong());
-                    let v = self.offsets.get(k).copied().unwrap_or([0.0; 3]);
-                    ui.monospace(format!("X {}   Y {}   Z {}", fmt_len(v[0], inch), fmt_len(v[1], inch), fmt_len(v[2], inch)));
-                    ui.end_row();
-                }
-                ui.label(RichText::new("TLO").strong());
-                ui.monospace(fmt_len(self.tlo, inch));
-                ui.end_row();
-                ui.label(RichText::new(tr("Dernier palpage")).strong());
-                ui.monospace(match self.last_prb {
-                    Some((p, ok)) => format!(
-                        "X {}   Y {}   Z {}   {}",
-                        fmt_len(p[0], inch),
-                        fmt_len(p[1], inch),
-                        fmt_len(p[2], inch),
-                        if ok { tr("contact") } else { tr("sans contact") }
-                    ),
-                    None => "—".into(),
                 });
-                ui.end_row();
-            });
-            ui.horizontal(|ui| {
-                if tc::btn(ui, "READ ($#)", vec2(150.0, 44.0), CARD_HI, self.connected()).clicked() {
-                    a.cmds.push(Cmd::Hidden("$#".into()));
-                }
-                if tc::btn(ui, "CLEAR G92 (G92.1)", vec2(210.0, 44.0), CARD_HI, free).clicked() {
-                    a.cmds.push(Cmd::Line("G92.1".into()));
-                    a.cmds.push(Cmd::Hidden("$#".into()));
-                }
-                if tc::btn(ui, "SET G30 HERE", vec2(200.0, 44.0), CARD_HI, free).on_hover_text("G30.1").clicked() {
-                    a.cmds.push(Cmd::Line("G30.1".into()));
-                    a.cmds.push(Cmd::Hidden("$#".into()));
-                }
+                // ---------------- other positions
+                ui.vertical(|ui| {
+                    tc::section(ui, tr("AUTRES POSITIONS"));
+                    egui::Grid::new("other").striped(true).num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        for k in ["G28", "G30", "G92"] {
+                            ui.label(RichText::new(k).strong());
+                            let v = self.offsets.get(k).copied().unwrap_or([0.0; 3]);
+                            ui.monospace(format!("X {}  Y {}  Z {}", fmt_len(v[0], inch), fmt_len(v[1], inch), fmt_len(v[2], inch)));
+                            ui.end_row();
+                        }
+                        ui.label(RichText::new("TLO").strong());
+                        ui.monospace(fmt_len(self.tlo, inch));
+                        ui.end_row();
+                        ui.label(RichText::new(tr("Dernier palpage")).strong());
+                        match self.last_prb {
+                            Some((p, ok)) => {
+                                ui.monospace(format!("X {}  Y {}  Z {}  {}", fmt_len(p[0], inch), fmt_len(p[1], inch), fmt_len(p[2], inch), if ok { tr("contact") } else { tr("sans contact") }));
+                            }
+                            None => {
+                                ui.monospace("—");
+                            }
+                        }
+                        ui.end_row();
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        let bw = ((ui.available_width() - 12.0) / 3.0).floor().clamp(96.0, 150.0);
+                        if tc::btn(ui, "READ ($#)", vec2(bw, 40.0), CARD_HI, self.connected()).clicked() {
+                            a.cmds.push(Cmd::Hidden("$#".into()));
+                        }
+                        if tc::btn(ui, "CLEAR G92", vec2(bw, 40.0), CARD_HI, free).on_hover_text("G92.1").clicked() {
+                            a.cmds.push(Cmd::Line("G92.1".into()));
+                            a.cmds.push(Cmd::Hidden("$#".into()));
+                        }
+                        if tc::btn(ui, "SET G30", vec2(bw, 40.0), CARD_HI, free).on_hover_text(t!("G30.1 : la position actuelle devient G30", "G30.1: the current position becomes G30")).clicked() {
+                            a.cmds.push(Cmd::Line("G30.1".into()));
+                            a.cmds.push(Cmd::Hidden("$#".into()));
+                        }
+                    });
+                });
             });
         });
     }

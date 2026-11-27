@@ -192,11 +192,13 @@ pub struct NumSpec {
     pub min: f64,
     pub max: f64,
     pub width: f32,
+    /// Field height (40 by default).
+    pub height: f32,
 }
 
 impl NumSpec {
     pub fn new(title: impl Into<String>, decimals: usize) -> Self {
-        Self { title: title.into(), decimals, suffix: String::new(), min: -1e9, max: 1e9, width: 120.0 }
+        Self { title: title.into(), decimals, suffix: String::new(), min: -1e9, max: 1e9, width: 120.0, height: 40.0 }
     }
     pub fn suffix(mut self, s: impl Into<String>) -> Self {
         self.suffix = s.into();
@@ -209,6 +211,10 @@ impl NumSpec {
     }
     pub fn width(mut self, w: f32) -> Self {
         self.width = w;
+        self
+    }
+    pub fn height(mut self, h: f32) -> Self {
+        self.height = h;
         self
     }
     fn fmt(&self, v: f64) -> String {
@@ -245,7 +251,7 @@ pub fn num_field(ui: &mut egui::Ui, v: &mut f64, spec: &NumSpec) -> bool {
             .fill(FIELD)
             .stroke(Stroke::new(1.0_f32, LINE))
             .rounding(6.0)
-            .min_size(vec2(spec.width, 40.0)),
+            .min_size(vec2(spec.width, spec.height)),
     );
     let mut changed = false;
     if let Some(KpResult(nv)) = ui.ctx().data_mut(|d| d.remove_temp::<KpResult>(r.id)) {
