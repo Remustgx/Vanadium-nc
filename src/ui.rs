@@ -2751,8 +2751,9 @@ impl eframe::App for App {
         }
         self.keys(ctx, &mut a);
         self.top_bar(ctx, &mut a);
-        self.nav_bar(ctx);
         self.bottom_panel(ctx, &mut a);
+        // after the bottom panel: the column of mode keys sits between the top bar and the panel
+        self.nav_bar(ctx);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
             // Program running (CYCLE START): nothing can be changed, only viewed.
@@ -3083,22 +3084,22 @@ impl App {
         }
     }
 
-    /// Row of mode keys, at the top under the top bar.
+    /// Column of mode keys (EDIT, MEMORY...) on the left, or on the right (SETTING).
     fn nav_bar(&mut self, ctx: &egui::Context) {
-        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 0.0, bottom: 8.0 });
-        egui::TopBottomPanel::top("nav").frame(frame).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let n = MAIN_SCREENS.len() as f32;
-                let w = ((ui.available_width() - 6.0 * (n - 1.0)) / n).floor();
-                for (i, (s, label)) in MAIN_SCREENS.into_iter().enumerate() {
-                    let badge = self.tab_badge(s);
-                    let key = self.key_label(keys::Action::Tab(i as u8));
-                    if tc::mode_key(ui, label, &key, self.screen == s, badge, vec2(w, 52.0)).clicked() {
-                        self.screen = s;
-                    }
+        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(8.0, 8.0));
+        let panel = if self.settings.nav_right { egui::SidePanel::right("nav") } else { egui::SidePanel::left("nav") };
+        panel.resizable(false).exact_width(150.0).frame(frame).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let n = MAIN_SCREENS.len() as f32;
+            let h = ((ui.available_height() - 6.0 * (n - 1.0)) / n).floor().clamp(44.0, 80.0);
+            let w = ui.available_width();
+            for (i, (s, label)) in MAIN_SCREENS.into_iter().enumerate() {
+                let badge = self.tab_badge(s);
+                let key = self.key_label(keys::Action::Tab(i as u8));
+                if tc::mode_key(ui, label, &key, self.screen == s, badge, vec2(w, h)).clicked() {
+                    self.screen = s;
                 }
-            });
+            }
         });
     }
 
@@ -5299,6 +5300,12 @@ impl App {
                 ui.horizontal(|ui| {
                     tc::choice(ui, &mut s.english, true, "ENGLISH", vec2(110.0, 40.0));
                     tc::choice(ui, &mut s.english, false, "FRENCH", vec2(110.0, 40.0));
+                });
+                ui.end_row();
+                ui.label(t!("Touches de mode (EDIT, MEMORY…)", "Mode keys (EDIT, MEMORY…)"));
+                ui.horizontal(|ui| {
+                    tc::choice(ui, &mut s.nav_right, false, "LEFT", vec2(90.0, 40.0));
+                    tc::choice(ui, &mut s.nav_right, true, "RIGHT", vec2(90.0, 40.0));
                 });
                 ui.end_row();
                 ui.label(tr("Unités d'affichage (setting 9)"));

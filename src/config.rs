@@ -62,6 +62,8 @@ pub struct Settings {
     pub english: bool,
     /// Write the keyboard shortcut on buttons.
     pub show_keys: bool,
+    /// Mode keys (EDIT, MEMORY...) in a column on the right instead of the left.
+    pub nav_right: bool,
     pub keys: KeyMap,
     /// POWER UP screen (homing) after each connection.
     pub power_up: bool,
@@ -100,6 +102,7 @@ impl Default for Settings {
             prog_dir: default_prog_dir(),
             english: true,
             show_keys: true,
+            nav_right: false,
             keys: KeyMap::default(),
             power_up: true,
             port: String::new(),
@@ -158,7 +161,7 @@ impl Settings {
             self.last_dir, self.current_tool, p.tip_d, p.fast, p.slow, p.dist, p.backoff, p.clear,
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
-        s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin);
+        s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right);
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         s += &self.keys.to_text();
         s
@@ -188,6 +191,7 @@ impl Settings {
             current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
             english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
+            nav_right: m.get("nav_right").map(|v| *v == "true").unwrap_or(false),
             keys: KeyMap::from_lines(|k| m.get(k).copied()),
             power_up: m.get("power_up").map(|v| *v != "false").unwrap_or(true),
             port: m.get("port").map(|v| v.to_string()).unwrap_or_default(),
@@ -287,6 +291,7 @@ mod tests {
         s.prog_dir = "/tmp/progs".into();
         s.english = false;
         s.show_keys = false;
+        s.nav_right = true;
         s.keys.set(crate::keys::Action::CycleStart, 0, crate::keys::Combo::parse("Ctrl+Enter"));
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();
