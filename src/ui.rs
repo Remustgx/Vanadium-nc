@@ -2755,9 +2755,6 @@ impl eframe::App for App {
         self.bottom_panel(ctx, &mut a);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
-            if self.screen != Screen::Jog {
-                self.position_bar(ui);
-            }
             // Program running (CYCLE START): nothing can be changed, only viewed.
             let lock = self.streaming;
             let locked_page = matches!(self.screen, Screen::Offset | Screen::Tool | Screen::Vps)
@@ -4098,29 +4095,6 @@ impl App {
                 }
             });
         });
-    }
-
-    /// Position bar at the top of the pages (the JOG page has the full table):
-    /// work position large, machine position small, active work offset and unit.
-    fn position_bar(&self, ui: &mut egui::Ui) {
-        let inch = self.settings.inch;
-        egui::Frame::none().fill(tc::CARD).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 4.0)).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                ui.label(RichText::new(format!("{}\n{}", self.modal.wcs(), ulabel(inch))).strong().color(CYAN));
-                for k in 0..3 {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(AXES[k]).size(26.0).monospace().strong().color(AXIS_COL[k]));
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.wpos[k], inch))).size(24.0).monospace().color(CYAN));
-                        ui.label(RichText::new(format!("MACH {:>9}", fmt_len(self.st.mpos[k], inch))).size(12.5).monospace().color(DIM));
-                    });
-                }
-            });
-        });
-        ui.add_space(4.0);
     }
 
     /// Spindle, feed, tool, time and active code tiles.

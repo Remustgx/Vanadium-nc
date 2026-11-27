@@ -97,9 +97,6 @@ Each program line is **translated when it is sent**: it goes as is (native) or b
 | SPINDLE / COOLANT | FWD (M3), REV (M4), STOP (M5), M8, M7, M9 |
 | UNITS | Display in mm or inches |
 
-## Position bar
-All pages except JOG start with a position bar: work position (large), machine position (MACH, small), active work offset and unit. PROGRAM CHECK also shows the MACHINE column next to DISTANCE TO GO.
-
 ## Touch screen
 - Touching a numeric field opens a **keypad** (OK, CANCEL, + ADD to add to the current value). A value never changes from an accidental drag.
 - MDI: on-screen G-code keyboard (letters, digits, new line, delete).
