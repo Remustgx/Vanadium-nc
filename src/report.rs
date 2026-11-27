@@ -61,6 +61,37 @@ pub fn issue_url(firmware: &str, os: &str, description: &str) -> String {
     url
 }
 
+/// Ouvre l'adresse dans le navigateur par défaut du bureau (`xdg-open`, puis `gio open`).
+/// Sert pour les navigateurs en snap ou flatpak, que l'ouverture intégrée d'egui rate sans erreur.
+pub fn open_in_browser(url: &str) -> Result<(), String> {
+    let tries: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("open", &[])]
+    } else if cfg!(target_os = "windows") {
+        &[("explorer", &[])]
+    } else {
+        &[("xdg-open", &[]), ("gio", &["open"])]
+    };
+    let mut last = String::from("aucun programme d'ouverture");
+    for (prog, pre) in tries {
+        match std::process::Command::new(prog)
+            .args(*pre)
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                // attendre dans un fil à part : pas de processus zombie, pas de blocage de l'interface
+                std::thread::spawn(move || child.wait());
+                return Ok(());
+            }
+            Err(e) => last = format!("{prog} : {e}"),
+        }
+    }
+    Err(last)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5613,8 +5613,13 @@ impl App {
         if let Some(text) = report {
             let firmware = if self.connected() && !self.caps.version.is_empty() { self.caps.summary() } else { t!("non connecté", "not connected") };
             let url = crate::report::issue_url(&firmware, &crate::report::os_name(), &text);
-            ctx.open_url(egui::OpenUrl::new_tab(url));
-            self.log(t!("[Formulaire de bug GitHub ouvert dans le navigateur]", "[GitHub bug form opened in the browser]"));
+            match crate::report::open_in_browser(&url) {
+                Ok(()) => self.log(t!("[Formulaire de bug GitHub ouvert dans le navigateur]", "[GitHub bug form opened in the browser]")),
+                Err(e) => {
+                    ctx.copy_text(url);
+                    self.log(t!("[Navigateur introuvable ({e}) : adresse du formulaire copiée, colle-la dans ton navigateur]", "[No browser found ({e}): form address copied, paste it in your browser]"));
+                }
+            }
         }
         if let Some(i) = remove {
             self.bugs.remove(i);
