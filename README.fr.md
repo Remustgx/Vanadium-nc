@@ -8,6 +8,18 @@
 |---|---|
 | ![PROGRAM CHECK](docs/screenshots/check.png) **MEMORY · PROGRAM CHECK** | ![JOG](docs/screenshots/jog.png) **JOG** |
 | ![VPS](docs/screenshots/vps.png) **VPS · parcours** | ![MDI](docs/screenshots/mdi.png) **MDI** |
+| ![POWER UP](docs/screenshots/powerup.png) **POWER UP (homing)** | |
+
+### ⬇ Téléchargement (dernière version)
+| Système | Paquet |
+|---|---|
+| 🐧 PC Linux (x86_64) | [vanadium-nc-linux-x86_64.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-x86_64.tar.gz) |
+| 🍓 Raspberry Pi 4 / 5 (système 64 bits) | [vanadium-nc-linux-arm64-raspberry-pi.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-arm64-raspberry-pi.tar.gz) |
+| 🪟 Windows 10 / 11 | [vanadium-nc-windows-x86_64.zip](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-windows-x86_64.zip) |
+| 🍎 macOS (Apple Silicon et Intel) | [vanadium-nc-macos-universal.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.tar.gz) |
+| 🌐 Version test web (simulateurs seulement) | [vanadium-nc-web.zip](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-web.zip) |
+
+Toutes les versions : [Releases](https://github.com/Remustgx/Vanadium-nc/releases). Une fois installée, l'appli se met à jour toute seule (bouton **UPDATE**).
 
 **En bref**
 - GRBL 1.1, grblHAL et Smoothieware (USB, réseau, simulateurs intégrés), cartes détectées et nommées automatiquement.

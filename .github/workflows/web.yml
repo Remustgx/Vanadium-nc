@@ -44,7 +44,8 @@ jobs:
           printf 'VANADIUM NC web test version (simulators only).\nServe this folder with a web server, e.g.:\n  python3 -m http.server 8080\nthen open http://localhost:8080/%s/ (the files expect to be under /%s/).\n' "${{ github.event.repository.name }}" "${{ github.event.repository.name }}" > "$D/README.txt"
           zip -qr "$D.zip" "$D"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "VANADIUM NC ${TAG#v}" --generate-notes || true
-          gh release upload "$TAG" "$D.zip" --clobber --repo "$GITHUB_REPOSITORY"
+          cp "$D.zip" vanadium-nc-web.zip
+          gh release upload "$TAG" "$D.zip" vanadium-nc-web.zip --clobber --repo "$GITHUB_REPOSITORY"
       - uses: actions/upload-pages-artifact@v3
         if: ${{ !github.event.repository.private }}
         with:
