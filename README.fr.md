@@ -100,7 +100,7 @@ Chaque ligne du programme est **traduite au moment de l'envoyer** : elle part te
 ## Écran tactile
 - Toucher un champ numérique ouvre un **pavé** (OK, ANNULER, + AJOUTER pour ajouter à la valeur actuelle). Une valeur ne change jamais par un glisser accidentel.
 - MDI : clavier G-code à l'écran (lettres, chiffres, retour à la ligne, effacer).
-- GRAPHIQUE : un doigt tourne, deux doigts zooment et déplacent, double-toucher recadre.
+- GRAPHIQUE : un doigt tourne, deux doigts zooment et déplacent, double-toucher recadre. Les vues 3D (MEMORY, PROGRAM CHECK, MDI, LIST PROG, VPS) montrent toute la course de la machine (boîte en pointillés) avec le parcours à sa vraie place ; **PART** zoome sur le parcours, **MACHINE** revient à toute la machine.
 - Tout l'affichage peut être agrandi ou réduit avec Ctrl + / Ctrl − si l'écran est petit.
 
 ## Clavier (facultatif)

@@ -349,7 +349,8 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
 // Toolpath preview
 // ---------------------------------------------------------------------------
 
-pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx) {
+/// `env`: machine travel in work coordinates (framed on it unless PART, drawn dashed).
+pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx, env: Option<([f32; 3], [f32; 3])>) {
     let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = resp.rect;
     painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
@@ -390,10 +391,13 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
     };
     let mn = an.min.map(|v| v as f32);
     let mx = an.max.map(|v| v as f32);
+    let mut fit: Vec<[f32; 3]> = super::box_corners(mn, mx).to_vec();
+    if let Some((lo, hi)) = env.filter(|_| !g.part) {
+        fit.extend(super::box_corners(lo, hi));
+    }
     let mut bx = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-    for i in 0..8 {
-        let c = [if i & 1 == 0 { mn[0] } else { mx[0] }, if i & 2 == 0 { mn[1] } else { mx[1] }, if i & 4 == 0 { mn[2] } else { mx[2] }];
-        let (x, y) = proj(c);
+    for c in &fit {
+        let (x, y) = proj(*c);
         bx = (bx.0.min(x), bx.1.max(x), bx.2.min(y), bx.3.max(y));
     }
     let w = (bx.1 - bx.0).max(1.0);
@@ -406,6 +410,18 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
         pos2(center.x + (x - mid.0) * scale, center.y - (y - mid.1) * scale)
     };
     let p = painter.with_clip_rect(rect.shrink(1.0));
+    // machine travel, dashed
+    if let Some((lo, hi)) = env {
+        let ec = super::box_corners(lo, hi);
+        let st = Stroke::new(1.0_f32, theme::VANADIUM.gamma_multiply(0.55));
+        for i in 0..8usize {
+            for b in [1usize, 2, 4] {
+                if i & b == 0 {
+                    p.extend(egui::Shape::dashed_line(&[to_s(ec[i]), to_s(ec[i | b])], st, 6.0, 5.0));
+                }
+            }
+        }
+    }
     let zr = (mx[2] - mn[2]).max(1e-3);
     for s in &an.segs {
         let (a, b) = (to_s(s.a), to_s(s.b));
@@ -633,6 +649,7 @@ impl App {
 
         // --- Sketch, preview, buttons
         let run = self.streaming;
+        let env = self.env_work();
         ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
             let Some((_, res, an)) = &self.vps_cache else { return };
             // bottom of the column: notes + 2 rows of buttons + the "into …" line
@@ -652,10 +669,10 @@ impl App {
                     ui.set_width(half);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let bw = ((half - 20.0) / 6.0).floor().clamp(34.0, 70.0);
+                        let bw = ((half - 2.0 * 44.0 - 30.0) / 5.25).floor().clamp(30.0, 70.0);
                         App::view_buttons(ui, &mut self.vps_gfx, vec2(bw, 32.0));
                     });
-                    preview(ui, vec2(half, (h - 40.0).max(120.0)), an.as_ref(), &mut self.vps_gfx);
+                    preview(ui, vec2(half, (h - 40.0).max(120.0)), an.as_ref(), &mut self.vps_gfx, env);
                 });
             });
             if let Some(an) = an {

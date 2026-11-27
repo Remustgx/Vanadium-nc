@@ -534,6 +534,13 @@ struct Gfx {
     pitch: f32,
     zoom: f32,
     pan: Vec2,
+    /// Framed on the toolpath (PART) instead of the whole machine travel (default).
+    part: bool,
+}
+
+/// The 8 corners of a box.
+fn box_corners(lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]; 8] {
+    std::array::from_fn(|i| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }])
 }
 
 /// What the file window is used for.
@@ -1227,16 +1234,16 @@ impl App {
             vps_tpls: Template::defaults(),
             vps_c: vps::Common::default(),
             vps_cache: None,
-            vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
+            vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
             step_idx: 2,
             h_axis: 0,
             h_acc: 0.0,
             h_rot: 0.0,
             h_angle: 0.0,
             continuous: false,
-            gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
-            mem_gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
-            mdi_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
+            gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
+            mem_gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
+            mdi_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
             mem_view: MemView::Program,
             mdi_graphics: false,
             mdi_an: None,
@@ -4019,6 +4026,25 @@ impl App {
                 g.zoom = (g.zoom * f).clamp(0.05, 80.0);
             }
         }
+        // framing: whole machine travel, or only the toolpath
+        let (label, tip) = if g.part {
+            ("MACHINE", t!("Voir toute la course de la machine", "Show the whole machine travel"))
+        } else {
+            ("PART", t!("Zoomer sur le parcours", "Zoom on the toolpath"))
+        };
+        if tc::btn(ui, label, vec2((size.x * 1.25).max(80.0), size.y), tc::ACCENT_BG, true).on_hover_text(tip).clicked() {
+            g.part = !g.part;
+            g.zoom = 1.0;
+            g.pan = Vec2::ZERO;
+        }
+    }
+
+    /// Machine travel in work coordinates (SETTING, or $130-$132 in AUTO), if known.
+    fn env_work(&self) -> Option<([f32; 3], [f32; 3])> {
+        let wco = self.st.wco;
+        let lo: [f32; 3] = std::array::from_fn(|k| (self.settings.env_min[k] - wco[k]) as f32);
+        let hi: [f32; 3] = std::array::from_fn(|k| (self.settings.env_max[k] - wco[k]) as f32);
+        (0..3).all(|k| hi[k] > lo[k]).then_some((lo, hi))
     }
 
     fn mem_header(&self, ui: &mut egui::Ui) {
@@ -4327,8 +4353,14 @@ impl App {
                 ]
             })
             .collect();
+        let env = self.env_work();
+        // whole machine travel by default (toolpath at its real place), PART: toolpath only
+        let fit: Vec<[f32; 3]> = match env.filter(|_| !g.part) {
+            Some((lo, hi)) => box_corners(lo, hi).into_iter().chain(corners.iter().copied()).collect(),
+            None => corners.iter().copied().chain(std::iter::once([0.0f32; 3])).collect(),
+        };
         let mut bx = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        for c in corners.iter().chain(std::iter::once(&[0.0f32; 3])) {
+        for c in &fit {
             let (x, y) = proj(*c);
             bx = (bx.0.min(x), bx.1.max(x), bx.2.min(y), bx.3.max(y));
         }
@@ -4353,10 +4385,8 @@ impl App {
             }
         }
         // Machine travel (SETTING, or $130-$132 in AUTO), brought to work coordinates
-        let wco = self.st.wco;
-        let env_lo: [f32; 3] = std::array::from_fn(|k| (self.settings.env_min[k] - wco[k]) as f32);
-        let env_hi: [f32; 3] = std::array::from_fn(|k| (self.settings.env_max[k] - wco[k]) as f32);
-        let has_env = (0..3).all(|k| env_hi[k] > env_lo[k]);
+        let has_env = env.is_some();
+        let (env_lo, env_hi) = env.unwrap_or(([0.0; 3], [0.0; 3]));
         if has_env {
             let ec: Vec<[f32; 3]> = (0..8)
                 .map(|i| [if i & 1 == 0 { env_lo[0] } else { env_hi[0] }, if i & 2 == 0 { env_lo[1] } else { env_hi[1] }, if i & 4 == 0 { env_lo[2] } else { env_hi[2] }])

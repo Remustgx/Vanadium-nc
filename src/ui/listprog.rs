@@ -37,7 +37,7 @@ impl ListProg {
             rename: String::new(),
             scanned: None,
             preview: None,
-            gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO },
+            gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
             msg: String::new(),
         }
     }
@@ -409,8 +409,14 @@ impl App {
                     }
                 });
             });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let bw = ((w - 2.0 * 44.0 - 30.0) / 5.25).floor().clamp(30.0, 70.0);
+                App::view_buttons(ui, &mut self.lp.gfx, vec2(bw, 32.0));
+            });
             let sz = vec2(w, ui.available_height().max(120.0));
-            vps_page::preview(ui, sz, Some(an), &mut self.lp.gfx);
+            let env = self.env_work();
+            vps_page::preview(ui, sz, Some(an), &mut self.lp.gfx, env);
             if do_rename {
                 let new = self.lp.rename.clone();
                 self.lp_rename(&name, &new);

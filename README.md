@@ -100,7 +100,7 @@ Each program line is **translated when it is sent**: it goes as is (native) or b
 ## Touch screen
 - Touching a numeric field opens a **keypad** (OK, CANCEL, + ADD to add to the current value). A value never changes from an accidental drag.
 - MDI: on-screen G-code keyboard (letters, digits, new line, delete).
-- GRAPHIC: one finger rotates, two fingers zoom and pan, double-tap re-frames.
+- GRAPHIC: one finger rotates, two fingers zoom and pan, double-tap re-frames. The 3D views (MEMORY, PROGRAM CHECK, MDI, LIST PROG, VPS) show the whole machine travel (dashed box) with the toolpath at its real place; **PART** zooms on the toolpath, **MACHINE** goes back to the whole machine.
 - The whole display can be scaled up or down with Ctrl + / Ctrl − on a small screen.
 
 ## Keyboard (optional)
