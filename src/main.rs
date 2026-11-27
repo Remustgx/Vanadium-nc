@@ -9,6 +9,7 @@ mod gcode;
 mod keys;
 mod link;
 mod protocol;
+mod report;
 mod routines;
 mod sim;
 mod theme;

@@ -5550,6 +5550,7 @@ impl App {
         let mut open = true;
         let mut changed = false;
         let mut remove = None;
+        let mut report: Option<String> = None;
         egui::Window::new("🐞 BUGS").open(&mut open).default_width(620.0).default_pos(pos2(400.0, 120.0)).show(ctx, |ui| {
             ui.label(RichText::new(t!("Note ce qui ne va pas ou ce qui manque : la liste est gardée dans ~/.config/grbl-sender/bugs.txt.", "Note what is wrong or missing: the list is kept in ~/.config/grbl-sender/bugs.txt.")).color(DIM));
             ui.horizontal(|ui| {
@@ -5561,6 +5562,19 @@ impl App {
                     self.bug_new.clear();
                     changed = true;
                 }
+            });
+            ui.horizontal(|ui| {
+                if tc::btn(ui, &t!("🌐 SIGNALER UN BUG", "🌐 REPORT A BUG"), vec2(220.0, 40.0), tc::ACCENT_BG, true)
+                    .on_hover_text(t!(
+                        "Ouvre le formulaire GitHub dans le navigateur, pré-rempli avec la version, le firmware, l'OS et le texte ci-dessus. Rien n'est envoyé avant que tu valides.",
+                        "Opens the GitHub form in the browser, pre-filled with the version, firmware, OS and the text above. Nothing is sent until you submit."
+                    ))
+                    .clicked()
+                {
+                    let text = self.bug_new.trim().to_string();
+                    report = Some(text);
+                }
+                ui.label(RichText::new(t!("↗ sur une note : la signaler sur GitHub", "↗ on a note: report it on GitHub")).color(DIM));
             });
             ui.separator();
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
@@ -5582,6 +5596,9 @@ impl App {
                             if tc::btn(ui, "✕", vec2(36.0, 30.0), CARD_HI, true).clicked() {
                                 remove = Some(i);
                             }
+                            if tc::btn(ui, "↗", vec2(36.0, 30.0), CARD_HI, true).on_hover_text(t!("Signaler sur GitHub", "Report on GitHub")).clicked() {
+                                report = Some(b.text.clone());
+                            }
                         });
                     });
                 }
@@ -5593,6 +5610,12 @@ impl App {
                 }
             });
         });
+        if let Some(text) = report {
+            let firmware = if self.connected() && !self.caps.version.is_empty() { self.caps.summary() } else { t!("non connecté", "not connected") };
+            let url = crate::report::issue_url(&firmware, &crate::report::os_name(), &text);
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+            self.log(t!("[Formulaire de bug GitHub ouvert dans le navigateur]", "[GitHub bug form opened in the browser]"));
+        }
         if let Some(i) = remove {
             self.bugs.remove(i);
             changed = true;

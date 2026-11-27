@@ -1,0 +1,53 @@
+name: Rapport de bug / Bug report
+description: Signaler un problème dans VANADIUM NC / Report a problem in VANADIUM NC
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Merci ! Le bouton **SIGNALER UN BUG** de l'appli remplit déjà la version, le firmware et l'OS.
+        Thanks! The app's **REPORT A BUG** button already fills in the version, firmware and OS.
+  - type: textarea
+    id: description
+    attributes:
+      label: Que se passe-t-il ? / What happens?
+      description: Le problème, sur quelle page (EDIT, MEMORY, VPS…). / The problem, on which page.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Étapes pour reproduire / Steps to reproduce
+      placeholder: |
+        1. Aller dans … / Go to …
+        2. Appuyer sur … / Press …
+        3. …
+  - type: textarea
+    id: expected
+    attributes:
+      label: Résultat attendu / Expected result
+  - type: input
+    id: version
+    attributes:
+      label: Version de VANADIUM NC
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware du contrôleur / Controller firmware
+      description: GRBL 1.1, grblHAL, version, axes (vu au branchement) / seen on connect
+      placeholder: "GRBL 1.1l.20190605 · 5 axes · RX 255"
+  - type: input
+    id: os
+    attributes:
+      label: Système / OS
+      placeholder: "Ubuntu 25.10 (linux x86_64)"
+  - type: textarea
+    id: log
+    attributes:
+      label: Console (optionnel) / Console (optional)
+      description: Lignes de la console autour du problème. / Console lines around the problem.
+      render: text
