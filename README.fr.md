@@ -1,28 +1,48 @@
 # VANADIUM NC — commande CNC style industriel (Rust)
 
-![VANADIUM NC](assets/vanadium-bandeau-sombre.png)
-
-🇬🇧 [English version](README.md)
-
-![VANADIUM NC : POWER UP, PROGRAM CHECK, JOG, VPS, MDI](docs/screenshots/tour.gif)
+![VANADIUM NC : toutes les pages, de POWER UP à MACHINE › CALIBRATION](docs/screenshots/tour.gif)
 
 <details>
-<summary><b>Captures en grand</b> (POWER UP, PROGRAM CHECK, JOG, VPS, MDI)</summary>
+<summary><b>Captures en grand</b> (toutes les pages, dans l'ordre des touches de mode)</summary>
 
 **POWER UP (homing)**
-![POWER UP](docs/screenshots/powerup.png)
+![POWER UP (homing)](docs/screenshots/01-powerup.png)
+
+**EDIT**
+![EDIT](docs/screenshots/02-edit.png)
+
+**MEMORY · PROGRAM**
+![MEMORY · PROGRAM](docs/screenshots/03-mem-prog.png)
+
+**MEMORY · GRAPHICS**
+![MEMORY · GRAPHICS](docs/screenshots/04-mem-gfx.png)
 
 **MEMORY · PROGRAM CHECK**
-![PROGRAM CHECK](docs/screenshots/check.png)
-
-**JOG**
-![JOG](docs/screenshots/jog.png)
-
-**VPS · parcours**
-![VPS](docs/screenshots/vps.png)
+![MEMORY · PROGRAM CHECK](docs/screenshots/05-mem-check.png)
 
 **MDI**
-![MDI](docs/screenshots/mdi.png)
+![MDI](docs/screenshots/06-mdi.png)
+
+**JOG**
+![JOG](docs/screenshots/07-jog.png)
+
+**OFFSET**
+![OFFSET](docs/screenshots/08-offset.png)
+
+**TOOL**
+![TOOL](docs/screenshots/09-tool.png)
+
+**VPS · PALPAGE**
+![VPS · PROBING](docs/screenshots/10-vps-probe.png)
+
+**VPS · PARCOURS**
+![VPS · TOOLPATHS](docs/screenshots/11-vps-paths.png)
+
+**LIST PROG**
+![LIST PROG](docs/screenshots/12-listprog.png)
+
+**MACHINE · CALIBRATION**
+![MACHINE · CALIBRATION](docs/screenshots/13-m-calib.png)
 </details>
 
 ### ⬇ Téléchargement (dernière version)
