@@ -8,6 +8,7 @@ use crate::i18n::tr;
 use crate::config::{self, Settings, Tool};
 use crate::gcode::{self, Analysis};
 use crate::keys;
+use crate::report;
 use crate::theme;
 use crate::core::translate::{Expansion, Mode, Pos, Problem, Translator};
 use crate::core::Capabilities;
@@ -542,6 +543,30 @@ enum BrowseFor {
     Export,
     /// Save as (EDIT)
     SaveAs,
+    /// File attached to a REPORT (any file)
+    Attach,
+}
+
+/// State of the REPORT window.
+struct ReportForm {
+    open: bool,
+    kind: report::Kind,
+    title: String,
+    text: String,
+    files: Vec<PathBuf>,
+    /// Include the last console lines (bugs).
+    console: bool,
+    rx: Option<std::sync::mpsc::Receiver<report::Progress>>,
+    /// Current step of the send.
+    step: String,
+    /// Last result: (issue address, files not sent) or the error.
+    done: Option<Result<(String, Vec<PathBuf>), String>>,
+}
+
+impl Default for ReportForm {
+    fn default() -> Self {
+        Self { open: false, kind: report::Kind::Bug, title: String::new(), text: String::new(), files: Vec::new(), console: false, rx: None, step: String::new(), done: None }
+    }
 }
 
 struct Browser {
@@ -565,7 +590,7 @@ impl Browser {
                         }
                         let is_dir = e.path().is_dir();
                         let low = name.to_lowercase();
-                        (is_dir || exts.iter().any(|x| low.ends_with(x))).then_some((name, is_dir))
+                        (is_dir || purpose == BrowseFor::Attach || exts.iter().any(|x| low.ends_with(x))).then_some((name, is_dir))
                     })
                     .collect()
             })
@@ -845,6 +870,8 @@ enum UiAct {
     ToggleOpt,
     ToggleBD,
     OpenBrowser(BrowseFor),
+    /// File chosen for the REPORT window.
+    AttachFile(PathBuf),
     OpenFile(PathBuf),
     EditNew,
     EditOpen(PathBuf),
@@ -947,12 +974,8 @@ pub struct App {
     units_pending: bool,
     /// Recompute the estimated time (controller kinematics received or changed).
     reanalyze: bool,
-    /// BUGS list (top bar), saved in bugs.txt.
-    bugs: Vec<config::Bug>,
-    bugs_open: bool,
-    /// Bug being sent by gh: reply from the thread, form address as a fallback.
-    bug_send: Option<(std::sync::mpsc::Receiver<Result<String, String>>, String)>,
-    bug_new: String,
+    /// REPORT window (GitHub issues, no local list).
+    report: ReportForm,
     /// M6 macro: text being edited and saved version (None = default macro).
     /// Setting descriptions provided by a grblHAL board ($ES / $EG).
     hal_settings: BTreeMap<u32, protocol::HalSetting>,
@@ -1086,10 +1109,7 @@ impl App {
             grbl_ready: false,
             units_pending: false,
             reanalyze: false,
-            bugs: config::load_bugs(),
-            bugs_open: false,
-            bug_send: None,
-            bug_new: String::new(),
+            report: ReportForm::default(),
             hal_settings: BTreeMap::new(),
             hal_groups: BTreeMap::new(),
             macros: EDIT_MACROS
@@ -1426,6 +1446,11 @@ impl App {
         let d = match purpose {
             BrowseFor::Import | BrowseFor::Export => last,
             BrowseFor::SaveAs => self.edit.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.prog_dir()),
+            // screenshots are in ~/Pictures/Screenshots on Ubuntu
+            BrowseFor::Attach => {
+                let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
+                ["Pictures/Screenshots", "Images/Captures d’écran", "Pictures", "Images"].iter().map(|d| home.join(d)).find(|d| d.is_dir()).unwrap_or(home)
+            }
         };
         let d = if d.is_dir() { d } else { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) };
         let name = if purpose == BrowseFor::SaveAs { self.edit.name.clone() } else { String::new() };
@@ -2247,6 +2272,12 @@ impl App {
                     self.send_opts();
                 }
                 UiAct::OpenBrowser(f) => self.browse(f),
+                UiAct::AttachFile(p) => {
+                    if !self.report.files.contains(&p) {
+                        self.report.files.push(p);
+                    }
+                    self.browser = None;
+                }
                 UiAct::OpenFile(p) => {
                     self.browser = None;
                     self.load_file(&p);
@@ -2570,7 +2601,7 @@ impl eframe::App for App {
         self.recheck_edit();
         self.refresh_sub_cache();
         self.sync_units();
-        self.poll_bug_send(ctx);
+        self.poll_report(ctx);
         self.apply_auto_limits();
         if self.reanalyze && self.kin().is_some() {
             self.reanalyze = false;
@@ -2698,13 +2729,12 @@ impl App {
                     ui.add_space(8.0);
                     self.state_block(ui);
                     ui.add_space(8.0);
-                    let open = self.bugs.iter().filter(|b| !b.done).count();
-                    let fill = if open > 0 { theme::ETAT_HOLD.gamma_multiply(0.55) } else { CARD_HI };
-                    if tc::btn(ui, &format!("🐞 BUGS {open}"), vec2(104.0, 36.0), fill, true)
-                        .on_hover_text(t!("Noter un bug ou une idée, pour le corriger plus tard", "Note a bug or an idea, to fix it later"))
+                    let fill = if self.report.open { tc::ACCENT_BG } else { CARD_HI };
+                    if tc::btn(ui, "🐞 REPORT", vec2(118.0, 36.0), fill, true)
+                        .on_hover_text(t!("Signaler un bug ou demander une fonction sur GitHub", "Report a bug or request a feature on GitHub"))
                         .clicked()
                     {
-                        self.bugs_open = !self.bugs_open;
+                        self.report.open = !self.report.open;
                     }
                 });
             });
@@ -5546,130 +5576,247 @@ impl App {
         });
     }
 
-    /// Reply of the gh send: issue link, or the form in the browser as a fallback.
-    fn poll_bug_send(&mut self, ctx: &egui::Context) {
-        let Some((rx, _)) = &self.bug_send else { return };
-        let res = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(200));
-                return;
+    /// Progress of a report being sent: steps in the window, then the issue link.
+    fn poll_report(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.report.rx else { return };
+        let mut done = None;
+        loop {
+            match rx.try_recv() {
+                Ok(report::Progress::Step(s)) => self.report.step = s,
+                Ok(report::Progress::Done(r)) => {
+                    done = Some(r);
+                    break;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    done = Some(Err("gh: interrupted".into()));
+                    break;
+                }
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("gh : interrompu".into()),
+        }
+        let Some(res) = done else {
+            ctx.request_repaint_after(Duration::from_millis(150));
+            return;
         };
-        let (_, url) = self.bug_send.take().unwrap();
+        self.report.rx = None;
+        self.report.step.clear();
         match res {
-            Ok(link) => {
-                self.log(t!("[Bug créé sur GitHub : {link}]", "[Bug created on GitHub: {link}]"));
-                ctx.copy_text(link);
+            Ok(sent) => {
+                self.log(t!("[Envoyé sur GitHub : {}]", "[Sent to GitHub: {}]", sent.url));
+                if !sent.missing.is_empty() {
+                    // no write access to the repository: files are dropped into the issue by hand
+                    let names: Vec<String> = sent.missing.iter().map(|p| p.display().to_string()).collect();
+                    self.log(t!("[Fichiers à glisser dans le ticket : {}]", "[Files to drop into the issue: {}]", names.join(", ")));
+                    let _ = report::open_in_browser(&sent.url);
+                }
+                self.report.done = Some(Ok((sent.url, sent.missing)));
+                self.report.title.clear();
+                self.report.text.clear();
+                self.report.files.clear();
             }
             Err(e) => {
-                self.log(t!("[Envoi direct impossible ({e}) : formulaire ouvert dans le navigateur]", "[Direct send failed ({e}): form opened in the browser]"));
-                if let Err(e) = crate::report::open_in_browser(&url) {
-                    ctx.copy_text(url);
-                    self.log(t!("[Navigateur introuvable ({e}) : adresse du formulaire copiée, colle-la dans ton navigateur]", "[No browser found ({e}): form address copied, paste it in your browser]"));
-                }
+                self.log(t!("[Envoi direct impossible : {e}]", "[Direct send failed: {e}]"));
+                self.report.done = Some(Err(e));
             }
         }
     }
 
-    /// BUGS window: notes to fix later (bugs.txt).
-    fn bugs_window(&mut self, ctx: &egui::Context) {
-        if !self.bugs_open {
+    /// REPORT window: a BUG or a feature REQUEST sent as a GitHub issue, with files.
+    fn report_window(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        if !self.report.open {
             return;
         }
         let mut open = true;
-        let mut changed = false;
-        let mut remove = None;
-        let mut report: Option<String> = None;
-        egui::Window::new("🐞 BUGS").open(&mut open).default_width(620.0).default_pos(pos2(400.0, 120.0)).show(ctx, |ui| {
-            ui.label(RichText::new(t!("Note ce qui ne va pas ou ce qui manque : la liste est gardée dans ~/.config/grbl-sender/bugs.txt.", "Note what is wrong or missing: the list is kept in ~/.config/grbl-sender/bugs.txt.")).color(DIM));
-            ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.bug_new).hint_text(t!("Nouveau bug ou idée…", "New bug or idea…")).desired_width(440.0).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (tc::btn(ui, "ADD", vec2(90.0, 40.0), GREEN, !self.bug_new.trim().is_empty()).clicked() || enter) && !self.bug_new.trim().is_empty() {
-                    let page = self.page_title();
-                    self.bugs.push(config::Bug { done: false, text: format!("[{page}] {}", self.bug_new.trim()) });
-                    self.bug_new.clear();
-                    changed = true;
-                }
-            });
-            ui.horizontal(|ui| {
-                let sending = self.bug_send.is_some();
-                let label = if sending { t!("⏳ ENVOI…", "⏳ SENDING…") } else { t!("🌐 SIGNALER UN BUG", "🌐 REPORT A BUG") };
-                if tc::btn(ui, &label, vec2(220.0, 40.0), tc::ACCENT_BG, !sending)
-                    .on_hover_text(t!(
-                        "Crée le ticket sur GitHub avec la version, le firmware, l'OS et le texte ci-dessus : directement si gh est installé et connecté, sinon par le formulaire dans le navigateur.",
-                        "Creates the GitHub issue with the version, firmware, OS and the text above: directly if gh is installed and logged in, otherwise through the form in the browser."
-                    ))
-                    .clicked()
-                {
-                    let text = self.bug_new.trim().to_string();
-                    report = Some(text);
-                }
-                ui.label(RichText::new(t!("↗ sur une note : la signaler sur GitHub", "↗ on a note: report it on GitHub")).color(DIM));
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                if self.bugs.is_empty() {
-                    ui.label(RichText::new(t!("Aucune note.", "No notes.")).color(DIM));
-                }
-                for (i, b) in self.bugs.iter_mut().enumerate() {
+        let sending = self.report.rx.is_some();
+        let max_h = (ctx.screen_rect().height() - 60.0).max(400.0);
+        egui::Window::new(RichText::new("🐞 REPORT").strong())
+            .id(egui::Id::new("report-window"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([860.0, max_h.min(720.0)])
+            .max_height(max_h)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!sending, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut b.done, "").changed() {
-                            changed = true;
+                        tc::choice(ui, &mut self.report.kind, report::Kind::Bug, "BUG", vec2(150.0, 44.0));
+                        tc::choice(ui, &mut self.report.kind, report::Kind::Request, "REQUEST", vec2(170.0, 44.0));
+                        ui.add_space(10.0);
+                        let hint = match self.report.kind {
+                            report::Kind::Bug => t!("Un problème : ce qui se passe, sur quelle page, comment le refaire.", "A problem: what happens, on which page, how to reproduce it."),
+                            report::Kind::Request => t!("Une idée : la fonction voulue et à quoi elle servirait.", "An idea: the feature you want and what it would be used for."),
+                        };
+                        ui.label(RichText::new(hint).color(DIM));
+                    });
+                    ui.add_space(6.0);
+                    ui.label(head(&t!("TITRE", "TITLE")));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.report.title)
+                            .hint_text(t!("Résumé en une ligne (sinon la 1re ligne du texte)", "One-line summary (otherwise the 1st line of the text)"))
+                            .font(FontId::proportional(18.0))
+                            .desired_width(f32::INFINITY)
+                            .min_size(vec2(0.0, 42.0))
+                            .vertical_align(egui::Align::Center),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(head("DESCRIPTION"));
+                    let placeholder = match self.report.kind {
+                        report::Kind::Bug => t!(
+                            "Que se passe-t-il ?\n\nÉtapes pour le refaire :\n1. \n2. \n\nRésultat attendu :\n",
+                            "What happens?\n\nSteps to reproduce:\n1. \n2. \n\nExpected result:\n"
+                        ),
+                        report::Kind::Request => t!("Quelle fonction voudrais-tu ?\n\nPourquoi / dans quel cas :\n", "What feature would you like?\n\nWhy / in which case:\n"),
+                    };
+                    // big text area: about half of the window, scrolls past that
+                    let rows_h = (max_h * 0.42).clamp(220.0, 460.0);
+                    egui::ScrollArea::vertical().id_salt("report-text").max_height(rows_h).show(ui, |ui| {
+                        ui.add_sized(
+                            vec2(ui.available_width(), rows_h),
+                            egui::TextEdit::multiline(&mut self.report.text).hint_text(placeholder).font(FontId::proportional(17.0)).desired_width(f32::INFINITY),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(head(&t!("FICHIERS", "FILES")));
+                        if tc::btn(ui, &t!("+ AJOUTER", "+ ADD FILES"), vec2(150.0, 40.0), CARD_HI, true)
+                            .on_hover_text(t!("Images (captures d'écran, photos), G-code, fichiers texte… 25 Mo max chacun.", "Images (screenshots, photos), G-code, text files… 25 MB max each."))
+                            .clicked()
+                        {
+                            a.ui.push(UiAct::OpenBrowser(BrowseFor::Attach));
                         }
-                        let col = if b.done { DIM } else { TEXT };
-                        let mut t = RichText::new(&b.text).size(15.0).color(col);
-                        if b.done {
-                            t = t.strikethrough();
+                        if self.report.kind == report::Kind::Bug {
+                            ui.checkbox(&mut self.report.console, t!("Joindre les 40 dernières lignes de la console", "Include the last 40 console lines"));
                         }
-                        ui.add(egui::Label::new(t).wrap());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if tc::btn(ui, "✕", vec2(36.0, 30.0), CARD_HI, true).clicked() {
-                                remove = Some(i);
+                    });
+                    let mut remove = None;
+                    egui::ScrollArea::horizontal().id_salt("report-files").show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (i, p) in self.report.files.iter().enumerate() {
+                                tc::card(ui, "", |ui| {
+                                  ui.vertical(|ui| {
+                                    ui.set_width(160.0);
+                                    let (rect, _) = ui.allocate_exact_size(vec2(160.0, 100.0), Sense::hover());
+                                    if report::is_image(p) {
+                                        egui::Image::new(format!("file://{}", p.display())).fit_to_exact_size(rect.size()).maintain_aspect_ratio(true).rounding(4.0).paint_at(ui, rect);
+                                    } else {
+                                        let ext = p.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_else(|| "FILE".into());
+                                        ui.painter().rect_filled(rect, 6.0, CARD_HI);
+                                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, ext, FontId::proportional(22.0), DIM);
+                                    }
+                                    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                                    let col = if size > report::MAX_FILE { theme::ETAT_ALARME } else { DIM };
+                                    ui.add(egui::Label::new(RichText::new(&name).size(13.0)).truncate()).on_hover_text(p.display().to_string());
+                                    ui.horizontal(|ui| {
+                                        let sz = if size < 1048576 { format!("{} KB", size.div_ceil(1024)) } else { format!("{:.1} MB", size as f64 / 1048576.0) };
+                                        ui.label(RichText::new(sz).size(12.0).color(col));
+                                        if tc::btn(ui, "REMOVE", vec2(80.0, 30.0), CARD_HI, true).clicked() {
+                                            remove = Some(i);
+                                        }
+                                    });
+                                  });
+                                });
                             }
-                            if tc::btn(ui, "↗", vec2(36.0, 30.0), CARD_HI, self.bug_send.is_none()).on_hover_text(t!("Signaler sur GitHub", "Report on GitHub")).clicked() {
-                                report = Some(b.text.clone());
+                            if self.report.files.is_empty() {
+                                ui.label(RichText::new(t!("Aucun fichier.", "No files.")).color(DIM));
                             }
                         });
                     });
+                    if let Some(i) = remove {
+                        self.report.files.remove(i);
+                    }
+                });
+                ui.separator();
+                let fw = self.report_firmware();
+                ui.label(RichText::new(t!("Ajouté automatiquement : VANADIUM NC {}, {}, {}", "Added automatically: VANADIUM NC {}, {}, {}", report::VERSION, fw, report::os_name())).size(13.0).color(DIM));
+                ui.horizontal(|ui| {
+                    let empty = self.report.title.trim().is_empty() && self.report.text.trim().is_empty();
+                    let label = if sending { t!("⏳ ENVOI…", "⏳ SENDING…") } else { "SEND".to_string() };
+                    if tc::btn(ui, &label, vec2(190.0, 54.0), GREEN, !sending && !empty)
+                        .on_hover_text(t!(
+                            "Crée le ticket sur GitHub avec gh (fichiers dans la branche « attachments » du dépôt).",
+                            "Creates the GitHub issue with gh (files in the repository's “attachments” branch)."
+                        ))
+                        .clicked()
+                    {
+                        let r = self.build_report();
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || report::send(r, tx));
+                        self.report.rx = Some(rx);
+                        self.report.done = None;
+                        self.report.step = t!("Envoi…", "Sending…");
+                    }
+                    if tc::btn(ui, &"BROWSER FORM".to_string(), vec2(200.0, 54.0), CARD_HI, !sending && !empty)
+                        .on_hover_text(t!(
+                            "Ouvre le formulaire GitHub pré-rempli dans le navigateur (sans gh) ; les fichiers s'y glissent à la main.",
+                            "Opens the pre-filled GitHub form in the browser (no gh needed); files are dropped there by hand."
+                        ))
+                        .clicked()
+                    {
+                        let url = self.build_report().form_url();
+                        if let Err(e) = report::open_in_browser(&url) {
+                            ctx.copy_text(url);
+                            self.log(t!("[Navigateur introuvable ({e}) : adresse copiée]", "[No browser found ({e}): address copied]"));
+                        }
+                    }
+                    if sending {
+                        ui.label(RichText::new(&self.report.step).color(CYAN));
+                    }
+                });
+                match &self.report.done {
+                    Some(Ok((url, missing))) => {
+                        let url = url.clone();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(t!("✅ Envoyé : {url}", "✅ Sent: {url}")).color(GREEN));
+                            if tc::btn(ui, "OPEN", vec2(90.0, 36.0), CARD_HI, true).clicked() {
+                                let _ = report::open_in_browser(&url);
+                            }
+                        });
+                        if !missing.is_empty() {
+                            ui.label(RichText::new(t!(
+                                "Fichiers non envoyés (pas d'accès en écriture au dépôt) : glisse-les dans le ticket ouvert dans le navigateur.",
+                                "Files not sent (no write access to the repository): drop them into the issue opened in the browser."
+                            ))
+                            .color(AMBER));
+                        }
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(t!("✕ Envoi impossible : {e}. Utilise BROWSER FORM.", "✕ Send failed: {e}. Use BROWSER FORM.")).color(theme::ETAT_ALARME));
+                    }
+                    None => {}
                 }
             });
-            ui.horizontal(|ui| {
-                if tc::btn(ui, &t!("EFFACER LES CORRIGÉS", "CLEAR FIXED"), vec2(200.0, 36.0), CARD_HI, self.bugs.iter().any(|b| b.done)).clicked() {
-                    self.bugs.retain(|b| !b.done);
-                    changed = true;
-                }
-            });
-        });
-        if let Some(text) = report {
-            let firmware = if self.connected() && !self.caps.version.is_empty() { self.caps.summary() } else { t!("non connecté", "not connected") };
-            let os = crate::report::os_name();
-            let url = crate::report::issue_url(&firmware, &os, &text);
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::report::send_with_gh(&firmware, &os, &text));
-            });
-            self.bug_send = Some((rx, url));
-            self.log(t!("[Envoi du bug sur GitHub…]", "[Sending the bug to GitHub…]"));
-        }
-        if let Some(i) = remove {
-            self.bugs.remove(i);
-            changed = true;
-        }
-        if changed {
-            if let Err(e) = config::save_bugs(&self.bugs) {
-                self.log(t!("[BUGS : enregistrement impossible : {e}]", "[BUGS: cannot save: {e}]"));
-            }
-        }
         if !open {
-            self.bugs_open = false;
+            self.report.open = false;
+        }
+    }
+
+    fn report_firmware(&self) -> String {
+        if self.connected() && !self.caps.version.is_empty() {
+            self.caps.summary()
+        } else {
+            t!("non connecté", "not connected")
+        }
+    }
+
+    fn build_report(&self) -> report::Report {
+        let console = (self.report.kind == report::Kind::Bug && self.report.console).then(|| {
+            let n = self.console.len();
+            self.console.iter().skip(n.saturating_sub(40)).cloned().collect::<Vec<_>>().join("\n")
+        });
+        report::Report {
+            kind: Some(self.report.kind),
+            title: self.report.title.clone(),
+            text: self.report.text.clone(),
+            firmware: self.report_firmware(),
+            os: report::os_name(),
+            console,
+            files: self.report.files.clone(),
         }
     }
 
     fn windows(&mut self, ctx: &egui::Context, a: &mut Acts) {
-        self.bugs_window(ctx);
+        self.report_window(ctx, a);
         let mut close_browser = false;
         if let Some(b) = &mut self.browser {
             let mut open = true;
@@ -5678,6 +5825,7 @@ impl App {
                 BrowseFor::Import => tr("COPY IN : copier un programme dans la machine").to_string(),
                 BrowseFor::Export => t!("COPY OUT : {}", "COPY OUT: {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
                 BrowseFor::SaveAs => tr("Enregistrer sous").to_string(),
+                BrowseFor::Attach => t!("REPORT : joindre un fichier", "REPORT: attach a file"),
             };
             // normal-size title (a big title overflowed onto the content), height limited to the screen
             let max_h = (ctx.screen_rect().height() - 140.0).max(300.0);
@@ -5741,7 +5889,7 @@ impl App {
                     egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                             if b.entries.is_empty() {
-                                ui.label(tr("Aucun dossier ni fichier G-code ici."));
+                                ui.label(if b.purpose == BrowseFor::Attach { t!("Dossier vide.", "Empty folder.") } else { tr("Aucun dossier ni fichier G-code ici.").to_string() });
                             }
                             for (name, is_dir) in &b.entries {
                                 let label = if *is_dir { format!("📁  {name}") } else { format!("📄  {name}") };
@@ -5755,6 +5903,7 @@ impl App {
                                             BrowseFor::Import => a.ui.push(UiAct::ImportFile(p)),
                                             BrowseFor::Export => {}
                                             BrowseFor::SaveAs => b.name = name.clone(),
+                                            BrowseFor::Attach => a.ui.push(UiAct::AttachFile(p)),
                                         }
                                     }
                                 }

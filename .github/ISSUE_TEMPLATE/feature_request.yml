@@ -1,0 +1,42 @@
+name: Feature request / Demande de fonction
+description: Suggest a feature for VANADIUM NC / Proposer une fonction pour VANADIUM NC
+title: "[Request] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! The app's **🐞 REPORT → 💡 REQUEST** window fills in the version, firmware and OS and can attach images.
+        Merci ! La fenêtre **🐞 REPORT → 💡 REQUEST** de l'appli remplit la version, le firmware et l'OS et peut joindre des images.
+  - type: textarea
+    id: description
+    attributes:
+      label: What would you like? / Quelle fonction voudrais-tu ?
+      description: The feature, and on which page (EDIT, MEMORY, VPS…). / La fonction, et sur quelle page.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why / in which case? / Pourquoi, dans quel cas ?
+      description: What it would be used for on your machine. / À quoi elle servirait sur ta machine.
+  - type: textarea
+    id: images
+    attributes:
+      label: Images or sketches (optional) / Images ou croquis (optionnel)
+      description: Drop screenshots or photos here. / Glisse ici des captures ou des photos.
+  - type: input
+    id: version
+    attributes:
+      label: VANADIUM NC version / Version de VANADIUM NC
+      placeholder: "0.1.0"
+  - type: input
+    id: firmware
+    attributes:
+      label: Controller firmware / Firmware du contrôleur
+      placeholder: "GRBL 1.1l.20190605 · 5 axes · RX 255"
+  - type: input
+    id: os
+    attributes:
+      label: OS / Système
+      placeholder: "Ubuntu 25.10 (linux x86_64)"

@@ -9,7 +9,7 @@ repository = "https://github.com/Remustgx/Vanadium-nc"
 [dependencies]
 eframe = "0.29"
 serialport = "4"
-egui_extras = { version = "0.29", features = ["image"] }
+egui_extras = { version = "0.29", features = ["image", "file"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]

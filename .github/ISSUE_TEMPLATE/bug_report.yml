@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks! The app's **REPORT A BUG** button already fills in the version, firmware and OS.
-        Merci ! Le bouton **SIGNALER UN BUG** de l'appli remplit déjà la version, le firmware et l'OS.
+        Thanks! The app's **🐞 REPORT → 🐞 BUG** window fills in the version, firmware and OS and can attach images.
+        Merci ! La fenêtre **🐞 REPORT → 🐞 BUG** de l'appli remplit la version, le firmware et l'OS et peut joindre des images.
   - type: textarea
     id: description
     attributes:
@@ -45,6 +45,11 @@ body:
     attributes:
       label: OS / Système
       placeholder: "Ubuntu 25.10 (linux x86_64)"
+  - type: textarea
+    id: images
+    attributes:
+      label: Screenshots or photos (optional) / Captures ou photos (optionnel)
+      description: Drop images here. / Glisse les images ici.
   - type: textarea
     id: log
     attributes:

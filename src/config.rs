@@ -303,54 +303,6 @@ mod tests {
     }
 }
 
-/// A note of the BUGS list (top bar).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Bug {
-    pub done: bool,
-    pub text: String,
-}
-
-/// bugs.txt: one note per line, "[ ] text" or "[x] text".
-pub fn bugs_from_text(t: &str) -> Vec<Bug> {
-    t.lines()
-        .filter_map(|l| {
-            let l = l.trim_end();
-            if let Some(r) = l.strip_prefix("[x] ").or_else(|| l.strip_prefix("[X] ")) {
-                Some(Bug { done: true, text: r.to_string() })
-            } else if let Some(r) = l.strip_prefix("[ ] ") {
-                Some(Bug { done: false, text: r.to_string() })
-            } else {
-                (!l.trim().is_empty()).then(|| Bug { done: false, text: l.trim().to_string() })
-            }
-        })
-        .collect()
-}
-
-pub fn bugs_to_text(b: &[Bug]) -> String {
-    b.iter().map(|b| format!("[{}] {}\n", if b.done { 'x' } else { ' ' }, b.text.replace('\n', " "))).collect()
-}
-
-pub fn load_bugs() -> Vec<Bug> {
-    std::fs::read_to_string(dir().join("bugs.txt")).map(|t| bugs_from_text(&t)).unwrap_or_default()
-}
-
-pub fn save_bugs(b: &[Bug]) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir())?;
-    std::fs::write(dir().join("bugs.txt"), bugs_to_text(b))
-}
-
-#[cfg(test)]
-mod bug_tests {
-    use super::*;
-
-    #[test]
-    fn liste_bugs() {
-        let b = vec![Bug { done: false, text: "HOME ALL grisé".into() }, Bug { done: true, text: "icône".into() }];
-        assert_eq!(bugs_from_text(&bugs_to_text(&b)), b);
-        assert_eq!(bugs_from_text("note libre\n\n")[0].text, "note libre");
-    }
-}
-
 /// Macro edited by the user (~/.config/grbl-sender/macros/<name>.nc), or None.
 pub fn load_macro(name: &str) -> Option<String> {
     std::fs::read_to_string(dir().join("macros").join(format!("{name}.nc"))).ok()
