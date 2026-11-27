@@ -3820,7 +3820,7 @@ impl App {
                 // PROGRAM CHECK: program + distance to go on the left, graphic on the right
                 let gap = 10.0;
                 let lw = (rest.width() * 0.5).floor();
-                let dtg_h = 178.0;
+                let dtg_h = 205.0;
                 let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
                 let list_r = Rect::from_min_size(left.min, vec2(lw, (left.height() - dtg_h - gap).max(120.0)));
                 let dtg_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
@@ -4069,13 +4069,6 @@ impl App {
             });
             tc::bar(ui, frac, 10.0, if run { ACCENT } else { Color32::from_rgb(60, 170, 90) });
         });
-    }
-
-    fn mem_data(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-
-        self.dtg_card(ui);
-        self.mem_tiles(ui);
     }
 
     /// DISTANCE TO GO and work position.
@@ -4456,7 +4449,7 @@ impl App {
             ui.add_space(6.0);
             if self.prog.is_some() {
                 tc::section(ui, tr("BLOC EN COURS"));
-                self.mem_data(ui);
+                self.mem_tiles(ui);
                 ui.add_space(6.0);
             }
             self.current_tables(ui, a);
@@ -4734,10 +4727,10 @@ impl App {
                 a.ui.push(UiAct::OpenBrowser(BrowseFor::SaveAs));
             }
             vsep(ui, 44.0);
-            if tc::btn(ui, "↶ UNDO", sz, CARD_HI, can && !e.undo.is_empty()).clicked() {
+            if tc::btn(ui, "UNDO", sz, CARD_HI, can && !e.undo.is_empty()).clicked() {
                 e.undo();
             }
-            if tc::btn(ui, "↷ REDO", sz, CARD_HI, can && !e.redo.is_empty()).clicked() {
+            if tc::btn(ui, "REDO", sz, CARD_HI, can && !e.redo.is_empty()).clicked() {
                 e.redo();
             }
             vsep(ui, 44.0);
@@ -4796,7 +4789,7 @@ impl App {
             vsep(ui, 40.0);
             ui.label(RichText::new(&e.name).strong().size(17.0));
             if e.dirty {
-                ui.label(RichText::new(tr("● modifié")).color(tc::LAMP));
+                ui.label(RichText::new(tr("(modifié)")).color(tc::LAMP));
             }
             ui.label(RichText::new(e.path.as_ref().map_or(tr("(pas encore enregistré)").to_string(), |p| p.display().to_string())).color(DIM));
             ui.label(RichText::new(t!("· ligne {line} / {nlines}", "· line {line} / {nlines}")).color(DIM));
@@ -4815,7 +4808,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(head(&t!("ÉMULATION — ligne {}", "EMULATION — line {}", n + 1)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tc::btn(ui, "✕", vec2(40.0, 32.0), CARD_HI, true).clicked() {
+                        if tc::btn(ui, "CLOSE", vec2(80.0, 32.0), CARD_HI, true).clicked() {
                             close_emu = true;
                         }
                     });
@@ -5140,7 +5133,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(head(tr("MDI : PETIT PROGRAMME, EXÉCUTÉ PAR CYCLE START")));
                 if self.mdi_running {
-                    ui.label(RichText::new(tr("● en cours")).strong().color(theme::ETAT_RUN));
+                    ui.label(RichText::new(tr("(en cours)")).strong().color(theme::ETAT_RUN));
                 }
             });
             let text_h = (left.height() * 0.5).max(180.0);
@@ -5203,7 +5196,7 @@ impl App {
             egui::Grid::new("mdi-keys").spacing(vec2(5.0, 5.0)).show(ui, |ui| {
                 let rows: [[&str; 10]; 4] = [
                     ["G", "M", "X", "Y", "Z", "7", "8", "9", "⬅", "CLR"],
-                    ["F", "S", "T", "I", "J", "4", "5", "6", "SPC", "↵"],
+                    ["F", "S", "T", "I", "J", "4", "5", "6", "SPC", "RET"],
                     ["K", "R", "P", "H", "$", "1", "2", "3", "(", ")"],
                     ["#", "=", "/", "−", ".", "0", "", "", "", ""],
                 ];
@@ -5222,7 +5215,7 @@ impl App {
                                 }
                                 "CLR" => self.mdi.clear(),
                                 "SPC" => self.mdi.push(' '),
-                                "↵" => self.mdi.push('\n'),
+                                "RET" => self.mdi.push('\n'),
                                 "−" => self.mdi.push('-'),
                                 _ => {
                                     if letter && !self.mdi.is_empty() && !self.mdi.ends_with([' ', '\n']) {
@@ -5878,10 +5871,10 @@ impl App {
         ui.columns(2, |c| {
             let ui = &mut c[0];
             tc::section(ui, "MACROS");
-            ui.label(RichText::new(t!("Programmes internes du logiciel, comme les macros d'une commande industrielle. ✎ = modifiée. Les cycles de palpage se règlent dans VPS > PROBING ; PROBE START / PROBE END tournent avant / après chacun.", "Built-in programs of the software, like the macros of an industrial control. ✎ = edited. Probing cycles are set in VPS > PROBING; PROBE START / PROBE END run before / after each one.")).color(DIM));
+            ui.label(RichText::new(t!("Programmes internes du logiciel, comme les macros d'une commande industrielle. * = modifiée. Les cycles de palpage se règlent dans VPS > PROBING ; PROBE START / PROBE END tournent avant / après chacun.", "Built-in programs of the software, like the macros of an industrial control. * = edited. Probing cycles are set in VPS > PROBING; PROBE START / PROBE END run before / after each one.")).color(DIM));
             for (m, name) in &list {
                 let custom = matches!(m, MacroSel::Edit(id) if self.macros.get(id).is_some_and(|x| x.1.is_some()));
-                let label = if custom { format!("{name}  ✎") } else { name.clone() };
+                let label = if custom { format!("{name}  *") } else { name.clone() };
                 tc::choice(ui, &mut self.macro_sel, *m, &label, vec2(320.0, 40.0));
             }
             ui.add_space(8.0);
@@ -6104,9 +6097,9 @@ impl App {
             let d = c.sq_d;
             ui.horizontal(|ui| {
                 for (lab, cmd) in [
-                    (t!("→ P2 (X+D)", "→ P2 (X+D)"), format!("G91G0X{}", fmt_param(d))),
-                    (t!("→ P3 (Y+D)", "→ P3 (Y+D)"), format!("G91G0Y{}", fmt_param(d))),
-                    (t!("→ P1 (retour)", "→ P1 (back)"), format!("G91G0X{}Y{}", fmt_param(-d), fmt_param(-d))),
+                    (t!("GO P2 (X+D)", "GO P2 (X+D)"), format!("G91G0X{}", fmt_param(d))),
+                    (t!("GO P3 (Y+D)", "GO P3 (Y+D)"), format!("G91G0Y{}", fmt_param(d))),
+                    (t!("GO P1 (retour)", "GO P1 (back)"), format!("G91G0X{}Y{}", fmt_param(-d), fmt_param(-d))),
                 ] {
                     if tc::btn(ui, &lab, vec2(170.0, 44.0), tc::ACCENT_BG, free).on_hover_text(t!("Rapide relatif en X/Y à la hauteur actuelle : lève Z avant si besoin", "Relative rapid in X/Y at the current height: raise Z first if needed")).clicked() {
                         a.ui.push(UiAct::Mm(cmd));
@@ -6315,7 +6308,7 @@ impl App {
                 ui.label(RichText::new(t!("Ajouté automatiquement : VANADIUM NC {}, {}, {}", "Added automatically: VANADIUM NC {}, {}, {}", report::VERSION, fw, report::os_name())).size(13.0).color(DIM));
                 ui.horizontal(|ui| {
                     let empty = self.report.title.trim().is_empty() && self.report.text.trim().is_empty();
-                    let label = if sending { t!("⏳ ENVOI…", "⏳ SENDING…") } else { "SEND".to_string() };
+                    let label = if sending { t!("ENVOI…", "SENDING…") } else { "SEND".to_string() };
                     if tc::btn(ui, &label, vec2(190.0, 54.0), GREEN, !sending && !empty)
                         .on_hover_text(t!(
                             "Crée le ticket sur GitHub avec gh (fichiers dans la branche « attachments » du dépôt).",
@@ -6365,7 +6358,7 @@ impl App {
                         }
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(t!("✕ Envoi impossible : {e}. Utilise BROWSER FORM.", "✕ Send failed: {e}. Use BROWSER FORM.")).color(theme::ETAT_ALARME));
+                        ui.label(RichText::new(t!("Envoi impossible : {e}. Utilise BROWSER FORM.", "Send failed: {e}. Use BROWSER FORM.")).color(theme::ETAT_ALARME));
                     }
                     None => {}
                 }

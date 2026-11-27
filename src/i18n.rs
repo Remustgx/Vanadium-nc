@@ -523,8 +523,8 @@ const TABLE: &[(&str, &str)] = &[
     ("— bloc en cours", "— current block"),
     ("— rapide", "— rapid"),
     ("◀ BROCHE", "◀ SPINDLE"),
-    ("● en cours", "● running"),
-    ("● modifié", "● modified"),
+    ("(en cours)", "(running)"),
+    ("(modifié)", "(modified)"),
     ("⚠ Ces réglages sont dans la carte GRBL et changent le comportement de la machine. Exporte une copie avant de modifier. Écriture permise seulement au repos (Idle) ou en alarme.", "⚠ These settings live in the GRBL board and change how the machine behaves. Export a copy before editing. Writing is only allowed when Idle or in alarm."),
     ("🔒 Programme en cours : modification interdite", "🔒 Program running: editing locked"),
 ];

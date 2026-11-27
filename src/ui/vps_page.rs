@@ -178,7 +178,8 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
     let inch = c.inch;
     let n = |v: f64| vnum(v, inch);
     let r = c.tool_dia / 2.0;
-    let pad = 58.0;
+    // room for the dimension texts, smaller when the sketch is small
+    let pad = (rect.width().min(rect.height()) * 0.28).clamp(30.0, 70.0);
     match *t {
         Template::Face { x, y, len, wid, .. } => {
             let m = Map::fit(rect, [x, y], [x + len, y + wid], pad);
@@ -639,19 +640,27 @@ impl App {
                 Ok(g) => g.warnings.len(),
                 Err(_) => 1,
             };
-            let foot = 2.0 * 56.0 + 30.0 + 24.0 * nwarn as f32 + 16.0;
-            let h = (ui.available_height() - foot).max(200.0);
+            let foot = 2.0 * 56.0 + 30.0 + 24.0 * nwarn as f32 + 16.0 + 26.0;
+            // sketch and preview side by side: each gets the full height of the column
+            let h = (ui.available_height() - foot).max(220.0);
             let w = ui.available_width();
-            schematic(ui, vec2(w, (h * 0.5).floor()), &self.vps_tpls[kind], &self.vps_c);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                App::view_buttons(ui, &mut self.vps_gfx, vec2(70.0, 32.0));
-                if let Some(an) = an {
-                    ui.label(RichText::new(t!("{} lignes · durée ≈ {}", "{} lines · time ≈ {}", res.as_ref().map_or(0, |g| g.lines.len()), fmt_secs(an.total))).color(DIM));
-                }
+            let half = ((w - 8.0) / 2.0).floor();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                schematic(ui, vec2(half, h), &self.vps_tpls[kind], &self.vps_c);
+                ui.vertical(|ui| {
+                    ui.set_width(half);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let bw = ((half - 20.0) / 6.0).floor().clamp(34.0, 70.0);
+                        App::view_buttons(ui, &mut self.vps_gfx, vec2(bw, 32.0));
+                    });
+                    preview(ui, vec2(half, (h - 40.0).max(120.0)), an.as_ref(), &mut self.vps_gfx);
+                });
             });
-            let ph = (ui.available_height() - foot + 10.0).max(120.0);
-            preview(ui, vec2(w, ph), an.as_ref(), &mut self.vps_gfx);
+            if let Some(an) = an {
+                ui.label(RichText::new(t!("{} lignes · durée ≈ {}", "{} lines · time ≈ {}", res.as_ref().map_or(0, |g| g.lines.len()), fmt_secs(an.total))).color(DIM));
+            }
             match res {
                 Err(e) => {
                     ui.label(RichText::new(format!("⚠ {e}")).strong().size(17.0).color(Color32::from_rgb(255, 110, 90)));

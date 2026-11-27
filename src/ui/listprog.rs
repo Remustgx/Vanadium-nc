@@ -66,8 +66,8 @@ fn fmt_age(t: Option<SystemTime>) -> String {
     match s {
         0..=59 => tr("à l'instant").into(),
         60..=3599 => t!("il y a {} min", "{} min ago", s / 60),
-        3600..=86_399 => format!("il y a {} h", s / 3600),
-        _ => format!("il y a {} j", s / 86_400),
+        3600..=86_399 => t!("il y a {} h", "{} h ago", s / 3600),
+        _ => t!("il y a {} j", "{} d ago", s / 86_400),
     }
 }
 
@@ -282,10 +282,10 @@ impl App {
                         }
                         let mut tags = String::new();
                         if mem_path.as_ref() == Some(&path) {
-                            tags += "  ● MEMORY";
+                            tags += "  [MEMORY]";
                         }
                         if edit_path.as_ref() == Some(&path) {
-                            tags += "  ✎ EDIT";
+                            tags += "  [EDIT]";
                         }
                         p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, &e.name, FontId::monospace(16.0), TEXT);
                         let w = rect.width();
