@@ -19,6 +19,9 @@
 
 Programme pour piloter une fraiseuse CNC sous GRBL 1.1, grblHAL ou Smoothieware depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
 
+## Téléchargement
+Paquets prêts à l'emploi dans les [Releases](https://github.com/Remustgx/Vanadium-nc/releases) : **Linux x86_64**, **Raspberry Pi** (Linux ARM64, Pi 4 / 5 en 64 bits), **Windows** (.exe) et **macOS** (Apple Silicon et Intel). Chacun contient un `INSTALL.txt`.
+
 ## Installation (Ubuntu)
 ```bash
 sudo apt install libudev-dev pkg-config      # requis par la crate serialport

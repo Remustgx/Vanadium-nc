@@ -96,7 +96,7 @@ impl Default for Settings {
             rpm: 12000.0,
             restart_clear: 5.0,
             parts: 0,
-            last_dir: std::env::var("HOME").unwrap_or_else(|_| ".".into()),
+            last_dir: home().to_string_lossy().to_string(),
             current_tool: 0,
             probe: ProbeParams::default(),
             prog_dir: default_prog_dir(),
@@ -133,11 +133,16 @@ pub const TOOL_MATERIALS: [&str; 6] = ["Carbure", "Carbure revêtu", "HSS", "HSS
 
 /// Default programs folder: ~/grbl-programmes
 pub fn default_prog_dir() -> String {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join("grbl-programmes").to_string_lossy().to_string()
+    home().join("grbl-programmes").to_string_lossy().to_string()
+}
+
+/// Home folder: HOME (Linux, macOS) or USERPROFILE (Windows).
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn dir() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config/grbl-sender")
+    home().join(".config").join("grbl-sender")
 }
 
 fn f3(v: &[f64; 3]) -> String {

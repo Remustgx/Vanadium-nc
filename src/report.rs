@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(encode("a b/é&"), "a%20b%2F%C3%A9%26");
         let u = rep(Kind::Bug, "", "[VPS] boutons cachés").form_url();
         assert!(u.starts_with("https://github.com/Remustgx/Vanadium-nc/issues/new?template=bug_report.yml&labels=bug&title=%5BBug%5D%20%5BVPS%5D"), "{u}");
-        assert!(u.contains("&version=0.1.0") && u.contains("&firmware=GRBL%201.1l%20%C2%B7%205%20axes"));
+        assert!(u.contains(&format!("&version={VERSION}")) && u.contains("&firmware=GRBL%201.1l%20%C2%B7%205%20axes"));
         let v = rep(Kind::Request, "Idée", "x").form_url();
         assert!(v.contains("template=feature_request.yml&labels=enhancement&title=%5BRequest%5D%20Id%C3%A9e"), "{v}");
         assert!(!v.contains(' ') && rep(Kind::Bug, "", &"é".repeat(5000)).form_url().len() < 10_000);

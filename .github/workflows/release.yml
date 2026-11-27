@@ -1,0 +1,100 @@
+# Builds VANADIUM NC for Linux (x86_64, ARM64 / Raspberry Pi), Windows and macOS
+# and attaches the packages to the GitHub release of the tag.
+name: Release builds
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (e.g. v0.1.1)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the release if it does not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "VANADIUM NC ${TAG#v}" --generate-notes
+
+  build:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux-x86_64
+          - os: ubuntu-22.04-arm
+            name: linux-arm64-raspberry-pi
+          - os: windows-latest
+            name: windows-x86_64
+          - os: macos-latest
+            name: macos-universal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+
+      - name: Build (Linux, Windows)
+        if: runner.os != 'macOS'
+        run: cargo build --release --locked
+
+      - name: Build (macOS universal binary)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p target/release
+          lipo -create -output target/release/vanadium-nc \
+            target/aarch64-apple-darwin/release/vanadium-nc target/x86_64-apple-darwin/release/vanadium-nc
+
+      - name: Package (Linux, macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          D="vanadium-nc-${TAG#v}-${{ matrix.name }}"
+          mkdir "$D"
+          cp target/release/vanadium-nc LICENSE README.md "$D/"
+          cp assets/vanadium-icone-sombre.png "$D/vanadium-nc.png"
+          if [ "$RUNNER_OS" = "macOS" ]; then cp packaging/INSTALL-macos.txt "$D/INSTALL.txt"; else cp packaging/INSTALL-linux.txt "$D/INSTALL.txt"; strip "$D/vanadium-nc"; fi
+          tar czf "$D.tar.gz" "$D"
+          echo "PKG=$D.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $v = $env:TAG.TrimStart('v')
+          $d = "vanadium-nc-$v-${{ matrix.name }}"
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item target/release/vanadium-nc.exe, LICENSE, README.md $d
+          Copy-Item packaging/INSTALL-windows.txt "$d/INSTALL.txt"
+          Compress-Archive -Path $d -DestinationPath "$d.zip"
+          "PKG=$d.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$PKG" --clobber --repo "$GITHUB_REPOSITORY"

@@ -1,0 +1,8 @@
+VANADIUM NC — Windows 10 / 11 (64-bit)
+
+Run vanadium-nc.exe. Windows SmartScreen may warn because the program is not signed:
+"More info" then "Run anyway".
+
+The board shows up in the port list as a COM port.
+Settings: %USERPROFILE%\.config\grbl-sender\   Programs: %USERPROFILE%\grbl-programmes\
+Without a machine: on the start screen, MORE… then SIMULATION, then CONNECT.

@@ -1536,11 +1536,11 @@ impl App {
             BrowseFor::SaveAs => self.edit.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.prog_dir()),
             // screenshots are in ~/Pictures/Screenshots on Ubuntu
             BrowseFor::Attach => {
-                let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
+                let home = config::home();
                 ["Pictures/Screenshots", "Images/Captures d’écran", "Pictures", "Images"].iter().map(|d| home.join(d)).find(|d| d.is_dir()).unwrap_or(home)
             }
         };
-        let d = if d.is_dir() { d } else { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) };
+        let d = if d.is_dir() { d } else { config::home() };
         let name = if purpose == BrowseFor::SaveAs { self.edit.name.clone() } else { String::new() };
         self.browser = Some(Browser::new(d, purpose, name));
     }
@@ -6511,7 +6511,7 @@ impl App {
                             }
                         }
                         if tc::btn(ui, "🏠 HOME", vec2(130.0, 44.0), CARD_HI, true).clicked() {
-                            nav = Some(PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())));
+                            nav = Some(config::home());
                         }
                         let usb = PathBuf::from("/media").join(std::env::var("USER").unwrap_or_default());
                         if tc::btn(ui, "USB", vec2(80.0, 44.0), CARD_HI, usb.is_dir()).on_hover_text(tr("Clés USB montées dans /media")).clicked() {

@@ -1,0 +1,11 @@
+VANADIUM NC — Linux (x86_64 PC, or ARM64 for Raspberry Pi 4 / 5 with a 64-bit OS)
+
+Run:
+  ./vanadium-nc
+
+Serial port access (once, then log out and back in):
+  sudo usermod -aG dialout $USER
+
+Needs a desktop with OpenGL (Ubuntu 22.04 / Raspberry Pi OS Bookworm or newer) and libudev.
+Settings: ~/.config/grbl-sender/   Programs: ~/grbl-programmes/
+Without a machine: on the start screen, MORE… then SIMULATION, then CONNECT.
