@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 mod listprog;
 mod vps_page;
@@ -1314,6 +1315,17 @@ impl App {
             app.port = app.settings.port.clone();
         }
         app.baud = app.settings.baud;
+        if cfg!(target_arch = "wasm32") {
+            // web test version: a demo program in MEMORY and the simulator selected
+            app.port = SIM_PORT.to_string();
+            if let Ok(g) = vps::generate(&app.vps_tpls[1], &app.vps_c) {
+                app.load_text("demo-pocket.nc".into(), None, &g.lines.join("\n"), true);
+            }
+            app.log(t!(
+                "[Version web : essai avec les simulateurs seulement (pas de port série, rien n'est enregistré)]",
+                "[Web version: try-out with the simulators only (no serial port, nothing is saved)]"
+            ));
+        }
         app.refresh_ports();
         app.log(tr("Bienvenue. Branche la carte : elle apparaît dans la liste. CONNECT pour te connecter (MORE… : réseau et simulateurs)."));
         app
@@ -1996,7 +2008,8 @@ impl App {
     }
 
     fn autosave(&mut self) {
-        if self.last_save.elapsed() < Duration::from_secs(3) {
+        // web version: nothing is saved (no files in the browser)
+        if cfg!(target_arch = "wasm32") || self.last_save.elapsed() < Duration::from_secs(3) {
             return;
         }
         self.last_save = Instant::now();
@@ -2693,8 +2706,8 @@ impl App {
                 }
                 UiAct::RevertGrbl => self.grbl_edit = self.grbl.clone(),
                 UiAct::ExportGrbl => {
-                    let secs = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
+                    let secs = web_time::SystemTime::now()
+                        .duration_since(web_time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
                     let path = config::dir().join(format!("grbl-parametres-{secs}.txt"));
@@ -6365,6 +6378,11 @@ impl App {
         if self.upd.checking.is_some() {
             return;
         }
+        if cfg!(target_arch = "wasm32") {
+            self.upd.started = true;
+            self.upd.status = t!("Version web : pas de mise à jour à installer.", "Web version: no update to install.");
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(update::check());
@@ -6376,6 +6394,9 @@ impl App {
 
     fn start_update_install(&mut self) {
         let Some(l) = self.upd.available().cloned() else { return };
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
         if self.streaming || self.routine.is_some() {
             return;
         }
@@ -6562,7 +6583,12 @@ impl App {
                     {
                         let r = self.build_report();
                         let (tx, rx) = std::sync::mpsc::channel();
-                        std::thread::spawn(move || report::send(r, tx));
+                        if cfg!(target_arch = "wasm32") {
+                            // no gh in the browser: the form opens instead
+                            let _ = tx.send(report::Progress::Done(Err(t!("pas d'envoi direct dans la version web", "no direct send in the web version"))));
+                        } else {
+                            std::thread::spawn(move || report::send(r, tx));
+                        }
                         self.report.rx = Some(rx);
                         self.report.done = None;
                         self.report.step = t!("Envoi…", "Sending…");

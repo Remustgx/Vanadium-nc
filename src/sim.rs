@@ -11,7 +11,9 @@ use crate::gcode::{arc, words};
 use crate::link::Transport;
 use std::collections::VecDeque;
 use std::io;
-use std::time::{Duration, Instant};
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+use std::time::Duration;
+use web_time::Instant;
 
 const RAPID: f64 = 4000.0;
 
@@ -871,6 +873,7 @@ impl Transport for Sim {
     }
 
     fn recv(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::sleep(Duration::from_millis(5));
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f64();

@@ -4,7 +4,9 @@
 //! streaming with SINGLE BLOCK, OPTION STOP (M01), BLOCK DELETE (/)
 //! and the stop at M6 for tool changes.
 
-use crate::core::transport::{SerialT, TcpT};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::core::transport::SerialT;
+use crate::core::transport::TcpT;
 pub use crate::core::transport::Transport;
 use crate::core::translate::{Pos, Problem, Translator};
 use crate::core::window::RxWindow;
@@ -15,8 +17,10 @@ use crate::sim::Sim;
 use eframe::egui;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 pub const SIM_PORT: &str = "SIMULATION";
 /// Simulator that presents itself as grblHAL (1024 buffer, native M6).
@@ -98,6 +102,12 @@ pub fn board_label(vid: u16, pid: u16, product: Option<&str>) -> Option<String> 
 
 /// Serial ports that look like a CNC board, with a readable name: "Smoothieboard · ttyACM0".
 /// Built-in serial ports (ttyS*) and other non-USB ports are left out.
+#[cfg(target_arch = "wasm32")]
+pub fn board_ports() -> Vec<(String, String)> {
+    Vec::new() // no serial ports in the web version
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn board_ports() -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = serialport::available_ports()
         .unwrap_or_default()
@@ -120,6 +130,12 @@ pub fn board_ports() -> Vec<(String, String)> {
 }
 
 /// Smoothieboard USB identifier (1d50:6015), also used by Re-ARM / MKS SBase with Smoothieware.
+#[cfg(target_arch = "wasm32")]
+pub fn is_smoothie_usb(_port: &str) -> bool {
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_smoothie_usb(port: &str) -> bool {
     serialport::available_ports().map_or(false, |ps| {
         ps.iter().any(|p| {
@@ -395,7 +411,11 @@ impl Stream {
 pub fn spawn(target: Target, ctx: egui::Context) -> (Sender<Cmd>, Receiver<Event>) {
     let (tc, rc) = mpsc::channel();
     let (te, re) = mpsc::channel();
-    thread::spawn(move || run(target, rc, te, ctx));
+    // desktop: its own thread; web: an async task of the page (no threads in the browser)
+    #[cfg(not(target_arch = "wasm32"))]
+    thread::spawn(move || pollster::block_on(run(target, rc, te, ctx)));
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(run(target, rc, te, ctx));
     (tc, re)
 }
 
@@ -431,7 +451,17 @@ fn parse_jog(l: &str) -> Option<(char, f64, f64)> {
     Some((c, d, f))
 }
 
-fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Context) {
+/// Gives the hand back between two turns of the loop: nothing on the desktop (the port
+/// reads already wait a little), a short timer in the browser so the page keeps running.
+#[cfg(not(target_arch = "wasm32"))]
+async fn pace() {}
+
+#[cfg(target_arch = "wasm32")]
+async fn pace() {
+    gloo_timers::future::TimeoutFuture::new(4).await;
+}
+
+async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Context) {
     let emit = |e: Event| {
         let _ = tx.send(e);
         ctx.request_repaint();
@@ -455,6 +485,9 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
         Target::Sim => Ok((Box::new(Sim::new()) as Box<dyn Transport>, SIM_PORT.to_string())),
         Target::SimHal => Ok((Box::new(Sim::new_hal()) as Box<dyn Transport>, SIM_HAL_PORT.to_string())),
         Target::SimSmoothie => Ok((Box::new(Sim::new_smoothie()) as Box<dyn Transport>, SIM_SMOOTHIE_PORT.to_string())),
+        #[cfg(target_arch = "wasm32")]
+        Target::Serial(n, _) => Err(format!("{n} : pas de port série dans la version web")),
+        #[cfg(not(target_arch = "wasm32"))]
         Target::Serial(n, b) => serialport::new(&n, b)
             .timeout(Duration::from_millis(10))
             .open()
@@ -547,6 +580,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
     }
 
     loop {
+        pace().await;
         // 1) Commands from the interface
         loop {
             match cmds.try_recv() {

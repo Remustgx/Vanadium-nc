@@ -159,6 +159,11 @@ fn replace(new: &Path, exe: &Path) -> Result<(), String> {
     std::fs::copy(new, exe).map(|_| ()).map_err(|e| format!("{}: {e}", exe.display()))
 }
 
+#[cfg(not(any(unix, windows)))]
+fn replace(_new: &Path, _exe: &Path) -> Result<(), String> {
+    Err("no update in the web version".into())
+}
+
 /// Starts the new program (the caller then quits).
 pub fn restart(exe: &Path) -> Result<(), String> {
     Command::new(exe).spawn().map(|_| ()).map_err(|e| e.to_string())

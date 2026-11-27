@@ -310,7 +310,7 @@ fn upload(path: &Path, n: usize, who: &str) -> Result<String, String> {
         return Err(format!("> {} MB", MAX_FILE / 1024 / 1024));
     }
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let stamp = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let name = safe_name(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
     let dest = format!("{stamp}-{n}-{name}");
     let json = format!(
@@ -379,6 +379,12 @@ fn send_inner(r: &Report, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Sent
 
 /// Opens the address in the desktop's default browser (`xdg-open`, then `gio open`).
 /// Needed for snap or flatpak browsers, which egui's built-in opener misses silently.
+#[cfg(target_arch = "wasm32")]
+pub fn open_in_browser(url: &str) -> Result<(), String> {
+    web_sys::window().and_then(|w| w.open_with_url_and_target(url, "_blank").ok().flatten()).map(|_| ()).ok_or_else(|| "window.open".to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open_in_browser(url: &str) -> Result<(), String> {
     let tries: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
         &[("open", &[])]

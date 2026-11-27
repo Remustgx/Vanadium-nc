@@ -1,0 +1,62 @@
+# Web test version (simulators only), built with trunk:
+# - attached to the release of the tag as vanadium-nc-<version>-web.zip
+# - published on GitHub Pages when the repository is public
+name: Web version
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (e.g. v0.1.2)"
+        required: true
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: jetli/trunk-action@v0.5.0
+        with:
+          version: latest
+      - name: Build
+        run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          D="vanadium-nc-${TAG#v}-web"
+          cp -r dist "$D"
+          printf 'VANADIUM NC web test version (simulators only).\nServe this folder with a web server, e.g.:\n  python3 -m http.server 8080\nthen open http://localhost:8080/%s/ (the files expect to be under /%s/).\n' "${{ github.event.repository.name }}" "${{ github.event.repository.name }}" > "$D/README.txt"
+          zip -qr "$D.zip" "$D"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "VANADIUM NC ${TAG#v}" --generate-notes || true
+          gh release upload "$TAG" "$D.zip" --clobber --repo "$GITHUB_REPOSITORY"
+      - uses: actions/upload-pages-artifact@v3
+        if: ${{ !github.event.repository.private }}
+        with:
+          path: dist
+
+  pages:
+    needs: build
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -18,8 +18,10 @@ mod touch;
 mod ui;
 mod vps;
 
+#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 900.0])
@@ -38,4 +40,34 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(ui::App::new(cc)))
         }),
     )
+}
+
+/// Web test version: the app draws into the canvas "vanadium" of index.html.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use eframe::wasm_bindgen::JsCast;
+    let options = eframe::WebOptions::default();
+    wasm_bindgen_futures::spawn_local(async {
+        let canvas = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("vanadium"))
+            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+            .expect("canvas #vanadium");
+        let res = eframe::WebRunner::new()
+            .start(
+                canvas,
+                options,
+                Box::new(|cc| {
+                    egui_extras::install_image_loaders(&cc.egui_ctx);
+                    Ok(Box::new(ui::App::new(cc)))
+                }),
+            )
+            .await;
+        if let Some(l) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("loading")) {
+            l.remove();
+        }
+        if let Err(e) = res {
+            panic!("VANADIUM NC: {e:?}");
+        }
+    });
 }

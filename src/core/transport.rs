@@ -11,8 +11,10 @@ pub trait Transport: Send {
     fn recv(&mut self, b: &mut [u8]) -> io::Result<usize>;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct SerialT(pub Box<dyn serialport::SerialPort>);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Transport for SerialT {
     fn send(&mut self, d: &[u8]) -> io::Result<()> {
         self.0.write_all(d)

@@ -20,7 +20,9 @@
 Software to drive a GRBL 1.1 / grblHAL / Smoothieware CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
 
 ## Download
-Ready-made packages on the [Releases](https://github.com/Remustgx/Vanadium-nc/releases) page: **Linux x86_64**, **Raspberry Pi** (Linux ARM64, Pi 4 / 5 with a 64-bit OS), **Windows** (.exe) and **macOS** (Apple Silicon and Intel). Each one has an `INSTALL.txt`.
+Ready-made packages on the [Releases](https://github.com/Remustgx/Vanadium-nc/releases) page: **Linux x86_64**, **Raspberry Pi** (Linux ARM64, Pi 4 / 5 with a 64-bit OS), **Windows** (.exe) and **macOS** (Apple Silicon and Intel). Each one has an `INSTALL.txt`. **Web test version** (simulators only, nothing to install): `vanadium-nc-…-web.zip` in the release, and on GitHub Pages once the repository is public.
+
+**Updates**: at start-up the app checks the latest release; **UPDATE x.y.z** in the top bar (or MACHINE > SETTING > UPDATES) downloads the package of your system, replaces the program and restarts. Uses `gh` when it is logged in, otherwise `curl`.
 
 ## Installation (Ubuntu)
 ```bash
