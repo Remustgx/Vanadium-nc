@@ -4250,7 +4250,7 @@ impl App {
                 Some((ov[0] as f32 / 200.0, Color32::from_rgb(120, 220, 140))),
                 &[
                     (t!("F{} programmé", "F{} programmed", if inch { format!("{:.1}", pf / u) } else { format!("{pf:.0}") }), TEXT),
-                    (t!("corr. {} %  ·  rapides {} %", "ovr. {} %  ·  rapids {} %", ov[0], ov[1]), if ov[0] == 100 && ov[1] == 100 { DIM } else { tc::LAMP }),
+                    (t!("corr. {} %  ·  rapides {} %", "ovr. {} %  ·  rapids {} %", ov[0], if self.rapid5 { 5 } else { ov[1] }), if ov[0] == 100 && ov[1] == 100 && !self.rapid5 { DIM } else { tc::LAMP }),
                 ],
             );
         });

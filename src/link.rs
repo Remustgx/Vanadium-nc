@@ -970,6 +970,30 @@ mod tests {
         tc.send(Cmd::Disconnect).unwrap();
     }
 
+    /// RAPIDS 5 % switched on while a program is running: the following rapids slow down.
+    #[test]
+    fn rapides_5_pourcent_en_cours() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        let mut lines = vec!["G21G91".to_string()];
+        for _ in 0..80 {
+            lines.push("G0X5".into());
+            lines.push("G0X-5".into());
+        }
+        lines.push("G90".into());
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0 }).unwrap();
+        wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Run").then_some(()));
+        tc.send(Cmd::SlowRapid(Some(300.0))).unwrap();
+        let f = wait(&re, 20, |e| match e {
+            Event::Status(st) if st.state == "Run" && (st.feed - 300.0).abs() < 1e-6 => Some(st.feed),
+            _ => None,
+        });
+        eprintln!("slow feed seen: {f:?}");
+        assert!(f.is_some(), "the rapids never slowed down");
+        tc.send(Cmd::Disconnect).unwrap();
+    }
+
     #[test]
     fn rapides_5_pourcent() {
         let (mut m, mut inch, mut f) = (0, false, 0.0);
