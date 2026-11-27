@@ -4403,6 +4403,10 @@ impl App {
 
     fn screen_current(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         egui::ScrollArea::vertical().id_salt("current").auto_shrink([false; 2]).show(ui, |ui| {
+            // positions: distance to go, work and machine
+            tc::section(ui, "POSITION");
+            self.dtg_card(ui);
+            ui.add_space(6.0);
             if self.prog.is_some() {
                 tc::section(ui, tr("BLOC EN COURS"));
                 self.mem_data(ui);
