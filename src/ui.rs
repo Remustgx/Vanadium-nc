@@ -3711,10 +3711,6 @@ impl App {
             banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
                 ui.label(white(tr("SINGLE BLOCK : CYCLE START pour la ligne suivante").into(), 17.0));
             });
-        } else if self.streaming && self.st.state == "Hold" {
-            banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
-                ui.label(white(tr("FEED HOLD / M0 : CYCLE START pour reprendre").into(), 17.0));
-            });
         }
     }
 
