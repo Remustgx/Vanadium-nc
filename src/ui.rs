@@ -2755,6 +2755,9 @@ impl eframe::App for App {
         self.bottom_panel(ctx, &mut a);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
+            if self.screen != Screen::Jog {
+                self.position_bar(ui);
+            }
             // Program running (CYCLE START): nothing can be changed, only viewed.
             let lock = self.streaming;
             let locked_page = matches!(self.screen, Screen::Offset | Screen::Tool | Screen::Vps)
@@ -3358,7 +3361,7 @@ impl App {
                         }
                     });
                 });
-            ui.columns(2, |cols| {
+            ui.columns(3, |cols| {
                 // ---------------- left: actions, GO TO
                 let ui = &mut cols[0];
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -3401,29 +3404,31 @@ impl App {
                         ui.label(RichText::new(t!("Course machine inconnue : règle-la dans SETTING (ou AUTO).", "Machine travel unknown: set it in SETTING (or AUTO).")).color(AMBER));
                     }
                     let mut go: Option<Vec<String>> = None;
-                    ui.horizontal(|ui| {
+                    let cw = ((ui.available_width() - 6.0) / 2.0).floor().min(170.0);
+                    let aw = ((ui.available_width() - 30.0) / 6.0).floor().min(70.0);
+                    ui.vertical(|ui| {
                         // 4 corners, seen from above: back (Y+) at the top
                         egui::Grid::new("goto-corners").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
                             for (label, x, y) in [("↖ BACK LEFT", false, true), ("BACK RIGHT ↗", true, true)] {
-                                if tc::btn(ui, label, vec2(150.0, 50.0), CARD_HI, ok).clicked() {
+                                if tc::btn(ui, label, vec2(cw, 50.0), CARD_HI, ok).clicked() {
                                     go = self.goto_lines(Some(x), Some(y), true, false);
                                 }
                             }
                             ui.end_row();
                             for (label, x, y) in [("↙ FRONT LEFT", false, false), ("FRONT RIGHT ↘", true, false)] {
-                                if tc::btn(ui, label, vec2(150.0, 50.0), CARD_HI, ok).clicked() {
+                                if tc::btn(ui, label, vec2(cw, 50.0), CARD_HI, ok).clicked() {
                                     go = self.goto_lines(Some(x), Some(y), true, false);
                                 }
                             }
                             ui.end_row();
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(4.0);
                         // per axis: X / Y raise Z first, Z alone moves Z
                         egui::Grid::new("goto-axes").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
                             for (k, name) in ["X", "Y", "Z"].iter().enumerate() {
                                 for plus in [false, true] {
                                     let label = format!("{name}{}", if plus { "+" } else { "−" });
-                                    let r = tc::btn(ui, &label, vec2(70.0, 44.0), if k == 2 { Color32::from_rgb(36, 50, 72) } else { CARD_HI }, ok);
+                                    let r = tc::btn(ui, &label, vec2(aw, 44.0), if k == 2 { Color32::from_rgb(36, 50, 72) } else { CARD_HI }, ok);
                                     if r.clicked() {
                                         go = match k {
                                             0 => self.goto_lines(Some(plus), None, true, false),
@@ -3445,8 +3450,8 @@ impl App {
                                         }
                                     }
                                 }
-                                ui.end_row();
                             }
+                            ui.end_row();
                         });
                     });
                     if let Some(lines) = go {
@@ -3459,19 +3464,12 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 tc::card(ui, "", |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(head(tr("MANIVELLE  ·  JOG")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if tc::lamp(ui, "CONTINUOUS", self.continuous, vec2(130.0, 38.0)).on_hover_text(tr("Jog continu tant que le bouton (ou la flèche) est maintenu")).clicked() {
-                                self.continuous = !self.continuous;
-                            }
-                        });
-                    });
+                    ui.label(head(&t!("MANIVELLE", "HANDWHEEL")));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let w = ((ui.available_width() - 16.0) / 5.0).floor();
+                        let w = ((ui.available_width() - 16.0) / 5.0).floor().min(100.0);
                         for i in 0..5 {
-                            tc::choice(ui, &mut self.step_idx, i, &step_label(i, inch), vec2(w, 46.0));
+                            tc::choice(ui, &mut self.step_idx, i, &step_label(i, inch), vec2(w, 50.0));
                         }
                     });
                     ui.horizontal(|ui| {
@@ -3486,6 +3484,28 @@ impl App {
                         });
                         self.handle_widget(ui, a, free);
                     });
+                });
+                let ui = &mut cols[2];
+                ui.spacing_mut().item_spacing.y = 8.0;
+                tc::card(ui, "", |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(head("JOG"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if tc::lamp(ui, "CONTINUOUS", self.continuous, vec2(130.0, 38.0)).on_hover_text(tr("Jog continu tant que le bouton (ou la flèche) est maintenu")).clicked() {
+                                self.continuous = !self.continuous;
+                            }
+                        });
+                    });
+                    ui.label(
+                        RichText::new(t!(
+                            "Pas : {} · avance {} · flèches et Page Haut / Bas au clavier",
+                            "Step: {} · feed {} · arrows and Page Up / Down on the keyboard",
+                            step_label(self.step_idx, inch),
+                            if inch { format!("{:.1} {}", self.settings.jog_feed / 25.4, tr("po/min")) } else { format!("{:.0} mm/min", self.settings.jog_feed) }
+                        ))
+                        .color(DIM),
+                    );
                     self.jog_pad(ui, a, free);
                 });
             });
@@ -3498,7 +3518,11 @@ impl App {
         let f = self.settings.jog_feed;
         let cont = self.continuous;
         let mut down: Option<(usize, f64)> = None;
-        let sz = vec2(((ui.available_width() - 24.0) / 4.0).floor(), 46.0);
+        // fixed size, centered: buttons are not stretched on a wide page
+        let sz = vec2(((ui.available_width() - 24.0) / 4.0).floor().min(96.0), 58.0);
+        let pad_w = sz.x * 4.0 + 24.0;
+        ui.add_space(4.0);
+        let indent = ((ui.available_width() - pad_w) / 2.0).max(0.0);
         let hints: Vec<((usize, f64), String)> = keys::actions()
             .into_iter()
             .filter_map(|act| act.jog().map(|j| (j, self.key_label(act))))
@@ -3509,6 +3533,8 @@ impl App {
             [Some(("X−", 0, -1.0)), Some(("■", 9, 0.0)), Some(("X+", 0, 1.0)), None],
             [None, Some(("Y−", 1, -1.0)), None, Some(("Z−", 2, -1.0))],
         ];
+        ui.horizontal(|ui| {
+        ui.add_space(indent);
         egui::Grid::new("jogpad").spacing(vec2(8.0, 6.0)).show(ui, |ui| {
             for row in layout {
                 for cell in row {
@@ -3540,6 +3566,7 @@ impl App {
                 ui.end_row();
             }
         });
+        });
         // "Dead man" continuous jog: it stops as soon as the button is released.
         match (self.jog_held, down) {
             (None, Some(j)) if free => {
@@ -3555,9 +3582,10 @@ impl App {
     }
 
     fn handle_widget(&mut self, ui: &mut egui::Ui, a: &mut Acts, enabled: bool) {
-        let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), 128.0), Sense::click_and_drag());
+        let side = ui.available_width().clamp(120.0, 230.0);
+        let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), side), Sense::click_and_drag());
         let c = resp.rect.center();
-        let r = (resp.rect.width().min(resp.rect.height()) / 2.0 - 4.0).min(72.0);
+        let r = (resp.rect.width().min(resp.rect.height()) / 2.0 - 4.0).min(115.0);
         painter.circle_filled(c, r + 3.0, Color32::from_rgb(20, 24, 30));
         painter.circle_filled(c, r, Color32::from_rgb(48, 54, 64));
         painter.circle_stroke(c, r, Stroke::new(2.0_f32, Color32::from_rgb(120, 130, 142)));
@@ -4039,10 +4067,11 @@ impl App {
         let wcs = self.modal.wcs();
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
-            egui::Grid::new("dtg").num_columns(3).spacing([16.0, 2.0]).show(ui, |ui| {
+            egui::Grid::new("dtg").num_columns(4).spacing([16.0, 2.0]).show(ui, |ui| {
                 ui.label("");
                 ui.label(head(tr("DISTANCE RESTANTE")));
                 ui.label(head(&t!("POSITION {wcs}", "POSITION {wcs}")));
+                ui.label(head("MACHINE"));
                 ui.end_row();
                 for k in 0..3 {
                     ui.label(RichText::new(AXES[k]).size(26.0).strong().color(AXIS_COL[k]));
@@ -4064,10 +4093,34 @@ impl App {
                         }
                     });
                     ui.label(RichText::new(format!("{:>9}", fmt_len(pos[k], inch))).monospace().size(22.0).color(CYAN));
+                    ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.mpos[k], inch))).monospace().size(18.0).color(DIM));
                     ui.end_row();
                 }
             });
         });
+    }
+
+    /// Position bar at the top of the pages (the JOG page has the full table):
+    /// work position large, machine position small, active work offset and unit.
+    fn position_bar(&self, ui: &mut egui::Ui) {
+        let inch = self.settings.inch;
+        egui::Frame::none().fill(tc::CARD).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 4.0)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(RichText::new(format!("{}\n{}", self.modal.wcs(), ulabel(inch))).strong().color(CYAN));
+                for k in 0..3 {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(AXES[k]).size(26.0).monospace().strong().color(AXIS_COL[k]));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.wpos[k], inch))).size(24.0).monospace().color(CYAN));
+                        ui.label(RichText::new(format!("MACH {:>9}", fmt_len(self.st.mpos[k], inch))).size(12.5).monospace().color(DIM));
+                    });
+                }
+            });
+        });
+        ui.add_space(4.0);
     }
 
     /// Spindle, feed, tool, time and active code tiles.
@@ -5050,129 +5103,92 @@ impl App {
         // Locked while a program is running (MEMORY or MDI).
         let editable = !self.streaming;
         let mut run = false;
-        let full_w = ui.available_width();
-        let hist_w = 300.0;
+        let rest = ui.available_rect_before_wrap();
+        let lw = (rest.width() * 0.58).floor();
+        let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
+        let right = Rect::from_min_max(pos2(left.max.x + 12.0, rest.min.y), rest.max);
 
-        // --- MDI program (several lines) + history
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(full_w - hist_w - 12.0);
-                ui.horizontal(|ui| {
-                    ui.label(head(tr("MDI : PETIT PROGRAMME, EXÉCUTÉ PAR CYCLE START")));
-                    if self.mdi_running {
-                        ui.label(RichText::new(tr("● en cours")).strong().color(theme::ETAT_RUN));
-                    }
-                });
-                let font = FontId::monospace(19.0);
-                let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| ui.fonts(|f| f.layout_job(tc::gcode_text_job(text, font.clone())));
-                egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(4.0).show(ui, |ui| {
-                    egui::ScrollArea::vertical().id_salt("mdi-text").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
-                        let r = ui.add_enabled(
-                            editable,
-                            egui::TextEdit::multiline(&mut self.mdi)
-                                .id(egui::Id::new("mdi-text-edit"))
-                                .code_editor()
-                                .frame(false)
-                                .hint_text(tr("G0 X10 Y10\nG1 Z-1 F200\n(Ctrl+Entrée ou CYCLE START pour exécuter)"))
-                                .desired_rows(6)
-                                .desired_width(f32::INFINITY)
-                                .layouter(&mut layouter),
-                        );
-                        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl) {
-                            run = true;
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if tc::big(ui, "▶ CYCLE START", vec2(200.0, 50.0), GREEN, ok && !self.mdi.trim().is_empty()).on_hover_text(tr("Exécute le programme MDI")).clicked() {
+        // ---------------- left: MDI text (tall), buttons, console or toolpath
+        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(head(tr("MDI : PETIT PROGRAMME, EXÉCUTÉ PAR CYCLE START")));
+                if self.mdi_running {
+                    ui.label(RichText::new(tr("● en cours")).strong().color(theme::ETAT_RUN));
+                }
+            });
+            let text_h = (left.height() * 0.5).max(180.0);
+            let font = FontId::monospace(19.0);
+            let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| ui.fonts(|f| f.layout_job(tc::gcode_text_job(text, font.clone())));
+            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("mdi-text").max_height(text_h).min_scrolled_height(text_h).auto_shrink([false, false]).show(ui, |ui| {
+                    let r = ui.add_enabled(
+                        editable,
+                        egui::TextEdit::multiline(&mut self.mdi)
+                            .id(egui::Id::new("mdi-text-edit"))
+                            .code_editor()
+                            .frame(false)
+                            .hint_text(tr("G0 X10 Y10\nG1 Z-1 F200\n(Ctrl+Entrée ou CYCLE START pour exécuter)"))
+                            .min_size(vec2(0.0, text_h))
+                            .desired_width(f32::INFINITY)
+                            .layouter(&mut layouter),
+                    );
+                    if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl) {
                         run = true;
                     }
-                    if tc::btn(ui, "CLEAR", vec2(110.0, 50.0), CARD_HI, editable).clicked() {
-                        self.mdi.clear();
-                    }
-                    if tc::lamp(ui, "GRAPHICS", self.mdi_graphics, vec2(136.0, 50.0)).on_hover_text(tr("Parcours du programme MDI et position de l'outil")).clicked() {
-                        self.mdi_graphics = !self.mdi_graphics;
-                    }
-                    ui.label(RichText::new(tr("SINGLE BLOCK, OPTION STOP, BLOCK DELETE et M6 s'appliquent aussi en MDI.")).color(DIM));
                 });
             });
-            ui.vertical(|ui| {
-                ui.set_width(hist_w);
-                ui.horizontal(|ui| {
-                    ui.label(head(tr("HISTORIQUE")));
-                    if !self.mdi_hist.is_empty() && ui.small_button("CLEAR").clicked() {
-                        self.mdi_hist.clear();
-                    }
-                });
-                egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
-                    egui::ScrollArea::vertical().id_salt("mdi-hist").max_height(214.0).auto_shrink([false, false]).show(ui, |ui| {
-                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                            if self.mdi_hist.is_empty() {
-                                ui.label(RichText::new(tr("Les programmes exécutés apparaissent ici ; toucher pour les reprendre.")).color(DIM));
-                            }
-                            let mut pick = None;
-                            for (i, h) in self.mdi_hist.iter().enumerate().rev() {
-                                let first = h.lines().next().unwrap_or("");
-                                let n = h.lines().count();
-                                let label = if n > 1 { t!("{first}  (+{} lignes)", "{first}  (+{} lines)", n - 1) } else { first.to_string() };
-                                if ui.add(egui::SelectableLabel::new(false, RichText::new(label).monospace().size(15.0))).on_hover_text(h).clicked() {
-                                    pick = Some(i);
-                                }
-                            }
-                            if let Some(i) = pick.filter(|_| editable) {
-                                self.mdi = self.mdi_hist[i].clone();
-                            }
-                        });
-                    });
-                });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if tc::big(ui, "▶ CYCLE START", vec2(200.0, 52.0), GREEN, ok && !self.mdi.trim().is_empty()).on_hover_text(tr("Exécute le programme MDI")).clicked() {
+                    run = true;
+                }
+                if tc::btn(ui, "CLEAR", vec2(110.0, 52.0), CARD_HI, editable).clicked() {
+                    self.mdi.clear();
+                }
+                if tc::lamp(ui, "GRAPHICS", self.mdi_graphics, vec2(140.0, 52.0)).on_hover_text(tr("Parcours du programme MDI et position de l'outil")).clicked() {
+                    self.mdi_graphics = !self.mdi_graphics;
+                }
             });
-        });
-
-        if run && ok {
-            a.ui.push(UiAct::CycleStart);
-        }
-        if self.mdi_graphics {
-            // MDI program toolpath (recomputed when the text changes) + console
-            if self.mdi_an.as_ref().map_or(true, |(t, _)| *t != self.mdi) {
-                let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
-                let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
-                self.mdi_an = Some((self.mdi.clone(), an));
-            }
-            let rest = ui.available_rect_before_wrap();
-            let gw = (rest.width() * 0.62).floor();
-            let gr = Rect::from_min_size(rest.min, vec2(gw, rest.height()));
-            let cr = Rect::from_min_max(pos2(gr.max.x + 10.0, rest.min.y), rest.max);
-            ui.allocate_new_ui(UiBuilder::new().max_rect(gr), |ui| {
+            ui.label(RichText::new(tr("SINGLE BLOCK, OPTION STOP, BLOCK DELETE et M6 s'appliquent aussi en MDI.")).color(DIM));
+            if self.mdi_graphics {
+                // MDI program toolpath (recomputed when the text changes)
+                if self.mdi_an.as_ref().map_or(true, |(t, _)| *t != self.mdi) {
+                    let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
+                    let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
+                    self.mdi_an = Some((self.mdi.clone(), an));
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     Self::view_buttons(ui, &mut self.mdi_gfx, vec2(72.0, 34.0));
                 });
                 let sz = ui.available_size();
                 self.path_view(ui, sz, GView::Mdi);
-            });
-            ui.allocate_new_ui(UiBuilder::new().max_rect(cr), |ui| self.mdi_console(ui));
-            ui.allocate_rect(rest, Sense::hover());
-            return;
-        }
-        // --- Touch G-code keyboard + quick commands
-        ui.horizontal(|ui| {
-            egui::Grid::new("mdi-keys").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+            } else {
+                self.mdi_console(ui);
+            }
+        });
+
+        // ---------------- right: touch keyboard, GRBL commands, history
+        ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+            let rw = right.width();
+            // 10 keys per row + a small gap between letters and digits
+            let kw = ((rw - 9.0 * 5.0 - 10.0) / 10.0).floor().clamp(34.0, 70.0);
+            egui::Grid::new("mdi-keys").spacing(vec2(5.0, 5.0)).show(ui, |ui| {
                 let rows: [[&str; 10]; 4] = [
-                    ["G", "M", "X", "Y", "Z", "", "7", "8", "9", "⬅"],
-                    ["F", "S", "T", "I", "J", "", "4", "5", "6", "CLR"],
-                    ["K", "R", "P", "H", "$", "", "1", "2", "3", "SPC"],
-                    ["#", "=", "/", "−", ".", "", "0", "(", ")", "↵"],
+                    ["G", "M", "X", "Y", "Z", "7", "8", "9", "⬅", "CLR"],
+                    ["F", "S", "T", "I", "J", "4", "5", "6", "SPC", "↵"],
+                    ["K", "R", "P", "H", "$", "1", "2", "3", "(", ")"],
+                    ["#", "=", "/", "−", ".", "0", "", "", "", ""],
                 ];
                 for row in rows {
                     for k in row {
                         if k.is_empty() {
-                            ui.allocate_exact_size(vec2(8.0, 46.0), Sense::hover());
+                            ui.label("");
                             continue;
                         }
                         let letter = k.len() == 1 && k.chars().all(|c| c.is_ascii_alphabetic());
                         let fill = if letter { Color32::from_rgb(36, 50, 72) } else if k.chars().all(|c| c.is_ascii_digit()) { CARD_HI } else { Color32::from_rgb(60, 52, 40) };
-                        if tc::btn(ui, k, vec2(if k.len() > 2 { 70.0 } else { 56.0 }, 46.0), fill, editable).clicked() {
+                        if tc::btn(ui, k, vec2(kw, 48.0), fill, editable).clicked() {
                             match k {
                                 "⬅" => {
                                     self.mdi.pop();
@@ -5193,27 +5209,53 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.label(head(tr("COMMANDES GRBL")));
-                egui::Grid::new("mdi-quick").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
-                    for (i, (t, cmd)) in [("$$ SETTINGS", "$$"), ("$# OFFSETS", "$#"), ("$G MODAL", "$G"), ("$I VERSION", "$I"), ("$C CHECK MODE", "$C"), ("G28 RETURN", "G28")]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if tc::btn(ui, t, vec2(150.0, 46.0), CARD_HI, ok).clicked() {
-                            a.cmds.push(Cmd::Line(cmd.into()));
-                        }
-                        if i % 2 == 1 {
-                            ui.end_row();
-                        }
+            ui.add_space(6.0);
+            ui.label(head(tr("COMMANDES GRBL")));
+            let qw = ((rw - 10.0) / 3.0).floor().clamp(110.0, 220.0);
+            egui::Grid::new("mdi-quick").spacing(vec2(5.0, 5.0)).show(ui, |ui| {
+                for (i, (t, cmd)) in [("$$ SETTINGS", "$$"), ("$# OFFSETS", "$#"), ("$G MODAL", "$G"), ("$I VERSION", "$I"), ("$C CHECK", "$C"), ("G28 RETURN", "G28")].into_iter().enumerate() {
+                    if tc::btn(ui, t, vec2(qw, 44.0), CARD_HI, ok).clicked() {
+                        a.cmds.push(Cmd::Line(cmd.into()));
                     }
+                    if i % 3 == 2 {
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.label(RichText::new(tr("$C : mode vérification (GRBL lit le G-code sans bouger)")).color(DIM));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(head(tr("HISTORIQUE")));
+                if !self.mdi_hist.is_empty() && ui.small_button("CLEAR").clicked() {
+                    self.mdi_hist.clear();
+                }
+            });
+            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("mdi-hist").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                        if self.mdi_hist.is_empty() {
+                            ui.label(RichText::new(tr("Les programmes exécutés apparaissent ici ; toucher pour les reprendre.")).color(DIM));
+                        }
+                        let mut pick = None;
+                        for (i, h) in self.mdi_hist.iter().enumerate().rev() {
+                            let first = h.lines().next().unwrap_or("");
+                            let n = h.lines().count();
+                            let label = if n > 1 { t!("{first}  (+{} lignes)", "{first}  (+{} lines)", n - 1) } else { first.to_string() };
+                            if ui.add(egui::SelectableLabel::new(false, RichText::new(label).monospace().size(15.0))).on_hover_text(h).clicked() {
+                                pick = Some(i);
+                            }
+                        }
+                        if let Some(i) = pick.filter(|_| editable) {
+                            self.mdi = self.mdi_hist[i].clone();
+                        }
+                    });
                 });
-                ui.label(RichText::new(tr("$C : mode vérification (GRBL lit le G-code sans bouger)")).color(DIM));
             });
         });
-        ui.add_space(4.0);
-        self.mdi_console(ui);
+        ui.allocate_rect(rest, Sense::hover());
+        if run && ok {
+            a.ui.push(UiAct::CycleStart);
+        }
     }
 
     fn mdi_console(&self, ui: &mut egui::Ui) {

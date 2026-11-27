@@ -97,6 +97,9 @@ Chaque ligne du programme est **traduite au moment de l'envoyer** : elle part te
 | SPINDLE / COOLANT | FWD (M3), REV (M4), STOP (M5), M8, M7, M9 |
 | UNITÉS | Affichage en mm ou en pouces |
 
+## Barre de position
+Toutes les pages sauf JOG commencent par une barre de position : position pièce (en grand), position machine (MACH, en petit), repère actif et unité. PROGRAM CHECK montre aussi la colonne MACHINE à côté de DISTANCE TO GO.
+
 ## Écran tactile
 - Toucher un champ numérique ouvre un **pavé** (OK, ANNULER, + AJOUTER pour ajouter à la valeur actuelle). Une valeur ne change jamais par un glisser accidentel.
 - MDI : clavier G-code à l'écran (lettres, chiffres, retour à la ligne, effacer).
