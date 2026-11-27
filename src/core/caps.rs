@@ -1,10 +1,10 @@
-//! Capacités du contrôleur, lues dans la réponse à `$I` au branchement.
-//! Toutes les décisions (taille du tampon, M6, cycles...) se prennent sur ces
-//! capacités, jamais sur le numéro de version.
+//! Controller capabilities, read from the reply to `$I` on connection.
+//! All decisions (buffer size, M6, cycles...) are made on these
+//! capabilities, never on the version number.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Firmware {
-    /// GRBL 1.1 (ou carte qui ne s'identifie pas) : valeurs prudentes.
+    /// GRBL 1.1 (or a board that doesn't identify itself): safe defaults.
     Grbl,
     GrblHal,
 }
@@ -12,31 +12,31 @@ pub enum Firmware {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Capabilities {
     pub firmware: Firmware,
-    /// Texte de `[VER:...]`.
+    /// Text of `[VER:...]`.
     pub version: String,
     pub axes: u8,
-    /// Lettres des axes (`[AXS:5:XYZXY]`) : une lettre répétée = 2e moteur du même axe.
+    /// Axis letters (`[AXS:5:XYZXY]`): a repeated letter = 2nd motor of the same axis.
     pub axis_letters: String,
-    /// Taille du tampon de réception série (octets).
+    /// Size of the serial receive buffer (bytes).
     pub rx_buffer: usize,
-    /// M6 exécuté par le contrôleur.
+    /// M6 run by the controller.
     pub native_m6: bool,
-    /// Table d'outils dans le contrôleur (G43 Hn, G10 L1, M61).
+    /// Tool table in the controller (G43 Hn, G10 L1, M61).
     pub tool_table: bool,
-    /// G73, G81 à G89 exécutés par le contrôleur.
+    /// G73, G81 to G89 run by the controller.
     pub drill_cycles: bool,
-    /// Broche synchronisée (filetage G33 / G76).
+    /// Synchronized spindle (threading G33 / G76).
     pub spindle_sync: bool,
-    /// SINGLE BLOCK géré par le contrôleur.
+    /// SINGLE BLOCK handled by the controller.
     pub single_block: bool,
-    /// M1 (OPTION STOP) géré par le contrôleur.
+    /// M1 (OPTION STOP) handled by the controller.
     pub optional_stop: bool,
-    /// Repères G59.1, G59.2, G59.3 (en plus de G54 à G59).
+    /// Work offsets G59.1, G59.2, G59.3 (in addition to G54 to G59).
     pub extra_wcs: bool,
 }
 
 impl Default for Capabilities {
-    /// GRBL 1.1 : rien de plus que le minimum, tampon de 128 octets.
+    /// GRBL 1.1: nothing beyond the minimum, 128-byte buffer.
     fn default() -> Self {
         Self {
             firmware: Firmware::Grbl,
@@ -56,9 +56,9 @@ impl Default for Capabilities {
 }
 
 impl Capabilities {
-    /// Lit une ligne de la réponse à `$I` (les autres lignes sont ignorées).
-    /// GRBL 1.1 : `[VER:1.1h.20190825:]`, `[OPT:V,15,128]`.
-    /// grblHAL : en plus `[OPT:VNMSL,35,1024,3,0]` (axes, taille de la table d'outils),
+    /// Reads one line of the reply to `$I` (other lines are ignored).
+    /// GRBL 1.1: `[VER:1.1h.20190825:]`, `[OPT:V,15,128]`.
+    /// grblHAL: additionally `[OPT:VNMSL,35,1024,3,0]` (axes, tool table size),
     /// `[NEWOPT:ENUMS,RT+,TC,SS,...]`, `[FIRMWARE:grblHAL]`, `[AXS:3:XYZ]`.
     pub fn feed(&mut self, line: &str) {
         let Some(inner) = line.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')) else { return };
@@ -87,7 +87,7 @@ impl Capabilities {
                 }
             }
             "NEWOPT" => {
-                self.set_hal(); // seul grblHAL envoie NEWOPT
+                self.set_hal(); // only grblHAL sends NEWOPT
                 for o in val.split(',').map(str::trim) {
                     match o {
                         "TC" | "ATC" => self.native_m6 = true,
@@ -111,7 +111,7 @@ impl Capabilities {
         }
     }
 
-    /// grblHAL exécute toujours les cycles de perçage, M1 et le bloc à bloc.
+    /// grblHAL always runs drilling cycles, M1 and single block.
     fn set_hal(&mut self) {
         self.firmware = Firmware::GrblHal;
         self.drill_cycles = true;
@@ -129,7 +129,7 @@ impl Capabilities {
         c
     }
 
-    /// Résumé d'une ligne pour la console.
+    /// One-line summary for the console.
     pub fn summary(&self) -> String {
         let fw = match self.firmware {
             Firmware::Grbl => "GRBL",
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(c.axes, 3);
         assert!(!c.native_m6 && !c.drill_cycles && !c.tool_table && !c.spindle_sync);
         assert_eq!(c.version, "1.1h.20190825");
-        // carte muette : valeurs prudentes
+        // silent board: safe defaults
         assert_eq!(Capabilities::from_lines([]), Capabilities::default());
     }
 
@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(c.rx_buffer, 1024);
         assert_eq!(c.axes, 4);
         assert_eq!(c.axis_letters, "XYZA");
-        // GRBL Mega 5X d'une MPCNC : X et Y doubles
+        // GRBL Mega 5X of an MPCNC: X and Y doubled
         let m = Capabilities::from_lines(["[VER:1.1l.20190605:]", "[AXS:5:XYZXY]", "[OPT:VNM,35,255,48]"]);
         assert_eq!((m.firmware, m.axes, m.axis_letters.as_str(), m.rx_buffer), (Firmware::Grbl, 5, "XYZXY", 255));
         assert!(c.native_m6 && c.drill_cycles && c.single_block && c.optional_stop);

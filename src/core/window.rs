@@ -1,6 +1,6 @@
-//! Tampon de réception du contrôleur (« character counting ») : on n'envoie
-//! une ligne que si elle tient dans ce qui reste du tampon. La taille vient des
-//! Capabilities (128 sur GRBL 1.1, souvent 1024 sur grblHAL).
+//! Controller receive buffer ("character counting"): a line is only sent
+//! if it fits in what is left of the buffer. The size comes from the
+//! Capabilities (128 on GRBL 1.1, often 1024 on grblHAL).
 
 use std::collections::VecDeque;
 
@@ -19,12 +19,12 @@ impl<K: Clone> RxWindow<K> {
         self.size = size;
     }
 
-    /// Place utile : un octet de marge (comme 127 sur 128).
+    /// Usable space: one byte of margin (like 127 out of 128).
     fn room(&self) -> usize {
         self.size.saturating_sub(1)
     }
 
-    /// Ligne (avec son \n) plus longue que le tampon : impossible à envoyer.
+    /// Line (with its \n) longer than the buffer: impossible to send.
     pub fn too_long(&self, n: usize) -> bool {
         n > self.room()
     }
@@ -38,7 +38,7 @@ impl<K: Clone> RxWindow<K> {
         self.q.push_back((k, n));
     }
 
-    /// Réponse ok / error : la plus ancienne ligne a quitté le tampon.
+    /// ok / error reply: the oldest line has left the buffer.
     pub fn pop(&mut self) -> Option<K> {
         let (k, n) = self.q.pop_front()?;
         self.used -= n;
@@ -63,7 +63,7 @@ impl<K: Clone> RxWindow<K> {
 mod tests {
     use super::*;
 
-    /// Combien de lignes partent avant la première réponse.
+    /// How many lines go out before the first reply.
     fn burst(size: usize, lines: &[String]) -> usize {
         let mut w = RxWindow::new(size);
         let mut n = 0;
@@ -80,19 +80,19 @@ mod tests {
     #[test]
     fn streaming_128_et_1024() {
         let lines: Vec<String> = (0..100).map(|i| format!("G1X{:07.3}Y{:07.3}F1200", i as f64, -(i as f64))).collect();
-        let n = lines[0].len() + 1; // 27 octets
+        let n = lines[0].len() + 1; // 27 bytes
         assert_eq!(burst(128, &lines), 127 / n);
         assert_eq!(burst(1024, &lines), 1023 / n);
         assert!(burst(1024, &lines) > 7 * burst(128, &lines));
 
-        // réponses : la place se libère dans l'ordre
+        // replies: space is freed in order
         let mut w = RxWindow::new(128);
         w.push('a', 100);
         assert!(!w.fits(28));
         assert_eq!(w.pop(), Some('a'));
         assert!(w.fits(127) && !w.fits(128));
 
-        // ligne de 200 octets : refusée sur 128, acceptée sur 1024
+        // 200-byte line: rejected on 128, accepted on 1024
         assert!(RxWindow::<u8>::new(128).too_long(201));
         assert!(!RxWindow::<u8>::new(1024).too_long(201));
     }

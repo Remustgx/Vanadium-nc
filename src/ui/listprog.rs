@@ -1,6 +1,6 @@
-//! Page LIST PROG : programmes du dossier de la machine (comme la mémoire
-//! d'une commande industrielle). Copier dedans (clé USB, autre dossier), charger dans MEMORY,
-//! ouvrir dans EDIT, copier dehors, renommer, supprimer.
+//! LIST PROG page: programs in the machine folder (like the memory
+//! of an industrial control). Copy in (USB stick, other folder), load into MEMORY,
+//! open in EDIT, copy out, rename, delete.
 
 use super::*;
 use std::time::SystemTime;
@@ -11,7 +11,7 @@ pub(super) struct LpEntry {
     pub modified: Option<SystemTime>,
 }
 
-/// Fichier choisi : lignes et analyse, pour l'aperçu.
+/// Chosen file: lines and analysis, for the preview.
 pub(super) struct LpPreview {
     pub path: PathBuf,
     pub modified: Option<SystemTime>,
@@ -76,7 +76,7 @@ impl App {
         PathBuf::from(&self.settings.prog_dir)
     }
 
-    /// Relit le dossier de la machine (le crée au besoin).
+    /// Rescans the machine folder (creates it if needed).
     pub(super) fn lp_scan(&mut self) {
         let dir = self.prog_dir();
         if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -118,7 +118,7 @@ impl App {
         self.lp.sel.as_ref().map(|n| self.prog_dir().join(n))
     }
 
-    /// Copie un fichier dans le dossier de la machine.
+    /// Copies a file into the machine folder.
     pub(super) fn lp_import(&mut self, src: &Path, overwrite: bool) {
         let Some(name) = src.file_name() else { return };
         let dst = self.prog_dir().join(name);
@@ -148,7 +148,7 @@ impl App {
         }
     }
 
-    /// Copie le programme choisi vers un autre dossier (clé USB...).
+    /// Copies the chosen program to another folder (USB stick...).
     pub(super) fn lp_export(&mut self, src: &Path, dir: &Path) {
         let Some(name) = src.file_name() else { return };
         let dst = dir.join(name);
@@ -196,7 +196,7 @@ impl App {
         }
     }
 
-    /// Supprime (après confirmation) un programme du dossier de la machine.
+    /// Deletes (after confirmation) a program from the machine folder.
     pub(super) fn lp_delete(&mut self, path: &Path) {
         match std::fs::remove_file(path) {
             Ok(()) => {
@@ -223,7 +223,7 @@ impl App {
         let run = self.streaming;
         let dir = self.prog_dir();
 
-        // --- Barre
+        // --- Bar
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(RichText::new("LIST PROG").size(22.0).strong().color(ACCENT));
@@ -250,7 +250,7 @@ impl App {
         let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
         let right = Rect::from_min_max(pos2(left.max.x + 10.0, rest.min.y), rest.max);
 
-        // --- Liste des programmes
+        // --- Program list
         let mem_path = self.prog.as_ref().and_then(|p| p.path.clone());
         let edit_path = self.edit.path.clone();
         let mut pick: Option<String> = None;
@@ -314,7 +314,7 @@ impl App {
             self.screen = Screen::Memory;
         }
 
-        // --- Programme choisi : aperçu et actions
+        // --- Chosen program: preview and actions
         let sel_path = self.lp_path();
         if let Some(path) = &sel_path {
             let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());

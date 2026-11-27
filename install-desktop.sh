@@ -1,6 +1,6 @@
 #!/bin/sh
-# Installe VANADIUM NC dans le menu et le dock d'Ubuntu (icône + nom).
-# À relancer si le dossier du projet change de place.
+# Installs VANADIUM NC in the Ubuntu menu and dock (icon + name).
+# Run it again if the project folder moves.
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN="$DIR/target/release/vanadium-nc"

@@ -1,8 +1,8 @@
-//! Fil de communication : port série ou simulateur.
-//! Gère le tampon de réception du contrôleur (« character counting », taille lue
-//! dans les Capabilities : 128 sur GRBL 1.1), la détection par `$I`, l'envoi
-//! de programme avec SINGLE BLOCK, OPTION STOP (M01), BLOCK DELETE (/)
-//! et l'arrêt au M6 pour le changement d'outil.
+//! Communication thread: serial port or simulator.
+//! Manages the controller receive buffer ("character counting", size read
+//! from the Capabilities: 128 on GRBL 1.1), detection with `$I`, program
+//! streaming with SINGLE BLOCK, OPTION STOP (M01), BLOCK DELETE (/)
+//! and the stop at M6 for tool changes.
 
 use crate::core::transport::{SerialT, TcpT};
 pub use crate::core::transport::Transport;
@@ -19,31 +19,31 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const SIM_PORT: &str = "SIMULATION";
-/// Simulateur qui se présente comme grblHAL (tampon de 1024, M6 natif).
+/// Simulator that presents itself as grblHAL (1024 buffer, native M6).
 pub const SIM_HAL_PORT: &str = "SIMULATION grblHAL";
-/// Entrée de la liste des ports : carte grblHAL par le réseau (adresse dans SETTING / à côté).
+/// Port list entry: grblHAL board over the network (address in SETTING / next to it).
 pub const TCP_PORT: &str = "NETWORK (TCP)";
 const POLL: Duration = Duration::from_millis(150);
-/// Silence après l'ouverture du port, le temps que la carte redémarre : le bootloader
-/// d'un Arduino Mega reste bloqué si on lui envoie quoi que ce soit (« ? » compris).
-/// On attend le bonjour « Grbl ... » ; sans bonjour après ce délai (carte qui ne
-/// redémarre pas à l'ouverture), on commence quand même.
+/// Silence after opening the port, while the board restarts: the bootloader
+/// of an Arduino Mega hangs if anything is sent to it ("?" included).
+/// We wait for the "Grbl ..." greeting; with no greeting after this delay (board that
+/// doesn't restart when the port opens), we start anyway.
 const BOOT_WAIT: Duration = Duration::from_millis(6000);
 
 pub enum Target {
     Serial(String, u32),
     Sim,
     SimHal,
-    /// grblHAL Ethernet / WiFi : « 192.168.5.1:23 ».
+    /// grblHAL Ethernet / WiFi: "192.168.5.1:23".
     Tcp(String),
 }
 
 pub enum Cmd {
     Line(String),
-    /// Ligne envoyée sans écho dans la console ($G, $#, $$).
+    /// Line sent without echo in the console ($G, $#, $$).
     Hidden(String),
     Realtime(u8),
-    /// Synchronisation : `Event::Synced(id)` quand tous les mouvements sont finis.
+    /// Synchronization: `Event::Synced(id)` when all moves are finished.
     Sync(u64),
     StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32 },
     ResumeFile,
@@ -61,7 +61,7 @@ pub enum Pause {
 
 pub enum Event {
     Connected(String),
-    /// Réponse à `$I` : ce que le contrôleur sait faire.
+    /// Reply to `$I`: what the controller can do.
     Caps(Capabilities),
     Rx(String),
     Tx(String),
@@ -69,9 +69,9 @@ pub enum Event {
     Msg(Msg),
     Setting(u32, f64),
     Synced(u64),
-    /// `at` : position (ligne source, sous-ligne) de la dernière ligne terminée.
+    /// `at`: position (source line, sub-line) of the last finished line.
     Progress { sent: usize, acked: usize, at: Pos },
-    /// Ligne impossible rencontrée en cours d'usinage : feed hold envoyé, rien d'envoyé d'elle.
+    /// Impossible line met while machining: feed hold sent, nothing of it was sent.
     Fault { line: usize, msg: String },
     Paused(Pause),
     FileEnd { ok: bool, msg: String },
@@ -86,7 +86,7 @@ pub enum Event {
 enum Kind {
     Manual,
     Hidden,
-    /// Réponse à `$I` en cours de lecture.
+    /// Reply to `$I` being read.
     Caps,
     File(Pos),
     Preamble,
@@ -105,17 +105,17 @@ struct Stream {
     ending: bool,
     last_t: u32,
     sent: usize,
-    /// Expansions de la ligne source en cours.
+    /// Expansions of the current source line.
     tr: Translator,
-    /// M6 de la ligne source en cours : pause une fois toutes ses lignes envoyées.
+    /// M6 of the current source line: pause once all its lines are sent.
     m6_after: Option<Pause>,
 }
 
 impl Stream {
-    /// `start` est toujours une ligne source : la reprise repart au début de la ligne,
-    /// jamais au milieu d'une expansion. L'état modal (cycle de perçage actif, R, Q,
-    /// Z, G98/G99, F) est reconstruit en rejouant les lignes d'avant ; `pos` est la
-    /// position de la machine (dernier rapport d'état), suivie à travers le préambule.
+    /// `start` is always a source line: a restart begins at the start of the line,
+    /// never in the middle of an expansion. The modal state (active drilling cycle, R, Q,
+    /// Z, G98/G99, F) is rebuilt by replaying the previous lines; `pos` is the
+    /// machine position (last status report), tracked through the preamble.
     fn new(lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, mut tr: Translator, pos: Option<[f64; 3]>) -> Self {
         tr.replay(&lines[..start.min(lines.len())]);
         if let Some(p) = pos {
@@ -137,8 +137,8 @@ impl Stream {
         }
     }
 
-    /// Remplit `pending` avec la ou les prochaines lignes à envoyer.
-    /// Erreur : la prochaine ligne source est impossible (rien n'est envoyé d'elle).
+    /// Fills `pending` with the next line(s) to send.
+    /// Error: the next source line is impossible (nothing of it is sent).
     fn prepare(&mut self, sb: bool, opt: bool, bd: bool) -> Result<(), Problem> {
         if !self.pending.is_empty() || self.paused || self.waiting.is_some() {
             return Ok(());
@@ -148,26 +148,26 @@ impl Stream {
             return Ok(());
         }
         while self.pending.is_empty() {
-            // a) lignes de l'expansion en cours
+            // a) lines of the current expansion
             if let Some((pos, l)) = self.tr.next_line() {
                 self.pending.push_back((Kind::File(pos), l));
                 if self.tr.is_idle() && self.m6_after.is_some() {
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                     self.waiting = self.m6_after.take();
                 } else if sb {
-                    // SINGLE BLOCK : une ligne envoyée (native ou émulée) par CYCLE START
+                    // SINGLE BLOCK: one line sent (native or emulated) per CYCLE START
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                     self.waiting = Some(Pause::SingleBlock);
                 }
                 continue;
             }
-            // b) ligne source réduite à rien (« M6 » seul) : pause directe
+            // b) source line reduced to nothing ("M6" alone): pause right away
             if let Some(p) = self.m6_after.take() {
                 self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                 self.waiting = Some(p);
                 break;
             }
-            // c) ligne source suivante, traduite maintenant
+            // c) next source line, translated now
             if self.next >= self.lines.len() {
                 break;
             }
@@ -176,7 +176,7 @@ impl Stream {
             if l.starts_with('/') {
                 if bd {
                     self.next += 1;
-                    continue; // BLOCK DELETE actif : on saute la ligne
+                    continue; // BLOCK DELETE active: the line is skipped
                 }
                 l = l[1..].to_string();
             }
@@ -189,7 +189,7 @@ impl Stream {
                 l = gcode::remove_m(&l, 6.0);
             }
             if gcode::has_m(&l, 1.0) {
-                // GRBL ignore M1 : on le remplace par M0 si OPTION STOP est actif
+                // GRBL ignores M1: replaced by M0 if OPTION STOP is active
                 l = gcode::remove_m(&l, 1.0);
                 if opt {
                     l.push_str("M0");
@@ -206,7 +206,7 @@ impl Stream {
             self.tr.push(e);
         }
         if self.pending.is_empty() && self.next >= self.lines.len() && self.tr.is_idle() && self.waiting.is_none() && !self.ending {
-            // Dernière synchro : la fin est annoncée quand la machine a vraiment fini.
+            // Last sync: the end is reported when the machine has really finished.
             self.pending.push_back((Kind::EndSync, SYNC.to_string()));
             self.ending = true;
         }
@@ -227,7 +227,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
         ctx.request_repaint();
     };
 
-    // réseau : pas de redémarrage de carte à l'ouverture, pas besoin d'attendre longtemps
+    // network: no board restart when opening, no need to wait long
     let boot_wait = if matches!(target, Target::Tcp(_)) { Duration::from_millis(500) } else { BOOT_WAIT };
     let opened: Result<(Box<dyn Transport>, String), String> = match target {
         Target::Sim => Ok((Box::new(Sim::new()) as Box<dyn Transport>, SIM_PORT.to_string())),
@@ -251,7 +251,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
 
     let mut manual: VecDeque<(Kind, String)> = VecDeque::new();
     let mut caps = Capabilities::default();
-    // position pièce du dernier rapport d'état (mm) : point de départ du suivi des cycles
+    // work position from the last status report (mm): starting point for cycle tracking
     let mut last_wpos: Option<[f64; 3]> = None;
     let mut caps_rx = Capabilities::default();
     let mut in_flight: RxWindow<Kind> = RxWindow::new(caps.rx_buffer);
@@ -283,7 +283,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
     };
 
     loop {
-        // 1) Commandes de l'interface
+        // 1) Commands from the interface
         loop {
             match cmds.try_recv() {
                 Ok(Cmd::Line(l)) => manual.push_back((Kind::Manual, l)),
@@ -291,7 +291,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 Ok(Cmd::Sync(id)) => manual.push_back((Kind::Sync(id), SYNC.to_string())),
                 Ok(Cmd::Realtime(b)) => {
                     if greeted {
-                        out!(&[b]); // pendant le démarrage de la carte : rien n'est envoyé
+                        out!(&[b]); // while the board is starting: nothing is sent
                     }
                 }
                 Ok(Cmd::SetOpts { sb: a, opt: b, bd: c }) => {
@@ -328,10 +328,10 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             }
         }
 
-        // 2) Préparer les lignes du programme (traduites au moment de les envoyer)
+        // 2) Prepare the program lines (translated when they are sent)
         if let Some(s) = stream.as_mut() {
             if let Err(p) = s.prepare(sb, opt, bd) {
-                // Filet : ligne impossible en cours d'usinage → arrêt AVANT de l'envoyer
+                // Safety net: impossible line while machining → stop BEFORE sending it
                 out!(&[protocol::rt::FEED_HOLD]);
                 emit(Event::Fault { line: p.line, msg: p.reason.clone() });
                 stream = None;
@@ -339,7 +339,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             }
         }
 
-        // 3) Remplir le tampon de GRBL (pas pendant le démarrage de la carte)
+        // 3) Fill the GRBL buffer (not while the board is starting)
         while greeted {
             let from_manual = !manual.is_empty();
             let front = if from_manual {
@@ -376,7 +376,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             }
         }
 
-        // 4) Lire les réponses
+        // 4) Read the replies
         match port.recv(&mut buf) {
             Ok(n) => rxb.extend_from_slice(&buf[..n]),
             Err(e) => {
@@ -403,7 +403,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 let code = line.strip_prefix("error:").and_then(|c| c.trim().parse::<u32>().ok());
                 match in_flight.pop() {
                     Some(Kind::Caps) => {
-                        // fin de $I (ou « error » d'une carte qui ne le connaît pas : valeurs prudentes)
+                        // end of $I (or "error" from a board that doesn't know it: safe defaults)
                         caps = std::mem::take(&mut caps_rx);
                         in_flight.set_size(caps.rx_buffer);
                         emit(Event::Caps(caps.clone()));
@@ -477,7 +477,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                     emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté : {line}") });
                 }
             } else if line.starts_with("Grbl") {
-                // Démarrage ou reset : le tampon de GRBL est vide.
+                // Startup or reset: the GRBL buffer is empty.
                 in_flight.clear();
                 manual.clear();
                 caps_rx = Capabilities::default();
@@ -493,13 +493,13 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             }
         }
 
-        // 5) Interrogations périodiques
+        // 5) Periodic queries
         if greeted && last_poll.elapsed() >= POLL {
             out!(b"?");
             last_poll = Instant::now();
         }
         if !greeted && t0.elapsed() > boot_wait {
-            greeted = true; // carte qui ne redémarre pas à l'ouverture
+            greeted = true; // board that doesn't restart when the port opens
             queries(&mut manual);
         }
         let hidden_busy = in_flight.kinds().any(|k| matches!(k, Kind::Hidden | Kind::Caps)) || manual.iter().any(|(k, _)| matches!(k, Kind::Hidden | Kind::Caps));
@@ -515,7 +515,7 @@ mod tests {
     use super::*;
     use crate::core::translate::{Emu, Feature, Mode, FEATURES};
 
-    /// Émulation de test : M100 → 3 lignes.
+    /// Test emulation: M100 → 3 lines.
     static TEST_FEATURES: &[Feature] = &[Feature {
         code: "M100",
         description: ("test", "test"),
@@ -531,7 +531,7 @@ mod tests {
         Stream::new(lines, start, vec![], 0, Translator::with_features(Capabilities::default(), features), None)
     }
 
-    /// Tout ce que `prepare` produit, sans pause (comme si chaque pause était reprise).
+    /// Everything `prepare` produces, without pauses (as if every pause were resumed).
     fn drain(s: &mut Stream, sb: bool) -> Vec<(Kind, String)> {
         let mut out = vec![];
         for _ in 0..100 {
@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn single_block_dans_une_expansion() {
         let mut s = stream(&["M100", "G0X1"], 0, TEST_FEATURES);
-        // chaque CYCLE START : une seule ligne envoyée, puis une synchro et une pause
+        // each CYCLE START: a single line sent, then a sync and a pause
         let mut steps = vec![];
         for _ in 0..4 {
             s.prepare(true, false, false).unwrap();
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn reprise_au_debut_de_la_ligne_source() {
-        // la reprise donne une ligne source : l'expansion repart à sa 1re sous-ligne
+        // the restart gives a source line: the expansion restarts at its 1st sub-line
         let mut s = stream(&["G0X0", "M100", "G1X5"], 1, TEST_FEATURES);
         let v = drain(&mut s, false);
         assert_eq!(files(&v)[0], (1, 0, 3));
@@ -602,7 +602,7 @@ mod tests {
         s.prepare(false, false, false).unwrap();
         let first: Vec<(Kind, String)> = s.pending.drain(..).collect();
         assert_eq!(files(&first), vec![(0, 0, 1)]);
-        // la ligne G76 est refusée avant d'être mise dans la file d'envoi
+        // the G76 line is rejected before it is put in the send queue
         let e = s.prepare(false, false, false).unwrap_err();
         assert_eq!(e.line, 1);
         assert!(s.pending.is_empty());
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn single_block_g83_emule() {
-        // GRBL 1.1 : G83 émulé ; un CYCLE START = une ligne générée
+        // GRBL 1.1: G83 emulated; one CYCLE START = one generated line
         let mut s = stream(&["G21G90G17", "G0X0Y0Z10", "G83X10Y0Z-5R2Q3F100"], 2, FEATURES);
         let mut sent = vec![];
         for _ in 0..50 {

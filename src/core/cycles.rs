@@ -1,10 +1,10 @@
-//! État modal suivi par le traducteur et émulation des cycles de perçage
-//! (G73, G81, G82, G83, G85, G86, G89) en G0 / G1 / G4 pour GRBL 1.1.
+//! Modal state tracked by the translator and emulation of drilling cycles
+//! (G73, G81, G82, G83, G85, G86, G89) as G0 / G1 / G4 for GRBL 1.1.
 //!
-//! GRBL ne connaît pas les cycles : c'est le traducteur qui garde le cycle
-//! actif (modal), R, Q, Z, P, G98/G99, et la position, pour refaire un trou
-//! à chaque ligne « X20 » jusqu'à G80 ou un autre code de mouvement.
-//! Positions gardées en mm, repère pièce ; lignes générées dans l'unité courante.
+//! GRBL doesn't know canned cycles: the translator keeps the active cycle
+//! (modal), R, Q, Z, P, G98/G99 and the position, to drill another hole
+//! on every "X20" line until G80 or another motion code.
+//! Positions kept in mm, work coordinates; generated lines in the current unit.
 
 const MM: f64 = 25.4;
 
@@ -20,7 +20,7 @@ pub enum Cyc {
 }
 
 impl Cyc {
-    /// Depuis le code × 10 (G81 = 810).
+    /// From code × 10 (G81 = 810).
     pub fn from10(c: i32) -> Option<Self> {
         Some(match c {
             730 => Cyc::G73,
@@ -63,7 +63,7 @@ impl Cyc {
     }
 }
 
-/// Tous les codes G liés aux cycles (× 10).
+/// All G codes related to cycles (× 10).
 pub fn is_cycle_g(c: i32) -> bool {
     matches!(c, 730 | 800 | 810..=890 | 980 | 990) && c % 10 == 0
 }
@@ -71,14 +71,14 @@ pub fn is_cycle_g(c: i32) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cycle {
     pub kind: Cyc,
-    /// R et Z : absolus (G90) ou relatifs (G91), en mm.
+    /// R and Z: absolute (G90) or relative (G91), in mm.
     pub r: Option<f64>,
     pub z: Option<f64>,
-    /// Palier, mm.
+    /// Peck, mm.
     pub q: Option<f64>,
-    /// Temporisation au fond, secondes.
+    /// Dwell at the bottom, seconds.
     pub p: f64,
-    /// Z avant le premier trou (mm, repère pièce), s'il est connu.
+    /// Z before the first hole (mm, work coordinates), if known.
     pub initial_z: Option<f64>,
 }
 
@@ -87,16 +87,16 @@ pub struct Modal {
     pub inch: bool,
     pub abs: bool,
     pub plane: u8,
-    /// Mouvement modal (code × 10) : 0, 10, 20, 30, 800 (aucun), ou un cycle.
+    /// Modal motion (code × 10): 0, 10, 20, 30, 800 (none), or a cycle.
     pub motion: i32,
-    /// Avance, mm/min.
+    /// Feed, mm/min.
     pub feed: Option<f64>,
-    /// Position connue (mm, repère pièce).
+    /// Known position (mm, work coordinates).
     pub pos: [Option<f64>; 3],
-    /// 3, 4 ou 5.
+    /// 3, 4 or 5.
     pub spindle: u8,
     pub s: f64,
-    /// G99 : retour à R ; sinon G98 (Z initial).
+    /// G99: return to R; otherwise G98 (initial Z).
     pub g99: bool,
     pub cycle: Option<Cycle>,
 }
@@ -115,7 +115,7 @@ fn gs(w: &[(char, f64)]) -> Vec<i32> {
     w.iter().filter(|(c, _)| *c == 'G').map(|(_, v)| (v * 10.0).round() as i32).collect()
 }
 
-/// Nombre court : « 12.5 », « -0.25 », « 3 ».
+/// Short number: "12.5", "-0.25", "3".
 pub fn num(v: f64, dec: usize) -> String {
     let mut s = format!("{v:.dec$}");
     if s.contains('.') {
@@ -132,11 +132,11 @@ pub fn num(v: f64, dec: usize) -> String {
     s
 }
 
-/// Lignes générées pour un trou, avec suivi de Z (absolu en G90, delta en G91).
+/// Lines generated for one hole, with Z tracking (absolute in G90, delta in G91).
 struct Gen<'a> {
     m: &'a Modal,
     out: Vec<String>,
-    /// Z courant (mm). En G91 sans position connue : repère virtuel (0 au départ).
+    /// Current Z (mm). In G91 without a known position: virtual frame (0 at the start).
     z: f64,
 }
 
@@ -186,7 +186,7 @@ impl Modal {
         self.cycle.is_some()
     }
 
-    /// Mots modaux d'une ligne (unités, distances, plan, retrait, F, S, M3/M4/M5).
+    /// Modal words of a line (units, distances, plane, retract, F, S, M3/M4/M5).
     fn modal_words(&mut self, w: &[(char, f64)]) {
         for g in gs(w) {
             match g {
@@ -220,7 +220,7 @@ impl Modal {
         }
     }
 
-    /// Suit une ligne envoyée telle quelle (position, mouvement modal).
+    /// Tracks a line sent as is (position, modal motion).
     fn track_native(&mut self, w: &[(char, f64)]) {
         let g = gs(w);
         let u = self.u();
@@ -233,7 +233,7 @@ impl Modal {
             self.pos[2] = None;
         }
         if g.contains(&920) || (g.contains(&100) && get(w, 'L') == Some(20.0)) {
-            // G92 / G10 L20 : la position actuelle devient la valeur donnée
+            // G92 / G10 L20: the current position becomes the given value
             for (k, v) in axes(w).into_iter().enumerate() {
                 if let Some(v) = v {
                     self.pos[k] = Some(v * u);
@@ -269,9 +269,9 @@ impl Modal {
         }
     }
 
-    /// Une ligne du programme. `emulate` : générer les cycles (sinon le contrôleur
-    /// les exécute et on ne fait que suivre l'état).
-    /// Ok(Some(lignes)) : lignes générées ; Ok(None) : ligne envoyée telle quelle.
+    /// One program line. `emulate`: generate the cycles (otherwise the controller
+    /// runs them and we only track the state).
+    /// Ok(Some(lines)): generated lines; Ok(None): line sent as is.
     pub fn line(&mut self, w: &[(char, f64)], text: &str, emulate: bool) -> Result<Option<Vec<String>>, String> {
         self.modal_words(w);
         let g = gs(w);
@@ -289,7 +289,7 @@ impl Modal {
                 z: get(w, 'Z').map(|v| v * self.u()).or(keep(|c| c.z)),
                 q: get(w, 'Q').map(|v| v * self.u()).or(keep(|c| c.q)),
                 p: get(w, 'P').or(prev.as_ref().map(|c| c.p)).unwrap_or(0.0),
-                // Z initial : celui d'avant le premier trou du cycle
+                // Initial Z: the one before the first hole of the cycle
                 initial_z: prev.as_ref().map_or(self.pos[2], |c| c.initial_z),
             });
             self.motion = (k.name()[1..].parse::<i32>().unwrap_or(81)) * 10;
@@ -313,7 +313,7 @@ impl Modal {
                 self.cycle = None;
             }
             if g80 && emulate {
-                // G80 : rien à envoyer pour lui ; le reste de la ligne part tel quel
+                // G80: nothing to send for it; the rest of the line goes as is
                 self.track_native(w);
                 self.motion = 800;
                 let rest = strip(text, w, |c, v| c == 'G' && v == 800);
@@ -323,7 +323,7 @@ impl Modal {
             return Ok(None);
         }
 
-        // --- un ou plusieurs trous
+        // --- one or more holes
         let res = self.holes(w, text);
         match res {
             Ok(lines) => Ok(emulate.then_some(lines)),
@@ -335,7 +335,7 @@ impl Modal {
         }
     }
 
-    /// Lignes de la ligne courante du cycle : mots non liés au cycle, puis les trous.
+    /// Lines for the current cycle line: words not related to the cycle, then the holes.
     fn holes(&mut self, w: &[(char, f64)], text: &str) -> Result<Vec<String>, String> {
         let c = self.cycle.clone().expect("cycle actif");
         let k = c.kind;
@@ -354,7 +354,7 @@ impl Modal {
         let reps = get(w, 'L').map_or(1, |l| l.round().max(1.0) as usize);
         let clear = if self.inch { 0.010 * MM } else { 0.25 };
 
-        // Z de départ : connu, ou repère virtuel (seulement utile en G91)
+        // Start Z: known, or virtual frame (only useful in G91)
         let z_known = self.pos[2].is_some();
         let z0 = self.pos[2].unwrap_or(0.0);
         let (r_abs, bottom) = if self.abs { (r, z) } else { (z0 + r, z0 + r + z) };
@@ -365,21 +365,21 @@ impl Modal {
         let ret = if self.g99 { r_abs } else { initial.map_or(r_abs, |i| i.max(r_abs)) };
 
         let mut g = Gen { m: self, out: vec![], z: z0 };
-        // mots de la ligne qui ne sont pas du cycle (M3, S, T, M8...)
+        // words of the line that are not part of the cycle (M3, S, T, M8...)
         let rest = strip(text, w, |c, v| (c == 'G' && is_cycle_g(v)) || matches!(c, 'X' | 'Y' | 'Z' | 'R' | 'Q' | 'P' | 'L' | 'F' | 'N'));
         if !rest.is_empty() {
             g.out.push(rest);
         }
         let (xw, yw) = (get(w, 'X'), get(w, 'Y'));
         for _ in 0..reps {
-            // 1) sous R : remonter d'abord à R (Z inconnu en G90 : on y va par sécurité)
+            // 1) below R: go up to R first (unknown Z in G90: we go there for safety)
             if !z_known && self.abs {
                 g.out.push(format!("G0{}", g.zword(r_abs)));
                 g.z = r_abs;
             } else if g.z < r_abs - 1e-9 {
                 g.rapid_z(r_abs);
             }
-            // 2) rapide en XY sur le trou
+            // 2) rapid in XY over the hole
             let mut xy = String::new();
             if let Some(x) = xw {
                 xy += &format!("X{}", g.n(x * u));
@@ -390,9 +390,9 @@ impl Modal {
             if !xy.is_empty() {
                 g.out.push(format!("G0{xy}"));
             }
-            // 3) rapide jusqu'à R
+            // 3) rapid down to R
             g.rapid_z(r_abs);
-            // 4) le cycle
+            // 4) the cycle
             match k {
                 Cyc::G81 | Cyc::G82 => {
                     g.feed_z(bottom, Some(f));
@@ -411,7 +411,7 @@ impl Modal {
                             if k == Cyc::G83 {
                                 g.rapid_z(r_abs);
                             }
-                            // retour rapide au fond précédent, moins le dégagement
+                            // rapid back to the previous depth, minus the clearance
                             g.rapid_z(depth + clear);
                         }
                         g.feed_z(next, first.then_some(f));
@@ -442,7 +442,7 @@ impl Modal {
             }
         }
         let (out, zend) = (g.out, g.z);
-        // position après le(s) trou(s)
+        // position after the hole(s)
         for (k, v) in [xw, yw].into_iter().enumerate() {
             if let Some(v) = v {
                 self.pos[k] = if self.abs { Some(v * u) } else { self.pos[k].map(|p| p + v * u * reps as f64) };
@@ -456,7 +456,7 @@ impl Modal {
     }
 }
 
-/// Texte de la ligne sans certains mots.
+/// Text of the line without some words.
 fn strip(text: &str, _w: &[(char, f64)], drop: impl Fn(char, i32) -> bool) -> String {
     let mut out = String::new();
     for (c, v, a, b) in crate::gcode::tokens(text) {
@@ -475,7 +475,7 @@ mod tests {
     use crate::sim::Sim;
     use std::time::{Duration, Instant};
 
-    /// Traduit tout le programme ; une Expansion par ligne source.
+    /// Translates the whole program; one Expansion per source line.
     fn run(prog: &[&str]) -> Vec<Expansion> {
         let mut t = Translator::new(Capabilities::default());
         prog.iter().enumerate().map(|(i, l)| t.translate(i, l).unwrap_or_else(|p| panic!("ligne {i} : {}", p.reason))).collect()
@@ -485,7 +485,7 @@ mod tests {
         e.lines.iter().map(String::as_str).collect()
     }
 
-    /// Passe les lignes générées au simulateur GRBL 1.1 : aucune erreur, fin au repos.
+    /// Feeds the generated lines to the GRBL 1.1 simulator: no error, ends idle.
     fn on_sim(ex: &[Expansion]) {
         let mut s = Sim::new();
         let mut all = String::from("$X\n");
@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn g83_debourrage_dernier_palier_plus_court() {
-        // 7 mm de R à Z, Q2 : paliers 2, 2, 2, puis 1
+        // 7 mm from R to Z, Q2: pecks 2, 2, 2, then 1
         let ex = hole("G83X10Y5Z-5R2Q2F100");
         assert_eq!(
             lines(&ex[2]),
@@ -578,7 +578,7 @@ mod tests {
         let ex = run(&p);
         on_sim(&ex);
         assert_eq!(lines(&ex[3]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "M5", "G0Z10", "M4S1200"]);
-        // G99 sur la ligne modale : retour à R ; même sens et même S
+        // G99 on the modal line: return to R; same direction and same S
         assert_eq!(lines(&ex[4]), ["G0X20", "G0Z2", "G1Z-5F100", "M5", "G0Z2", "M4S1200"]);
     }
 
@@ -588,7 +588,7 @@ mod tests {
         let ex = run(&p);
         on_sim(&ex);
         assert_eq!(lines(&ex[2])[..3], ["G0X10Y0", "G0Z2", "G1Z-1F100"]);
-        // chaque trou : sa propre Expansion, rattachée à sa ligne source
+        // each hole: its own Expansion, attached to its source line
         assert_eq!((ex[3].source, ex[4].source), (3, 4));
         assert_eq!(ex[3].mode, Mode::Emulated);
         assert_eq!(lines(&ex[3]), ["G0X20", "G1Z-1F100", "G0Z2", "G0Z-0.75", "G1Z-4", "G0Z2", "G0Z-3.75", "G1Z-5", "G0Z2"]);
@@ -602,7 +602,7 @@ mod tests {
         let p = ["G21G90G17", "G0X0Y0Z10", "G91G81X10Z-5R-8L3F100", "G90G80"];
         let ex = run(&p);
         on_sim(&ex);
-        // R-8 depuis Z10 : R à Z2 ; Z-5 sous R : fond à Z-3 ; G98 : retour à Z10 (+13)
+        // R-8 from Z10: R at Z2; Z-5 below R: bottom at Z-3; G98: return to Z10 (+13)
         let h = ["G0X10", "G0Z-8", "G1Z-5F100", "G0Z13"];
         let mut want = vec!["G91"];
         for _ in 0..3 {
@@ -637,7 +637,7 @@ mod tests {
         assert!(r[0].1.contains("F non définie"), "{r:?}");
         let r = pb(&["G0Z10", "G84X0Y0Z-5R2F100"]);
         assert!(r[0].1.contains("taraudage : nécessite synchro broche"), "{r:?}");
-        // programme correct : rien
+        // correct program: nothing
         assert!(pb(&["G0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "G80", "M30"]).is_empty());
     }
 
@@ -657,7 +657,7 @@ mod tests {
     #[test]
     fn reprise_sur_une_ligne_de_trou() {
         let p = ["G21G90G17", "G0X0Y0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "X30", "G80"];
-        // état reconstruit depuis le début, machine remontée à Z50 par le préambule
+        // state rebuilt from the start, machine raised to Z50 by the preamble
         let mut t = Translator::new(Capabilities::default());
         t.replay(&p[..3]);
         t.set_pos([10.0, 0.0, 50.0]);

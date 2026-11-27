@@ -1,6 +1,6 @@
-//! Composants pour écran tactile : palette, gros boutons, cartes,
-//! champs numériques avec pavé (jamais de valeur changée par un glisser
-//! accidentel) et coloration du G-code.
+//! Touch screen components: palette, big buttons, cards,
+//! numeric fields with a keypad (a value is never changed by an accidental
+//! drag) and G-code coloring.
 
 use crate::i18n::tr;
 use crate::theme;
@@ -10,7 +10,7 @@ use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, I
 // Palette
 // ---------------------------------------------------------------------------
 
-// Palette VANADIUM NC (voir theme.rs)
+// VANADIUM NC palette (see theme.rs)
 pub const BG: Color32 = theme::FOND;
 pub const PANEL: Color32 = theme::PANNEAU;
 pub const CARD: Color32 = theme::CARTE;
@@ -24,10 +24,10 @@ pub const ACCENT_BG: Color32 = theme::ACIER;
 pub const LAMP: Color32 = theme::ETAT_HOLD;
 
 // ---------------------------------------------------------------------------
-// Boutons
+// Buttons
 // ---------------------------------------------------------------------------
 
-/// Bouton plein de taille fixe, texte blanc centré.
+/// Solid fixed-size button, centered white text.
 pub fn btn(ui: &mut egui::Ui, text: &str, size: Vec2, fill: Color32, enabled: bool) -> egui::Response {
     ui.add_enabled(
         enabled,
@@ -35,7 +35,7 @@ pub fn btn(ui: &mut egui::Ui, text: &str, size: Vec2, fill: Color32, enabled: bo
     )
 }
 
-/// Gros bouton du panneau opérateur (CYCLE START, FEED HOLD, RESET...).
+/// Big operator panel button (CYCLE START, FEED HOLD, RESET...).
 pub fn big(ui: &mut egui::Ui, text: &str, size: Vec2, fill: Color32, enabled: bool) -> egui::Response {
     ui.add_enabled(
         enabled,
@@ -47,7 +47,7 @@ pub fn big(ui: &mut egui::Ui, text: &str, size: Vec2, fill: Color32, enabled: bo
     )
 }
 
-/// Bouton à voyant (SINGLE BLOCK, OPTION STOP...) : jaune quand actif.
+/// Button with a lamp (SINGLE BLOCK, OPTION STOP...): yellow when active.
 pub fn lamp(ui: &mut egui::Ui, text: &str, on: bool, size: Vec2) -> egui::Response {
     let (fill, col) = if on { (LAMP, Color32::BLACK) } else { (CARD_HI, DIM) };
     let r = ui.add(egui::Button::new(RichText::new(format!("    {text}")).strong().size(14.5).color(col)).fill(fill).rounding(7.0).min_size(size));
@@ -60,13 +60,13 @@ pub fn lamp(ui: &mut egui::Ui, text: &str, on: bool, size: Vec2) -> egui::Respon
     r
 }
 
-/// Voyant rond (connexion, palpeur...).
+/// Round lamp (connection, probe...).
 pub fn dot(ui: &mut egui::Ui, col: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
     ui.painter().circle_filled(r.center(), 6.0, col);
 }
 
-/// Choix exclusif (pas de jog, axe, unités...) en gros bouton.
+/// Exclusive choice (jog step, axis, units...) as a big button.
 pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, val: T, text: &str, size: Vec2) -> bool {
     let on = *cur == val;
     let (fill, col) = if on { (ACCENT_BG, Color32::WHITE) } else { (CARD_HI, TEXT) };
@@ -84,7 +84,7 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, val: T, text:
     false
 }
 
-/// Onglet de la barre de navigation, avec son raccourci écrit en petit dessous.
+/// Navigation bar tab, with its shortcut written small underneath.
 pub fn tab(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Option<Color32>, size: Vec2) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
@@ -112,7 +112,7 @@ pub fn tab(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Opti
     r
 }
 
-/// Touche de mode (MEMORY, MDI, EDIT...) : page active en ACIER avec une bordure VANADIUM.
+/// Mode key (MEMORY, MDI, EDIT...): active page in STEEL with a VANADIUM border.
 pub fn mode_key(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Option<Color32>, size: Vec2) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
@@ -140,7 +140,7 @@ pub fn mode_key(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge:
 }
 
 // ---------------------------------------------------------------------------
-// Cartes
+// Cards
 // ---------------------------------------------------------------------------
 
 pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -158,13 +158,13 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
         .inner
 }
 
-/// Titre de section (écrans de réglages).
+/// Section title (settings screens).
 pub fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(text).size(19.0).strong().color(TEXT));
 }
 
-/// Barre de progression arrondie.
+/// Rounded progress bar.
 pub fn bar(ui: &mut egui::Ui, frac: f32, h: f32, col: Color32) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     paint_bar(ui.painter(), rect, frac, col);
@@ -181,7 +181,7 @@ pub fn paint_bar(p: &egui::Painter, rect: Rect, frac: f32, col: Color32) {
 }
 
 // ---------------------------------------------------------------------------
-// Champ numérique + pavé
+// Numeric field + keypad
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -236,8 +236,8 @@ pub fn keypad_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Keypad>(kp_id()).is_some())
 }
 
-/// Champ qui affiche la valeur ; un toucher ouvre le pavé numérique.
-/// Retourne vrai quand la valeur vient d'être validée.
+/// Field that shows the value; a touch opens the numeric keypad.
+/// Returns true when the value has just been confirmed.
 pub fn num_field(ui: &mut egui::Ui, v: &mut f64, spec: &NumSpec) -> bool {
     let txt = if spec.suffix.is_empty() { spec.fmt(*v) } else { format!("{} {}", spec.fmt(*v), spec.suffix) };
     let r = ui.add(
@@ -259,7 +259,7 @@ pub fn num_field(ui: &mut egui::Ui, v: &mut f64, spec: &NumSpec) -> bool {
     changed
 }
 
-/// Variante entière.
+/// Integer variant.
 pub fn int_field<T: Copy + Into<f64> + TryFrom<i64>>(ui: &mut egui::Ui, v: &mut T, spec: &NumSpec) -> bool {
     let mut f: f64 = (*v).into();
     let s = NumSpec { decimals: 0, ..spec.clone() };
@@ -307,13 +307,13 @@ fn kp_value(kp: &Keypad) -> f64 {
     }
 }
 
-/// À appeler une fois par image : dessine le pavé s'il est ouvert.
+/// Call once per frame: draws the keypad if it is open.
 pub fn keypad_window(ctx: &egui::Context) {
     let Some(mut kp) = ctx.data(|d| d.get_temp::<Keypad>(kp_id())) else { return };
-    // None = rien, Some(None) = annuler, Some(Some(v)) = valider v
+    // None = nothing, Some(None) = cancel, Some(Some(v)) = confirm v
     let mut res: Option<Option<f64>> = None;
 
-    // Clavier physique
+    // Physical keyboard
     let events = ctx.input(|i| i.events.clone());
     for e in events {
         match e {
@@ -331,7 +331,7 @@ pub fn keypad_window(ctx: &egui::Context) {
         }
     }
 
-    // Voile : toucher à côté annule
+    // Backdrop: touching outside cancels
     let screen = ctx.screen_rect();
     egui::Area::new(Id::new("touch-keypad-dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let r = ui.allocate_rect(screen, Sense::click());
@@ -430,7 +430,7 @@ pub fn keypad_window(ctx: &egui::Context) {
 }
 
 // ---------------------------------------------------------------------------
-// Coloration du G-code
+// G-code coloring
 // ---------------------------------------------------------------------------
 
 fn word_color(c: char) -> Color32 {
@@ -446,15 +446,15 @@ fn word_color(c: char) -> Color32 {
     }
 }
 
-/// Ligne de G-code colorée : G bleu, M orange, T violet, F vert, S turquoise,
-/// commentaires gris, lignes « / » violettes.
+/// Colored G-code line: G blue, M orange, T purple, F green, S teal,
+/// comments gray, "/" lines purple.
 pub fn gcode_job(raw: &str, font: FontId, dim: bool) -> LayoutJob {
     let mut job = LayoutJob::default();
     append_gcode(&mut job, raw, &font, dim);
     job
 }
 
-/// Texte de plusieurs lignes coloré (éditeur EDIT), sans retour à la ligne automatique.
+/// Colored multi-line text (EDIT editor), without automatic wrapping.
 pub fn gcode_text_job(text: &str, font: FontId) -> LayoutJob {
     let mut job = LayoutJob::default();
     for (i, line) in text.split('\n').enumerate() {

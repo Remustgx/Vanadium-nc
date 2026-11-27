@@ -1,8 +1,8 @@
-//! Messages GRBL 1.1 : rapports d'état, messages entre crochets,
-//! codes temps réel et textes d'alarme / d'erreur en français.
+//! GRBL 1.1 messages: status reports, bracketed messages,
+//! realtime codes and alarm / error texts.
 
 use crate::i18n::tr;
-/// Commandes temps réel GRBL 1.1 (un seul octet, hors tampon).
+/// GRBL 1.1 realtime commands (a single byte, outside the buffer).
 pub mod rt {
     pub const SOFT_RESET: u8 = 0x18;
     pub const FEED_HOLD: u8 = b'!';
@@ -28,7 +28,7 @@ pub struct Status {
     pub wco: [f64; 3],
     pub feed: f64,
     pub spindle: f64,
-    pub ov: [u32; 3], // avance, rapides, broche
+    pub ov: [u32; 3], // feed, rapids, spindle
     pub pins: String,
     pub acc: String,
 }
@@ -50,7 +50,7 @@ impl Default for Status {
     }
 }
 
-/// GRBL n'envoie WCO et Ov qu'à l'occasion : on garde la dernière valeur.
+/// GRBL only sends WCO and Ov occasionally: the last value is kept.
 pub struct StatusParser {
     wco: [f64; 3],
     ov: [u32; 3],
@@ -106,7 +106,7 @@ impl StatusParser {
             }
         }
 
-        // « A: » n'accompagne que le rapport « Ov: » (et il est omis quand tout est arrêté)
+        // "A:" only comes with the "Ov:" report (and is omitted when everything is off)
         if let Some(a) = acc {
             self.acc = a;
         } else if saw_ov {
@@ -155,17 +155,17 @@ pub fn parse_bracket(line: &str) -> Option<Msg> {
     })
 }
 
-/// Description d'un réglage grblHAL (réponse à `$ES`).
+/// Description of a grblHAL setting (reply to `$ES`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HalSetting {
     pub group: u32,
     pub name: String,
     pub unit: String,
-    /// 0 booléen, 1-2 champ de bits, 3 choix, 4 masque d'axes, 5 entier, 6 décimal...
+    /// 0 boolean, 1-2 bitfield, 3 choice, 4 axis mask, 5 integer, 6 decimal...
     pub datatype: u32,
 }
 
-/// `SETTING:id|groupe|nom|unité|type|format|min|max` (contenu de `[...]`, `$ES` de grblHAL).
+/// `SETTING:id|group|name|unit|type|format|min|max` (content of `[...]`, grblHAL `$ES`).
 pub fn parse_hal_setting(t: &str) -> Option<(u32, HalSetting)> {
     let v = t.strip_prefix("SETTING:")?;
     let f: Vec<&str> = v.split('|').collect();
@@ -181,14 +181,14 @@ pub fn parse_hal_setting(t: &str) -> Option<(u32, HalSetting)> {
     ))
 }
 
-/// `SETTINGGROUP:id|parent|nom` (`$EG` de grblHAL).
+/// `SETTINGGROUP:id|parent|name` (grblHAL `$EG`).
 pub fn parse_hal_group(t: &str) -> Option<(u32, String)> {
     let v = t.strip_prefix("SETTINGGROUP:")?;
     let f: Vec<&str> = v.split('|').collect();
     Some((f.first()?.trim().parse().ok()?, f.get(2).or(f.get(1))?.trim().to_string()))
 }
 
-/// État modal du parseur GRBL (réponse à `$G`).
+/// Modal state of the GRBL parser (reply to `$G`).
 #[derive(Clone, Debug, Default)]
 pub struct Modal {
     pub words: Vec<String>,
@@ -210,7 +210,7 @@ impl Modal {
     }
 }
 
-/// (groupe, description) d'un code modal, pour l'écran CURRENT COMMANDS.
+/// (group, description) of a modal code, for the CURRENT COMMANDS screen.
 pub fn describe(w: &str) -> (&'static str, &'static str) {
     let (g, d) = describe_fr(w);
     (tr(g), tr(d))

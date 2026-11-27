@@ -1,9 +1,9 @@
-//! Langue des descriptions : français (par défaut) ou anglais.
-//! Les boutons restent toujours en anglais (style commande industrielle).
+//! Language of descriptions: English (default) or French.
+//! Buttons always stay in English (industrial control style).
 //!
-//! - `tr("texte français")` : texte fixe, traduit d'après la table ci-dessous ;
-//!   un texte absent de la table reste en français.
-//! - `t!("français {x}", "english {x}", args...)` : texte avec valeurs.
+//! - `tr("texte français")`: fixed text, translated from the table below;
+//!   a text missing from the table stays in French.
+//! - `t!("français {x}", "english {x}", args...)`: text with values.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +19,7 @@ pub fn en() -> bool {
     EN.load(Ordering::Relaxed)
 }
 
-/// Texte fixe dans la langue choisie.
+/// Fixed text in the chosen language.
 pub fn tr(fr: &str) -> &str {
     if !en() {
         return fr;
@@ -28,7 +28,7 @@ pub fn tr(fr: &str) -> &str {
     MAP.get_or_init(|| TABLE.iter().copied().collect()).get(fr).copied().unwrap_or(fr)
 }
 
-/// Texte avec valeurs : `t!("fr {}", "en {}", v)`.
+/// Text with values: `t!("fr {}", "en {}", v)`.
 #[macro_export]
 macro_rules! t {
     ($fr:literal, $en:literal $(, $arg:expr)* $(,)?) => {
@@ -533,7 +533,7 @@ const TABLE: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
-    /// Chaque `tr("...")` du code doit avoir sa traduction dans la table.
+    /// Every `tr("...")` in the code must have its translation in the table.
     #[test]
     fn tous_les_textes_sont_traduits() {
         let map: HashMap<&str, &str> = TABLE.iter().copied().collect();

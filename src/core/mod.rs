@@ -1,5 +1,5 @@
-//! Cœur indépendant de l'interface : capacités du contrôleur, transport,
-//! traducteur de lignes (natif / émulé) et tampon de réception.
+//! Core independent of the interface: controller capabilities, transport,
+//! line translator (native / emulated) and receive buffer.
 
 pub mod caps;
 pub mod cycles;

@@ -1,42 +1,42 @@
-//! Thème VANADIUM NC pour egui 0.29 : graphite, acier, bleu vanadium.
-//! Appeler `theme::appliquer(&cc.egui_ctx)` une fois au démarrage.
+//! VANADIUM NC theme for egui 0.29: graphite, steel, vanadium blue.
+//! Call `theme::appliquer(&cc.egui_ctx)` once at startup.
 
-#![allow(dead_code)] // palette complète, même les teintes pas encore utilisées
+#![allow(dead_code)] // full palette, even the shades not used yet
 
 use eframe::egui::{self, vec2, Color32, Rounding, Stroke, Visuals};
 
-// ── Palette tirée du logo ────────────────────────────────────────────
-pub const FOND: Color32 = Color32::from_rgb(0x12, 0x1A, 0x20); // fond principal
-pub const PANNEAU: Color32 = Color32::from_rgb(0x1A, 0x23, 0x2B); // graphite du logo
-pub const PANNEAU_HAUT: Color32 = Color32::from_rgb(0x24, 0x30, 0x3A); // boutons, cartes
+// ── Palette taken from the logo ────────────────────────────────────────────
+pub const FOND: Color32 = Color32::from_rgb(0x12, 0x1A, 0x20); // main background
+pub const PANNEAU: Color32 = Color32::from_rgb(0x1A, 0x23, 0x2B); // logo graphite
+pub const PANNEAU_HAUT: Color32 = Color32::from_rgb(0x24, 0x30, 0x3A); // buttons, cards
 pub const BORDURE: Color32 = Color32::from_rgb(0x34, 0x42, 0x4E);
-pub const ACIER: Color32 = Color32::from_rgb(0x47, 0x66, 0x77); // bleu-acier du logo
-pub const VANADIUM: Color32 = Color32::from_rgb(0x6F, 0x93, 0xA8); // accent, sélection
+pub const ACIER: Color32 = Color32::from_rgb(0x47, 0x66, 0x77); // logo steel blue
+pub const VANADIUM: Color32 = Color32::from_rgb(0x6F, 0x93, 0xA8); // accent, selection
 pub const GRIS: Color32 = Color32::from_rgb(0x76, 0x7E, 0x83);
 pub const TEXTE: Color32 = Color32::from_rgb(0xE6, 0xE9, 0xEC);
 pub const TEXTE_DOUX: Color32 = Color32::from_rgb(0xB2, 0xB5, 0xB9);
 
-// ── Couleurs d'état machine (lisibles de loin, style industriel) ───────────
-pub const ETAT_IDLE: Color32 = Color32::from_rgb(0x6F, 0x93, 0xA8); // bleu vanadium
-pub const ETAT_RUN: Color32 = Color32::from_rgb(0x3F, 0xA3, 0x4D); // vert
-pub const ETAT_HOLD: Color32 = Color32::from_rgb(0xE0, 0x9A, 0x1F); // ambre
-pub const ETAT_ALARME: Color32 = Color32::from_rgb(0xD6, 0x3B, 0x3B); // rouge
+// ── Machine state colors (readable from afar, industrial style) ───────────
+pub const ETAT_IDLE: Color32 = Color32::from_rgb(0x6F, 0x93, 0xA8); // vanadium blue
+pub const ETAT_RUN: Color32 = Color32::from_rgb(0x3F, 0xA3, 0x4D); // green
+pub const ETAT_HOLD: Color32 = Color32::from_rgb(0xE0, 0x9A, 0x1F); // amber
+pub const ETAT_ALARME: Color32 = Color32::from_rgb(0xD6, 0x3B, 0x3B); // red
 
-// Boutons d'action
+// Action buttons
 pub const CYCLE_START: Color32 = ETAT_RUN;
 pub const FEED_HOLD: Color32 = ETAT_HOLD;
 pub const RESET: Color32 = ETAT_ALARME;
 
 pub fn appliquer(ctx: &egui::Context) {
     let mut v = Visuals::dark();
-    let r = Rounding::same(3.0); // coins presque carrés : look machine
+    let r = Rounding::same(3.0); // almost square corners: machine look
 
     v.override_text_color = Some(TEXTE);
     v.panel_fill = PANNEAU;
     v.window_fill = PANNEAU;
     v.window_stroke = Stroke::new(1.0_f32, BORDURE);
     v.window_rounding = r;
-    v.extreme_bg_color = FOND; // champs texte, console, DRO
+    v.extreme_bg_color = FOND; // text fields, console, DRO
     v.faint_bg_color = PANNEAU_HAUT;
     v.selection.bg_fill = ACIER;
     v.selection.stroke = Stroke::new(1.5_f32, TEXTE);
@@ -73,7 +73,7 @@ pub fn appliquer(ctx: &egui::Context) {
     }
     ctx.set_visuals(v);
 
-    // Gros boutons pour le tactile (Pi 4) et les doigts pleins de copeaux
+    // Big buttons for touch (Pi 4) and fingers covered in chips
     ctx.style_mut(|s| {
         s.spacing.button_padding = vec2(14.0, 10.0);
         s.spacing.item_spacing = vec2(8.0, 8.0);
@@ -82,7 +82,7 @@ pub fn appliquer(ctx: &egui::Context) {
     });
 }
 
-/// Couleur du bandeau d'état selon l'état GRBL (Idle, Run, Hold, Alarm…).
+/// Status bar color from the GRBL state (Idle, Run, Hold, Alarm…).
 pub fn couleur_etat(etat: &str) -> Color32 {
     match etat {
         e if e.starts_with("Run") || e.starts_with("Jog") || e.starts_with("Home") => ETAT_RUN,
@@ -92,9 +92,9 @@ pub fn couleur_etat(etat: &str) -> Color32 {
     }
 }
 
-/// Texte secondaire (étiquettes, valeurs inactives) : entre GRIS et TEXTE_DOUX.
+/// Secondary text (labels, inactive values): between GRIS and TEXTE_DOUX.
 pub const TEXTE_DIM: Color32 = Color32::from_rgb(0x93, 0x9B, 0xA1);
-/// Cartes : entre PANNEAU et PANNEAU_HAUT.
+/// Cards: between PANNEAU and PANNEAU_HAUT.
 pub const CARTE: Color32 = Color32::from_rgb(0x1F, 0x29, 0x32);
-/// Champs de saisie : un cran sous FOND.
+/// Input fields: one step below FOND.
 pub const CHAMP: Color32 = Color32::from_rgb(0x0C, 0x12, 0x17);

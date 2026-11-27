@@ -1,9 +1,9 @@
-//! Raccourcis clavier modifiables : chaque action a jusqu'à 2 combinaisons
-//! (touche + Ctrl / Alt / Maj). Enregistrés dans settings.txt (`key_<action>=combo1|combo2`).
+//! Editable keyboard shortcuts: each action has up to 2 combinations
+//! (key + Ctrl / Alt / Shift). Saved in settings.txt (`key_<action>=combo1|combo2`).
 
 use eframe::egui::{Key, Modifiers};
 
-/// Nombre d'onglets principaux (EDIT ... MACHINE).
+/// Number of main tabs (EDIT ... MACHINE).
 pub const TABS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -25,7 +25,7 @@ pub enum Action {
     AxisZ,
 }
 
-/// Toutes les actions, dans l'ordre d'affichage.
+/// All actions, in display order.
 pub fn actions() -> Vec<Action> {
     let mut v: Vec<Action> = (0..TABS as u8).map(Action::Tab).collect();
     v.extend([
@@ -48,7 +48,7 @@ pub fn actions() -> Vec<Action> {
 }
 
 impl Action {
-    /// Identifiant dans settings.txt.
+    /// Identifier in settings.txt.
     pub fn id(self) -> String {
         match self {
             Action::Tab(i) => format!("tab{}", i + 1),
@@ -69,7 +69,7 @@ impl Action {
         }
     }
 
-    /// Jog : (axe, sens).
+    /// Jog: (axis, direction).
     pub fn jog(self) -> Option<(usize, f64)> {
         match self {
             Action::JogXMinus => Some((0, -1.0)),
@@ -83,7 +83,7 @@ impl Action {
     }
 }
 
-/// Une combinaison de touches.
+/// A key combination.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Combo {
     pub key: Key,
@@ -105,7 +105,7 @@ impl Combo {
         Self { key, ctrl: m.ctrl || m.command, alt: m.alt, shift: m.shift }
     }
 
-    /// Texte affiché et enregistré : « Ctrl+Alt+Shift+1 ».
+    /// Displayed and saved text: "Ctrl+Alt+Shift+1".
     pub fn text(&self) -> String {
         let mut s = String::new();
         if self.ctrl {
@@ -127,7 +127,7 @@ impl Combo {
             return None;
         }
         let parts: Vec<&str> = t.split('+').collect();
-        // « Ctrl++ » : la touche est le « + »
+        // "Ctrl++": the key is "+"
         let (mods, key) = if t.ends_with("++") { (&parts[..parts.len() - 2], "+") } else { (&parts[..parts.len() - 1], *parts.last()?) };
         let mut c = Combo::plain(Key::from_name(key)?);
         for m in mods {
@@ -141,8 +141,8 @@ impl Combo {
         Some(c)
     }
 
-    /// Ctrl et Alt doivent correspondre exactement ; Maj seulement si la combinaison l'exige
-    /// (« + » se tape souvent avec Maj).
+    /// Ctrl and Alt must match exactly; Shift only if the combination requires it
+    /// ("+" is often typed with Shift).
     pub fn matches(&self, key: Key, m: Modifiers) -> bool {
         self.key == key && self.ctrl == (m.ctrl || m.command) && self.alt == m.alt && (!self.shift || m.shift)
     }
@@ -195,15 +195,15 @@ impl KeyMap {
         }
     }
 
-    /// Texte du 1er raccourci de l'action (vide s'il n'y en a pas).
+    /// Text of the action's 1st shortcut (empty if there is none).
     pub fn label(&self, a: Action) -> String {
         let b = self.get(a);
         b[0].or(b[1]).map(|c| c.text()).unwrap_or_default()
     }
 
-    /// Action déclenchée par cette touche.
+    /// Action triggered by this key.
     pub fn find(&self, key: Key, m: Modifiers) -> Option<Action> {
-        // la combinaison la plus précise d'abord (avec Maj exigé)
+        // the most specific combination first (with Shift required)
         let mut best: Option<(Action, bool)> = None;
         for (a, b) in &self.binds {
             for c in b.iter().flatten() {
@@ -215,12 +215,12 @@ impl KeyMap {
         best.map(|(a, _)| a)
     }
 
-    /// Jog relâché : la touche suffit (les modificateurs ont pu être relâchés avant).
+    /// Jog released: the key is enough (modifiers may have been released first).
     pub fn find_jog_release(&self, key: Key) -> Option<Action> {
         self.binds.iter().find(|(a, b)| a.jog().is_some() && b.iter().flatten().any(|c| c.key == key)).map(|(a, _)| *a)
     }
 
-    /// Paires d'actions qui utilisent la même combinaison.
+    /// Pairs of actions that use the same combination.
     pub fn conflicts(&self) -> Vec<(Action, Action, Combo)> {
         let mut all: Vec<(Action, Combo)> = Vec::new();
         for (a, b) in &self.binds {
@@ -249,7 +249,7 @@ impl KeyMap {
             .collect()
     }
 
-    /// Lit les lignes `key_...` ; une action absente garde son raccourci par défaut.
+    /// Reads the `key_...` lines; a missing action keeps its default shortcut.
     pub fn from_lines<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Self {
         let mut m = KeyMap::default();
         for (a, b) in m.binds.iter_mut() {
@@ -309,7 +309,7 @@ mod tests {
         let c = m.conflicts();
         assert_eq!(c.len(), 1);
         assert!(matches!(c[0], (Action::FeedHold, Action::AxisX, _)));
-        // ancien settings.txt sans raccourcis : valeurs par défaut
+        // old settings.txt without shortcuts: default values
         assert_eq!(KeyMap::from_lines(|_| None), KeyMap::default());
     }
 }

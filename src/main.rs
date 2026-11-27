@@ -1,4 +1,4 @@
-//! VANADIUM NC — commande de fraiseuse style industriel, pour GRBL 1.1 et grblHAL.
+//! VANADIUM NC — industrial-style milling machine control for GRBL 1.1 and grblHAL.
 
 #[macro_use]
 mod i18n;

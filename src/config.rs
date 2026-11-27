@@ -1,4 +1,4 @@
-//! Réglages et table d'outils, enregistrés dans ~/.config/grbl-sender/.
+//! Settings and tool table, saved in ~/.config/grbl-sender/.
 
 use crate::keys::KeyMap;
 use std::collections::HashMap;
@@ -6,17 +6,17 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeParams {
-    pub tip_d: f64,   // diamètre de la bille / de la pointe
-    pub fast: f64,    // avance du 1er palpage (mm/min)
-    pub slow: f64,    // avance du 2e palpage, précis (mm/min)
-    pub dist: f64,    // distance max de palpage
-    pub backoff: f64, // recul entre les 2 palpages
-    pub clear: f64,   // dégagement en Z au-dessus du dessus
-    pub depth: f64,   // profondeur sous le dessus pour palper les côtés
-    pub out: f64,     // dégagement en XY pour contourner une arête
-    pub plate: f64,   // épaisseur de plaque de contact (0 = palpeur 3D)
-    pub dia_est: f64, // diamètre approximatif (alésage / bossage)
-    pub wcs: usize,   // repère cible : 1 = G54 ... 6 = G59
+    pub tip_d: f64,   // ball / tip diameter
+    pub fast: f64,    // feed of the 1st probe (mm/min)
+    pub slow: f64,    // feed of the 2nd, precise probe (mm/min)
+    pub dist: f64,    // max probing distance
+    pub backoff: f64, // back-off between the 2 probes
+    pub clear: f64,   // Z clearance above the top
+    pub depth: f64,   // depth below the top to probe the sides
+    pub out: f64,     // XY clearance to go around an edge
+    pub plate: f64,   // touch plate thickness (0 = 3D probe)
+    pub dia_est: f64, // approximate diameter (bore / boss)
+    pub wcs: usize,   // target work offset: 1 = G54 ... 6 = G59
 }
 
 impl Default for ProbeParams {
@@ -42,9 +42,9 @@ pub struct Settings {
     pub inch: bool,
     pub jog_feed: f64,
     pub handle_feed: f64,
-    pub tc_pos: [f64; 3], // position de changement d'outil (machine, mm)
-    pub safe_z: f64,      // Z machine sécuritaire (G53) pour la reprise
-    pub z_ref: Option<f64>, // Z machine de référence pour TOOL OFFSET MEASURE
+    pub tc_pos: [f64; 3], // tool change position (machine, mm)
+    pub safe_z: f64,      // safe machine Z (G53) for restarts
+    pub z_ref: Option<f64>, // reference machine Z for TOOL OFFSET MEASURE
     pub env_min: [f64; 3],
     pub env_max: [f64; 3],
     pub rapid: f64,
@@ -54,23 +54,23 @@ pub struct Settings {
     pub last_dir: String,
     pub current_tool: u32,
     pub probe: ProbeParams,
-    /// Dossier de la machine : programmes de LIST PROG.
+    /// Machine folder: LIST PROG programs.
     pub prog_dir: String,
-    /// Descriptions en anglais (les boutons sont toujours en anglais).
+    /// Descriptions in English (buttons are always in English).
     pub english: bool,
-    /// Écrire le raccourci clavier sur les boutons.
+    /// Write the keyboard shortcut on buttons.
     pub show_keys: bool,
     pub keys: KeyMap,
-    /// Écran POWER UP (homing) après chaque connexion.
+    /// POWER UP screen (homing) after each connection.
     pub power_up: bool,
-    /// Dernier port et vitesse utilisés (repris au démarrage).
+    /// Last port and baud rate used (restored at startup).
     pub port: String,
     pub baud: u32,
-    /// Adresse d'une carte grblHAL réseau (port NETWORK (TCP)).
+    /// Address of a networked grblHAL board (NETWORK (TCP) port).
     pub tcp_addr: String,
-    /// Course machine lue dans le contrôleur ($130-$132) à chaque connexion.
+    /// Machine travel read from the controller ($130-$132) on each connection.
     pub env_auto: bool,
-    /// Plage de la broche (tr/min) ; en AUTO, lue dans le contrôleur ($30 max, $31 min).
+    /// Spindle range (rpm); in AUTO, read from the controller ($30 max, $31 min).
     pub spindle_auto: bool,
     pub spindle_min: f64,
     pub spindle_max: f64,
@@ -95,7 +95,7 @@ impl Default for Settings {
             current_tool: 0,
             probe: ProbeParams::default(),
             prog_dir: default_prog_dir(),
-            english: false,
+            english: true,
             show_keys: true,
             keys: KeyMap::default(),
             power_up: true,
@@ -116,16 +116,16 @@ pub struct Tool {
     pub desc: String,
     pub dia: f64,
     pub h: f64,
-    /// Nombre de dents (goujures).
+    /// Number of teeth (flutes).
     pub flutes: u32,
-    /// Matériau de l'outil (carbure, HSS...).
+    /// Tool material (carbide, HSS...).
     pub material: String,
 }
 
-/// Matériaux proposés dans la table TOOL.
+/// Materials offered in the TOOL table.
 pub const TOOL_MATERIALS: [&str; 6] = ["Carbure", "Carbure revêtu", "HSS", "HSS-Co (cobalt)", "Diamant (PCD)", "Autre"];
 
-/// Dossier des programmes par défaut : ~/grbl-programmes
+/// Default programs folder: ~/grbl-programmes
 pub fn default_prog_dir() -> String {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join("grbl-programmes").to_string_lossy().to_string()
 }
@@ -182,7 +182,7 @@ impl Settings {
             parts: m.get("parts").and_then(|v| v.parse().ok()).unwrap_or(0),
             last_dir: m.get("last_dir").map(|v| v.to_string()).unwrap_or(d.last_dir),
             current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
-            english: m.get("english").map(|v| *v == "true").unwrap_or(false),
+            english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
             keys: KeyMap::from_lines(|k| m.get(k).copied()),
             power_up: m.get("power_up").map(|v| *v != "false").unwrap_or(true),
@@ -219,7 +219,7 @@ pub fn default_tools() -> Vec<Tool> {
     ]
 }
 
-/// Une ligne par outil : `num;dia;h;dents;matériau;description`.
+/// One line per tool: `num;dia;h;teeth;material;description`.
 pub fn tools_to_text(tools: &[Tool]) -> String {
     let clean = |t: &str| t.replace([';', '\n'], " ");
     tools
@@ -228,7 +228,7 @@ pub fn tools_to_text(tools: &[Tool]) -> String {
         .collect()
 }
 
-/// Lit aussi l'ancien format à 4 champs (`num;dia;h;description`).
+/// Also reads the old 4-field format (`num;dia;h;description`).
 pub fn tools_from_text(t: &str) -> Vec<Tool> {
     t.lines()
         .filter_map(|l| {
@@ -246,7 +246,7 @@ pub fn tools_from_text(t: &str) -> Vec<Tool> {
         .collect()
 }
 
-/// Texte complet utilisé pour savoir s'il faut réenregistrer.
+/// Full text used to know whether to save again.
 pub fn snapshot(s: &Settings, tools: &[Tool]) -> String {
     format!("{}\n---\n{}", s.to_text(), tools_to_text(tools))
 }
@@ -281,7 +281,7 @@ mod tests {
         s.tc_pos = [-1.0, -2.0, -3.0];
         s.probe.wcs = 3;
         s.prog_dir = "/tmp/progs".into();
-        s.english = true;
+        s.english = false;
         s.show_keys = false;
         s.keys.set(crate::keys::Action::CycleStart, 0, crate::keys::Combo::parse("Ctrl+Enter"));
         assert_eq!(Settings::from_text(&s.to_text()), s);
@@ -303,14 +303,14 @@ mod tests {
     }
 }
 
-/// Une note de la liste BUGS (bandeau du haut).
+/// A note of the BUGS list (top bar).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bug {
     pub done: bool,
     pub text: String,
 }
 
-/// bugs.txt : une note par ligne, « [ ] texte » ou « [x] texte ».
+/// bugs.txt: one note per line, "[ ] text" or "[x] text".
 pub fn bugs_from_text(t: &str) -> Vec<Bug> {
     t.lines()
         .filter_map(|l| {
@@ -351,7 +351,7 @@ mod bug_tests {
     }
 }
 
-/// Macro modifiée par l'utilisateur (~/.config/grbl-sender/macros/<nom>.nc), ou None.
+/// Macro edited by the user (~/.config/grbl-sender/macros/<name>.nc), or None.
 pub fn load_macro(name: &str) -> Option<String> {
     std::fs::read_to_string(dir().join("macros").join(format!("{name}.nc"))).ok()
 }
@@ -362,7 +362,7 @@ pub fn save_macro(name: &str, text: &str) -> std::io::Result<()> {
     std::fs::write(d.join(format!("{name}.nc")), text)
 }
 
-/// Revient à la macro par défaut.
+/// Goes back to the default macro.
 pub fn delete_macro(name: &str) -> std::io::Result<()> {
     let p = dir().join("macros").join(format!("{name}.nc"));
     if p.exists() {

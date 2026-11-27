@@ -1,8 +1,8 @@
-//! Simulateur GRBL 1.1 pour tester l'interface sans machine (port « SIMULATION »).
-//! Mode « faux grblHAL » (port « SIMULATION grblHAL ») : `$I` répond
-//! [FIRMWARE:grblHAL], tampon de 1024, M6 natif.
-//! Il répond comme GRBL : ok/error, rapports d'état, $G, $#, $$, jog,
-//! G10, G43.1, G92, G28/G30, palpage G38.2 (contact à 60 % de la course), M0.
+//! GRBL 1.1 simulator to test the interface without a machine ("SIMULATION" port).
+//! "Fake grblHAL" mode ("SIMULATION grblHAL" port): `$I` answers
+//! [FIRMWARE:grblHAL], 1024 buffer, native M6.
+//! It answers like GRBL: ok/error, status reports, $G, $#, $$, jog,
+//! G10, G43.1, G92, G28/G30, G38.2 probing (contact at 60 % of the travel), M0.
 
 use crate::gcode::{arc, words};
 use crate::link::Transport;
@@ -53,7 +53,7 @@ pub struct Sim {
     reports: u32,
     blocked: bool,
     check: bool,
-    /// Se présente comme grblHAL.
+    /// Presents itself as grblHAL.
     hal: bool,
 }
 
@@ -116,7 +116,7 @@ impl Sim {
         s
     }
 
-    /// Faux grblHAL : mêmes mouvements, autre identité et capacités.
+    /// Fake grblHAL: same motion, different identity and capabilities.
     pub fn new_hal() -> Self {
         let mut s = Self::new();
         s.hal = true;
@@ -282,7 +282,7 @@ impl Sim {
             let Some(l) = self.lines.pop_front() else { break };
             match self.exec(&l) {
                 Ok(true) => self.say("ok"),
-                Ok(false) => {} // « ok » envoyé à la fin du mouvement synchronisé
+                Ok(false) => {} // "ok" sent at the end of the synchronized move
                 Err(c) => self.say(&format!("error:{c}")),
             }
         }
@@ -497,8 +497,8 @@ impl Sim {
                         self.flood = false;
                         self.mist = false;
                     }
-                    6 if self.hal => {} // M6 natif (l'outil est déjà pris par T)
-                    _ => return Err(20), // M6 n'existe pas dans GRBL : l'envoyeur l'intercepte
+                    6 if self.hal => {} // native M6 (the tool is already selected by T)
+                    _ => return Err(20), // M6 doesn't exist in GRBL: the sender intercepts it
                 },
                 'X' => axis[0] = Some(v),
                 'Y' => axis[1] = Some(v),
@@ -613,7 +613,7 @@ impl Sim {
                     if self.feed <= 0.0 {
                         return Err(22);
                     }
-                    // Arc découpé en petits segments, comme GRBL
+                    // Arc split into small segments, like GRBL
                     let f = self.feed;
                     let pts = arc(self.plan, to, ijk.map(|o| o.map(|v| v * u)), rw.map(|v| v * u), m == 20, self.plane);
                     for q in pts {
@@ -646,7 +646,7 @@ impl Sim {
         Ok(true)
     }
 
-    /// Avance vers `to`. Retourne vrai si la cible est atteinte.
+    /// Moves towards `to`. Returns true if the target is reached.
     fn advance(&mut self, to: [f64; 3], rate: f64, dt: &mut f64) -> bool {
         let speed = (rate / 60.0).max(0.01);
         let d = dist(self.mpos, to);
@@ -789,7 +789,7 @@ mod tests {
         assert!(o.contains("<Idle|MPos:"), "{o}");
     }
 
-    /// $I du simulateur → Capabilities : GRBL 1.1 et faux grblHAL.
+    /// Simulator $I → Capabilities: GRBL 1.1 and fake grblHAL.
     fn caps_of(mut s: Sim) -> (crate::core::Capabilities, String) {
         let hello = run(&mut s, 20);
         s.send(b"$I\n").unwrap();
@@ -806,7 +806,7 @@ mod tests {
         let (c, hello) = caps_of(Sim::new_hal());
         assert!(hello.contains("GrblHAL"));
         assert_eq!((c.firmware, c.rx_buffer, c.native_m6), (Firmware::GrblHal, 1024, true));
-        // M6 : refusé par GRBL 1.1, accepté par le faux grblHAL
+        // M6: rejected by GRBL 1.1, accepted by the fake grblHAL
         for (mut s, want) in [(Sim::new(), "error:20"), (Sim::new_hal(), "ok")] {
             s.send(b"$X\nT2M6\n").unwrap();
             let o = run(&mut s, 30);

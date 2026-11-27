@@ -1,43 +1,43 @@
-//! VPS (Visual Programming System) : gabarits qui génèrent du G-code pour GRBL 1.1.
+//! VPS (Visual Programming System): templates that generate G-code for GRBL 1.1.
 //!
-//! GRBL n'a ni compensation de rayon (G41/G42) ni cycles fixes (G81 à G83) :
-//! tout est développé ici en G0/G1/G2/G3 et la compensation de rayon d'outil
-//! est calculée par le logiciel. Aucune dépendance à l'interface (egui).
+//! GRBL has neither cutter compensation (G41/G42) nor canned cycles (G81 to G83):
+//! everything is expanded here into G0/G1/G2/G3, and the tool radius compensation
+//! is computed by the software. No dependency on the interface (egui).
 //!
-//! Conventions :
-//! - toutes les cotes sont dans les unités du programme (mm, ou pouces si `inch`) ;
-//! - Z0 = dessus de la pièce, la profondeur est donnée en positif ;
-//! - broche horaire (M3) : en avalant, une poche ou un contour intérieur se
-//!   parcourt dans le sens anti-horaire (G3), un contour extérieur dans le
-//!   sens horaire (G2). En opposition, c'est l'inverse.
+//! Conventions:
+//! - all dimensions are in program units (mm, or inches if `inch`);
+//! - Z0 = top of the part, depth is given as a positive value;
+//! - clockwise spindle (M3): when climb milling, a pocket or an inside contour is
+//!   cut counterclockwise (G3), an outside contour
+//!   clockwise (G2). Conventional milling is the opposite.
 
 use crate::i18n::tr;
 use std::f64::consts::TAU;
 
-/// Paramètres communs à tous les gabarits.
+/// Parameters shared by all templates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Common {
     pub tool: u32,
-    /// Diamètre de l'outil (repris de la table TOOL), en unités du programme.
+    /// Tool diameter (taken from the TOOL table), in program units.
     pub tool_dia: f64,
     pub tool_desc: String,
-    /// Vitesse de broche (tr/min).
+    /// Spindle speed (rpm).
     pub rpm: f64,
-    /// Avance de coupe (unités/min).
+    /// Cutting feed (units/min).
     pub feed: f64,
-    /// Avance de plongée et de perçage (unités/min).
+    /// Plunge and drilling feed (units/min).
     pub plunge: f64,
-    /// Profondeur totale sous Z0 (positive).
+    /// Total depth below Z0 (positive).
     pub depth: f64,
-    /// Passe en Z ; pour le perçage avec débourrage, profondeur de chaque coup.
+    /// Z step-down; for peck drilling, depth of each peck.
     pub step_z: f64,
-    /// Z sécuritaire au-dessus de Z0 (positif).
+    /// Safe Z above Z0 (positive).
     pub safe_z: f64,
-    /// Repère pièce : 1 = G54 ... 6 = G59.
+    /// Work offset: 1 = G54 ... 6 = G59.
     pub wcs: usize,
-    /// Avalant (vrai) ou opposition (faux).
+    /// Climb (true) or conventional (false).
     pub climb: bool,
-    /// Programme en pouces (G20) plutôt qu'en mm (G21).
+    /// Program in inches (G20) rather than mm (G21).
     pub inch: bool,
 }
 
@@ -60,14 +60,14 @@ impl Default for Common {
     }
 }
 
-/// Point de référence d'un rectangle : coin bas-gauche (X min, Y min) ou centre.
+/// Reference point of a rectangle: lower-left corner (X min, Y min) or center.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Anchor {
     Corner,
     Center,
 }
 
-/// Côté de la matière pour un contour.
+/// Material side for a contour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
     Inside,
@@ -76,21 +76,21 @@ pub enum Side {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
-    /// Surfaçage en zigzag le long de X, de (x, y) sur len × wid ; recouvrement en %.
+    /// Zigzag facing along X, from (x, y) over len × wid; stepover in %.
     Face { x: f64, y: f64, len: f64, wid: f64, overlap: f64 },
-    /// Poche rectangulaire len (X) × wid (Y), rayon de coin, recouvrement en %.
+    /// Rectangular pocket len (X) × wid (Y), corner radius, stepover in %.
     RectPocket { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, corner_r: f64, overlap: f64 },
-    /// Poche circulaire de centre (x, y), entrée en hélice ou en plongée.
+    /// Circular pocket centered on (x, y), helical or plunge entry.
     CircPocket { x: f64, y: f64, dia: f64, helix: bool, overlap: f64 },
-    /// Contour d'un rectangle, outil à l'intérieur ou à l'extérieur.
+    /// Contour of a rectangle, tool inside or outside.
     RectContour { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, corner_r: f64, side: Side },
-    /// Contour d'un cercle, outil à l'intérieur ou à l'extérieur.
+    /// Contour of a circle, tool inside or outside.
     CircContour { x: f64, y: f64, dia: f64, side: Side },
-    /// Rainure du point A au point B, largeur = diamètre d'outil.
+    /// Slot from point A to point B, width = tool diameter.
     Slot { ax: f64, ay: f64, bx: f64, by: f64 },
-    /// Perçage en grille : nx × ny trous espacés de dx, dy à partir de (x, y).
+    /// Grid drilling: nx × ny holes spaced dx, dy from (x, y).
     DrillGrid { x: f64, y: f64, nx: u32, ny: u32, dx: f64, dy: f64, peck: bool },
-    /// Cercle de trous (bolt circle) : n trous sur le diamètre dia, 1er trou à start_deg.
+    /// Bolt circle: n holes on diameter dia, 1st hole at start_deg.
     BoltCircle { x: f64, y: f64, dia: f64, n: u32, start_deg: f64, peck: bool },
 }
 
@@ -108,7 +108,7 @@ impl Template {
         }
     }
 
-    /// Nom de fichier proposé.
+    /// Suggested file name.
     pub fn file_name(&self) -> &'static str {
         match self {
             Template::Face { .. } => "vps-surfacage.nc",
@@ -126,7 +126,7 @@ impl Template {
         matches!(self, Template::DrillGrid { .. } | Template::BoltCircle { .. })
     }
 
-    /// Gabarits par défaut (en mm).
+    /// Default templates (in mm).
     pub fn defaults() -> Vec<Template> {
         vec![
             Template::Face { x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0 },
@@ -140,7 +140,7 @@ impl Template {
         ]
     }
 
-    /// Convertit toutes les cotes (mm ↔ pouces).
+    /// Converts all dimensions (mm ↔ inches).
     pub fn scaled(&self, k: f64) -> Template {
         let mut t = self.clone();
         match &mut t {
@@ -158,7 +158,7 @@ impl Template {
 }
 
 impl Common {
-    /// Convertit les longueurs et avances (mm ↔ pouces).
+    /// Converts lengths and feeds (mm ↔ inches).
     pub fn scaled(&self, k: f64) -> Common {
         Common {
             tool_dia: self.tool_dia * k,
@@ -172,11 +172,11 @@ impl Common {
     }
 }
 
-/// Programme généré.
+/// Generated program.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Generated {
     pub lines: Vec<String>,
-    /// Remarques (aussi écrites en commentaire dans l'entête).
+    /// Notes (also written as comments in the header).
     pub warnings: Vec<String>,
 }
 
@@ -188,17 +188,17 @@ impl Generated {
     }
 }
 
-/// Où mettre un bloc VPS dans un programme.
+/// Where to put a VPS block in a program.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Insert {
-    /// Avant la ligne n (0..) : la ligne du curseur dans EDIT.
+    /// Before line n (0..): the cursor line in EDIT.
     AtLine(usize),
-    /// Avant le M30 / M2 de fin (ou à la fin s'il n'y en a pas).
+    /// Before the final M30 / M2 (or at the end if there is none).
     BeforeEnd,
 }
 
-/// Insère un parcours VPS dans un programme : le bloc perd sa fin de programme
-/// (M30 / M2, %) et est encadré de commentaires. Retourne le texte et la ligne du bloc.
+/// Inserts a VPS toolpath into a program: the block loses its program end
+/// (M30 / M2, %) and is wrapped in comments. Returns the text and the block line.
 pub fn insert_block(prog: &str, block: &[String], title: &str, at: Insert) -> (String, usize) {
     let mut lines: Vec<String> = if prog.is_empty() { vec![] } else { prog.split('\n').map(str::to_string).collect() };
     let is_end = |l: &str| {
@@ -215,7 +215,7 @@ pub fn insert_block(prog: &str, block: &[String], title: &str, at: Insert) -> (S
     let n = match at {
         Insert::AtLine(n) => n.min(lines.len()),
         Insert::BeforeEnd => lines.iter().rposition(|l| is_end(l) && l.trim() != "%").unwrap_or_else(|| {
-            // sans M30 : après la dernière ligne non vide
+            // no M30: after the last non-empty line
             lines.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |i| i + 1)
         }),
     };
@@ -223,7 +223,7 @@ pub fn insert_block(prog: &str, block: &[String], title: &str, at: Insert) -> (S
     (lines.join("\n"), n)
 }
 
-/// Niveaux de Z (négatifs) en passes égales jusqu'à -depth.
+/// Z levels (negative) in equal passes down to -depth.
 pub fn z_levels(depth: f64, step: f64) -> Vec<f64> {
     if depth <= 0.0 || step <= 0.0 {
         return vec![];
@@ -233,7 +233,7 @@ pub fn z_levels(depth: f64, step: f64) -> Vec<f64> {
 }
 
 // ---------------------------------------------------------------------------
-// Écriture du G-code
+// G-code writing
 // ---------------------------------------------------------------------------
 
 struct Out {
@@ -282,7 +282,7 @@ impl Out {
         (self.pos[k] - v).abs() < 1e-9
     }
 
-    /// G0 / G1 : seuls les axes qui changent sont écrits ; un mouvement nul est sauté.
+    /// G0 / G1: only the axes that change are written; a null move is skipped.
     fn mv(&mut self, g: u8, x: Option<f64>, y: Option<f64>, z: Option<f64>, f: Option<f64>) {
         let tgt = [x, y, z];
         let mut words = String::new();
@@ -322,7 +322,7 @@ impl Out {
         self.mv(1, x, y, z, Some(f));
     }
 
-    /// Arc dans le plan XY (G17), centre donné en relatif (I, J), Z facultatif (hélice).
+    /// Arc in the XY plane (G17), center given as relative (I, J), optional Z (helix).
     fn arc(&mut self, ccw: bool, x: f64, y: f64, z: Option<f64>, i: f64, j: f64, f: f64) {
         let g = if ccw { 3 } else { 2 };
         let mut l = format!("G{g} X{} Y{}", self.num(x), self.num(y));
@@ -346,12 +346,12 @@ impl Out {
     }
 }
 
-/// Petit dégagement au-dessus d'un fond déjà usiné (1 mm ou 0,04 po), jamais plus que le Z sécuritaire.
+/// Small clearance above an already machined floor (1 mm or 0.04 in), never more than the safe Z.
 fn clearance(c: &Common) -> f64 {
     (if c.inch { 0.04f64 } else { 1.0 }).min(c.safe_z)
 }
 
-/// Descend à `z` en approche rapide jusqu'à `from + dégagement`, puis à l'avance de plongée.
+/// Goes down to `z` with a rapid approach to `from + clearance`, then at the plunge feed.
 fn plunge_to(o: &mut Out, c: &Common, from: f64, z: f64) {
     let approach = from + clearance(c);
     if o.pos[2].is_nan() || o.pos[2] > approach + 1e-9 {
@@ -360,7 +360,7 @@ fn plunge_to(o: &mut Out, c: &Common, from: f64, z: f64) {
     o.g1(None, None, Some(z), c.plunge);
 }
 
-/// Rectangle aux coins arrondis (rayon rc), départ et arrivée au milieu du côté bas (Y = ay).
+/// Rectangle with rounded corners (radius rc), starting and ending in the middle of the bottom side (Y = ay).
 fn rounded_rect(o: &mut Out, ax: f64, ay: f64, bx: f64, by: f64, rc: f64, ccw: bool, f: f64) {
     let xm = (ax + bx) / 2.0;
     let rc = rc.max(0.0).min((bx - ax) / 2.0).min((by - ay) / 2.0);
@@ -404,7 +404,7 @@ fn rounded_rect(o: &mut Out, ax: f64, ay: f64, bx: f64, by: f64, rc: f64, ccw: b
     o.g1(Some(xm), Some(ay), None, f);
 }
 
-/// Cercle complet de rayon r autour de (cx, cy), départ et arrivée à (cx + r, cy).
+/// Full circle of radius r around (cx, cy), starting and ending at (cx + r, cy).
 fn full_circle(o: &mut Out, cx: f64, cy: f64, r: f64, ccw: bool, z: Option<f64>, f: f64) {
     o.arc(ccw, cx + r, cy, z, -r, 0.0, f);
 }
@@ -451,10 +451,10 @@ fn validate(t: &Template, c: &Common) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// Génération
+// Generation
 // ---------------------------------------------------------------------------
 
-/// Génère le programme complet : entête, T M6, S M3, parcours, M5, M30.
+/// Generates the full program: header, T M6, S M3, toolpath, M5, M30.
 pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
     validate(t, c)?;
     let mut o = Out::new(c.inch);
@@ -464,7 +464,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
     let u = if c.inch { "po" } else { "mm" };
     let ccw_inside = c.climb;
 
-    // --- Corps du parcours (écrit d'abord, l'entête est ajoutée devant)
+    // --- Toolpath body (written first, the header is added in front)
     let mut body = Out::new(c.inch);
     body.pos = [f64::NAN, f64::NAN, c.safe_z];
     match *t {
@@ -512,7 +512,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             }
             warn.push(tr("entrée en plongée au centre : il faut une fraise qui coupe au centre").into());
             let (x0, y0) = rect_origin(anchor, x, y, len, wid);
-            // Anneaux du centre vers la paroi : décalages de half jusqu'à r.
+            // Rings from the center to the wall: offsets from half to r.
             let mut offs: Vec<f64> = Vec::new();
             let mut d = r;
             while d < half - 1e-9 {
@@ -550,7 +550,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
                 return Err(t!("outil trop gros : Ø {} ≥ Ø {} de la poche", "tool too big: Ø {} ≥ pocket Ø {}", o.num(c.tool_dia), o.num(dia)));
             }
             let rh = if helix { rmax.min(0.5 * r) } else { 0.0 };
-            // Rayons des anneaux, de l'intérieur vers la paroi.
+            // Ring radii, from the inside to the wall.
             let mut radii: Vec<f64> = Vec::new();
             let mut rr = rmax;
             while rr > rh + 1e-9 {
@@ -559,7 +559,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             }
             radii.reverse();
             if helix {
-                // Pas de l'hélice : au plus la passe en Z et une pente de 3°.
+                // Helix pitch: at most the Z step-down and a 3° slope.
                 let pitch = c.step_z.min(TAU * rh * 3f64.to_radians().tan());
                 let mut prev = 0.0;
                 for &z in &levels {
@@ -674,7 +674,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             let mut pts = Vec::new();
             for j in 0..ny {
                 for i in 0..nx {
-                    // en serpentin pour raccourcir les déplacements
+                    // serpentine to shorten the moves
                     let ii = if j % 2 == 0 { i } else { nx - 1 - i };
                     pts.push((x + ii as f64 * dx, y + j as f64 * dy));
                 }
@@ -696,7 +696,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
         }
     }
 
-    // --- Entête
+    // --- Header
     o.raw(format!("(VPS - {})", t.name()));
     let desc = if c.tool_desc.trim().is_empty() { String::new() } else { format!(" {}", c.tool_desc.trim().replace(['(', ')'], "")) };
     if t.is_drill() {
@@ -732,7 +732,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
     Ok(Generated { lines: o.lines, warnings: warn })
 }
 
-/// Perçage développé en G0/G1 (pas de G81/G83) ; débourrage avec remontée complète.
+/// Drilling expanded into G0/G1 (no G81/G83); peck with full retract.
 fn drill(o: &mut Out, c: &Common, pts: &[(f64, f64)], peck: bool) {
     let rp = clearance(c);
     let pecks = if peck { z_levels(c.depth, c.step_z) } else { vec![-c.depth] };
@@ -750,7 +750,7 @@ fn drill(o: &mut Out, c: &Common, pts: &[(f64, f64)], peck: bool) {
             done = z;
         }
     }
-    // la remontée finale au Z sécuritaire est écrite par generate()
+    // the final retract to the safe Z is written by generate()
 }
 
 #[cfg(test)]
@@ -766,7 +766,7 @@ mod tests {
         g.lines.iter().map(|l| gcode::clean_line(l)).collect()
     }
 
-    /// Étendue des mouvements d'avance (mm) au niveau z donné.
+    /// Extent of the feed moves (mm) at the given z level.
     fn feed_box(g: &Generated, z: f64) -> ([f64; 2], [f64; 2]) {
         let an = gcode::analyze(&clean(g), 3000.0);
         let mut mn = [f64::MAX; 2];
@@ -823,12 +823,12 @@ mod tests {
         let (mn, mx) = feed_box(&g, -3.0);
         assert!(close(mn[0], 13.0) && close(mx[0], 57.0), "{mn:?} {mx:?}");
         assert!(close(mn[1], 13.0) && close(mx[1], 37.0), "{mn:?} {mx:?}");
-        // avalant = sens anti-horaire dans une poche
+        // climb = counterclockwise in a pocket
         assert!(g.lines.iter().any(|l| l.starts_with("G3")) && !g.lines.iter().any(|l| l.starts_with("G2 ")));
         let c = Common { climb: false, ..common() };
         let g = generate(&t, &c).unwrap();
         assert!(g.lines.iter().any(|l| l.starts_with("G2")) && !g.lines.iter().any(|l| l.starts_with("G3")));
-        // centrée : même poche autour de (35, 25)
+        // centered: same pocket around (35, 25)
         let t2 = Template::RectPocket { anchor: Anchor::Center, x: 35.0, y: 25.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
         let (mn2, mx2) = feed_box(&generate(&t2, &common()).unwrap(), -3.0);
         assert!(close(mn2[0], mn[0]) && close(mx2[1], mx[1]));
@@ -854,7 +854,7 @@ mod tests {
         let (mn, mx) = feed_box(&g, -3.0);
         assert!(close(mn[0], -3.0) && close(mx[0], 83.0) && close(mx[1], 53.0), "{mn:?} {mx:?}");
         assert!(close(mn[1], -6.0), "entrée par l'extérieur : {mn:?}");
-        // extérieur avalant = horaire, coins vifs → arcs de rayon d'outil
+        // outside climb = clockwise, sharp corners → arcs of tool radius
         assert!(g.lines.iter().any(|l| l.starts_with("G2") && l.contains("I0 J3")));
         let g = generate(&t(Side::Inside), &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
@@ -882,10 +882,10 @@ mod tests {
         let g = generate(&t, &common()).unwrap();
         assert!(g.lines.iter().any(|l| l.starts_with("G3") && l.contains(" Z-")), "hélice avec Z");
         let (mn, mx) = feed_box(&g, -3.0);
-        // l'aperçu découpe les arcs en cordes : tolérance un peu plus large
+        // the preview splits arcs into chords: slightly wider tolerance
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
         assert!(near(mx[0], 12.0) && near(mn[0], -12.0) && near(mx[1], 12.0), "{mn:?} {mx:?}");
-        // la pente de l'hélice ne dépasse pas la passe en Z
+        // the helix slope does not exceed the Z step-down
         let an = gcode::analyze(&clean(&g), 3000.0);
         assert!(an.segs.iter().filter(|s| !s.rapid).all(|s| (s.a[2] - s.b[2]).abs() <= 1.0 + 1e-4));
     }
@@ -898,7 +898,7 @@ mod tests {
         let (mn, mx) = feed_box(&g, -0.5);
         assert!(mn[0] <= -3.0 && mx[0] >= 103.0, "{mn:?} {mx:?}");
         assert!(mn[1] - 3.0 <= 0.0 && mx[1] + 3.0 >= 60.0, "{mn:?} {mx:?}");
-        // écart entre passes ≤ 70 % du diamètre
+        // gap between passes ≤ 70 % of the diameter
         let an = gcode::analyze(&clean(&g), 3000.0);
         let mut ys: Vec<f64> = an.segs.iter().filter(|s| !s.rapid && s.a[1] == s.b[1] && s.a[0] != s.b[0]).map(|s| s.a[1] as f64).collect();
         ys.sort_by(f64::total_cmp);
@@ -960,7 +960,7 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(t.split('\n').nth(1), Some("(--- VPS : poche ---)"));
         assert_eq!(t.split('\n').last(), Some("M30"));
-        // programme vide : le bloc seul
+        // empty program: the block alone
         let (t, _) = insert_block("", &block, "p", Insert::BeforeEnd);
         assert!(t.starts_with("(--- VPS : p ---)"));
     }

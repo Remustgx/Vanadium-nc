@@ -1,5 +1,5 @@
-//! Transport vers le contrôleur : port série aujourd'hui, TCP prévu pour grblHAL
-//! (cartes Ethernet / WiFi, port telnet 23).
+//! Transport to the controller: serial port, and TCP for grblHAL
+//! (Ethernet / WiFi boards, telnet port 23).
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub trait Transport: Send {
     fn send(&mut self, d: &[u8]) -> io::Result<()>;
-    /// Lit ce qui est arrivé ; 0 si rien après un court délai (jamais bloquant longtemps).
+    /// Reads what has arrived; 0 if nothing after a short delay (never blocks for long).
     fn recv(&mut self, b: &mut [u8]) -> io::Result<usize>;
 }
 
@@ -25,7 +25,7 @@ impl Transport for SerialT {
     }
 }
 
-/// grblHAL par le réseau (« telnet » brut, port 23 par défaut).
+/// grblHAL over the network (raw "telnet", port 23 by default).
 pub struct TcpT(pub TcpStream);
 
 impl TcpT {

@@ -1,6 +1,6 @@
-//! Page VPS, section b) PARCOURS : formulaire du gabarit, schéma coté,
-//! aperçu du parcours et génération vers EDIT ou MEMORY.
-//! Les parcours eux-mêmes sont calculés par `crate::vps` (sans egui).
+//! VPS page, section b) TOOLPATHS: template form, dimensioned sketch,
+//! toolpath preview and generation to EDIT or MEMORY.
+//! The toolpaths themselves are computed by `crate::vps` (no egui).
 
 use super::*;
 
@@ -11,7 +11,7 @@ const DIMC: Color32 = Color32::from_rgb(200, 206, 216);
 const VAL: Color32 = Color32::from_rgb(235, 178, 30);
 const TOOLC: Color32 = Color32::from_rgb(255, 110, 110);
 
-/// Cote affichée : décimales selon les unités, zéros inutiles retirés.
+/// Displayed dimension: decimals depending on the units, useless zeros removed.
 fn vnum(v: f64, inch: bool) -> String {
     let mut s = format!("{:.*}", if inch { 4 } else { 3 }, v);
     if s.contains('.') {
@@ -74,10 +74,10 @@ fn row_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, v: &mut T, op
 }
 
 // ---------------------------------------------------------------------------
-// Schéma coté
+// Dimensioned sketch
 // ---------------------------------------------------------------------------
 
-/// Passage des cotes du gabarit (Y vers le haut) à l'écran.
+/// Mapping from template dimensions (Y up) to the screen.
 struct Map {
     min: [f64; 2],
     s: f32,
@@ -113,7 +113,7 @@ fn arrow(p: &egui::Painter, tip: egui::Pos2, dir: Vec2, col: Color32) {
     p.add(egui::Shape::convex_polygon(vec![tip, tip - d + n, tip - d - n], col, Stroke::NONE));
 }
 
-/// Cote entre a et b, décalée de `off` (pixels), avec lignes de rappel et texte.
+/// Dimension between a and b, offset by `off` (pixels), with extension lines and text.
 fn dim(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, off: Vec2, text: &str) {
     let (a2, b2) = (a + off, b + off);
     let thin = Stroke::new(1.0_f32, DIMC.gamma_multiply(0.6));
@@ -167,7 +167,7 @@ fn tool_mark(p: &egui::Painter, c: egui::Pos2, r: f32) {
     p.circle_stroke(c, r.max(3.0), Stroke::new(1.5_f32, TOOLC));
 }
 
-/// Dessine le schéma du gabarit avec ses cotes.
+/// Draws the template sketch with its dimensions.
 fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
     let (resp, p) = ui.allocate_painter(size, Sense::hover());
     let rect = resp.rect;
@@ -185,7 +185,7 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             let rr = rrect(&m, x, y, x + len, y + wid);
             p.rect_filled(rr, 2.0, CUT.gamma_multiply(0.7));
             p.rect_stroke(rr, 2.0, Stroke::new(1.5_f32, EDGE));
-            // zigzag indicatif
+            // indicative zigzag
             let rows = 6;
             let mut pts = vec![];
             for k in 0..=rows {
@@ -217,7 +217,7 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
                     p.rect_filled(rr, rad, Color32::from_rgb(9, 12, 17));
                 }
                 p.rect_stroke(rr, rad, Stroke::new(2.0_f32, EDGE));
-                // outil du bon côté, au milieu du bas
+                // tool on the right side, in the middle of the bottom
                 let off = if outside { -r } else { r };
                 tool_mark(&p, m.p(x0 + len / 2.0, y0 + off), m.len(r));
             } else {
@@ -345,7 +345,7 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
 }
 
 // ---------------------------------------------------------------------------
-// Aperçu du parcours
+// Toolpath preview
 // ---------------------------------------------------------------------------
 
 pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx) {
@@ -411,7 +411,7 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
         if s.rapid {
             p.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)), 5.0, 4.0));
         } else {
-            // plus profond = plus clair
+            // deeper = lighter
             let t = ((mx[2] - (s.a[2] + s.b[2]) / 2.0) / zr).clamp(0.0, 1.0);
             let col = Color32::from_rgb((60.0 + 60.0 * t) as u8, (120.0 + 100.0 * t) as u8, 255);
             p.line_segment([a, b], Stroke::new(1.5_f32, col));
@@ -451,7 +451,7 @@ const KINDS: [&str; 8] = [
 ];
 
 impl App {
-    /// Change les unités du gabarit (toutes les cotes et avances sont converties).
+    /// Changes the template units (all dimensions and feeds are converted).
     pub(super) fn vps_set_inch(&mut self, inch: bool) {
         if self.vps_c.inch == inch {
             return;
@@ -463,7 +463,7 @@ impl App {
     }
 
     pub(super) fn screen_vps_paths(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        // Outil : diamètre et description repris de la table TOOL
+        // Tool: diameter and description taken from the TOOL table
         if let Some(t) = self.tools.iter().find(|t| t.num == self.vps_c.tool) {
             self.vps_c.tool_dia = t.dia / if self.vps_c.inch { 25.4 } else { 1.0 };
             self.vps_c.tool_desc = t.desc.clone();
@@ -471,7 +471,7 @@ impl App {
             self.vps_c.tool = self.tools.first().map_or(0, |t| t.num);
         }
 
-        // --- Choix du gabarit
+        // --- Template choice
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for (i, k) in KINDS.iter().enumerate() {
@@ -486,7 +486,7 @@ impl App {
         let right = Rect::from_min_max(pos2(left.max.x + 10.0, rest.min.y), rest.max);
         let mut new_inch = self.vps_c.inch;
 
-        // --- Formulaire
+        // --- Form
         ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
             egui::ScrollArea::vertical().id_salt("vps-form").auto_shrink([false; 2]).show(ui, |ui| {
                 let inch = self.vps_c.inch;
@@ -618,7 +618,7 @@ impl App {
             self.vps_set_inch(new_inch);
         }
 
-        // --- Génération (mise en cache tant que rien ne change)
+        // --- Generation (cached as long as nothing changes)
         let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
         let key = format!("{:?}|{:?}", self.vps_tpls[kind], self.vps_c);
         if self.vps_cache.as_ref().map_or(true, |(k, _, _)| *k != key) {
@@ -630,11 +630,11 @@ impl App {
             self.vps_cache = Some((key, res, an));
         }
 
-        // --- Schéma, aperçu, boutons
+        // --- Sketch, preview, buttons
         let run = self.streaming;
         ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
             let Some((_, res, an)) = &self.vps_cache else { return };
-            // bas de colonne : remarques + 2 rangées de boutons + la ligne « dans … »
+            // bottom of the column: notes + 2 rows of buttons + the "into …" line
             let nwarn = match res {
                 Ok(g) => g.warnings.len(),
                 Err(_) => 1,
@@ -663,7 +663,7 @@ impl App {
                 }
             }
             let ok = res.is_ok() && !run;
-            // 2 boutons par rangée, largeur selon la colonne (rien ne sort de l'écran)
+            // 2 buttons per row, width from the column (nothing goes off screen)
             let bw = ((ui.available_width() - 8.0) / 2.0).floor().max(150.0);
             let bs = vec2(bw, 52.0);
             let name = self.vps_tpls[kind].file_name().to_string();
@@ -687,7 +687,7 @@ impl App {
                     }
                 }
             });
-            // dans le programme de MEMORY (via EDIT) : au curseur, ou avant le M30
+            // into the MEMORY program (through EDIT): at the cursor, or before M30
             let line = super::line_of_char(&self.edit.text, self.edit.cursor.1) + 1;
             ui.label(RichText::new(t!("Insérer dans le programme « {} » (EDIT) :", "Insert into the program “{}” (EDIT):", self.edit.name)).color(DIM));
             ui.horizontal(|ui| {

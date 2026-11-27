@@ -1,15 +1,15 @@
-//! Outils G-code : nettoyage des lignes, mots, analyse du parcours
-//! (graphique, étendue, temps estimé) et préambule de reprise de programme.
+//! G-code tools: line cleanup, words, toolpath analysis
+//! (graphic, extent, estimated time) and program restart preamble.
 
 use crate::i18n::tr;
 use std::f64::consts::TAU;
 
-/// Ligne de synchronisation : GRBL ne répond « ok » à un G4 qu'une fois
-/// tous les mouvements précédents terminés.
+/// Sync line: GRBL only answers "ok" to a G4 once
+/// all previous moves are finished.
 pub const SYNC: &str = "G4P0.01";
 
-/// Retire commentaires ( ... ) et ; ..., les espaces, et met en majuscules.
-/// Garde le « / » de block delete en début de ligne.
+/// Removes comments ( ... ) and ; ..., spaces, and converts to upper case.
+/// Keeps the block delete "/" at the start of the line.
 pub fn clean_line(l: &str) -> String {
     let mut out = String::new();
     let mut paren = false;
@@ -26,7 +26,7 @@ pub fn clean_line(l: &str) -> String {
     out
 }
 
-/// Mots d'une ligne nettoyée : (lettre, valeur, début, fin) en octets.
+/// Words of a cleaned line: (letter, value, start, end) in bytes.
 pub fn tokens(line: &str) -> Vec<(char, f64, usize, usize)> {
     let b = line.as_bytes();
     let mut v = Vec::new();
@@ -81,7 +81,7 @@ fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Analyse du parcours
+// Toolpath analysis
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
@@ -90,12 +90,12 @@ pub struct Seg {
     pub b: [f32; 3],
     pub rapid: bool,
     pub line: u32,
-    /// Avance programmée (mm/min), 0 en rapide.
+    /// Programmed feed (mm/min), 0 for rapids.
     pub feed: f32,
 }
 
-/// Cinématique du contrôleur ($110-$112 vitesses max mm/min, $120-$122 accélérations
-/// mm/s², $11 déviation de jonction mm) : temps estimé comme le planificateur de GRBL.
+/// Controller kinematics ($110-$112 max speeds mm/min, $120-$122 accelerations
+/// mm/s², $11 junction deviation mm): estimated time like the GRBL planner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kin {
     pub vmax: [f64; 3],
@@ -103,22 +103,22 @@ pub struct Kin {
     pub junction: f64,
 }
 
-/// Résultat de l'analyse. Coordonnées en mm, dans le repère pièce du programme.
+/// Analysis result. Coordinates in mm, in the program's work coordinates.
 #[derive(Default)]
 pub struct Analysis {
     pub segs: Vec<Seg>,
     pub min: [f64; 3],
     pub max: [f64; 3],
     pub has_motion: bool,
-    /// Temps cumulé (s) à la fin de chaque ligne.
+    /// Cumulative time (s) at the end of each line.
     pub time_end: Vec<f64>,
     pub total: f64,
     pub has_g53: bool,
     pub has_m6: bool,
     pub tools: Vec<u32>,
-    /// Temporisations (ligne, secondes) : arrêt complet.
+    /// Dwells (line, seconds): full stop.
     pub dwells: Vec<(usize, f64)>,
-    /// Le temps tient compte de l'accélération du contrôleur.
+    /// The time accounts for the controller acceleration.
     pub with_accel: bool,
 }
 
@@ -133,7 +133,7 @@ impl Analysis {
     }
 }
 
-/// Points d'un arc (G2/G3), du départ (exclu) à l'arrivée (incluse).
+/// Points of an arc (G2/G3), from the start (excluded) to the end (included).
 pub fn arc(start: [f64; 3], end: [f64; 3], ijk: [Option<f64>; 3], r: Option<f64>, cw: bool, plane: i32) -> Vec<[f64; 3]> {
     let (a0, a1, al) = match plane {
         18 => (2, 0, 1),
@@ -142,7 +142,7 @@ pub fn arc(start: [f64; 3], end: [f64; 3], ijk: [Option<f64>; 3], r: Option<f64>
     };
     let (sx, sy, ex, ey) = (start[a0], start[a1], end[a0], end[a1]);
     let (ci, cj) = if let Some(rr) = r {
-        // Même calcul que GRBL (gcode.c)
+        // Same computation as GRBL (gcode.c)
         let (x, y) = (ex - sx, ey - sy);
         let d2 = x * x + y * y;
         let h2 = 4.0 * rr * rr - d2;
@@ -192,8 +192,8 @@ pub fn arc(start: [f64; 3], end: [f64; 3], ijk: [Option<f64>; 3], r: Option<f64>
         .collect()
 }
 
-/// Analyse un programme nettoyé. `rapid` = vitesse des rapides en mm/min.
-/// Analyse avec, si connue, la cinématique du contrôleur pour le temps estimé.
+/// Analyzes a cleaned program. `rapid` = rapid speed in mm/min.
+/// Analysis with the controller kinematics, if known, for the estimated time.
 pub fn analyze_kin(lines: &[String], rapid: f64, kin: Option<Kin>) -> Analysis {
     let mut an = analyze(lines, rapid);
     if let Some(k) = kin {
@@ -202,8 +202,8 @@ pub fn analyze_kin(lines: &[String], rapid: f64, kin: Option<Kin>) -> Analysis {
     an
 }
 
-/// Temps à 100 % des vitesses, comme le planificateur de GRBL : vitesse et accélération
-/// limitées par axe, vitesse de passage aux jonctions (déviation $11), profils trapézoïdaux.
+/// Time at 100 % speed, like the GRBL planner: speed and acceleration
+/// limited per axis, junction speed (deviation $11), trapezoidal profiles.
 pub fn plan_time(an: &mut Analysis, nlines: usize, k: &Kin) {
     struct S {
         len: f64,
@@ -231,12 +231,12 @@ pub fn plan_time(an: &mut Analysis, nlines: usize, k: &Kin) {
         segs.push(S { len, u, v, a: amax, line: sg.line as usize });
     }
     let n = segs.len();
-    // vitesse maximale à l'entrée de chaque segment (jonction avec le précédent)
+    // maximum speed at the entry of each segment (junction with the previous one)
     let dwell_lines: std::collections::HashSet<usize> = an.dwells.iter().map(|d| d.0).collect();
     let mut entry = vec![0.0f64; n + 1];
     for i in 1..n {
         let (p, c) = (&segs[i - 1], &segs[i]);
-        // arrêt complet si une temporisation est entre les deux
+        // full stop if a dwell is in between
         if (p.line + 1..=c.line).any(|l| dwell_lines.contains(&l)) {
             continue;
         }
@@ -251,7 +251,7 @@ pub fn plan_time(an: &mut Analysis, nlines: usize, k: &Kin) {
         };
         entry[i] = vj.min(p.v).min(c.v);
     }
-    // passe arrière (on doit pouvoir freiner), puis passe avant (on doit pouvoir accélérer)
+    // backward pass (we must be able to brake), then forward pass (we must be able to accelerate)
     for i in (0..n).rev() {
         let lim = (entry[i + 1].powi(2) + 2.0 * segs[i].a * segs[i].len).sqrt();
         entry[i] = entry[i].min(lim);
@@ -398,7 +398,7 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
 }
 
 // ---------------------------------------------------------------------------
-// Reprise de programme (comme sur une commande industrielle)
+// Program restart (as on an industrial control)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
@@ -416,7 +416,7 @@ pub struct Scan {
     pub pos_mm: [f64; 3],
 }
 
-/// État modal reconstruit à partir des lignes 0..n (ligne n exclue).
+/// Modal state rebuilt from lines 0..n (line n excluded).
 pub fn scan_to(lines: &[String], n: usize) -> Scan {
     let mut sc = Scan {
         inch: false,
@@ -494,9 +494,9 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
     sc
 }
 
-/// Lignes à envoyer avant de reprendre : dégagement Z, modes, outil,
-/// broche, arrosage, approche au point de départ.
-/// `safe_z` = Z machine (G53) en mm, `h` = correction d'outil en mm.
+/// Lines to send before resuming: Z clearance, modes, tool,
+/// spindle, coolant, approach to the start point.
+/// `safe_z` = machine Z (G53) in mm, `h` = tool length offset in mm.
 pub fn restart_preamble(sc: &Scan, safe_z: f64, h: Option<f64>, clear_mm: f64) -> Vec<String> {
     let u = if sc.inch { 25.4 } else { 1.0 };
     let d = if sc.inch { 4 } else { 3 };
@@ -514,7 +514,7 @@ pub fn restart_preamble(sc: &Scan, safe_z: f64, h: Option<f64>, clear_mm: f64) -
     }
     if sc.spindle == 3 || sc.spindle == 4 {
         v.push(format!("S{:.0}M{}", sc.s, sc.spindle));
-        v.push("G4P3".into()); // laisser la broche prendre sa vitesse
+        v.push("G4P3".into()); // let the spindle reach its speed
     }
     if sc.flood {
         v.push("M8".into());
@@ -536,25 +536,25 @@ pub fn restart_preamble(sc: &Scan, safe_z: f64, h: Option<f64>, clear_mm: f64) -
 }
 
 // ---------------------------------------------------------------------------
-// Vérification : ce que GRBL 1.1 n'accepte pas
+// Checking: what GRBL 1.1 does not accept
 // ---------------------------------------------------------------------------
 
-/// Longueur maximale d'une ligne nettoyée dans le tampon de GRBL.
+/// Maximum length of a cleaned line in the GRBL buffer.
 pub const GRBL_LINE_MAX: usize = 79;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
-    /// GRBL refusera la ligne (error:…) ou fera autre chose que prévu.
+    /// GRBL will reject the line (error:…) or do something unexpected.
     Error,
-    /// Accepté, mais à vérifier.
+    /// Accepted, but worth checking.
     Warn,
-    /// Pris en charge par ce logiciel, pas par GRBL.
+    /// Handled by this software, not by GRBL.
     Info,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Issue {
-    /// Ligne, à partir de 0.
+    /// Line, from 0.
     pub line: usize,
     pub level: Level,
     pub msg: String,
@@ -563,7 +563,7 @@ pub struct Issue {
 pub(crate) fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
     let e = |m: String| Some((Level::Error, m));
     match code {
-        // Pris en charge par GRBL 1.1
+        // Supported by GRBL 1.1
         0 | 10 | 20 | 30 | 40 | 170 | 180 | 190 | 200 | 210 | 280 | 281 | 300 | 301 | 382 | 383 | 384 | 385 | 400 | 431 | 490 | 530 | 540
         | 550 | 560 | 570 | 580 | 590 | 610 | 800 | 900 | 910 | 911 | 920 | 921 | 930 | 940 => None,
         100 => {
@@ -579,7 +579,7 @@ pub(crate) fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
             code / 10
         )),
         430 => e(tr("G43 non supporté : GRBL n'accepte que G43.1 ; la longueur H de la table TOOL est appliquée par le logiciel au M6").into()),
-        // cycles de perçage émulés par le traducteur (core/cycles.rs)
+        // drilling cycles emulated by the translator (core/cycles.rs)
         730 | 810 | 820 | 830 | 850 | 860 | 890 => Some((
             Level::Info,
             t!("cycle G{} : émulé par le logiciel en G0/G1/G4 (sur grblHAL : exécuté par le contrôleur)", "cycle G{}: emulated by the software with G0/G1/G4 (on grblHAL: executed by the controller)", code / 10),
@@ -627,7 +627,7 @@ pub(crate) fn letter_issue(c: char) -> Option<String> {
     }
 }
 
-/// Signale, ligne par ligne, ce que GRBL 1.1 ne supporte pas.
+/// Reports, line by line, what GRBL 1.1 does not support.
 pub fn check(raw: &[String]) -> Vec<Issue> {
     let mut out: Vec<Issue> = Vec::new();
     let mut last_code: Option<usize> = None;
@@ -655,7 +655,7 @@ pub fn check(raw: &[String]) -> Vec<Issue> {
             push(Level::Error, tr("variables et expressions (#, [ ]) non supportées par GRBL").into());
             continue;
         }
-        // Lettre suivie d'autre chose qu'un nombre (ex. « GOTO », « IF »)
+        // Letter followed by something other than a number (e.g. "GOTO", "IF")
         let b = cl.as_bytes();
         for (i, ch) in b.iter().enumerate() {
             if ch.is_ascii_alphabetic() {
@@ -665,7 +665,7 @@ pub fn check(raw: &[String]) -> Vec<Issue> {
                 }
             }
         }
-        // mots du cycle de perçage (R, Q, P, L) : pris en charge par l'émulation
+        // drilling cycle words (R, Q, P, L): handled by the emulation
         let drill = words(&cl).iter().any(|(c, v)| *c == 'G' && matches!((v * 10.0).round() as i32, 730 | 810 | 820 | 830 | 850 | 860 | 890));
         for (c, v) in words(&cl) {
             let code = (v * 10.0).round() as i32;
@@ -801,19 +801,19 @@ mod tests {
     #[test]
     fn temps_avec_acceleration() {
         let p: Vec<String> = ["G21G90", "G1X100F6000", "X0"].iter().map(|s| s.to_string()).collect();
-        let simple = analyze(&p, 3000.0).total; // 2 × 100 mm à 6000 mm/min = 2 s
+        let simple = analyze(&p, 3000.0).total; // 2 × 100 mm at 6000 mm/min = 2 s
         assert!((simple - 2.0).abs() < 1e-6);
-        // accélération 100 mm/s² : 100 mm/s atteint après 50 mm → triangle, demi-tour à l'arrêt
+        // acceleration 100 mm/s²: 100 mm/s reached after 50 mm → triangle, reversal at a stop
         let k = Kin { vmax: [10000.0; 3], accel: [100.0; 3], junction: 0.01 };
         let an = analyze_kin(&p, 3000.0, Some(k));
         assert!(an.with_accel);
         assert!((an.total - 4.0).abs() < 1e-3, "{}", an.total); // 2 × (2 × 1 s)
         assert_eq!(an.time_end.len(), 3);
-        // vitesse max de l'axe plus basse que F : limitée par $110
+        // axis max speed lower than F: limited by $110
         let k2 = Kin { vmax: [3000.0; 3], accel: [10000.0; 3], junction: 0.01 };
         let t2 = analyze_kin(&p, 3000.0, Some(k2)).total;
         assert!((t2 - 4.0).abs() < 0.05, "{t2}");
-        // ligne droite en 2 segments : pas d'arrêt à la jonction
+        // straight line in 2 segments: no stop at the junction
         let q: Vec<String> = ["G1X50F6000", "X100"].iter().map(|s| s.to_string()).collect();
         let tq = analyze_kin(&q, 3000.0, Some(k)).total;
         assert!((tq - 2.0).abs() < 1e-3, "{tq}");

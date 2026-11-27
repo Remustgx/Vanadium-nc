@@ -1,6 +1,6 @@
-//! Routines en plusieurs étapes : changement d'outil (M6) et cycles de
-//! palpage en 2 passes (rapide puis lente). Toutes les valeurs sont en mm et la
-//! routine force G21 (puis remet G20 si le programme est en pouces).
+//! Multi-step routines: tool change (M6) and 2-pass probing
+//! cycles (fast then slow). All values are in mm and the
+//! routine forces G21 (then restores G20 if the program is in inches).
 
 use crate::i18n::tr;
 use crate::config::ProbeParams;
@@ -10,15 +10,15 @@ pub type Vals = HashMap<String, [f64; 3]>;
 pub type ComputeFn = Box<dyn FnOnce(&Vals) -> Result<Vec<Step>, String>>;
 
 pub enum Step {
-    /// Ligne G-code.
+    /// G-code line.
     G(String),
-    /// Palpage : la position [PRB] est gardée sous `key`.
+    /// Probing: the [PRB] position is kept under `key`.
     Probe { gcode: String, key: String },
-    /// Attendre la fin des mouvements.
+    /// Wait for the end of the moves.
     Sync,
-    /// Attendre CYCLE START de l'opérateur.
+    /// Wait for CYCLE START from the operator.
     Prompt(String),
-    /// Calcul à partir des mesures ; ajoute de nouvelles étapes.
+    /// Computation from the measurements; adds new steps.
     Compute(ComputeFn),
     SetTool(u32),
     ResumeFile,
@@ -58,13 +58,13 @@ impl Routine {
     }
 }
 
-/// Contexte d'un palpage.
+/// Context of a probing cycle.
 pub struct PCtx {
     pub p: ProbeParams,
     pub wcs: usize,      // 1 = G54 ... 6 = G59
-    pub g92: [f64; 3],   // décalage G92 actif
-    pub tlo: f64,        // correction d'outil active (palpeur)
-    pub start: [f64; 3], // position machine au départ
+    pub g92: [f64; 3],   // active G92 offset
+    pub tlo: f64,        // active tool length offset (probe)
+    pub start: [f64; 3], // machine position at the start
 }
 
 const AX: [char; 3] = ['X', 'Y', 'Z'];
@@ -85,7 +85,7 @@ fn wcs_line(wcs: usize, parts: &[(char, f64)]) -> String {
     s
 }
 
-/// Palpage en 2 passes (rapide puis lente) sur un axe.
+/// 2-pass probing (fast then slow) on one axis.
 pub fn probe_axis(axis: usize, dir: f64, dist: f64, p: &ProbeParams, key: &str) -> Vec<Step> {
     let a = AX[axis];
     vec![
@@ -98,7 +98,7 @@ pub fn probe_axis(axis: usize, dir: f64, dist: f64, p: &ProbeParams, key: &str) 
     ]
 }
 
-/// Surface Z : Z0 = dessus de la pièce (moins l'épaisseur de plaque).
+/// Z surface: Z0 = top of the part (minus the plate thickness).
 pub fn surface_z(c: &PCtx) -> Vec<Step> {
     let mut v = probe_axis(2, -1.0, c.p.dist, &c.p, "z");
     v.push(g("G91"));
@@ -115,7 +115,7 @@ pub fn surface_z(c: &PCtx) -> Vec<Step> {
     v
 }
 
-/// Arête simple en X ou Y, dans la direction `dir` (+1 / -1).
+/// Single edge in X or Y, in direction `dir` (+1 / -1).
 pub fn edge(c: &PCtx, axis: usize, dir: f64) -> Vec<Step> {
     let mut v = probe_axis(axis, dir, c.p.dist, &c.p, "e");
     let (r, wcs, g92) = (c.p.tip_d / 2.0, c.wcs, c.g92);
@@ -129,8 +129,8 @@ pub fn edge(c: &PCtx, axis: usize, dir: f64) -> Vec<Step> {
     v
 }
 
-/// Coin extérieur. `dx`, `dy` = sens vers la pièce (+1 : la pièce est du côté +).
-/// Départ : au-dessus de la pièce, près du coin.
+/// Outside corner. `dx`, `dy` = direction towards the part (+1: the part is on the + side).
+/// Start: above the part, near the corner.
 pub fn corner(c: &PCtx, dx: f64, dy: f64) -> Vec<Step> {
     let p = c.p.clone();
     let s = c.start;
@@ -165,7 +165,7 @@ pub fn corner(c: &PCtx, dx: f64, dy: f64) -> Vec<Step> {
     v
 }
 
-/// Centre d'alésage. Départ : à peu près au centre, sous le dessus.
+/// Bore center. Start: roughly at the center, below the top.
 pub fn bore(c: &PCtx) -> Vec<Step> {
     let p = c.p.clone();
     let s = c.start;
@@ -203,7 +203,7 @@ pub fn bore(c: &PCtx) -> Vec<Step> {
     v
 }
 
-/// Centre de bossage. Départ : au-dessus du centre, à `clear` au-dessus du dessus.
+/// Boss center. Start: above the center, `clear` above the top.
 pub fn boss(c: &PCtx) -> Vec<Step> {
     let p = c.p.clone();
     let s = c.start;
@@ -241,11 +241,11 @@ pub fn boss(c: &PCtx) -> Vec<Step> {
     v
 }
 
-/// Macro M6 par défaut (modifiable dans MACHINE > MACROS, enregistrée dans macros/m6.nc).
-/// Lignes : G-code avec variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z} (mm, machine),
-/// `SYNC` = attendre la fin des mouvements, `PROMPT texte` = attendre CYCLE START,
-/// `MSG texte` = message dans la console. Après la macro, le logiciel applique
-/// la longueur H (G43.1), note l'outil et reprend le programme.
+/// Default M6 macro (editable in MACHINE > MACROS, saved in macros/m6.nc).
+/// Lines: G-code with variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z} (mm, machine),
+/// `SYNC` = wait for the end of the moves, `PROMPT text` = wait for CYCLE START,
+/// `MSG text` = message in the console. After the macro, the software applies
+/// the H length (G43.1), records the tool and resumes the program.
 pub fn m6_default() -> String {
     t!(
         "(M6 : changement d'outil manuel)\nM5\nM9\nG53 G0 Z{{TC_Z}}\nG53 G0 X{{TC_X}} Y{{TC_Y}}\nSYNC\nPROMPT CHANGEMENT D'OUTIL : installez T{{T}} {{DESC}}, puis CYCLE START\n",
@@ -253,7 +253,7 @@ pub fn m6_default() -> String {
     )
 }
 
-/// Variables de la macro M6.
+/// Variables of the M6 macro.
 pub struct M6Vars<'a> {
     pub tool: u32,
     pub h: Option<f64>,
@@ -272,8 +272,8 @@ fn subst(l: &str, v: &M6Vars) -> String {
         .replace("{SAFE_Z}", &f4(v.safe_z))
 }
 
-/// Lignes d'une macro texte : G-code, `SYNC`, `PROMPT texte`, `MSG texte` ;
-/// `sub` remplace les variables {…}. Lignes vides et commentaires seuls ignorés.
+/// Lines of a text macro: G-code, `SYNC`, `PROMPT text`, `MSG text`;
+/// `sub` replaces the {…} variables. Empty lines and comment-only lines are ignored.
 pub fn macro_steps(tpl: &str, sub: &dyn Fn(&str) -> String) -> Vec<Step> {
     let mut out = Vec::new();
     for raw in tpl.lines() {
@@ -295,8 +295,8 @@ pub fn macro_steps(tpl: &str, sub: &dyn Fn(&str) -> String) -> Vec<Step> {
     out
 }
 
-/// Macros PROBE START / PROBE END par défaut (rien : à remplir au besoin,
-/// ex. « PROMPT Branche le palpeur, puis CYCLE START »).
+/// Default PROBE START / PROBE END macros (empty: fill in as needed,
+/// e.g. "PROMPT Plug in the probe, then CYCLE START").
 pub fn probe_start_default() -> String {
     t!(
         "(PROBE START : avant chaque palpage)\n(exemple : PROMPT Branche le palpeur, puis CYCLE START)\n",
@@ -308,8 +308,8 @@ pub fn probe_end_default() -> String {
     t!("(PROBE END : après chaque palpage)\n(exemple : PROMPT Retire le palpeur, puis CYCLE START)\n", "(PROBE END: after each probing cycle)\n(example: PROMPT Remove the probe, then CYCLE START)\n")
 }
 
-/// Palpage entouré des macros PROBE START et PROBE END. Variables : {WCS} (1 = G54...),
-/// {TIP_D} diamètre de la bille, {CLEAR} dégagement Z (mm).
+/// Probing wrapped in the PROBE START and PROBE END macros. Variables: {WCS} (1 = G54...),
+/// {TIP_D} ball diameter, {CLEAR} Z clearance (mm).
 pub fn probe_with_macros(start: &str, end: &str, steps: Vec<Step>, p: &ProbeParams) -> Vec<Step> {
     let sub = |l: &str| l.replace("{WCS}", &p.wcs.to_string()).replace("{TIP_D}", &f4(p.tip_d)).replace("{CLEAR}", &f4(p.clear));
     let mut v = macro_steps(start, &sub);
@@ -318,7 +318,7 @@ pub fn probe_with_macros(start: &str, end: &str, steps: Vec<Step>, p: &ProbePara
     v
 }
 
-/// Étapes d'une macro M6 (texte), puis longueur H, outil, reprise.
+/// Steps of an M6 macro (text), then H length, tool, resume.
 pub fn tool_change_macro(tpl: &str, v: &M6Vars, resume: bool) -> Vec<Step> {
     let mut out = macro_steps(tpl, &|l| subst(l, v));
     match v.h {
@@ -336,13 +336,13 @@ pub fn tool_change_macro(tpl: &str, v: &M6Vars, resume: bool) -> Vec<Step> {
     out
 }
 
-/// Changement d'outil manuel (pas de magasin), macro par défaut.
+/// Manual tool change (no magazine), default macro.
 #[cfg(test)]
 pub fn tool_change(tool: u32, h: Option<f64>, desc: &str, tc: [f64; 3], resume: bool) -> Vec<Step> {
     tool_change_macro(&m6_default(), &M6Vars { tool, h, desc, tc, safe_z: tc[2] }, resume)
 }
 
-/// Texte d'une étape, pour l'affichage (MACROS, SOUS-PROGRAMME).
+/// Text of a step, for display (MACROS, SUB-PROGRAM).
 pub fn step_text(s: &Step) -> String {
     match s {
         Step::G(g) => g.clone(),
@@ -364,7 +364,7 @@ mod tests {
         PCtx { p: ProbeParams::default(), wcs: 1, g92: [0.0; 3], tlo: 0.0, start: [-100.0, -100.0, -20.0] }
     }
 
-    /// Exécute les Compute avec des mesures fictives et retourne les lignes G10.
+    /// Runs the Compute steps with fake measurements and returns the G10 lines.
     fn resolve(mut steps: VecDeque<Step>, vals: &Vals) -> Vec<String> {
         let mut out = Vec::new();
         while let Some(s) = steps.pop_front() {
@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(s[4], "G4P1");
         assert_eq!(s[5], "G43.1Z12.5000");
         assert!(s[7].contains("reprise"));
-        // la macro par défaut donne les mêmes étapes qu'avant
+        // the default macro gives the same steps as before
         let d: Vec<String> = tool_change(2, None, "", [0.0; 3], false).iter().map(step_text).collect();
         assert_eq!(&d[..4], &["M5", "M9", "G53G0Z0.0000", "G53G0X0.0000Y0.0000"]);
         assert!(d.contains(&"G49".to_string()));
@@ -445,7 +445,7 @@ mod tests {
         let v = probe_with_macros("PROMPT Branche le palpeur (G5{WCS})\n(note)\n", "", vec![Step::Sync], &p);
         let t: Vec<String> = v.iter().map(step_text).collect();
         assert_eq!(t, vec![format!("PROMPT Branche le palpeur (G5{})", p.wcs), "SYNC".to_string()]);
-        // macros par défaut : seulement des commentaires, le palpage ne change pas
+        // default macros: only comments, probing doesn't change
         assert_eq!(probe_with_macros(&probe_start_default(), &probe_end_default(), vec![Step::Sync], &p).len(), 1);
     }
 }

@@ -1,7 +1,7 @@
-//! Interface façon commande CNC industrielle, pensée pour l'écran tactile.
-//! Touches de mode : EDIT, MEMORY, MDI, OFFSET, TOOL, VPS (Ctrl + 1 à 6) ;
-//! écrans secondaires : GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING LOGICIEL,
-//! PARAMÈTRES MACHINE (Alt + 1 à 5) ; panneau opérateur et manivelle.
+//! Industrial-style CNC control interface, designed for touch screens.
+//! Mode keys: EDIT, MEMORY, MDI, OFFSET, TOOL, VPS (Ctrl + 1 to 6);
+//! secondary screens: GRAPHICS, CURRENT COMMANDS, ALARMS, SOFTWARE SETTING,
+//! MACHINE PARAMETERS (Alt + 1 to 5); operator panel and handwheel.
 
 use crate::calib;
 use crate::i18n::tr;
@@ -35,7 +35,7 @@ const MAX_CONSOLE: usize = 800;
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 
 // ---------------------------------------------------------------------------
-// Petits utilitaires
+// Small helpers
 // ---------------------------------------------------------------------------
 
 fn unit_f(inch: bool) -> f64 {
@@ -89,7 +89,7 @@ fn jog_cmd(axis: usize, dist_mm: f64, feed_mm: f64) -> Cmd {
     Cmd::Line(format!("$J=G91G21{}{:.4}F{:.0}", AXES[axis], dist_mm, feed_mm))
 }
 
-/// Champ de longueur en unités d'affichage, stocké en mm (pavé numérique).
+/// Length field in display units, stored in mm (numeric keypad).
 fn len_edit(ui: &mut egui::Ui, title: &str, v: &mut f64, inch: bool) -> bool {
     let u = unit_f(inch);
     let mut d = *v / u;
@@ -119,7 +119,7 @@ fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
-/// Distance d'un point à un segment.
+/// Distance from a point to a segment.
 fn dist_seg(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
@@ -128,8 +128,8 @@ fn dist_seg(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     norm([ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t])
 }
 
-/// Polices et espacements pour l'écran tactile (les couleurs viennent de theme.rs) :
-/// cibles de 40 px minimum, texte plus grand, barres de défilement larges.
+/// Fonts and spacing for the touch screen (colors come from theme.rs):
+/// 40 px minimum targets, larger text, wide scroll bars.
 fn touch_style(mut style: egui::Style) -> egui::Style {
     use egui::TextStyle as T;
     style.text_styles.insert(T::Body, FontId::proportional(16.0));
@@ -151,7 +151,7 @@ fn touch_style(mut style: egui::Style) -> egui::Style {
 }
 
 
-/// Panneau SOUS-PROGRAMME.
+/// SUB-PROGRAM panel.
 struct SubInfo {
     title: String,
     lines: Vec<String>,
@@ -173,7 +173,7 @@ fn routine_step_label(s: &Step) -> String {
     }
 }
 
-/// Fond coloré sur les lignes `lines` (index 0..) d'un texte mis en forme.
+/// Colored background on lines `lines` (index 0..) of a formatted text.
 fn mark_lines(job: &mut egui::text::LayoutJob, text: &str, lines: &HashSet<usize>, bg: Color32) {
     if lines.is_empty() {
         return;
@@ -195,7 +195,7 @@ fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui
     ui.add_space(4.0);
 }
 
-/// Nom affiché d'une action de raccourci.
+/// Display name of a shortcut action.
 fn action_name(a: keys::Action) -> String {
     use keys::Action as A;
     match a {
@@ -233,10 +233,10 @@ fn wcs_index(k: &str) -> Option<usize> {
 }
 
 // ---------------------------------------------------------------------------
-// Types de l'interface
+// Interface types
 // ---------------------------------------------------------------------------
 
-/// Pages : touches de mode d'une commande industrielle + LIST PROG + MACHINE.
+/// Pages: mode keys of an industrial control + LIST PROG + MACHINE.
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Edit,
@@ -249,7 +249,7 @@ enum Screen {
     Machine,
 }
 
-/// Onglets principaux, dans l'ordre (raccourcis par défaut Ctrl + 1 à 8).
+/// Main tabs, in order (default shortcuts Ctrl + 1 to 8).
 const MAIN_SCREENS: [(Screen, &str); 8] = [
     (Screen::Edit, "EDIT"),
     (Screen::Memory, "MEMORY"),
@@ -261,7 +261,7 @@ const MAIN_SCREENS: [(Screen, &str); 8] = [
     (Screen::Machine, "MACHINE"),
 ];
 
-/// Sous-pages de l'onglet MACHINE.
+/// Sub-pages of the MACHINE tab.
 #[derive(Clone, Copy, PartialEq)]
 enum MachSub {
     Parameters,
@@ -281,15 +281,15 @@ const MACH_SUBS: [(MachSub, &str); 6] = [
     (MachSub::Calibration, "CALIBRATION"),
 ];
 
-/// État de la page CALIBRATION.
+/// State of the CALIBRATION page.
 struct Calib {
-    /// Axe calibré (lettre) et distance demandée (mm).
+    /// Calibrated axis (letter) and commanded distance (mm).
     axis: char,
     dist: f64,
     feed: f64,
-    /// Distance mesurée pour chaque moteur (index d'axe GRBL 0..9).
+    /// Measured distance for each motor (GRBL axis index 0..9).
     measured: [f64; 9],
-    /// Équerrage : côté D, largeur du portique, mesures P1-P2, P2-P3, P1-P3.
+    /// Squaring: side D, gantry width, measurements P1-P2, P2-P3, P1-P3.
     sq_d: f64,
     sq_w: f64,
     sq: [f64; 3],
@@ -301,15 +301,15 @@ impl Default for Calib {
     }
 }
 
-/// Macro affichée dans MACHINE > MACROS.
+/// Macro shown in MACHINE > MACROS.
 #[derive(Clone, Copy, PartialEq)]
 enum MacroSel {
-    /// Macro texte modifiable : "m6", "probe_start", "probe_end".
+    /// Editable text macro: "m6", "probe_start", "probe_end".
     Edit(&'static str),
     Probe(ProbeKind),
 }
 
-/// Macros texte modifiables : (identifiant = nom du fichier, titre, texte par défaut).
+/// Editable text macros: (id = file name, title, default text).
 const EDIT_MACROS: [(&str, &str, fn() -> String); 3] = [
     ("m6", "M6  TOOL CHANGE", routines::m6_default),
     ("probe_start", "PROBE START", routines::probe_start_default),
@@ -320,7 +320,7 @@ fn macro_default(id: &str) -> String {
     EDIT_MACROS.iter().find(|m| m.0 == id).map_or_else(String::new, |m| (m.2)())
 }
 
-/// Vues de MEMORY.
+/// MEMORY views.
 #[derive(Clone, Copy, PartialEq)]
 enum MemView {
     Program,
@@ -328,7 +328,7 @@ enum MemView {
     Check,
 }
 
-/// Graphique à dessiner : plein écran de MEMORY, vue PROGRAM CHECK ou programme MDI.
+/// Graphic to draw: MEMORY full screen, PROGRAM CHECK view or MDI program.
 #[derive(Clone, Copy, PartialEq)]
 enum GView {
     Full,
@@ -336,14 +336,14 @@ enum GView {
     Mdi,
 }
 
-/// Sections de la page VPS.
+/// Sections of the VPS page.
 #[derive(Clone, Copy, PartialEq)]
 enum VpsTab {
     Probe,
     Paths,
 }
 
-/// Type d'éditeur pour un paramètre GRBL.
+/// Editor type for a GRBL setting.
 #[derive(Clone, Copy, PartialEq)]
 enum PK {
     Num,
@@ -352,7 +352,7 @@ enum PK {
     Mask,
 }
 
-/// Paramètres GRBL 1.1 ($$), groupés comme les pages PARAMETERS d'une commande industrielle.
+/// GRBL 1.1 settings ($$), grouped like the PARAMETERS pages of an industrial control.
 const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
     (
         "Moteurs et signaux",
@@ -418,7 +418,7 @@ fn known_param(n: u32) -> bool {
     GRBL_PARAMS.iter().any(|(_, l)| l.iter().any(|p| p.0 == n)) || GRBLHAL_PARAMS.iter().any(|p| p.0 == n) || (100..140).contains(&n)
 }
 
-/// Réglages courants de grblHAL (affichés seulement si la carte les envoie).
+/// Common grblHAL settings (shown only if the board sends them).
 const GRBLHAL_PARAMS: &[(u32, &str, PK, &str)] = &[
     (14, "Inverser les entrées de commande (cycle start, feed hold, reset)", PK::Int, ""),
     (15, "Inverser les sorties d'arrosage", PK::Int, ""),
@@ -443,7 +443,7 @@ const GRBLHAL_PARAMS: &[(u32, &str, PK, &str)] = &[
     (64, "Alarme forcée au démarrage", PK::Bool, ""),
 ];
 
-/// Nom d'un axe (index 0..) d'après `[AXS:...]` : « Y (2e moteur) » si la lettre se répète.
+/// Axis name (index 0..) from `[AXS:...]`: "Y (2nd motor)" if the letter repeats.
 fn axis_name(letters: &str, k: usize) -> String {
     let l: Vec<char> = letters.chars().collect();
     match l.get(k) {
@@ -453,12 +453,12 @@ fn axis_name(letters: &str, k: usize) -> String {
     }
 }
 
-/// Remarques sur les paramètres lus dans la carte (pour SETTING / PARAMETERS).
+/// Notes on the settings read from the board (for SETTING / PARAMETERS).
 fn param_notes(g: &BTreeMap<u32, f64>, letters: &str, rpm: f64) -> Vec<String> {
     let mut v = Vec::new();
     let l: Vec<char> = letters.chars().collect();
     let names = ["pas par mm ($10x)", "vitesse max ($11x)", "accélération ($12x)", "course ($13x)"];
-    // 2e moteur d'un axe (MPCNC, Mega 5X) : mêmes réglages que le 1er, sinon l'axe se met de travers
+    // 2nd motor of an axis (MPCNC, Mega 5X): same settings as the 1st, otherwise the axis racks
     for k in 0..l.len() {
         if let Some(j) = l[..k].iter().position(|c| *c == l[k]) {
             for (gi, base) in [100u32, 110, 120, 130].into_iter().enumerate() {
@@ -533,14 +533,14 @@ struct Gfx {
     pan: Vec2,
 }
 
-/// Usage de la fenêtre de fichiers.
+/// What the file window is used for.
 #[derive(Clone, Copy, PartialEq)]
 enum BrowseFor {
-    /// Copier un fichier dans le dossier de la machine (LIST PROG)
+    /// Copy a file into the machine folder (LIST PROG)
     Import,
-    /// Copier le programme `src` vers le dossier choisi
+    /// Copy program `src` to the chosen folder
     Export,
-    /// Enregistrer sous (EDIT)
+    /// Save as (EDIT)
     SaveAs,
 }
 
@@ -576,16 +576,16 @@ impl Browser {
 }
 
 // ---------------------------------------------------------------------------
-// Éditeur (page EDIT)
+// Editor (EDIT page)
 // ---------------------------------------------------------------------------
 
 const UNDO_MAX: usize = 200;
 
 struct Editor {
     text: String,
-    /// Texte à la fin de l'image précédente (pour l'historique d'annulation).
+    /// Text at the end of the previous frame (for the undo history).
     shadow: String,
-    /// Texte tel qu'enregistré / ouvert.
+    /// Text as saved / opened.
     saved: String,
     name: String,
     path: Option<PathBuf>,
@@ -596,13 +596,13 @@ struct Editor {
     find: String,
     repl: String,
     goto: u32,
-    /// Sélection actuelle (caractères, début <= fin).
+    /// Current selection (characters, start <= end).
     cursor: (usize, usize),
     pending_sel: Option<(usize, usize)>,
     scroll_to: Option<usize>,
     issues: Option<Vec<gcode::Issue>>,
     status: String,
-    /// Incrémenté à chaque modification (nouvelle vérification).
+    /// Incremented on every change (new check).
     rev: u64,
 }
 
@@ -630,7 +630,7 @@ impl Editor {
         }
     }
 
-    /// Nouveau document (ouvert, nouveau, généré).
+    /// New document (opened, new, generated).
     fn set_doc(&mut self, name: String, path: Option<PathBuf>, text: String, saved: bool) {
         self.saved = if saved { text.clone() } else { String::new() };
         self.shadow = text.clone();
@@ -653,7 +653,7 @@ impl Editor {
         self.rev += 1;
     }
 
-    /// Modification faite par un bouton (remplacer...) : toujours annulable.
+    /// Change made by a button (replace...): always undoable.
     fn replace_text(&mut self, new: String) {
         if new == self.text {
             return;
@@ -668,7 +668,7 @@ impl Editor {
         self.changed();
     }
 
-    /// Frappe au clavier : les modifications rapprochées forment une seule annulation.
+    /// Typing: changes close together form a single undo step.
     fn typed(&mut self) {
         if self.undo.is_empty() || self.last_change.elapsed() > Duration::from_millis(900) {
             self.undo.push(self.shadow.clone());
@@ -705,7 +705,7 @@ impl Editor {
         self.scroll_to = Some(line_of_char(&self.text, a));
     }
 
-    /// Occurrence suivante (sans tenir compte des majuscules), en bouclant au début.
+    /// Next occurrence (case-insensitive), wrapping to the start.
     fn find_next(&mut self) -> bool {
         if self.find.is_empty() {
             return false;
@@ -765,7 +765,7 @@ fn line_of_char(s: &str, c: usize) -> usize {
     s.chars().take(c).filter(|&ch| ch == '\n').count()
 }
 
-/// Caractère de début de la ligne n (0 = première) ; fin du texte si n est trop grand.
+/// Start character of line n (0 = first); end of text if n is too large.
 fn line_start_char(s: &str, n: usize) -> usize {
     if n == 0 {
         return 0;
@@ -782,8 +782,8 @@ fn line_start_char(s: &str, n: usize) -> usize {
     s.chars().count()
 }
 
-/// Recherche sans tenir compte des majuscules (ASCII), à partir du caractère `from`.
-/// Retourne (début, fin) en caractères.
+/// Case-insensitive (ASCII) search, starting at character `from`.
+/// Returns (start, end) in characters.
 fn find_ci(s: &str, pat: &str, from: usize) -> Option<(usize, usize)> {
     if pat.is_empty() {
         return None;
@@ -816,15 +816,15 @@ fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
 
 enum ConfirmAct {
     Start,
-    /// Abandonner les modifications d'EDIT puis : nouveau programme
+    /// Discard the EDIT changes, then: new program
     EditNew,
-    /// ... ou ouvrir ce fichier dans EDIT
+    /// ... or open this file in EDIT
     EditOpen(PathBuf),
-    /// Remplacer un fichier existant (ENREGISTRER SOUS)
+    /// Replace an existing file (SAVE AS)
     Overwrite(PathBuf),
-    /// Copier ce fichier dans LIST PROG en remplaçant celui du même nom
+    /// Copy this file into LIST PROG, replacing the one with the same name
     Import(PathBuf),
-    /// Supprimer ce programme de LIST PROG
+    /// Delete this program from LIST PROG
     Delete(PathBuf),
     Restart { start: usize, pre: Vec<String>, tool: u32 },
 }
@@ -850,16 +850,16 @@ enum UiAct {
     EditOpen(PathBuf),
     EditSave,
     SaveAsPath(PathBuf),
-    /// Programme VPS : texte vers MDI, ou (nom, texte) vers MEMORY
+    /// VPS program: text to MDI, or (name, text) to MEMORY
     VpsToMdi(String),
-    /// Efface les alarmes et remet le programme à la ligne 1 (sans reset des moteurs)
+    /// Clears alarms and rewinds the program to line 1 (no motor reset)
     Rewind,
-    /// Programme VPS enregistré dans le dossier machine (nom, texte), puis montré dans LIST PROG.
+    /// VPS program saved in the machine folder (name, text), then shown in LIST PROG.
     VpsToListProg(String, String),
     GotoListProg,
-    /// Unité changée dans SETTING : envoyer G20 / G21 dès que possible.
+    /// Unit changed in SETTING: send G20 / G21 as soon as possible.
     SyncUnits,
-    /// Parcours VPS dans le programme d'EDIT : (titre, lignes, avant M30 sinon au curseur).
+    /// VPS toolpath into the EDIT program: (title, lines, before M30 otherwise at the cursor).
     VpsInsert(String, Vec<String>, bool),
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
@@ -884,15 +884,15 @@ enum UiAct {
     WriteGrbl,
     RevertGrbl,
     ExportGrbl,
-    /// Ouvre EDIT à cette ligne du programme MEMORY (problème de compatibilité).
+    /// Opens EDIT at this line of the MEMORY program (compatibility problem).
     GotoProblem(usize),
-    /// EDIT : met la ligne sous le curseur en commentaire.
+    /// EDIT: comments out the line under the cursor.
     CommentLine,
-    /// EDIT : montre l'expansion de la ligne sous le curseur (rien n'est envoyé).
+    /// EDIT: shows the expansion of the line under the cursor (nothing is sent).
     ViewEmulation,
 }
 
-/// Infos du bloc en cours pour l'écran MEM (recalculées quand la ligne change).
+/// Info about the current block for the MEM screen (recomputed when the line changes).
 struct MemInfo {
     feed_mm: f64,
     s: f64,
@@ -930,58 +930,58 @@ pub struct App {
 
     console: VecDeque<String>,
     mdi: String,
-    /// Programmes MDI déjà exécutés (le plus récent à la fin).
+    /// MDI programs already run (most recent last).
     mdi_hist: Vec<String>,
-    /// Un programme MDI est envoyé (au lieu de MEMORY).
+    /// An MDI program is being sent (instead of MEMORY).
     mdi_running: bool,
-    /// Corrections (%) et arrosage affichés tout de suite après un clic, en attendant
-    /// le rapport du contrôleur (« Ov: » / « A: » ne viennent qu'une fois sur 10).
+    /// Overrides (%) and coolant shown right after a click, while waiting for
+    /// the controller report ("Ov:" / "A:" only come once every 10 reports).
     ov_guess: Option<([u32; 3], Instant)>,
-    /// L'écran de démarrage (logo + Connecter) a été quitté.
+    /// The startup screen (logo + Connect) has been left.
     splash_done: bool,
-    /// Écran POWER UP passé : homing fait ($H) ou machine déverrouillée ($X).
+    /// POWER UP screen passed: homing done ($H) or machine unlocked ($X).
     powered_up: bool,
-    /// GRBL a répondu (bonjour + $I) : les commandes ne seront plus perdues au redémarrage de la carte.
+    /// GRBL answered (greeting + $I): commands will no longer be lost when the board restarts.
     grbl_ready: bool,
-    /// G20 / G21 à envoyer dès que la machine est au repos (bouton MM / INCH, connexion).
+    /// G20 / G21 to send as soon as the machine is idle (MM / INCH button, connection).
     units_pending: bool,
-    /// Recalculer le temps estimé (cinématique du contrôleur reçue ou changée).
+    /// Recompute the estimated time (controller kinematics received or changed).
     reanalyze: bool,
-    /// Liste BUGS (bandeau du haut), enregistrée dans bugs.txt.
+    /// BUGS list (top bar), saved in bugs.txt.
     bugs: Vec<config::Bug>,
     bugs_open: bool,
-    /// Envoi d'un bug par gh en cours : réponse du fil, adresse du formulaire en secours.
+    /// Bug being sent by gh: reply from the thread, form address as a fallback.
     bug_send: Option<(std::sync::mpsc::Receiver<Result<String, String>>, String)>,
     bug_new: String,
-    /// Macro M6 : texte en cours d'édition et version enregistrée (None = macro par défaut).
-    /// Descriptions des réglages fournies par une carte grblHAL ($ES / $EG).
+    /// M6 macro: text being edited and saved version (None = default macro).
+    /// Setting descriptions provided by a grblHAL board ($ES / $EG).
     hal_settings: BTreeMap<u32, protocol::HalSetting>,
     hal_groups: BTreeMap<u32, String>,
-    /// Macros texte : id → (texte en cours d'édition, version enregistrée ; None = par défaut).
+    /// Text macros: id → (text being edited, saved version; None = default).
     macros: BTreeMap<&'static str, (String, Option<String>)>,
     macro_sel: MacroSel,
     calib: Calib,
-    /// Ce que le contrôleur branché sait faire (réponse à $I).
+    /// What the connected controller can do (reply to $I).
     caps: Capabilities,
-    /// Lignes du programme MEMORY que ce contrôleur ne peut pas exécuter : CYCLE START bloqué.
+    /// Lines of the MEMORY program this controller cannot run: CYCLE START blocked.
     problems: Vec<Problem>,
-    /// Mêmes problèmes pour le texte d'EDIT (lignes surlignées en rouge).
+    /// Same problems for the EDIT text (lines highlighted in red).
     edit_problems: Vec<Problem>,
     edit_checked: Option<(u64, u64)>,
-    /// Change à chaque nouvelle vérification de MEMORY (connexion, chargement).
+    /// Changes on every new check of MEMORY (connection, loading).
     caps_gen: u64,
-    /// Dernière position terminée (ligne source, sous-ligne) du programme.
+    /// Last finished position (source line, sub-line) of the program.
     sub_at: Option<Pos>,
-    /// EDIT : expansion montrée par VIEW EMULATION.
+    /// EDIT: expansion shown by VIEW EMULATION.
     emu_view: Option<(usize, Result<Expansion, Problem>)>,
-    /// Ligne impossible rencontrée en cours d'usinage (filet de sécurité).
+    /// Impossible line met while machining (safety net).
     fault: Option<String>,
-    /// Nombre d'étapes de la routine en cours (panneau SOUS-PROGRAMME).
+    /// Number of steps of the current routine (SUB-PROGRAM panel).
     routine_total: usize,
-    /// (ligne, caps_gen, expansion) de la ligne en cours, pour le panneau SOUS-PROGRAMME.
+    /// (line, caps_gen, expansion) of the current line, for the SUB-PROGRAM panel.
     sub_cache: Option<(usize, u64, Option<Expansion>)>,
-    /// Traducteur avancé jusqu'à une ligne (prochaine ligne, caps_gen) : évite de rejouer
-    /// tout le programme à chaque ligne pour le panneau SOUS-PROGRAMME.
+    /// Translator advanced up to a line (next line, caps_gen): avoids replaying
+    /// the whole program on every line for the SUB-PROGRAM panel.
     sub_tr: Option<(usize, u64, Translator)>,
     cool_guess: Option<((bool, bool), Instant)>,
     mdi_lines: Vec<String>,
@@ -1007,9 +1007,9 @@ pub struct App {
     screen: Screen,
     mach_sub: MachSub,
     vps_tab: VpsTab,
-    /// Raccourci en cours de réglage (action, case 0 ou 1).
+    /// Shortcut being set (action, slot 0 or 1).
     key_capture: Option<(keys::Action, usize)>,
-    /// Gabarit choisi (index dans vps_tpls), un gabarit modifiable par type.
+    /// Chosen template (index in vps_tpls), one editable template per type.
     vps_kind: usize,
     vps_tpls: Vec<Template>,
     vps_c: vps::Common,
@@ -1026,11 +1026,11 @@ pub struct App {
     mdi_gfx: Gfx,
     mem_view: MemView,
     mdi_graphics: bool,
-    /// Parcours du programme MDI (texte analysé, analyse)
+    /// MDI program toolpath (analyzed text, analysis)
     mdi_an: Option<(String, Analysis)>,
     jog_held: Option<(usize, f64)>,
 
-    // Suivi du bloc réellement exécuté (d'après la position de l'outil)
+    // Tracking of the block actually running (from the tool position)
     exec_seg: usize,
     exec_line: Option<usize>,
     track_prev: [f64; 3],
@@ -1170,7 +1170,7 @@ impl App {
             confirm: None,
             last_offsets_req: Instant::now(),
         };
-        // VPS : outil dans la broche (ou le premier de la table), unités de l'affichage
+        // VPS: tool in the spindle (or the first in the table), display units
         app.vps_c.tool = if app.tools.iter().any(|t| t.num == app.settings.current_tool) {
             app.settings.current_tool
         } else {
@@ -1189,13 +1189,13 @@ impl App {
         app
     }
 
-    // ---- Bases ------------------------------------------------------------
+    // ---- Basics ------------------------------------------------------------
 
     fn connected(&self) -> bool {
         self.tx.is_some()
     }
 
-    /// Prévoit l'effet d'une commande de correction / d'arrosage pour l'afficher sans attendre.
+    /// Predicts the effect of an override / coolant command to show it without waiting.
     fn guess_from(&mut self, c: &Cmd) {
         let mut ov = self.st.ov;
         let bump = |v: &mut u32, d: i32| *v = (*v as i32 + d).clamp(10, 200) as u32;
@@ -1230,8 +1230,8 @@ impl App {
         self.apply_guesses();
     }
 
-    /// Remplace les valeurs du dernier rapport par la prévision, jusqu'à ce que le
-    /// contrôleur la confirme (ou 3 s sans confirmation).
+    /// Replaces the values of the last report with the prediction, until the
+    /// controller confirms it (or 3 s without confirmation).
     fn apply_guesses(&mut self) {
         let live = |t: &Instant| t.elapsed() < Duration::from_secs(3);
         if let Some((ov, t)) = self.ov_guess {
@@ -1264,7 +1264,7 @@ impl App {
         }
     }
 
-    /// Commande dont les valeurs sont en mm : force G21 puis remet G20 si besoin.
+    /// Command with values in mm: forces G21, then restores G20 if needed.
     fn send_mm(&self, s: String) {
         if self.modal.inch() {
             self.send(Cmd::Line("G21".into()));
@@ -1338,7 +1338,7 @@ impl App {
         self.send_opts();
     }
 
-    // ---- Programme --------------------------------------------------------
+    // ---- Program --------------------------------------------------------
 
     fn load_file(&mut self, path: &Path) {
         match std::fs::read(path) {
@@ -1354,8 +1354,8 @@ impl App {
         }
     }
 
-    /// Met un programme dans MEMORY. Si `sync_edit` et qu'EDIT n'a pas de
-    /// modification en cours, EDIT montre aussi ce programme.
+    /// Puts a program in MEMORY. If `sync_edit` and EDIT has no pending
+    /// changes, EDIT shows this program too.
     fn load_text(&mut self, name: String, path: Option<PathBuf>, text: &str, sync_edit: bool) {
         if self.streaming {
             self.log(tr("[Programme en cours : MEMORY ne peut pas être changé]"));
@@ -1393,7 +1393,7 @@ impl App {
         }
     }
 
-    /// Enregistre EDIT dans `path`, puis recharge le programme dans MEMORY.
+    /// Saves EDIT to `path`, then reloads the program into MEMORY.
     fn edit_write(&mut self, path: &Path) {
         if self.streaming {
             self.edit.status = tr("Programme en cours : enregistrement impossible").into();
@@ -1464,8 +1464,8 @@ impl App {
         (!v.is_empty()).then(|| v.join("\n"))
     }
 
-    /// AUTO : course ($130-$132) et broche ($30-$31) suivent les valeurs du contrôleur
-    /// (aussi quand on repasse de MANUAL à AUTO).
+    /// AUTO: travel ($130-$132) and spindle ($30-$31) follow the controller values
+    /// (also when switching back from MANUAL to AUTO).
     fn apply_auto_limits(&mut self) {
         let st = &mut self.settings;
         if st.spindle_auto {
@@ -1489,12 +1489,12 @@ impl App {
         }
     }
 
-    /// Cinématique lue dans le contrôleur ($110-$112, $120-$122, $11), si complète.
+    /// Kinematics read from the controller ($110-$112, $120-$122, $11), if complete.
     fn kin(&self) -> Option<gcode::Kin> {
         let g = |k: u32| self.grbl.get(&k).copied().filter(|v| *v > 0.0);
         let mut vmax = [g(110)?, g(111)?, g(112)?];
         let mut accel = [g(120)?, g(121)?, g(122)?];
-        // 2e moteur d'un axe (Mega 5X : AXS XYZXY) : le plus lent des deux limite l'axe
+        // 2nd motor of an axis (Mega 5X: AXS XYZXY): the slower of the two limits the axis
         let letters: Vec<char> = self.caps.axis_letters.chars().collect();
         for (k, c) in letters.iter().enumerate().skip(3) {
             if let Some(i) = ['X', 'Y', 'Z'].iter().position(|x| x == c) {
@@ -1509,8 +1509,8 @@ impl App {
         Some(gcode::Kin { vmax, accel, junction: self.grbl.get(&11).copied().unwrap_or(0.01) })
     }
 
-    /// Envoie G20 / G21 selon le bouton MM / INCH, seulement machine au repos et sans
-    /// programme ni routine (le mode d'un programme en cours n'est jamais touché).
+    /// Sends G20 / G21 per the MM / INCH button, only with the machine idle and
+    /// no program or routine (the mode of a running program is never touched).
     fn sync_units(&mut self) {
         if !self.units_pending || !self.connected() || !self.grbl_ready {
             return;
@@ -1526,7 +1526,7 @@ impl App {
         }
     }
 
-    /// Vérifie le programme MEMORY avec les capacités du contrôleur.
+    /// Checks the MEMORY program against the controller capabilities.
     fn recheck_mem(&mut self) {
         self.problems = match &self.prog {
             Some(p) => Translator::new(self.caps.clone()).check(&p.raw),
@@ -1535,10 +1535,10 @@ impl App {
         self.caps_gen += 1;
     }
 
-    /// Vérifie EDIT après chaque modification (et quand les capacités changent).
+    /// Checks EDIT after every change (and when the capabilities change).
     fn recheck_edit(&mut self) {
         let key = (self.edit.rev, self.caps_gen);
-        // pendant la frappe : vérification 0,3 s après la dernière touche (gros programmes)
+        // while typing: check 0.3 s after the last key (large programs)
         let typing = self.edit.last_change.elapsed() < Duration::from_millis(300) && self.edit_checked.is_some_and(|(_, g)| g == self.caps_gen);
         if self.edit_checked != Some(key) && !typing {
             let lines: Vec<String> = self.edit.text.split('\n').map(str::to_string).collect();
@@ -1547,7 +1547,7 @@ impl App {
         }
     }
 
-    /// Raison du blocage de CYCLE START et de la reprise (None = programme exécutable).
+    /// Why CYCLE START and resume are blocked (None = program can run).
     fn blocked(&self) -> Option<String> {
         if self.problems.is_empty() {
             return None;
@@ -1661,7 +1661,7 @@ impl App {
     fn tool_change(&mut self, t: u32, from_file: bool, inch: Option<bool>) {
         let h = self.tool_h(t);
         let desc = self.tools.iter().find(|x| x.num == t).map(|x| x.desc.clone()).unwrap_or_default();
-        // macro M6 : celle de MACHINE > MACROS si elle a été modifiée
+        // M6 macro: the one from MACHINE > MACROS if it was edited
         let tpl = self.macro_text("m6");
         let v = routines::M6Vars { tool: t, h, desc: &desc, tc: self.settings.tc_pos, safe_z: self.settings.safe_z };
         let steps = routines::tool_change_macro(&tpl, &v, from_file);
@@ -1772,7 +1772,7 @@ impl App {
         }
     }
 
-    // ---- Outils -------------------------------------------------------------
+    // ---- Tools -------------------------------------------------------------
 
     fn measure_tool(&mut self, i: usize) {
         if i >= self.tools.len() {
@@ -1796,9 +1796,9 @@ impl App {
         }
     }
 
-    /// CYCLE START en MDI : le petit programme est envoyé comme un fichier
-    /// (SINGLE BLOCK, M6 et fin de mouvement gérés), sans toucher à MEMORY.
-    /// Les commandes système ($) sont envoyées directement.
+    /// CYCLE START in MDI: the small program is sent like a file
+    /// (SINGLE BLOCK, M6 and end of motion handled), without touching MEMORY.
+    /// System commands ($) are sent directly.
     fn run_mdi(&mut self) {
         let raw: Vec<String> = self.mdi.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         if raw.is_empty() {
@@ -1868,7 +1868,7 @@ impl App {
         }
     }
 
-    // ---- Événements -----------------------------------------------------------
+    // ---- Events -----------------------------------------------------------
 
     fn poll_events(&mut self) {
         let mut evs = Vec::new();
@@ -1891,14 +1891,14 @@ impl App {
             Event::Caps(c) => {
                 self.log(t!("[Contrôleur : {}]", "[Controller: {}]", c.summary()));
                 if c.firmware == crate::core::Firmware::GrblHal && self.hal_settings.is_empty() {
-                    // grblHAL décrit ses réglages : noms, unités, groupes
+                    // grblHAL describes its settings: names, units, groups
                     self.send(Cmd::Hidden("$EG".into()));
                     self.send(Cmd::Hidden("$ES".into()));
                 }
                 self.caps = c;
                 self.grbl_ready = true;
-                self.units_pending = true; // unité de l'écran = mode par défaut de la machine
-                self.reanalyze = true; // moteurs doublés (AXS) : temps estimé à refaire
+                self.units_pending = true; // screen unit = default mode of the machine
+                self.reanalyze = true; // doubled motors (AXS): estimated time must be recomputed
                 self.recheck_mem();
             }
             Event::Rx(l) => self.log(l),
@@ -1950,14 +1950,14 @@ impl App {
             },
             Event::Setting(k, v) => {
                 if matches!(k, 11 | 110..=112 | 120..=122) && self.grbl.get(&k) != Some(&v) {
-                    self.reanalyze = true; // temps estimé : nouvelles vitesses / accélérations
+                    self.reanalyze = true; // estimated time: new speeds / accelerations
                 }
                 if (130..=132).contains(&k) && self.settings.env_auto && v > 0.0 {
-                    // course machine du contrôleur (GRBL : de -$13x à 0 en coordonnées machine)
+                    // controller machine travel (GRBL: from -$13x to 0 in machine coordinates)
                     self.settings.env_min[(k - 130) as usize] = -v;
                     self.settings.env_max[(k - 130) as usize] = 0.0;
                 }
-                // On ne remplace pas une valeur que l'utilisateur est en train de modifier.
+                // Don't overwrite a value the user is currently editing.
                 let old = self.grbl.insert(k, v);
                 let e = self.grbl_edit.entry(k).or_insert(v);
                 if old.map_or(true, |o| (*e - o).abs() < 1e-9) {
@@ -2039,7 +2039,7 @@ impl App {
             Event::Disconnected => {
                 self.hal_settings.clear();
                 self.hal_groups.clear();
-                // retour à l'écran de démarrage ; au prochain CONNECT, l'écran POWER UP revient
+                // back to the startup screen; on the next CONNECT, the POWER UP screen comes back
                 self.splash_done = false;
                 self.powered_up = false;
                 self.grbl_ready = false;
@@ -2056,14 +2056,14 @@ impl App {
         }
     }
 
-    // ---- Clavier ---------------------------------------------------------------
+    // ---- Keyboard ---------------------------------------------------------------
 
     fn keys(&mut self, ctx: &egui::Context, a: &mut Acts) {
         if tc::keypad_open(ctx) || self.confirm.is_some() {
             return;
         }
         let events = ctx.input(|i| i.events.clone());
-        // Réglage d'un raccourci (SETTING) : la prochaine touche est enregistrée.
+        // Setting a shortcut (SETTING): the next key is recorded.
         if let Some((act, slot)) = self.key_capture {
             for e in &events {
                 if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e {
@@ -2081,14 +2081,14 @@ impl App {
                 continue;
             }
             if !pressed {
-                // fin du jog continu « homme mort »
+                // end of the "dead man" continuous jog
                 if self.continuous && !typing && self.settings.keys.find_jog_release(key).is_some() {
                     a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
                 }
                 continue;
             }
             let Some(act) = self.settings.keys.find(key, modifiers) else { continue };
-            // Pendant une saisie, seuls les raccourcis avec Ctrl ou Alt marchent.
+            // While typing, only shortcuts with Ctrl or Alt work.
             if typing && !(modifiers.ctrl || modifiers.command || modifiers.alt) {
                 continue;
             }
@@ -2111,7 +2111,7 @@ impl App {
         }
     }
 
-    /// Raccourci à écrire sur un bouton (vide si l'option est coupée ou s'il n'y en a pas).
+    /// Shortcut to write on a button (empty if the option is off or there is none).
     fn key_label(&self, act: keys::Action) -> String {
         if self.settings.show_keys {
             self.settings.keys.label(act)
@@ -2120,7 +2120,7 @@ impl App {
         }
     }
 
-    /// Écrit le raccourci en petit au bas d'un bouton.
+    /// Writes the shortcut in small text at the bottom of a button.
     fn key_hint(&self, ui: &egui::Ui, r: &egui::Response, act: keys::Action) {
         let k = self.key_label(act);
         if !k.is_empty() {
@@ -2128,11 +2128,11 @@ impl App {
         }
     }
 
-    // ---- Suivi du bloc exécuté -----------------------------------------------------
+    // ---- Tracking the running block -----------------------------------------------------
 
-    /// GRBL ne dit pas quelle ligne il exécute (le tampon a ~15 blocs d'avance) :
-    /// on retrouve le segment du parcours sur lequel se trouve l'outil,
-    /// en avançant seulement, parmi les lignes déjà acceptées.
+    /// GRBL doesn't say which line it is running (the buffer is ~15 blocks ahead):
+    /// we find the toolpath segment the tool is on,
+    /// moving forward only, among the lines already accepted.
     fn track_exec(&mut self) {
         let Some(p) = &self.prog else { return };
         let segs = &p.an.segs;
@@ -2143,11 +2143,11 @@ impl App {
         let prev = self.track_prev;
         let mv = [pos[0] - prev[0], pos[1] - prev[1], pos[2] - prev[2]];
         let moving = norm(mv) > 0.002;
-        // Fenêtre proche : bloc courant + bloc de mouvement suivant
+        // Near window: current block + next motion block
         let cur_line = segs[self.exec_seg].line;
         let next_line = segs[self.exec_seg..].iter().map(|sg| sg.line).find(|l| *l > cur_line).unwrap_or(cur_line);
         let near_end = segs[self.exec_seg..].iter().position(|sg| sg.line > next_line).map_or(segs.len(), |k| self.exec_seg + k);
-        // Fenêtre large : tout ce que GRBL a déjà accepté
+        // Wide window: everything GRBL has already accepted
         let limit = self.acked as u32;
         let far_end = segs[self.exec_seg..].iter().take(20_000).position(|sg| sg.line > limit).map_or((self.exec_seg + 20_000).min(segs.len()), |k| self.exec_seg + k);
         let score = |j: usize| -> f64 {
@@ -2155,14 +2155,14 @@ impl App {
             let a = sg.a.map(|v| v as f64);
             let b = sg.b.map(|v| v as f64);
             let mut d = dist_seg(pos, a, b);
-            // un segment parcouru à l'envers ne peut pas être le bon (aller-retour)
+            // a segment travelled backwards can't be the right one (back and forth)
             if moving && dot(mv, [b[0] - a[0], b[1] - a[1], b[2] - a[2]]) < 0.0 {
                 d += 5.0;
             }
             d
         };
-        // 1) sur le parcours, près du bloc courant ; 2) sur le parcours, plus loin ;
-        // 3) sinon le plus proche du bloc courant / suivant, s'il est raisonnable.
+        // 1) on the path, near the current block; 2) on the path, further on;
+        // 3) otherwise the closest to the current / next block, if reasonable.
         let found = (self.exec_seg..near_end.max(self.exec_seg + 1).min(segs.len()))
             .find(|&j| score(j) < 0.1)
             .or_else(|| (near_end..far_end).find(|&j| score(j) < 0.1))
@@ -2182,12 +2182,12 @@ impl App {
         }
     }
 
-    /// Ligne affichée comme active : celle qu'exécute la machine, sinon la dernière acceptée.
+    /// Line shown as active: the one the machine is running, otherwise the last accepted.
     fn active_line(&self) -> usize {
         self.exec_line.unwrap_or(self.acked)
     }
 
-    /// (départ, arrivée) du bloc actif en mm, repère pièce.
+    /// (start, end) of the active block in mm, work coordinates.
     fn active_move(&self) -> Option<([f64; 3], [f64; 3])> {
         let p = self.prog.as_ref()?;
         let line = self.exec_line? as u32;
@@ -2291,7 +2291,7 @@ impl App {
                     }
                 }
                 UiAct::GotoProblem(l) => {
-                    // EDIT doit montrer le programme MEMORY (sauf modification en cours d'un autre)
+                    // EDIT must show the MEMORY program (unless another one is being edited)
                     if let Some(p) = &self.prog {
                         let same = self.edit.name == p.name && self.edit.path == p.path;
                         if !same && !self.edit.dirty {
@@ -2313,7 +2313,7 @@ impl App {
                         let t = l.trim();
                         let already = t.starts_with('(') && t.ends_with(')') && t.matches('(').count() == 1;
                         if !t.is_empty() && !already {
-                            // GRBL n'accepte pas de parenthèses imbriquées dans un commentaire
+                            // GRBL doesn't accept nested parentheses in a comment
                             let body: String = t.chars().filter(|c| *c != '(' && *c != ')').collect();
                             lines[n] = t!("({body} — désactivé)", "({body} — disabled)");
                             e.replace_text(lines.join("\n"));
@@ -2323,7 +2323,7 @@ impl App {
                     }
                 }
                 UiAct::ViewEmulation => {
-                    // état modal reconstruit depuis le début (cycle actif, R, Q, Z...)
+                    // modal state rebuilt from the start (active cycle, R, Q, Z...)
                     let e = &self.edit;
                     let n = line_of_char(&e.text, e.cursor.1);
                     let lines: Vec<&str> = e.text.split('\n').collect();
@@ -2335,7 +2335,7 @@ impl App {
                     if self.streaming || self.routine.is_some() {
                         continue;
                     }
-                    // Sans reset GRBL : les moteurs restent actifs, les origines sont gardées.
+                    // No GRBL reset: motors stay enabled, origins are kept.
                     if self.alarm.is_some() || self.st.state == "Alarm" {
                         self.send(Cmd::Line("$X".into()));
                     }
@@ -2356,7 +2356,7 @@ impl App {
                     if self.streaming {
                         continue;
                     }
-                    // EDIT montre le programme de MEMORY s'il n'y a rien d'autre en cours
+                    // EDIT shows the MEMORY program if nothing else is in progress
                     if let Some(p) = &self.prog {
                         let same = self.edit.name == p.name && self.edit.path == p.path;
                         if !same && !self.edit.dirty {
@@ -2372,7 +2372,7 @@ impl App {
                     self.screen = Screen::Edit;
                 }
                 UiAct::VpsToListProg(name, text) => {
-                    // nom libre dans le dossier machine : pièce.nc, pièce-2.nc, ...
+                    // free name in the machine folder: part.nc, part-2.nc, ...
                     let dir = PathBuf::from(&self.settings.prog_dir);
                     let (stem, ext) = name.rsplit_once('.').map_or((name.clone(), "nc".to_string()), |(a, b)| (a.to_string(), b.to_string()));
                     let mut file = format!("{stem}.{ext}");
@@ -2509,7 +2509,7 @@ impl App {
 
 
 // ---------------------------------------------------------------------------
-// Dessin
+// Drawing
 // ---------------------------------------------------------------------------
 
 const AXIS_COL: [Color32; 3] = [Color32::from_rgb(240, 95, 95), Color32::from_rgb(95, 215, 115), Color32::from_rgb(95, 155, 255)];
@@ -2518,7 +2518,7 @@ fn head(t: &str) -> RichText {
     RichText::new(t).size(12.5).strong().color(DIM)
 }
 
-/// Petite statistique : libellé au-dessus, valeur dessous.
+/// Small statistic: label above, value below.
 fn stat(ui: &mut egui::Ui, label: &str, value: String, col: Color32) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -2532,7 +2532,7 @@ fn vsep(ui: &mut egui::Ui, h: f32) {
     ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0_f32, LINE));
 }
 
-/// Tuile de l'écran MEM : grande valeur, jauge, lignes de détail.
+/// MEM screen tile: big value, gauge, detail lines.
 fn tile(ui: &mut egui::Ui, title: &str, value: &str, unit: &str, vcol: Color32, gauge: Option<(f32, Color32)>, lines: &[(String, Color32)]) {
     tc::card(ui, title, |ui| {
         ui.set_min_width(ui.available_width());
@@ -2612,7 +2612,7 @@ impl eframe::App for App {
         self.left_panel(ctx, &mut a);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
-            // Programme en cours (CYCLE START) : rien ne se modifie, on peut seulement regarder.
+            // Program running (CYCLE START): nothing can be changed, only viewed.
             let lock = self.streaming;
             let locked_page = matches!(self.screen, Screen::Offset | Screen::Tool | Screen::Vps)
                 || (self.screen == Screen::Machine && self.mach_sub != MachSub::Alarms);
@@ -2640,7 +2640,7 @@ impl eframe::App for App {
         tc::keypad_window(ctx);
         self.apply(a, ctx);
 
-        // $# régulier sur les écrans qui affichent les décalages
+        // regular $# on the screens that show offsets
         let idle = self.st.state == "Idle" || self.st.state == "Alarm";
         if self.connected()
             && idle
@@ -2656,9 +2656,9 @@ impl eframe::App for App {
 }
 
 impl App {
-    // ---- Barres et panneaux ---------------------------------------------------------
+    // ---- Bars and panels ---------------------------------------------------------
 
-    /// Bloc d'état machine, de la couleur de l'état (Idle, Run, Hold, Alarm...).
+    /// Machine state block, in the state color (Idle, Run, Hold, Alarm...).
     fn state_block(&self, ui: &mut egui::Ui) {
         let state = if self.st.sub.is_empty() { self.st.state.clone() } else { format!("{}:{}", self.st.state, self.st.sub) };
         let state = if self.connected() { state } else { "OFFLINE".to_string() };
@@ -2670,7 +2670,7 @@ impl App {
         p.text(rect.center(), Align2::CENTER_CENTER, state.to_uppercase(), FontId::proportional(18.0), txt);
     }
 
-    /// Nom de la page active, affiché au centre du bandeau.
+    /// Name of the active page, shown in the middle of the top bar.
     fn page_title(&self) -> String {
         let name = MAIN_SCREENS.iter().find(|(s, _)| *s == self.screen).map_or("", |(_, l)| l);
         if self.screen == Screen::Machine {
@@ -2681,8 +2681,8 @@ impl App {
         }
     }
 
-    /// Bandeau du haut. Ligne 1 : logo · page active · état et unité.
-    /// Ligne 2 : RESET ALARM, connexion, SINGLE BLOCK / OPTION STOP / BLOCK DELETE.
+    /// Top bar. Row 1: logo · active page · state and unit.
+    /// Row 2: RESET ALARM, connection, SINGLE BLOCK / OPTION STOP / BLOCK DELETE.
     fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let c = self.connected();
         let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(10.0, 8.0));
@@ -2691,7 +2691,7 @@ impl App {
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    // affichage + mode de la machine (G20 / G21, envoyé dès qu'elle est au repos)
+                    // display + machine mode (G20 / G21, sent as soon as it is idle)
                     if tc::choice(ui, &mut self.settings.inch, true, "INCH", vec2(74.0, 36.0)) | tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 36.0)) {
                         self.units_pending = true;
                     }
@@ -2744,7 +2744,7 @@ impl App {
         });
     }
 
-    /// Écran de démarrage : logo, version, choix du port et Connecter.
+    /// Startup screen: logo, version, port choice and Connect.
     fn splash(&mut self, ctx: &egui::Context, a: &mut Acts) {
         egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::FOND)).show(ctx, |ui| {
             let h = ui.available_height();
@@ -2770,7 +2770,7 @@ impl App {
         });
     }
 
-    /// Clavier sur l'écran POWER UP : RESET, FEED HOLD, et CYCLE START = HOME ALL.
+    /// Keyboard on the POWER UP screen: RESET, FEED HOLD, and CYCLE START = HOME ALL.
     fn power_up_keys(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let pressed: Vec<(egui::Key, egui::Modifiers)> = ctx.input(|i| {
             i.events
@@ -2793,8 +2793,8 @@ impl App {
         }
     }
 
-    /// Écran POWER UP (comme sur une commande industrielle) : après la connexion, ZERO RETURN ($H) avant tout
-    /// mouvement. Sans fins de course ($22=0) : déverrouiller ($X) pour continuer.
+    /// POWER UP screen (as on an industrial control): after connecting, ZERO RETURN ($H) before any
+    /// motion. Without limit switches ($22=0): unlock ($X) to continue.
     fn power_up(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let state = self.st.state.clone();
         let homing = state == "Home";
@@ -2873,7 +2873,7 @@ impl App {
                         self.log(t!("[POWER UP : interface ouverte sans homing, machine verrouillée]", "[POWER UP: interface opened without homing, machine locked]"));
                     }
                 });
-                // console : erreurs (error:5 = homing désactivé, ALARM...) visibles ici
+                // console: errors (error:5 = homing disabled, ALARM...) visible here
                 ui.add_space(12.0);
                 egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
                     ui.set_width(760.0);
@@ -2887,7 +2887,7 @@ impl App {
         });
     }
 
-    /// Port, vitesse, rafraîchir, CONNECT (bandeau et écran de démarrage).
+    /// Port, baud rate, refresh, CONNECT (top bar and startup screen).
     fn port_picker(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         egui::ComboBox::from_id_salt("port").width(160.0).selected_text(RichText::new(&self.port).strong()).show_ui(ui, |ui| {
             for p in &self.ports {
@@ -2895,7 +2895,7 @@ impl App {
             }
         });
         if self.port == TCP_PORT {
-            // carte grblHAL réseau : adresse au lieu de la vitesse
+            // networked grblHAL board: address instead of baud rate
             ui.add(egui::TextEdit::singleline(&mut self.settings.tcp_addr).hint_text("192.168.5.1:23").desired_width(170.0).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center))
                 .on_hover_text(t!("Adresse IP de la carte grblHAL (port 23 si absent)", "IP address of the grblHAL board (port 23 if omitted)"));
         } else {
@@ -2913,7 +2913,7 @@ impl App {
         }
     }
 
-    /// Rangée des touches de mode, en haut sous le bandeau.
+    /// Row of mode keys, at the top under the top bar.
     fn nav_bar(&mut self, ctx: &egui::Context) {
         let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 0.0, bottom: 8.0 });
         egui::TopBottomPanel::top("nav").frame(frame).show(ctx, |ui| {
@@ -2943,7 +2943,7 @@ impl App {
         }
     }
 
-    /// Onglet MACHINE : PARAMETERS, SETTING, ALARMS, CURRENT COMMANDS.
+    /// MACHINE tab: PARAMETERS, SETTING, ALARMS, CURRENT COMMANDS.
     fn screen_machine_tab(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -2999,7 +2999,7 @@ impl App {
         egui::TopBottomPanel::bottom("panel").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let bh = 78.0;
-                // Programme bloqué : CYCLE START ne peut que reprendre / continuer, pas démarrer MEMORY
+                // Program blocked: CYCLE START can only resume / continue, not start MEMORY
                 let starts_mem = !self.streaming && !self.paused && self.routine.is_none() && self.screen != Screen::Mdi && self.st.state != "Hold";
                 let why = self.blocked().filter(|_| starts_mem);
                 let r = tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c && why.is_none());
@@ -3064,7 +3064,7 @@ impl App {
                             a.cmds.push(Cmd::Line(format!("M4S{rpm:.0}")));
                         }
                         ui.add_space(6.0);
-                        // allumé = couleur, éteint = gris
+                        // on = color, off = gray
                         let (flood, mist) = (self.st.acc.contains('F'), self.st.acc.contains('M'));
                         let csz = vec2(84.0, 40.0);
                         let on = |b: bool| if b { Color32::from_rgb(25, 120, 190) } else { CARD_HI };
@@ -3102,7 +3102,7 @@ impl App {
                         });
                     });
                     for i in 0..3 {
-                        // DRO : monospace, grand, sur fond FOND
+                        // DRO: monospace, large, on FOND background
                         egui::Frame::none().fill(theme::FOND).rounding(3.0).inner_margin(egui::Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -3125,7 +3125,7 @@ impl App {
                         });
                     }
                 });
-                // --- Actions machine
+                // --- Machine actions
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let w = ((ui.available_width() - 12.0) / 3.0).floor();
@@ -3139,7 +3139,7 @@ impl App {
                         a.ui.push(UiAct::NextTool);
                     }
                 });
-                // --- Manivelle et jog
+                // --- Handwheel and jog
                 tc::card(ui, "", |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -3152,8 +3152,8 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        // « 0.0001 » (pouces) doit tenir dans le bouton : sinon le panneau s'élargit
-                        // et laisse une bande noire non peinte à côté de la zone centrale.
+                        // "0.0001" (inches) must fit in the button: otherwise the panel widens
+                        // and leaves an unpainted black band next to the central area.
                         ui.spacing_mut().button_padding.x = 2.0;
                         let w = ((ui.available_width() - 16.0) / 5.0).floor();
                         for i in 0..5 {
@@ -3226,7 +3226,7 @@ impl App {
                 ui.end_row();
             }
         });
-        // Jog continu « homme mort » : il s'arrête dès qu'on relâche.
+        // "Dead man" continuous jog: it stops as soon as the button is released.
         match (self.jog_held, down) {
             (None, Some(j)) if free => {
                 a.ui.push(UiAct::Jog(j.0, j.1));
@@ -3379,7 +3379,7 @@ impl App {
         }
     }
 
-    // ---- Écran MEM (exécution) ---------------------------------------------------------
+    // ---- MEM screen (running) ---------------------------------------------------------
 
     fn screen_memory(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         if self.prog.is_none() {
@@ -3399,7 +3399,7 @@ impl App {
         let conn = self.connected();
         self.mem_header(ui);
 
-        // --- Commandes : fichier, SINGLE BLOCK / OPTION STOP / BLOCK DELETE, reprise
+        // --- Controls: file, SINGLE BLOCK / OPTION STOP / BLOCK DELETE, resume
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, !run).on_hover_text(tr("Choisir un programme dans la machine")).clicked() {
@@ -3455,7 +3455,7 @@ impl App {
                 ui.allocate_new_ui(UiBuilder::new().max_rect(rest), |ui| self.memory_graphics(ui));
             }
             MemView::Check => {
-                // PROGRAM CHECK : programme + distance to go à gauche, graphique à droite
+                // PROGRAM CHECK: program + distance to go on the left, graphic on the right
                 let gap = 10.0;
                 let lw = (rest.width() * 0.5).floor();
                 let dtg_h = 178.0;
@@ -3482,7 +3482,7 @@ impl App {
         ui.allocate_rect(rest, Sense::hover());
     }
 
-    /// Programme à gauche, panneau SOUS-PROGRAMME à droite (s'il est visible).
+    /// Program on the left, SUB-PROGRAM panel on the right (if visible).
     fn split_sub(r: Rect, show: bool) -> (Rect, Option<Rect>) {
         if !show {
             return (r, None);
@@ -3492,8 +3492,8 @@ impl App {
         (left, Some(Rect::from_min_max(pos2(r.max.x - w, r.min.y), r.max)))
     }
 
-    /// Contenu du panneau SOUS-PROGRAMME : routine (M6, palpage) ou ligne en cours
-    /// qui utilise une fonction étendue (émulée ou native).
+    /// Content of the SUB-PROGRAM panel: routine (M6, probing) or current line
+    /// using an extended feature (emulated or native).
     fn sub_info(&self) -> Option<SubInfo> {
         if let Some(r) = &self.routine {
             let left = r.steps.len();
@@ -3518,7 +3518,7 @@ impl App {
                 if n == 0 {
                     return None;
                 }
-                // sous-ligne en cours : celle qui suit la dernière terminée
+                // current sub-line: the one after the last finished
                 let cur = match self.sub_at {
                     Some(at) if at.source == line => (at.sub + 1).min(n - 1),
                     _ => 0,
@@ -3536,7 +3536,7 @@ impl App {
         }
     }
 
-    /// Expansion de la ligne en cours, état modal reconstruit (recalculée quand la ligne change).
+    /// Expansion of the current line, modal state rebuilt (recomputed when the line changes).
     fn refresh_sub_cache(&mut self) {
         if !self.streaming || self.mdi_running {
             self.sub_cache = None;
@@ -3547,7 +3547,7 @@ impl App {
             return;
         }
         let Some(p) = self.prog.as_ref() else { return };
-        // repart du traducteur déjà avancé si la ligne est plus loin (cas normal), sinon du début
+        // restart from the already-advanced translator if the line is further on (normal case), otherwise from the start
         let mut st = match self.sub_tr.take() {
             Some((next, g, t)) if g == self.caps_gen && next <= line => (next, t),
             _ => (0, Translator::new(self.caps.clone())),
@@ -3586,7 +3586,7 @@ impl App {
         });
     }
 
-    /// Liste du programme : ligne active (bleu) ou ligne de départ (jaune), toucher = choisir N.
+    /// Program list: active line (blue) or start line (yellow), touch = choose N.
     fn memory_listing(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.prog else { return };
         let run = self.streaming;
@@ -3641,7 +3641,7 @@ impl App {
         }
     }
 
-    /// Vues prédéfinies du graphique.
+    /// Preset graphic views.
     fn view_buttons(ui: &mut egui::Ui, g: &mut Gfx, size: Vec2) {
         for (name, yaw, pitch) in [("TOP", 0.0f32, 90.0f32), ("FRONT", 0.0, 0.0), ("SIDE", -90.0, 0.0), ("ISO", -35.0, 35.0)] {
             if tc::btn(ui, name, size, CARD_HI, true).clicked() {
@@ -3716,7 +3716,7 @@ impl App {
         self.mem_tiles(ui);
     }
 
-    /// DISTANCE TO GO et position pièce.
+    /// DISTANCE TO GO and work position.
     fn dtg_card(&self, ui: &mut egui::Ui) {
         let inch = self.settings.inch;
         let run = self.streaming && !self.mdi_running;
@@ -3756,7 +3756,7 @@ impl App {
         });
     }
 
-    /// Tuiles broche, avance, outil, temps et codes actifs.
+    /// Spindle, feed, tool, time and active code tiles.
     fn mem_tiles(&mut self, ui: &mut egui::Ui) {
         let inch = self.settings.inch;
         let u = unit_f(inch);
@@ -3764,7 +3764,7 @@ impl App {
         let ov = self.st.ov;
         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
 
-        // --- Valeurs du bloc
+        // --- Block values
         let line = if run { self.active_line() } else { self.restart_line };
         let (pf, ps, pdir, ptool, next) = self.mem_info(line).map(|i| (i.feed_mm, i.s, i.spindle, i.tool, i.next_tool)).unwrap_or((0.0, 0.0, 5, 0, None));
         let acc = self.st.acc.clone();
@@ -3842,7 +3842,7 @@ impl App {
             );
         });
 
-        // --- Codes actifs
+        // --- Active codes
         tc::card(ui, tr("CODES ACTIFS"), |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -3874,7 +3874,7 @@ impl App {
         });
     }
 
-    // ---- Parcours (GRAPHICS et aperçu MEM) ----------------------------------------------
+    // ---- Toolpath (GRAPHICS and MEM preview) ----------------------------------------------
 
     fn path_view(&mut self, ui: &mut egui::Ui, size: Vec2, view: GView) {
         let mut g = match view {
@@ -3886,7 +3886,7 @@ impl App {
         let rect = resp.rect;
         painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
         painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
-        // Deux doigts : zoom + déplacement. Un doigt / clic gauche : rotation.
+        // Two fingers: zoom + pan. One finger / left click: rotate.
         let mt = ui.input(|i| i.multi_touch());
         if let Some(m) = mt.filter(|_| resp.contains_pointer() || resp.dragged()) {
             g.zoom = (g.zoom * m.zoom_delta).clamp(0.05, 80.0);
@@ -3961,7 +3961,7 @@ impl App {
         };
         let painter = painter.with_clip_rect(rect.shrink(1.0));
 
-        // Boîte d'étendue
+        // Extent box
         let faint = Stroke::new(1.0_f32, Color32::from_rgb(45, 55, 70));
         for i in 0..8usize {
             for b in [1usize, 2, 4] {
@@ -3970,7 +3970,7 @@ impl App {
                 }
             }
         }
-        // Course de la machine (SETTING, ou $130-$132 en AUTO), ramenée au repère pièce
+        // Machine travel (SETTING, or $130-$132 in AUTO), brought to work coordinates
         let wco = self.st.wco;
         let env_lo: [f32; 3] = std::array::from_fn(|k| (self.settings.env_min[k] - wco[k]) as f32);
         let env_hi: [f32; 3] = std::array::from_fn(|k| (self.settings.env_max[k] - wco[k]) as f32);
@@ -3989,7 +3989,7 @@ impl App {
             }
         }
         let outside = |v: [f32; 3]| has_env && (0..3).any(|k| v[k] < env_lo[k] - 0.01 || v[k] > env_hi[k] + 0.01);
-        // Axes à l'origine pièce
+        // Axes at the work origin
         let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(mx[2] - mn[2]).max(1.0) * 0.12;
         let o = to_s([0.0; 3]);
         for k in 0..3 {
@@ -3999,7 +3999,7 @@ impl App {
             painter.line_segment([o, pe], Stroke::new(2.0_f32, AXIS_COL[k]));
             painter.text(pe, Align2::LEFT_BOTTOM, AXES[k], FontId::proportional(14.0), AXIS_COL[k]);
         }
-        // Parcours : fait / bloc en cours / à faire
+        // Toolpath: done / current block / to do
         let mem_run = self.streaming && !self.mdi_running;
         let progress = !mdi && (mem_run || self.acked > 0);
         let done = if mem_run { self.active_line() } else { self.acked } as u32;
@@ -4009,7 +4009,7 @@ impl App {
             if Some(s.line) == cur_line {
                 painter.line_segment([a, b], Stroke::new(3.5_f32, Color32::from_rgb(255, 255, 255)));
             } else if outside(s.a) || outside(s.b) {
-                // hors de la course de la machine
+                // outside the machine travel
                 painter.line_segment([a, b], Stroke::new(2.0_f32, theme::ETAT_ALARME));
             } else if s.rapid {
                 painter.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)), 5.0, 4.0));
@@ -4018,7 +4018,7 @@ impl App {
                 painter.line_segment([a, b], Stroke::new(1.5_f32, col));
             }
         }
-        // Outil : point + tige vers le haut
+        // Tool: point + shank pointing up
         let wp = self.st.wpos.map(|v| v as f32);
         let t = to_s(wp);
         let top = to_s([wp[0], wp[1], wp[2] + len * 0.9]);
@@ -4040,7 +4040,7 @@ impl App {
         }
     }
 
-    // ---- Écrans ---------------------------------------------------------------------------
+    // ---- Screens ---------------------------------------------------------------------------
 
     fn memory_graphics(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -4177,7 +4177,7 @@ impl App {
                     ui.label(head(t));
                 }
                 ui.end_row();
-                // G59.1 à G59.3 : seulement si le contrôleur les a (grblHAL)
+                // G59.1 to G59.3: only if the controller has them (grblHAL)
                 let n_wcs = if self.caps.extra_wcs { 9 } else { 6 };
                 for n in 0..n_wcs {
                     let name = if n < 6 { format!("G{}", 54 + n) } else { format!("G59.{}", n - 5) };
@@ -4318,17 +4318,17 @@ impl App {
     fn screen_edit(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let run = self.streaming;
         let can = !run;
-        // lignes incompatibles avec ce contrôleur : surlignées en rouge
+        // lines incompatible with this controller: highlighted in red
         let bad: HashSet<usize> = self.edit_problems.iter().map(|p| p.line).collect();
         let mut close_emu = false;
         let emu = self.emu_view.clone();
         let e = &mut self.edit;
 
-        // --- Barre de fichier et d'édition
+        // --- File and edit bar
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let sz = vec2(118.0, 44.0);
-            // les programmes entrent seulement par LIST PROG (NEW, IMPORT, LOAD)
+            // programs only come in through LIST PROG (NEW, IMPORT, LOAD)
             if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, true).on_hover_text(t!("Nouveau programme, importer ou ouvrir : dans LIST PROG", "New program, import or open: in LIST PROG")).clicked() {
                 a.ui.push(UiAct::GotoListProg);
             }
@@ -4382,7 +4382,7 @@ impl App {
             }
         });
 
-        // --- État
+        // --- State
         let line = line_of_char(&e.text, e.cursor.1) + 1;
         let nlines = e.text.split('\n').count();
         ui.horizontal(|ui| {
@@ -4450,7 +4450,7 @@ impl App {
             });
         }
 
-        // --- Zone de texte avec numéros de ligne
+        // --- Text area with line numbers
         let issues_h = if e.issues.as_ref().is_some_and(|v| !v.is_empty()) { 170.0 } else { 0.0 };
         let ed_h = (ui.available_height() - issues_h).max(120.0);
         let font = FontId::monospace(16.0);
@@ -4490,7 +4490,7 @@ impl App {
             sa.show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    // Numéros de ligne (rouge = erreur, jaune = avertissement, bleu = info)
+                    // Line numbers (red = error, yellow = warning, blue = info)
                     let mut gut = egui::text::LayoutJob::default();
                     for n in 0..nlines {
                         let col = match marks.get(&n) {
@@ -4536,7 +4536,7 @@ impl App {
             e.typed();
         }
 
-        // --- Remarques de VÉRIFIER
+        // --- CHECK notes
         if let Some(v) = &e.issues {
             if !v.is_empty() {
                 let mut goto = None;
@@ -4733,13 +4733,13 @@ impl App {
     fn screen_mdi(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let c = self.connected();
         let ok = c && !self.streaming && self.routine.is_none();
-        // Bloqué pendant qu'un programme roule (MEMORY ou MDI).
+        // Locked while a program is running (MEMORY or MDI).
         let editable = !self.streaming;
         let mut run = false;
         let full_w = ui.available_width();
         let hist_w = 300.0;
 
-        // --- Programme MDI (plusieurs lignes) + historique
+        // --- MDI program (several lines) + history
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(full_w - hist_w - 12.0);
@@ -4819,7 +4819,7 @@ impl App {
             a.ui.push(UiAct::CycleStart);
         }
         if self.mdi_graphics {
-            // Parcours du programme MDI (recalculé quand le texte change) + console
+            // MDI program toolpath (recomputed when the text changes) + console
             if self.mdi_an.as_ref().map_or(true, |(t, _)| *t != self.mdi) {
                 let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
                 let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
@@ -4841,7 +4841,7 @@ impl App {
             ui.allocate_rect(rest, Sense::hover());
             return;
         }
-        // --- Clavier G-code tactile + commandes rapides
+        // --- Touch G-code keyboard + quick commands
         ui.horizontal(|ui| {
             egui::Grid::new("mdi-keys").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
                 let rows: [[&str; 10]; 4] = [
@@ -4921,8 +4921,8 @@ impl App {
             egui::Grid::new("set").striped(true).num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                 ui.label(tr("Langue des descriptions (les boutons restent en anglais)"));
                 ui.horizontal(|ui| {
-                    tc::choice(ui, &mut s.english, false, "FRENCH", vec2(110.0, 40.0));
                     tc::choice(ui, &mut s.english, true, "ENGLISH", vec2(110.0, 40.0));
+                    tc::choice(ui, &mut s.english, false, "FRENCH", vec2(110.0, 40.0));
                 });
                 ui.end_row();
                 ui.label(tr("Unités d'affichage (setting 9)"));
@@ -5009,7 +5009,7 @@ impl App {
         });
     }
 
-    /// SETTING : raccourcis clavier modifiables et option d'affichage sur les boutons.
+    /// SETTING: editable keyboard shortcuts and option to show them on buttons.
     fn keys_setting(&mut self, ui: &mut egui::Ui) {
         tc::section(ui, tr("RACCOURCIS CLAVIER"));
         ui.label(RichText::new(tr("Tout se fait au toucher. Ces touches restent disponibles avec un clavier branché ; aucune touche F.")).color(DIM));
@@ -5126,7 +5126,7 @@ impl App {
                 .iter()
                 .map(|(g, l)| (g.to_string(), l.iter().map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string())).collect()))
                 .collect();
-            // axes 4, 5... (Mega 5X, grblHAL) : ajoutés aux groupes d'axes, nommés d'après $I
+            // axes 4, 5... (Mega 5X, grblHAL): added to the axis groups, named from $I
             let letters = self.caps.axis_letters.clone();
             for (_, list) in groups.iter_mut() {
                 let Some(base) = list.first().map(|p| p.0).filter(|b| matches!(b, 100 | 110 | 120 | 130)) else { continue };
@@ -5144,7 +5144,7 @@ impl App {
             if !hal.is_empty() {
                 groups.push(("grblHAL".into(), hal));
             }
-            // réglages que seule la carte connaît : description envoyée par grblHAL ($ES), par groupe ($EG)
+            // settings only the board knows: description sent by grblHAL ($ES), by group ($EG)
             let mut by_group: BTreeMap<String, Vec<(u32, String, PK, String)>> = BTreeMap::new();
             let mut rest = Vec::new();
             for n in &others {
@@ -5166,7 +5166,7 @@ impl App {
             if !rest.is_empty() {
                 groups.push((tr("Autres").into(), rest));
             }
-            // vérification des valeurs de la carte
+            // checking the board values
             let notes = param_notes(&self.grbl, &letters, self.settings.rpm);
             if !notes.is_empty() {
                 banner_frame(ui, Color32::from_rgb(90, 62, 10), |ui| {
@@ -5189,7 +5189,7 @@ impl App {
                         let v = self.grbl_edit.entry(n).or_insert(cur);
                         ui.label(RichText::new(format!("${n}")).monospace().strong());
                         let text = tr(&text).to_string();
-                        // nom donné par la carte grblHAL, en info-bulle
+                        // name given by the grblHAL board, as a tooltip
                         let text = match self.hal_settings.get(&n) {
                             Some(h) if h.name != text => format!("{text}  ·  {}", h.name),
                             _ => text,
@@ -5237,7 +5237,7 @@ impl App {
         });
     }
 
-    /// Étapes d'un palpage avec les réglages actuels (aperçu, rien n'est envoyé).
+    /// Steps of a probing cycle with the current settings (preview, nothing is sent).
     fn probe_steps(&self, k: ProbeKind) -> Vec<routines::Step> {
         let p = self.settings.probe.clone();
         let wcs = p.wcs.clamp(1, 9);
@@ -5250,17 +5250,17 @@ impl App {
             ProbeKind::Bore => routines::bore(&c),
             ProbeKind::Boss => routines::boss(&c),
         };
-        // macros PROBE START / PROBE END autour du cycle
+        // PROBE START / PROBE END macros around the cycle
         routines::probe_with_macros(&self.macro_text("probe_start"), &self.macro_text("probe_end"), steps, &p)
     }
 
-    /// Texte enregistré d'une macro (ou celui par défaut).
+    /// Saved text of a macro (or the default one).
     fn macro_text(&self, id: &str) -> String {
         self.macros.get(id).and_then(|m| m.1.clone()).unwrap_or_else(|| macro_default(id))
     }
 
-    /// MACHINE > MACROS : macros du logiciel (comme les macros d'une commande industrielle). M6, PROBE START et
-    /// PROBE END sont modifiables ; les cycles de palpage sont montrés tels qu'ils seront envoyés.
+    /// MACHINE > MACROS: software macros (like the macros of an industrial control). M6, PROBE START and
+    /// PROBE END are editable; probing cycles are shown exactly as they will be sent.
     fn screen_macros(&mut self, ui: &mut egui::Ui) {
         let run = self.streaming || self.routine.is_some();
         let mut list: Vec<(MacroSel, String)> = EDIT_MACROS.iter().map(|(id, n, _)| (MacroSel::Edit(id), n.to_string())).collect();
@@ -5387,8 +5387,8 @@ impl App {
         });
     }
 
-    /// MACHINE > CALIBRATION : pas par mm de chaque moteur (axes à 1 ou 2 moteurs) et
-    /// équerrage X/Y par 3 points, comme l'assistant de gSender.
+    /// MACHINE > CALIBRATION: steps per mm of each motor (axes with 1 or 2 motors) and
+    /// 3-point X/Y squaring, like the gSender wizard.
     fn screen_calibration(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let free = self.can_move() && self.st.state == "Idle";
         let can_write = self.connected() && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
@@ -5401,7 +5401,7 @@ impl App {
         }
         let doubled: Vec<char> = uniq.iter().copied().filter(|c| letters.iter().filter(|x| *x == c).count() > 1).collect();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            // ---------------- 1) pas par mm
+            // ---------------- 1) steps per mm
             tc::section(ui, &t!("1) PAS PAR MM (STEPS/MM)", "1) STEPS PER MM"));
             ui.label(RichText::new(t!(
                 "Marque la position de l'outil (crayon, ruban), MOVE avance de la distance demandée, mesure la distance réellement parcourue avec une règle ou un pied à coulisse. Axe à 2 moteurs : mesure de chaque côté, chaque moteur a sa valeur.",
@@ -5443,7 +5443,7 @@ impl App {
                     tc::num_field(ui, &mut self.calib.measured[k], &NumSpec::new(t!("Distance mesurée", "Measured distance"), 3).suffix("mm").range(0.001, 5000.0).width(120.0));
                     let old = self.grbl.get(&id).copied();
                     ui.monospace(old.map_or("—".into(), fmt_param));
-                    // garde-fou : une mesure à plus de 20 % de la distance demandée est sûrement une erreur de saisie
+                    // safeguard: a measurement more than 20 % off the commanded distance is surely a typo
                     let m = self.calib.measured[k];
                     let plausible = m > d * 0.8 && m < d * 1.25;
                     let new = old.and_then(|o| calib::steps_per_mm(o, d, m)).filter(|_| plausible);
@@ -5470,7 +5470,7 @@ impl App {
             });
             ui.label(RichText::new(t!("Refais la mesure après APPLY : la nouvelle valeur doit donner la distance demandée.", "Measure again after APPLY: the new value should give the requested distance.")).color(DIM));
 
-            // ---------------- 2) équerrage
+            // ---------------- 2) squaring
             ui.add_space(14.0);
             tc::section(ui, &t!("2) ÉQUERRAGE X / Y (SQUARING)", "2) X / Y SQUARING"));
             ui.label(RichText::new(t!(
@@ -5546,8 +5546,7 @@ impl App {
         });
     }
 
-    /// Fenêtre BUGS : notes à corriger plus tard (bugs.txt).
-    /// Réponse de l'envoi par gh : lien du ticket, ou formulaire dans le navigateur en secours.
+    /// Reply of the gh send: issue link, or the form in the browser as a fallback.
     fn poll_bug_send(&mut self, ctx: &egui::Context) {
         let Some((rx, _)) = &self.bug_send else { return };
         let res = match rx.try_recv() {
@@ -5574,6 +5573,7 @@ impl App {
         }
     }
 
+    /// BUGS window: notes to fix later (bugs.txt).
     fn bugs_window(&mut self, ctx: &egui::Context) {
         if !self.bugs_open {
             return;
@@ -5679,7 +5679,7 @@ impl App {
                 BrowseFor::Export => t!("COPY OUT : {}", "COPY OUT: {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
                 BrowseFor::SaveAs => tr("Enregistrer sous").to_string(),
             };
-            // titre de taille normale (un grand titre débordait sur le contenu), hauteur limitée à l'écran
+            // normal-size title (a big title overflowed onto the content), height limited to the screen
             let max_h = (ctx.screen_rect().height() - 140.0).max(300.0);
             egui::Window::new(RichText::new(&title).strong())
                 .id(egui::Id::new("file-browser"))
@@ -5706,7 +5706,7 @@ impl App {
                             nav = Some(usb);
                         }
                     });
-                    // chemin sur sa propre ligne, coupé s'il est long
+                    // path on its own line, wrapped if long
                     ui.add(egui::Label::new(RichText::new(b.dir.display().to_string()).monospace().color(DIM)).wrap());
                     if b.purpose == BrowseFor::Export {
                         ui.horizontal(|ui| {
@@ -5804,7 +5804,7 @@ mod tests {
 
     #[test]
     fn verification_parametres_mpcnc() {
-        // valeurs lues sur la MPCNC (GRBL Mega 5X, X et Y doubles)
+        // values read on the MPCNC (GRBL Mega 5X, X and Y doubled)
         let g: BTreeMap<u32, f64> = [(13, 0.0), (20, 1.0), (21, 0.0), (22, 1.0), (30, 1000.0), (100, 198.342), (101, 198.342), (103, 200.0), (104, 200.0), (110, 4000.0), (113, 6000.0), (130, 620.0), (133, 620.0)]
             .into_iter()
             .collect();

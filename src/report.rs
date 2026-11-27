@@ -1,15 +1,15 @@
-//! Rapport de bug GitHub : adresse du formulaire `.github/ISSUE_TEMPLATE/bug_report.yml`
-//! pré-remplie (version, firmware, OS, description). Rien n'est envoyé : le navigateur
-//! ouvre le formulaire, l'utilisateur relit et valide lui-même.
+//! GitHub bug report: sends the issue directly with `gh` when it is logged in, otherwise
+//! opens the `.github/ISSUE_TEMPLATE/bug_report.yml` form pre-filled (version, firmware,
+//! OS, description) in the browser, where the user reviews and submits it.
 
-/// Dépôt du projet (champ `repository` du Cargo.toml).
+/// Project repository (`repository` field of Cargo.toml).
 pub const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Longueur max d'un champ texte, pour garder l'adresse sous ~8 ko.
+/// Max length of a text field, to keep the address under ~8 KB.
 const MAX_FIELD: usize = 1500;
 
-/// Encodage « pourcent » d'une valeur de requête (UTF-8, RFC 3986).
+/// Percent-encoding of a query value (UTF-8, RFC 3986).
 pub fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
@@ -29,7 +29,7 @@ fn cut(s: &str) -> &str {
     }
 }
 
-/// Nom du système : `PRETTY_NAME` de /etc/os-release, puis OS et architecture.
+/// System name: `PRETTY_NAME` from /etc/os-release, then OS and architecture.
 pub fn os_name() -> String {
     let pretty = std::fs::read_to_string("/etc/os-release").ok().and_then(|t| pretty_name(&t));
     let base = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
@@ -47,7 +47,7 @@ fn pretty_name(os_release: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Adresse du formulaire de bug pré-rempli. Le titre est tiré de la description.
+/// Address of the pre-filled bug form. The title is taken from the description.
 pub fn issue_url(firmware: &str, os: &str, description: &str) -> String {
     let description = cut(description.trim());
     let title = title_of(description);
@@ -60,13 +60,13 @@ pub fn issue_url(firmware: &str, os: &str, description: &str) -> String {
     url
 }
 
-/// Titre du ticket : « [Bug] » + première ligne de la description (80 caractères max).
+/// Issue title: "[Bug]" + first line of the description (80 characters max).
 pub fn title_of(description: &str) -> String {
     let first = description.trim().lines().next().unwrap_or("").trim();
     format!("[Bug] {}", first.chars().take(80).collect::<String>()).trim_end().to_string()
 }
 
-/// Corps du ticket envoyé par `gh`, avec les mêmes rubriques que le formulaire.
+/// Issue body sent by `gh`, with the same sections as the form.
 pub fn issue_body(firmware: &str, os: &str, description: &str) -> String {
     let d = cut(description.trim());
     let d = if d.is_empty() { "_(à compléter / to be completed)_" } else { d };
@@ -81,13 +81,13 @@ pub fn issue_body(firmware: &str, os: &str, description: &str) -> String {
     )
 }
 
-/// `owner/repo` tiré de l'adresse du dépôt.
+/// `owner/repo` taken from the repository address.
 fn repo_slug() -> &'static str {
     REPO.trim_end_matches('/').trim_start_matches("https://github.com/")
 }
 
-/// Crée le ticket directement avec `gh` (GitHub CLI connecté). Bloquant : à lancer
-/// dans un fil. Retourne l'adresse du ticket créé, ou l'erreur (gh absent, pas connecté…).
+/// Creates the issue directly with `gh` (logged-in GitHub CLI). Blocking: run it
+/// in a thread. Returns the address of the created issue, or the error (no gh, not logged in…).
 pub fn send_with_gh(firmware: &str, os: &str, description: &str) -> Result<String, String> {
     let title = title_of(description);
     let body = issue_body(firmware, os, description);
@@ -100,7 +100,7 @@ pub fn send_with_gh(firmware: &str, os: &str, description: &str) -> Result<Strin
         c.stdin(std::process::Stdio::null()).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output()
     };
     let out = run(true).map_err(|e| format!("gh : {e}"))?;
-    // dépôt sans étiquette « bug » : on réessaie sans
+    // repository without a "bug" label: try again without it
     let out = if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("label") {
         run(false).map_err(|e| format!("gh : {e}"))?
     } else {
@@ -115,8 +115,8 @@ pub fn send_with_gh(firmware: &str, os: &str, description: &str) -> Result<Strin
     }
 }
 
-/// Ouvre l'adresse dans le navigateur par défaut du bureau (`xdg-open`, puis `gio open`).
-/// Sert pour les navigateurs en snap ou flatpak, que l'ouverture intégrée d'egui rate sans erreur.
+/// Opens the address in the desktop's default browser (`xdg-open`, then `gio open`).
+/// Needed for snap or flatpak browsers, which egui's built-in opener misses silently.
 pub fn open_in_browser(url: &str) -> Result<(), String> {
     let tries: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
         &[("open", &[])]
@@ -136,7 +136,7 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
             .spawn()
         {
             Ok(mut child) => {
-                // attendre dans un fil à part : pas de processus zombie, pas de blocage de l'interface
+                // wait in a separate thread: no zombie process, the interface doesn't block
                 std::thread::spawn(move || child.wait());
                 return Ok(());
             }
@@ -159,10 +159,10 @@ mod tests {
         assert!(u.contains("&firmware=GRBL%201.1l%20%C2%B7%205%20axes"));
         assert!(u.contains("&title=%5BBug%5D%20%5BVPS%5D%20boutons%20cach%C3%A9s&"), "{u}");
         assert!(!u.contains(' ') && !u.contains('\n'));
-        // description vide : pas de champ, titre « [Bug] »
+        // empty description: no field, title "[Bug]"
         let v = issue_url("", "linux", "  ");
         assert!(!v.contains("description=") && !v.contains("firmware=") && v.contains("title=%5BBug%5D&"), "{v}");
-        // très longue description coupée
+        // very long description cut
         assert!(issue_url("", "", &"é".repeat(5000)).len() < 10_000);
     }
 
