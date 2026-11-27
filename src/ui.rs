@@ -3424,22 +3424,19 @@ impl App {
         let c = self.connected();
         let wcs = self.modal.wcs();
         let dec = if inch { 4 } else { 3 };
-        // OFFSET page (edit_work): a bit more compact so that the whole page fits
-        let (vsize, cell_h, bh) = if edit_work { (20.0, 30.0, 28.0) } else { (28.0, 44.0, 40.0) };
-        let val = |v: f64| RichText::new(format!("{:>9}", fmt_len(v, inch))).size(vsize).monospace().color(CYAN);
+        // same compact format on JOG and OFFSET: large digits, rows just as high as the buttons
+        let (vsize, cell_h, bh) = (26.0, 36.0, 34.0);
+        // value drawn at the height of the buttons, digits centered on them
+        let val = |ui: &mut egui::Ui, v: f64| {
+            let g = ui.painter().layout_no_wrap(format!("{:>9}", fmt_len(v, inch)), FontId::monospace(vsize), CYAN);
+            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, bh), Sense::hover());
+            // the font box keeps room under the digits: move them down a little to look centered
+            let y = r.center().y - g.size().y / 2.0 + vsize * 0.06;
+            ui.painter().galley(pos2(r.min.x, y), g, CYAN);
+        };
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
-            if edit_work {
-                ui.spacing_mut().item_spacing.y = 2.0;
-            }
-            if !edit_work {
-                ui.horizontal(|ui| {
-                    ui.label(head("POSITIONS"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{wcs}  ·  {}", ulabel(inch))).strong().color(CYAN));
-                    });
-                });
-            }
+            ui.spacing_mut().item_spacing.y = 2.0;
             let col = ((ui.available_width() - 48.0) / 3.0).floor();
             let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
                 ui.allocate_ui_with_layout(vec2(w, cell_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -3458,9 +3455,7 @@ impl App {
                 });
                 cell(ui, col, &mut |ui| {
                     ui.label(head(&format!("WORK ({wcs})")));
-                    if edit_work {
-                        ui.label(RichText::new(ulabel(inch)).color(CYAN));
-                    }
+                    ui.label(RichText::new(ulabel(inch)).color(CYAN));
                 });
                 cell(ui, col, &mut |ui| {
                     ui.label(head("MACHINE"));
@@ -3478,7 +3473,7 @@ impl App {
                     let mpos = self.st.mpos[i];
                     let op_zero = &mut self.op_zero[i];
                     cell(ui, col, &mut |ui| {
-                        ui.label(val(op));
+                        val(ui, op);
                         if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, c).clicked() {
                             *op_zero = mpos;
                         }
@@ -3489,7 +3484,7 @@ impl App {
                     // WORK: G10 L20 in the active work offset (OFFSET page only)
                     let wpos = self.st.wpos[i];
                     cell(ui, col, &mut |ui| {
-                        ui.label(val(wpos));
+                        val(ui, wpos);
                         if edit_work {
                             let spec = NumSpec::new(format!("WORK {} ({wcs})", AXES[i]), dec).suffix(ulabel(inch));
                             if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, free)
@@ -3507,7 +3502,7 @@ impl App {
                     });
                     // MACHINE: read-only
                     cell(ui, col, &mut |ui| {
-                        ui.label(val(mpos));
+                        val(ui, mpos);
                     });
                 });
             }
