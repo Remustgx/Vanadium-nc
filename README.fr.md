@@ -4,11 +4,26 @@
 
 🇬🇧 [English version](README.md)
 
-| | |
-|---|---|
-| ![PROGRAM CHECK](docs/screenshots/check.png) **MEMORY · PROGRAM CHECK** | ![JOG](docs/screenshots/jog.png) **JOG** |
-| ![VPS](docs/screenshots/vps.png) **VPS · parcours** | ![MDI](docs/screenshots/mdi.png) **MDI** |
-| ![POWER UP](docs/screenshots/powerup.png) **POWER UP (homing)** | |
+![VANADIUM NC : POWER UP, PROGRAM CHECK, JOG, VPS, MDI](docs/screenshots/tour.gif)
+
+<details>
+<summary><b>Captures en grand</b> (POWER UP, PROGRAM CHECK, JOG, VPS, MDI)</summary>
+
+**POWER UP (homing)**
+![POWER UP](docs/screenshots/powerup.png)
+
+**MEMORY · PROGRAM CHECK**
+![PROGRAM CHECK](docs/screenshots/check.png)
+
+**JOG**
+![JOG](docs/screenshots/jog.png)
+
+**VPS · parcours**
+![VPS](docs/screenshots/vps.png)
+
+**MDI**
+![MDI](docs/screenshots/mdi.png)
+</details>
 
 ### ⬇ Téléchargement (dernière version)
 | Système | Paquet |
