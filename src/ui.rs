@@ -1175,6 +1175,8 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // always the dark VANADIUM theme, even if the system (or the browser) is in light mode
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
         theme::appliquer(&cc.egui_ctx);
         cc.egui_ctx.set_style(touch_style((*cc.egui_ctx.style()).clone()));
 
