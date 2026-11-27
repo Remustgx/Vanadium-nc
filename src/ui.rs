@@ -950,6 +950,8 @@ pub struct App {
     /// Liste BUGS (bandeau du haut), enregistrée dans bugs.txt.
     bugs: Vec<config::Bug>,
     bugs_open: bool,
+    /// Envoi d'un bug par gh en cours : réponse du fil, adresse du formulaire en secours.
+    bug_send: Option<(std::sync::mpsc::Receiver<Result<String, String>>, String)>,
     bug_new: String,
     /// Macro M6 : texte en cours d'édition et version enregistrée (None = macro par défaut).
     /// Descriptions des réglages fournies par une carte grblHAL ($ES / $EG).
@@ -1086,6 +1088,7 @@ impl App {
             reanalyze: false,
             bugs: config::load_bugs(),
             bugs_open: false,
+            bug_send: None,
             bug_new: String::new(),
             hal_settings: BTreeMap::new(),
             hal_groups: BTreeMap::new(),
@@ -2567,6 +2570,7 @@ impl eframe::App for App {
         self.recheck_edit();
         self.refresh_sub_cache();
         self.sync_units();
+        self.poll_bug_send(ctx);
         self.apply_auto_limits();
         if self.reanalyze && self.kin().is_some() {
             self.reanalyze = false;
@@ -5543,6 +5547,33 @@ impl App {
     }
 
     /// Fenêtre BUGS : notes à corriger plus tard (bugs.txt).
+    /// Réponse de l'envoi par gh : lien du ticket, ou formulaire dans le navigateur en secours.
+    fn poll_bug_send(&mut self, ctx: &egui::Context) {
+        let Some((rx, _)) = &self.bug_send else { return };
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("gh : interrompu".into()),
+        };
+        let (_, url) = self.bug_send.take().unwrap();
+        match res {
+            Ok(link) => {
+                self.log(t!("[Bug créé sur GitHub : {link}]", "[Bug created on GitHub: {link}]"));
+                ctx.copy_text(link);
+            }
+            Err(e) => {
+                self.log(t!("[Envoi direct impossible ({e}) : formulaire ouvert dans le navigateur]", "[Direct send failed ({e}): form opened in the browser]"));
+                if let Err(e) = crate::report::open_in_browser(&url) {
+                    ctx.copy_text(url);
+                    self.log(t!("[Navigateur introuvable ({e}) : adresse du formulaire copiée, colle-la dans ton navigateur]", "[No browser found ({e}): form address copied, paste it in your browser]"));
+                }
+            }
+        }
+    }
+
     fn bugs_window(&mut self, ctx: &egui::Context) {
         if !self.bugs_open {
             return;
@@ -5564,10 +5595,12 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                if tc::btn(ui, &t!("🌐 SIGNALER UN BUG", "🌐 REPORT A BUG"), vec2(220.0, 40.0), tc::ACCENT_BG, true)
+                let sending = self.bug_send.is_some();
+                let label = if sending { t!("⏳ ENVOI…", "⏳ SENDING…") } else { t!("🌐 SIGNALER UN BUG", "🌐 REPORT A BUG") };
+                if tc::btn(ui, &label, vec2(220.0, 40.0), tc::ACCENT_BG, !sending)
                     .on_hover_text(t!(
-                        "Ouvre le formulaire GitHub dans le navigateur, pré-rempli avec la version, le firmware, l'OS et le texte ci-dessus. Rien n'est envoyé avant que tu valides.",
-                        "Opens the GitHub form in the browser, pre-filled with the version, firmware, OS and the text above. Nothing is sent until you submit."
+                        "Crée le ticket sur GitHub avec la version, le firmware, l'OS et le texte ci-dessus : directement si gh est installé et connecté, sinon par le formulaire dans le navigateur.",
+                        "Creates the GitHub issue with the version, firmware, OS and the text above: directly if gh is installed and logged in, otherwise through the form in the browser."
                     ))
                     .clicked()
                 {
@@ -5596,7 +5629,7 @@ impl App {
                             if tc::btn(ui, "✕", vec2(36.0, 30.0), CARD_HI, true).clicked() {
                                 remove = Some(i);
                             }
-                            if tc::btn(ui, "↗", vec2(36.0, 30.0), CARD_HI, true).on_hover_text(t!("Signaler sur GitHub", "Report on GitHub")).clicked() {
+                            if tc::btn(ui, "↗", vec2(36.0, 30.0), CARD_HI, self.bug_send.is_none()).on_hover_text(t!("Signaler sur GitHub", "Report on GitHub")).clicked() {
                                 report = Some(b.text.clone());
                             }
                         });
@@ -5612,14 +5645,14 @@ impl App {
         });
         if let Some(text) = report {
             let firmware = if self.connected() && !self.caps.version.is_empty() { self.caps.summary() } else { t!("non connecté", "not connected") };
-            let url = crate::report::issue_url(&firmware, &crate::report::os_name(), &text);
-            match crate::report::open_in_browser(&url) {
-                Ok(()) => self.log(t!("[Formulaire de bug GitHub ouvert dans le navigateur]", "[GitHub bug form opened in the browser]")),
-                Err(e) => {
-                    ctx.copy_text(url);
-                    self.log(t!("[Navigateur introuvable ({e}) : adresse du formulaire copiée, colle-la dans ton navigateur]", "[No browser found ({e}): form address copied, paste it in your browser]"));
-                }
-            }
+            let os = crate::report::os_name();
+            let url = crate::report::issue_url(&firmware, &os, &text);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::report::send_with_gh(&firmware, &os, &text));
+            });
+            self.bug_send = Some((rx, url));
+            self.log(t!("[Envoi du bug sur GitHub…]", "[Sending the bug to GitHub…]"));
         }
         if let Some(i) = remove {
             self.bugs.remove(i);

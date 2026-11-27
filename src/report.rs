@@ -50,8 +50,7 @@ fn pretty_name(os_release: &str) -> Option<String> {
 /// Adresse du formulaire de bug pré-rempli. Le titre est tiré de la description.
 pub fn issue_url(firmware: &str, os: &str, description: &str) -> String {
     let description = cut(description.trim());
-    let first = description.lines().next().unwrap_or("").trim();
-    let title: String = format!("[Bug] {}", first.chars().take(80).collect::<String>());
+    let title = title_of(description);
     let mut url = format!("{REPO}/issues/new?template=bug_report.yml&labels=bug&title={}", encode(title.trim_end()));
     for (id, v) in [("version", VERSION), ("firmware", firmware), ("os", os), ("description", description)] {
         if !v.is_empty() {
@@ -59,6 +58,61 @@ pub fn issue_url(firmware: &str, os: &str, description: &str) -> String {
         }
     }
     url
+}
+
+/// Titre du ticket : « [Bug] » + première ligne de la description (80 caractères max).
+pub fn title_of(description: &str) -> String {
+    let first = description.trim().lines().next().unwrap_or("").trim();
+    format!("[Bug] {}", first.chars().take(80).collect::<String>()).trim_end().to_string()
+}
+
+/// Corps du ticket envoyé par `gh`, avec les mêmes rubriques que le formulaire.
+pub fn issue_body(firmware: &str, os: &str, description: &str) -> String {
+    let d = cut(description.trim());
+    let d = if d.is_empty() { "_(à compléter / to be completed)_" } else { d };
+    format!(
+        "### Que se passe-t-il ? / What happens?\n\n{d}\n\n\
+         ### Version de VANADIUM NC\n\n{VERSION}\n\n\
+         ### Firmware du contrôleur / Controller firmware\n\n{}\n\n\
+         ### Système / OS\n\n{}\n\n\
+         _Envoyé depuis VANADIUM NC (SIGNALER UN BUG) / Sent from VANADIUM NC_\n",
+        cut(firmware),
+        cut(os)
+    )
+}
+
+/// `owner/repo` tiré de l'adresse du dépôt.
+fn repo_slug() -> &'static str {
+    REPO.trim_end_matches('/').trim_start_matches("https://github.com/")
+}
+
+/// Crée le ticket directement avec `gh` (GitHub CLI connecté). Bloquant : à lancer
+/// dans un fil. Retourne l'adresse du ticket créé, ou l'erreur (gh absent, pas connecté…).
+pub fn send_with_gh(firmware: &str, os: &str, description: &str) -> Result<String, String> {
+    let title = title_of(description);
+    let body = issue_body(firmware, os, description);
+    let run = |label: bool| {
+        let mut c = std::process::Command::new("gh");
+        c.args(["issue", "create", "--repo", repo_slug(), "--title", &title, "--body", &body]);
+        if label {
+            c.args(["--label", "bug"]);
+        }
+        c.stdin(std::process::Stdio::null()).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1").output()
+    };
+    let out = run(true).map_err(|e| format!("gh : {e}"))?;
+    // dépôt sans étiquette « bug » : on réessaie sans
+    let out = if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("label") {
+        run(false).map_err(|e| format!("gh : {e}"))?
+    } else {
+        out
+    };
+    if out.status.success() {
+        let txt = String::from_utf8_lossy(&out.stdout);
+        Ok(txt.lines().rev().find(|l| l.starts_with("https://")).unwrap_or(txt.trim()).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("gh : échec").trim().to_string())
+    }
 }
 
 /// Ouvre l'adresse dans le navigateur par défaut du bureau (`xdg-open`, puis `gio open`).
@@ -110,6 +164,16 @@ mod tests {
         assert!(!v.contains("description=") && !v.contains("firmware=") && v.contains("title=%5BBug%5D&"), "{v}");
         // très longue description coupée
         assert!(issue_url("", "", &"é".repeat(5000)).len() < 10_000);
+    }
+
+    #[test]
+    fn corps_du_ticket() {
+        assert_eq!(repo_slug(), "Remustgx/Vanadium-nc");
+        assert_eq!(title_of("  [EDIT] ligne rouge\nsuite"), "[Bug] [EDIT] ligne rouge");
+        assert_eq!(title_of(""), "[Bug]");
+        let b = issue_body("GRBL 1.1l", "Ubuntu", "[EDIT] ligne rouge");
+        assert!(b.contains("[EDIT] ligne rouge") && b.contains("GRBL 1.1l") && b.contains("Ubuntu") && b.contains(VERSION));
+        assert!(issue_body("", "", " ").contains("à compléter"));
     }
 
     #[test]
