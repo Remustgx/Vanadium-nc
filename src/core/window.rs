@@ -6,17 +6,23 @@ use std::collections::VecDeque;
 
 pub struct RxWindow<K> {
     size: usize,
+    /// Max lines waiting for their reply (1 = ping-pong, for Smoothieware).
+    max_lines: Option<usize>,
     q: VecDeque<(K, usize)>,
     used: usize,
 }
 
 impl<K: Clone> RxWindow<K> {
     pub fn new(size: usize) -> Self {
-        Self { size, q: VecDeque::new(), used: 0 }
+        Self { size, max_lines: None, q: VecDeque::new(), used: 0 }
     }
 
     pub fn set_size(&mut self, size: usize) {
         self.size = size;
+    }
+
+    pub fn set_max_lines(&mut self, n: Option<usize>) {
+        self.max_lines = n;
     }
 
     /// Usable space: one byte of margin (like 127 out of 128).
@@ -30,7 +36,11 @@ impl<K: Clone> RxWindow<K> {
     }
 
     pub fn fits(&self, n: usize) -> bool {
-        self.used + n <= self.room()
+        self.used + n <= self.room() && self.max_lines.map_or(true, |m| self.q.len() < m)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.q.is_empty()
     }
 
     pub fn push(&mut self, k: K, n: usize) {

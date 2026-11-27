@@ -7,6 +7,8 @@ pub enum Firmware {
     /// GRBL 1.1 (or a board that doesn't identify itself): safe defaults.
     Grbl,
     GrblHal,
+    /// Smoothieware (CNC build, `grbl_mode`): GRBL-like, settings in config.txt.
+    Smoothie,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +35,14 @@ pub struct Capabilities {
     pub optional_stop: bool,
     /// Work offsets G59.1, G59.2, G59.3 (in addition to G54 to G59).
     pub extra_wcs: bool,
+    /// One line at a time ("ok" before the next one) instead of character counting.
+    pub ping_pong: bool,
+    /// Realtime override bytes (0x90 and up) and jog cancel (0x85).
+    pub realtime_ov: bool,
+    /// `$$` / `$n=` settings.
+    pub dollar_settings: bool,
+    /// `$J=` jogging.
+    pub dollar_jog: bool,
 }
 
 impl Default for Capabilities {
@@ -51,6 +61,10 @@ impl Default for Capabilities {
             single_block: false,
             optional_stop: false,
             extra_wcs: false,
+            ping_pong: false,
+            realtime_ov: true,
+            dollar_settings: true,
+            dollar_jog: true,
         }
     }
 }
@@ -61,6 +75,25 @@ impl Capabilities {
     /// grblHAL: additionally `[OPT:VNMSL,35,1024,3,0]` (axes, tool table size),
     /// `[NEWOPT:ENUMS,RT+,TC,SS,...]`, `[FIRMWARE:grblHAL]`, `[AXS:3:XYZ]`.
     pub fn feed(&mut self, line: &str) {
+        // Smoothieware reply to `version`:
+        // "Build version: edge-3332442, Build date: Jan 1 2020, MCU: LPC1769, System Clock: 120MHz"
+        // then "  CNC Build " and "  5 axis".
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Build version:") {
+            let v = rest.split(',').next().unwrap_or("").trim();
+            self.set_smoothie();
+            self.version = v.to_string();
+            return;
+        }
+        if self.firmware == Firmware::Smoothie {
+            if let Some(n) = t.strip_suffix("axis").map(str::trim).and_then(|n| n.parse::<u8>().ok()) {
+                if (3..=6).contains(&n) {
+                    self.axes = n;
+                    self.axis_letters = "XYZABC"[..n as usize].to_string();
+                }
+            }
+            return;
+        }
         let Some(inner) = line.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')) else { return };
         let Some((key, val)) = inner.split_once(':') else { return };
         match key {
@@ -120,6 +153,19 @@ impl Capabilities {
         self.extra_wcs = true;
     }
 
+    /// Smoothieware: one line at a time, no realtime overrides, no `$$`, no `$J=`.
+    /// Drilling cycles stay emulated (its drillingcycles module is optional).
+    fn set_smoothie(&mut self) {
+        *self = Self {
+            firmware: Firmware::Smoothie,
+            ping_pong: true,
+            realtime_ov: false,
+            dollar_settings: false,
+            dollar_jog: false,
+            ..Self::default()
+        };
+    }
+
     #[cfg(test)]
     pub fn from_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
         let mut c = Self::default();
@@ -134,6 +180,7 @@ impl Capabilities {
         let fw = match self.firmware {
             Firmware::Grbl => "GRBL",
             Firmware::GrblHal => "grblHAL",
+            Firmware::Smoothie => "Smoothieware",
         };
         let mut s = format!("{fw} {} · {} axes · RX {}", self.version, self.axes, self.rx_buffer);
         for (on, name) in [(self.native_m6, "M6"), (self.tool_table, "TOOLS"), (self.drill_cycles, "G81-89"), (self.spindle_sync, "SPINDLE SYNC"), (self.extra_wcs, "G59.1-G59.3")] {
@@ -182,5 +229,21 @@ mod tests {
         assert!(!c.tool_table && !c.spindle_sync, "décidé sur NEWOPT / OPT, pas sur la version");
         let ss = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,100]", "[NEWOPT:SS]"]);
         assert!(ss.spindle_sync && ss.tool_table && !ss.native_m6);
+    }
+
+    #[test]
+    fn detection_smoothie() {
+        let c = Capabilities::from_lines([
+            "Build version: edge-3332442, Build date: Jan  1 2020 12:00:00, MCU: LPC1769, System Clock: 120MHz",
+            "  CNC Build ",
+            "  5 axis",
+            "ok",
+        ]);
+        assert_eq!(c.firmware, Firmware::Smoothie);
+        assert_eq!(c.version, "edge-3332442");
+        assert_eq!((c.axes, c.axis_letters.as_str()), (5, "XYZAB"));
+        assert!(c.ping_pong && !c.realtime_ov && !c.dollar_settings && !c.dollar_jog && !c.drill_cycles);
+        assert!(c.summary().starts_with("Smoothieware edge-3332442"));
+        assert!(Capabilities::default().realtime_ov && !Capabilities::default().ping_pong);
     }
 }
