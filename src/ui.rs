@@ -3284,80 +3284,107 @@ impl App {
         Some(v)
     }
 
+    /// POSITIONS table: OPERATOR (display only, ZERO / SET), WORK (active offset;
+    /// ZERO / SET with G10 L20 when `edit_work`, on the OFFSET page) and MACHINE (read-only).
+    /// All values in the same size and color.
+    fn positions_table(&mut self, ui: &mut egui::Ui, a: &mut Acts, edit_work: bool) {
+        let inch = self.settings.inch;
+        let u = unit_f(inch);
+        let free = self.can_move();
+        let c = self.connected();
+        let wcs = self.modal.wcs();
+        let dec = if inch { 4 } else { 3 };
+        let val = |v: f64| RichText::new(format!("{:>9}", fmt_len(v, inch))).size(28.0).monospace().color(CYAN);
+        tc::card(ui, "", |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(head("POSITIONS"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{wcs}  ·  {}", ulabel(inch))).strong().color(CYAN));
+                });
+            });
+            let col = ((ui.available_width() - 48.0) / 3.0).floor();
+            let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.allocate_ui_with_layout(vec2(w, 44.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(w);
+                    add(ui);
+                });
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                cell(ui, 40.0, &mut |_ui| {});
+                cell(ui, col, &mut |ui| {
+                    ui.label(head("OPERATOR")).on_hover_text(t!(
+                        "Position libre pour mesurer : ZERO ou une valeur tapée, rien n'est changé dans la machine",
+                        "Free position for measuring: ZERO or a typed value, nothing changes in the machine"
+                    ));
+                });
+                cell(ui, col, &mut |ui| {
+                    ui.label(head(&format!("WORK ({wcs})")));
+                });
+                cell(ui, col, &mut |ui| {
+                    ui.label(head("MACHINE"));
+                });
+            });
+            for i in 0..3 {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    cell(ui, 40.0, &mut |ui| {
+                        ui.label(RichText::new(AXES[i]).size(30.0).monospace().strong().color(AXIS_COL[i]));
+                    });
+                    // OPERATOR: display only
+                    let op = self.st.mpos[i] - self.op_zero[i];
+                    let spec = NumSpec::new(format!("OPERATOR {}", AXES[i]), dec).suffix(ulabel(inch));
+                    let mpos = self.st.mpos[i];
+                    let op_zero = &mut self.op_zero[i];
+                    cell(ui, col, &mut |ui| {
+                        ui.label(val(op));
+                        if tc::btn(ui, "ZERO", vec2(66.0, 40.0), CARD_HI, c).clicked() {
+                            *op_zero = mpos;
+                        }
+                        if let Some(v) = tc::pad_button(ui, "SET", op / u, &spec, vec2(56.0, 40.0), c) {
+                            *op_zero = mpos - v * u;
+                        }
+                    });
+                    // WORK: G10 L20 in the active work offset (OFFSET page only)
+                    let wpos = self.st.wpos[i];
+                    cell(ui, col, &mut |ui| {
+                        ui.label(val(wpos));
+                        if edit_work {
+                            let spec = NumSpec::new(format!("WORK {} ({wcs})", AXES[i]), dec).suffix(ulabel(inch));
+                            if tc::btn(ui, "ZERO", vec2(66.0, 40.0), CARD_HI, free)
+                                .on_hover_text(tr("PART ZERO SET : cet axe devient 0 dans le repère actif"))
+                                .clicked()
+                            {
+                                a.ui.push(UiAct::Mm(format!("G10L20P0{}0", AXES[i])));
+                                a.cmds.push(Cmd::Hidden("$#".into()));
+                            }
+                            if let Some(v) = tc::pad_button(ui, "SET", wpos / u, &spec, vec2(56.0, 40.0), free) {
+                                a.ui.push(UiAct::Mm(format!("G10L20P0{}{:.4}", AXES[i], v * u)));
+                                a.cmds.push(Cmd::Hidden("$#".into()));
+                            }
+                        }
+                    });
+                    // MACHINE: read-only
+                    cell(ui, col, &mut |ui| {
+                        ui.label(val(mpos));
+                    });
+                });
+            }
+        });
+    }
+
     /// JOG page: positions (OPERATOR, WORK, MACHINE), machine actions, GO TO,
     /// handwheel and jog pad.
     fn screen_jog(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let inch = self.settings.inch;
-        let u = unit_f(inch);
         let free = self.can_move();
         let c = self.connected();
         let run = self.streaming;
         egui::ScrollArea::vertical().id_salt("jog-page").auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            // ---------------- positions, full width
-                tc::card(ui, "", |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(head("POSITIONS"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{}  ·  {}", self.modal.wcs(), ulabel(inch))).strong().color(CYAN));
-                        });
-                    });
-                    let wcs = self.modal.wcs();
-                    let dec = if inch { 4 } else { 3 };
-                    egui::Grid::new("jog-pos").num_columns(6).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-                        ui.label("");
-                        ui.label(head("OPERATOR")).on_hover_text(t!(
-                            "Position libre pour mesurer : ZERO ou une valeur tapée, rien n'est changé dans la machine",
-                            "Free position for measuring: ZERO or a typed value, nothing changes in the machine"
-                        ));
-                        ui.label("");
-                        ui.label(head(&format!("WORK ({wcs})"))).on_hover_text(t!(
-                            "Repère pièce actif : ZERO ou une valeur tapée redéfinit le zéro (G10 L20)",
-                            "Active work offset: ZERO or a typed value redefines the zero (G10 L20)"
-                        ));
-                        ui.label("");
-                        ui.label(head("MACHINE"));
-                        ui.end_row();
-                        for i in 0..3 {
-                            ui.label(RichText::new(AXES[i]).size(30.0).monospace().strong().color(AXIS_COL[i]));
-                            let op = self.st.mpos[i] - self.op_zero[i];
-                            let spec = NumSpec::new(format!("OPERATOR {}", AXES[i]), dec).suffix(ulabel(inch));
-                            // OPERATOR: display only
-                            ui.label(RichText::new(format!("{:>9}", fmt_len(op, inch))).size(28.0).monospace().color(TEXT));
-                            {
-                                ui.horizontal(|ui| {
-                                    if tc::btn(ui, "ZERO", vec2(70.0, 40.0), CARD_HI, c).clicked() {
-                                        self.op_zero[i] = self.st.mpos[i];
-                                    }
-                                    if let Some(v) = tc::pad_button(ui, "SET", op / u, &spec, vec2(60.0, 40.0), c) {
-                                        self.op_zero[i] = self.st.mpos[i] - v * u;
-                                    }
-                                });
-                            }
-                            // WORK: G10 L20 in the active work offset
-                            let spec = NumSpec::new(format!("WORK {} ({wcs})", AXES[i]), dec).suffix(ulabel(inch));
-                            ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.wpos[i], inch))).size(28.0).monospace().color(CYAN));
-                            {
-                                ui.horizontal(|ui| {
-                                    if tc::btn(ui, "ZERO", vec2(70.0, 40.0), CARD_HI, free)
-                                        .on_hover_text(tr("PART ZERO SET : cet axe devient 0 dans le repère actif"))
-                                        .clicked()
-                                    {
-                                        a.ui.push(UiAct::Mm(format!("G10L20P0{}0", AXES[i])));
-                                        a.cmds.push(Cmd::Hidden("$#".into()));
-                                    }
-                                    if let Some(v) = tc::pad_button(ui, "SET", self.st.wpos[i] / u, &spec, vec2(60.0, 40.0), free) {
-                                        a.ui.push(UiAct::Mm(format!("G10L20P0{}{:.4}", AXES[i], v * u)));
-                                        a.cmds.push(Cmd::Hidden("$#".into()));
-                                    }
-                                });
-                            }
-                            ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.mpos[i], inch))).size(22.0).monospace().color(DIM));
-                            ui.end_row();
-                        }
-                    });
-                });
+            // ---------------- positions, full width (WORK is set on the OFFSET page)
+            self.positions_table(ui, a, false);
             ui.columns(3, |cols| {
                 // ---------------- left: actions, GO TO
                 let ui = &mut cols[0];
@@ -4060,36 +4087,60 @@ impl App {
         let wcs = self.modal.wcs();
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
-            egui::Grid::new("dtg").num_columns(4).spacing([16.0, 2.0]).show(ui, |ui| {
-                ui.label("");
-                ui.label(head(tr("DISTANCE RESTANTE")));
-                ui.label(head(&t!("POSITION {wcs}", "POSITION {wcs}")));
-                ui.label(head("MACHINE"));
-                ui.end_row();
-                for k in 0..3 {
-                    ui.label(RichText::new(AXES[k]).size(26.0).strong().color(AXIS_COL[k]));
-                    let (txt, col, frac) = match mv {
-                        Some((s, e)) => {
-                            let d = e[k] - pos[k];
-                            let len = (e[k] - s[k]).abs();
-                            let frac = if len > 1e-6 { 1.0 - (d.abs() / len).min(1.0) } else { 1.0 };
-                            (fmt_len(d, inch), if d.abs() > 0.0005 { tc::LAMP } else { TEXT }, Some(frac as f32))
-                        }
-                        None => ("—".to_string(), DIM, None),
-                    };
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
-                        ui.label(RichText::new(format!("{txt:>10}")).monospace().size(28.0).color(col));
-                        let (r, _) = ui.allocate_exact_size(vec2(170.0, 5.0), Sense::hover());
-                        if let Some(f) = frac {
-                            tc::paint_bar(ui.painter(), r, f, AXIS_COL[k].gamma_multiply(0.8));
-                        }
-                    });
-                    ui.label(RichText::new(format!("{:>9}", fmt_len(pos[k], inch))).monospace().size(22.0).color(CYAN));
-                    ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.mpos[k], inch))).monospace().size(18.0).color(DIM));
-                    ui.end_row();
-                }
+            // the 3 columns share the whole width of the card (no empty space on the right)
+            let cw = ((ui.available_width() - 48.0) / 3.0).floor();
+            let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.allocate_ui_with_layout(vec2(w, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(w);
+                    add(ui);
+                });
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                cell(ui, 40.0, &mut |_ui| {});
+                cell(ui, cw, &mut |ui| {
+                    ui.label(head(tr("DISTANCE RESTANTE")));
+                });
+                cell(ui, cw, &mut |ui| {
+                    ui.label(head(&t!("POSITION {wcs}", "POSITION {wcs}")));
+                });
+                cell(ui, cw, &mut |ui| {
+                    ui.label(head("MACHINE"));
+                });
             });
+            for k in 0..3 {
+                let (txt, col, frac) = match mv {
+                    Some((s, e)) => {
+                        let d = e[k] - pos[k];
+                        let len = (e[k] - s[k]).abs();
+                        let frac = if len > 1e-6 { 1.0 - (d.abs() / len).min(1.0) } else { 1.0 };
+                        (fmt_len(d, inch), if d.abs() > 0.0005 { tc::LAMP } else { TEXT }, Some(frac as f32))
+                    }
+                    None => ("—".to_string(), DIM, None),
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    cell(ui, 40.0, &mut |ui| {
+                        ui.label(RichText::new(AXES[k]).size(28.0).strong().color(AXIS_COL[k]));
+                    });
+                    cell(ui, cw, &mut |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(format!("{txt:>10}")).monospace().size(28.0).color(col));
+                            let (r, _) = ui.allocate_exact_size(vec2((cw - 10.0).min(200.0), 4.0), Sense::hover());
+                            if let Some(f) = frac {
+                                tc::paint_bar(ui.painter(), r, f, AXIS_COL[k].gamma_multiply(0.8));
+                            }
+                        });
+                    });
+                    cell(ui, cw, &mut |ui| {
+                        ui.label(RichText::new(format!("{:>9}", fmt_len(pos[k], inch))).monospace().size(28.0).color(CYAN));
+                    });
+                    cell(ui, cw, &mut |ui| {
+                        ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.mpos[k], inch))).monospace().size(28.0).color(CYAN));
+                    });
+                });
+            }
         });
     }
 
@@ -4511,6 +4562,8 @@ impl App {
         let free = self.can_move();
         let active = self.modal.wcs();
         egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
+            self.positions_table(ui, a, true);
+            ui.add_space(8.0);
             tc::section(ui, tr("DÉCALAGES DE TRAVAIL (WORK OFFSETS)"));
             ui.label(RichText::new(tr("Valeurs en coordonnées machine. Toucher une valeur, puis ÉCRIRE (G10 L2), ou « Zéro ici » à la position actuelle (G10 L20).")).color(DIM));
             egui::Grid::new("wcs").striped(true).num_columns(7).spacing([10.0, 8.0]).show(ui, |ui| {
