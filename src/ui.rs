@@ -3148,6 +3148,9 @@ impl App {
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
+                        // « 0.0001 » (pouces) doit tenir dans le bouton : sinon le panneau s'élargit
+                        // et laisse une bande noire non peinte à côté de la zone centrale.
+                        ui.spacing_mut().button_padding.x = 2.0;
                         let w = ((ui.available_width() - 16.0) / 5.0).floor();
                         for i in 0..5 {
                             tc::choice(ui, &mut self.step_idx, i, &step_label(i, inch), vec2(w, 42.0));
