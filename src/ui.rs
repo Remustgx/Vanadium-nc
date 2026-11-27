@@ -1239,7 +1239,8 @@ impl App {
             vps_tpls: Template::defaults(),
             vps_c: vps::Common::default(),
             vps_cache: None,
-            vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
+            // VPS: framed on the part (MACHINE shows the whole travel)
+            vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: true },
             step_idx: 2,
             h_axis: 0,
             h_acc: 0.0,

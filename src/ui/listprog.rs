@@ -37,7 +37,7 @@ impl ListProg {
             rename: String::new(),
             scanned: None,
             preview: None,
-            gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
+            gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: true },
             msg: String::new(),
         }
     }

@@ -92,7 +92,8 @@ impl Map {
                 max[k] += 1.0;
             }
         }
-        let inner = rect.shrink(pad);
+        // a bit more room on the sides for the vertical dimension texts
+        let inner = rect.shrink2(vec2(pad + 30.0, pad));
         let w = (max[0] - min[0]) as f32;
         let h = (max[1] - min[1]) as f32;
         let s = (inner.width() / w).min(inner.height() / h);
@@ -651,6 +652,9 @@ impl App {
         let run = self.streaming;
         let env = self.env_work();
         ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+            // nothing may push the column past the window
+            ui.set_max_width(right.width());
+            ui.set_clip_rect(right.intersect(ui.clip_rect()));
             let Some((_, res, an)) = &self.vps_cache else { return };
             // bottom of the column: notes + 2 rows of buttons + the "into …" line
             let nwarn = match res {
@@ -667,12 +671,14 @@ impl App {
                 schematic(ui, vec2(half, h), &self.vps_tpls[kind], &self.vps_c);
                 ui.vertical(|ui| {
                     ui.set_width(half);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let bw = ((half - 2.0 * 44.0 - 30.0) / 5.25).floor().clamp(30.0, 70.0);
-                        App::view_buttons(ui, &mut self.vps_gfx, vec2(bw, 32.0));
+                    // the view buttons go on 2 rows when the column is narrow
+                    let top = ui.cursor().min.y;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                        App::view_buttons(ui, &mut self.vps_gfx, vec2(58.0, 32.0));
                     });
-                    preview(ui, vec2(half, (h - 40.0).max(120.0)), an.as_ref(), &mut self.vps_gfx, env);
+                    let used = ui.cursor().min.y - top;
+                    preview(ui, vec2(half, (h - used).max(120.0)), an.as_ref(), &mut self.vps_gfx, env);
                 });
             });
             if let Some(an) = an {
@@ -690,7 +696,7 @@ impl App {
             }
             let ok = res.is_ok() && !run;
             // 2 buttons per row, width from the column (nothing goes off screen)
-            let bw = ((ui.available_width() - 8.0) / 2.0).floor().max(150.0);
+            let bw = ((ui.available_width() - 8.0) / 2.0).floor().max(100.0);
             let bs = vec2(bw, 52.0);
             let name = self.vps_tpls[kind].file_name().to_string();
             let title = self.vps_tpls[kind].name().to_string();
