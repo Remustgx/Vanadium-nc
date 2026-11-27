@@ -135,7 +135,7 @@ const TABLE: &[(&str, &str)] = &[
     ("BLOC EN COURS", "CURRENT BLOCK"),
     ("BROCHE", "SPINDLE"),
     ("BROUILLARD", "MIST"),
-    ("Bienvenue. Choisis un port (ou SIMULATION) puis Connecter.", "Welcome. Pick a port (or SIMULATION) then CONNECT."),
+    ("Bienvenue. Branche la carte : elle apparaît dans la liste. CONNECT pour te connecter (MORE… : réseau et simulateurs).", "Welcome. Plug in the board: it shows up in the list. CONNECT to connect (MORE…: network and simulators)."),
     ("Broche", "Spindle"),
     ("Brouillard", "Mist"),
     ("CENTRES", "CENTERS"),

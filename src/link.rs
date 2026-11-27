@@ -72,6 +72,53 @@ pub const SMOOTHIE_KEYS: &[&str] = &[
     "laser_module_enable",
 ];
 
+/// Name of a CNC board from its USB identifier (None: not a known board / USB-serial chip).
+/// The "?" marks a guess: the chip is common on these boards but proves nothing.
+pub fn board_label(vid: u16, pid: u16, product: Option<&str>) -> Option<String> {
+    let prod = product.unwrap_or("").trim();
+    let low = prod.to_lowercase();
+    Some(match (vid, pid) {
+        (0x1d50, 0x6015) => "Smoothieboard".into(),
+        _ if low.contains("smoothie") => "Smoothieboard".into(),
+        _ if low.contains("grblhal") => "grblHAL".into(),
+        (0x2341 | 0x2a03, 0x0042 | 0x0010 | 0x0242) => "Arduino Mega – GRBL".into(),
+        (0x2341 | 0x2a03, 0x0043 | 0x0001 | 0x0243) => "Arduino Uno – GRBL".into(),
+        (0x2341 | 0x2a03, _) => format!("Arduino {}", if prod.is_empty() { "" } else { prod }).trim().to_string(),
+        (0x1a86, 0x7523 | 0x5523) => "CH340 – GRBL ?".into(),
+        (0x0403, _) => "FTDI – GRBL ?".into(),
+        (0x10c4, 0xea60) => "CP210x – GRBL ?".into(),
+        (0x0483, 0x5740) => "STM32 – grblHAL ?".into(),
+        (0x16c0, 0x0483) => "Teensy – grblHAL ?".into(),
+        (0x2e8a, _) => "RP2040 – grblHAL ?".into(),
+        (0x303a, _) => "ESP32 – grblHAL ?".into(),
+        _ if !prod.is_empty() => prod.to_string(),
+        _ => return None,
+    })
+}
+
+/// Serial ports that look like a CNC board, with a readable name: "Smoothieboard · ttyACM0".
+/// Built-in serial ports (ttyS*) and other non-USB ports are left out.
+pub fn board_ports() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = serialport::available_ports()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| {
+            let short = p.port_name.rsplit('/').next().unwrap_or(&p.port_name).to_string();
+            match &p.port_type {
+                serialport::SerialPortType::UsbPort(u) => {
+                    let name = board_label(u.vid, u.pid, u.product.as_deref()).unwrap_or_else(|| format!("USB {:04x}:{:04x}", u.vid, u.pid));
+                    Some((p.port_name.clone(), format!("{name} · {short}")))
+                }
+                // no USB details (udev missing): keep the usual USB serial names
+                _ if short.starts_with("ttyACM") || short.starts_with("ttyUSB") => Some((p.port_name.clone(), short)),
+                _ => None,
+            }
+        })
+        .collect();
+    v.sort();
+    v
+}
+
 /// Smoothieboard USB identifier (1d50:6015), also used by Re-ARM / MKS SBase with Smoothieware.
 pub fn is_smoothie_usb(port: &str) -> bool {
     serialport::available_ports().map_or(false, |ps| {
@@ -798,6 +845,16 @@ mod tests {
         requires: ("", ""),
         emulate: Emu::Lines(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
     }];
+
+    #[test]
+    fn noms_des_cartes() {
+        assert_eq!(board_label(0x1d50, 0x6015, None).as_deref(), Some("Smoothieboard"));
+        assert_eq!(board_label(0x2341, 0x0042, Some("Arduino Mega 2560")).as_deref(), Some("Arduino Mega – GRBL"));
+        assert_eq!(board_label(0x1a86, 0x7523, None).as_deref(), Some("CH340 – GRBL ?"));
+        assert_eq!(board_label(0x1234, 0x0001, Some("grblHAL")).as_deref(), Some("grblHAL"));
+        assert_eq!(board_label(0x1234, 0x0001, Some("My board")).as_deref(), Some("My board"));
+        assert_eq!(board_label(0x1234, 0x0001, None), None);
+    }
 
     /// Waits for an event that `f` accepts (and returns its value), at most `secs` seconds.
     fn wait<T>(re: &Receiver<Event>, secs: u64, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {

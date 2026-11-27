@@ -13,7 +13,7 @@ sudo usermod -aG dialout $USER               # serial port access (log in again 
 cargo run --release
 ./install-desktop.sh                         # "VANADIUM NC" icon and name in the Ubuntu menu and dock
 ```
-At launch, the startup screen shows the logo, the version and the port choice; **CONTINUE OFFLINE** opens the interface without a machine. After CONNECT, the **POWER UP — ZERO RETURN** screen asks for machine homing (**HOME ALL**, `$H`) before any motion; without limit switches (`$22=0`), **UNLOCK ($X)** lets you continue. To try it without a machine, pick the **SIMULATION** port, then **CONNECT**. Networked grblHAL board: **NETWORK (TCP)** port and its address (e.g. `192.168.5.1:23`). The simulator starts in alarm like a real GRBL: do ZERO RETURN ($H) or $X.
+At launch, the startup screen shows the logo, the version and the port choice; **CONTINUE OFFLINE** opens the interface without a machine. After CONNECT, the **POWER UP — ZERO RETURN** screen asks for machine homing (**HOME ALL**, `$H`) before any motion; without limit switches (`$22=0`), **UNLOCK ($X)** lets you continue. The port list shows only the boards plugged in over USB, with their name ("Arduino Mega – GRBL · ttyACM0", "Smoothieboard · ttyACM0"…), refreshed every 2 s; a single board is selected automatically (CONNECT stays a manual step). **MORE…** also shows the network and the simulators (always shown when no board is plugged in). To try it without a machine, pick **SIMULATION** under MORE…, then **CONNECT**. Networked grblHAL board: **NETWORK (TCP)** port and its address (e.g. `192.168.5.1:23`). The simulator starts in alarm like a real GRBL: do ZERO RETURN ($H) or $X.
 
 ## Structure
 ```

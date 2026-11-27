@@ -894,7 +894,6 @@ struct Confirm {
 enum UiAct {
     Connect,
     Disconnect,
-    Refresh,
     CycleStart,
     Reset,
     ToggleSB,
@@ -973,6 +972,13 @@ struct Acts {
 
 pub struct App {
     ports: Vec<String>,
+    /// Boards detected on USB (port path) and their names.
+    boards: Vec<(String, String)>,
+    /// Simulators and network shown in the port list (always when no board is plugged in).
+    show_more: bool,
+    /// The port was chosen by hand this session: no automatic choice anymore.
+    port_user_pick: bool,
+    ports_t: Instant,
     port: String,
     baud: u32,
     tx: Option<Sender<Cmd>>,
@@ -1127,6 +1133,10 @@ impl App {
         let saved = config::snapshot(&settings, &tools);
         let mut app = Self {
             ports: vec![],
+            boards: vec![],
+            show_more: false,
+            port_user_pick: false,
+            ports_t: Instant::now(),
             port: String::new(),
             baud: 115200,
             tx: None,
@@ -1250,7 +1260,7 @@ impl App {
         }
         app.baud = app.settings.baud;
         app.refresh_ports();
-        app.log(tr("Bienvenue. Choisis un port (ou SIMULATION) puis Connecter."));
+        app.log(tr("Bienvenue. Branche la carte : elle apparaît dans la liste. CONNECT pour te connecter (MORE… : réseau et simulateurs)."));
         app
     }
 
@@ -1368,18 +1378,27 @@ impl App {
         self.connected() && !self.streaming && self.routine.is_none()
     }
 
+    /// Boards plugged in (USB), then network and simulators. Called every 2 s while
+    /// disconnected: a board shows up as soon as it is plugged in.
     fn refresh_ports(&mut self) {
-        let mut v: Vec<String> = serialport::available_ports()
-            .map(|v| v.into_iter().map(|p| p.port_name).collect())
-            .unwrap_or_default();
-        v.push(TCP_PORT.to_string());
-        v.push(SIM_PORT.to_string());
-        v.push(SIM_HAL_PORT.to_string());
-        v.push(SIM_SMOOTHIE_PORT.to_string());
+        self.ports_t = Instant::now();
+        self.boards = link::board_ports();
+        let mut v: Vec<String> = self.boards.iter().map(|(p, _)| p.clone()).collect();
+        v.extend([TCP_PORT, SIM_PORT, SIM_HAL_PORT, SIM_SMOOTHIE_PORT].map(String::from));
         self.ports = v;
-        if !self.ports.contains(&self.port) {
-            self.port = self.ports.iter().find(|p| p.contains("ttyUSB") || p.contains("ttyACM")).cloned().unwrap_or_else(|| SIM_PORT.to_string());
+        let is_board = |p: &str| self.boards.iter().any(|(b, _)| b == p);
+        // a single board plugged in: chosen (not connected: CONNECT stays a manual step)
+        if !self.port_user_pick && self.boards.len() == 1 && !is_board(&self.port) {
+            self.port = self.boards[0].0.clone();
         }
+        if !self.ports.contains(&self.port) {
+            self.port = self.boards.first().map(|(p, _)| p.clone()).unwrap_or_else(|| SIM_PORT.to_string());
+        }
+    }
+
+    /// Name shown for a port: board name, or the port itself.
+    fn port_label(&self, p: &str) -> String {
+        self.boards.iter().find(|(b, _)| b == p).map(|(_, l)| l.clone()).unwrap_or_else(|| p.to_string())
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
@@ -2310,7 +2329,6 @@ impl App {
             match u {
                 UiAct::Connect => self.connect(ctx),
                 UiAct::Disconnect => self.send(Cmd::Disconnect),
-                UiAct::Refresh => self.refresh_ports(),
                 UiAct::CycleStart => self.cycle_start(),
                 UiAct::Reset => {
                     self.send(Cmd::SoftReset);
@@ -2978,11 +2996,41 @@ impl App {
 
     /// Port, baud rate, refresh, CONNECT (top bar and startup screen).
     fn port_picker(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        egui::ComboBox::from_id_salt("port").width(160.0).selected_text(RichText::new(&self.port).strong()).show_ui(ui, |ui| {
-            for p in &self.ports {
-                ui.selectable_value(&mut self.port, p.clone(), RichText::new(p).size(17.0));
+        if self.ports_t.elapsed() > Duration::from_secs(2) {
+            self.refresh_ports();
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        let no_board = self.boards.is_empty();
+        let on_extra = !self.boards.iter().any(|(b, _)| *b == self.port);
+        let extras = no_board || self.show_more || on_extra;
+        let shown = self.port_label(&self.port);
+        let before = self.port.clone();
+        egui::ComboBox::from_id_salt("port").width(230.0).selected_text(RichText::new(shown).strong()).show_ui(ui, |ui| {
+            if no_board {
+                ui.label(RichText::new(t!("Aucune carte branchée", "No board plugged in")).color(DIM));
+            }
+            for (p, label) in self.boards.clone() {
+                ui.selectable_value(&mut self.port, p, RichText::new(label).size(17.0));
+            }
+            if extras {
+                ui.separator();
+                for p in [TCP_PORT, SIM_PORT, SIM_HAL_PORT, SIM_SMOOTHIE_PORT] {
+                    ui.selectable_value(&mut self.port, p.to_string(), RichText::new(p).size(17.0).color(if p == TCP_PORT { TEXT } else { DIM }));
+                }
             }
         });
+        if self.port != before {
+            self.port_user_pick = true;
+        }
+        if !no_board {
+            let label = if self.show_more { "LESS" } else { "MORE…" };
+            if tc::btn(ui, label, vec2(80.0, 40.0), CARD_HI, true)
+                .on_hover_text(t!("Montrer aussi le réseau et les simulateurs", "Also show the network and the simulators"))
+                .clicked()
+            {
+                self.show_more = !self.show_more;
+            }
+        }
         if self.port == TCP_PORT {
             // networked grblHAL board: address instead of baud rate
             ui.add(egui::TextEdit::singleline(&mut self.settings.tcp_addr).hint_text("192.168.5.1:23").desired_width(170.0).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center))
@@ -2993,9 +3041,6 @@ impl App {
                     ui.selectable_value(&mut self.baud, b, RichText::new(b.to_string()).size(17.0));
                 }
             });
-        }
-        if ui.add(egui::Button::new(RichText::new("🔄").size(18.0)).min_size(vec2(44.0, 40.0))).on_hover_text(tr("Rafraîchir les ports")).clicked() {
-            a.ui.push(UiAct::Refresh);
         }
         if tc::btn(ui, "CONNECT", vec2(130.0, 40.0), GREEN, true).clicked() {
             a.ui.push(UiAct::Connect);
