@@ -1,5 +1,9 @@
 # VANADIUM NC — industrial-style CNC control (Rust)
 
+![VANADIUM NC](assets/vanadium-bandeau-sombre.png)
+
+🇫🇷 [Version française](README.fr.md)
+
 ![VANADIUM NC: all pages from POWER UP to MACHINE › CALIBRATION](docs/screenshots/tour.gif)
 
 <details>

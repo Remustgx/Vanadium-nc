@@ -1,5 +1,9 @@
 # VANADIUM NC — commande CNC style industriel (Rust)
 
+![VANADIUM NC](assets/vanadium-bandeau-sombre.png)
+
+🇬🇧 [English version](README.md)
+
 ![VANADIUM NC : toutes les pages, de POWER UP à MACHINE › CALIBRATION](docs/screenshots/tour.gif)
 
 <details>
