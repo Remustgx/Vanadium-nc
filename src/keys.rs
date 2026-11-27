@@ -4,7 +4,7 @@
 use eframe::egui::{Key, Modifiers};
 
 /// Number of main tabs (EDIT ... MACHINE).
-pub const TABS: usize = 8;
+pub const TABS: usize = 9;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Action {
@@ -156,7 +156,7 @@ pub struct KeyMap {
 
 impl Default for KeyMap {
     fn default() -> Self {
-        let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8];
+        let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
         let binds = actions()
             .into_iter()
             .map(|a| {
@@ -250,9 +250,15 @@ impl KeyMap {
     }
 
     /// Reads the `key_...` lines; a missing action keeps its default shortcut.
+    /// Saved before the JOG tab existed (8 tabs, no `key_tab9`): the tab shortcuts would
+    /// be shifted by one, so they go back to their defaults (Ctrl + 1 to 9).
     pub fn from_lines<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Self {
         let mut m = KeyMap::default();
+        let old_tabs = get("key_tab1").is_some() && get(&format!("key_tab{TABS}")).is_none();
         for (a, b) in m.binds.iter_mut() {
+            if old_tabs && matches!(a, Action::Tab(_)) {
+                continue;
+            }
             if let Some(v) = get(&format!("key_{}", a.id())) {
                 let mut it = v.split('|');
                 let c0 = it.next().and_then(Combo::parse);
@@ -267,6 +273,21 @@ impl KeyMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anciens_onglets() {
+        let old = |k: &str| match k {
+            "key_tab1" => Some("Ctrl+1|"),
+            "key_tab8" => Some("|"),
+            "key_cycle_start" => Some("Ctrl+Enter|"),
+            _ => None,
+        };
+        let m = KeyMap::from_lines(old);
+        assert_eq!(m.label(Action::Tab(7)), "Ctrl+8");
+        assert_eq!(m.label(Action::Tab(8)), "Ctrl+9");
+        // other shortcuts are kept
+        assert_eq!(m.label(Action::CycleStart), "Ctrl+Enter");
+    }
 
     #[test]
     fn noms_de_touches() {

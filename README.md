@@ -24,7 +24,7 @@ src/
 │                translate.rs (translator, extended feature registry, checking),
 │                cycles.rs (modal state, drilling cycle emulation),
 │                window.rs (receive buffer sized from the capabilities)
-├── ui.rs        interface (pages, panel, handwheel)
+├── ui.rs        interface (pages, panel, JOG page with handwheel and GO TO)
 ├── ui/vps_page.rs  VPS "Toolpaths" page: form, dimensioned sketch, preview
 ├── ui/listprog.rs  LIST PROG page
 ├── i18n.rs      description language (FR → EN table)
@@ -49,11 +49,12 @@ assets/          VANADIUM NC logos, icons and banners (dark, light, mono)
 | EDIT | Ctrl+1 | Editor for the MEMORY program: line numbers, colors, SAVE, SAVE AS, UNDO / REDO, FIND / REPLACE, go to line N, **CHECK** (what GRBL doesn't support). SAVE reloads the program into MEMORY. Read-only while a program runs. |
 | MEMORY | Ctrl+2 | PROGRAM, GRAPHICS and PROGRAM CHECK views (program + graphic + distance to go), progress, remaining time, restart at line N |
 | MDI | Ctrl+3 | Small program run by CYCLE START, history, $$ $# $G $I $C, console, GRAPHICS option |
-| OFFSET | Ctrl+4 | G54 to G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
-| TOOL | Ctrl+5 | Tool table (diameter, teeth, material, H) and TOOL OFFSET MEASURE |
-| VPS | Ctrl+6 | a) Probing (2-pass probing cycles). b) Toolpaths: templates that generate G-code for GRBL (GENERATE TO MDI; TO LIST PROG, which saves it in the machine folder; INSERT AT Ln (cursor line) / INSERT BEFORE M30, which adds it to the MEMORY program in EDIT, without its M30, then SAVE) |
-| LIST PROG | Ctrl+7 | **The only way programs come in.** Machine folder (`~/grbl-programmes`): NEW, COPY IN / COPY OUT (USB stick), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
-| MACHINE | Ctrl+8 | **CALIBRATION**: steps per mm motor by motor (axes with 1 or 2 motors, like gSender) and 3-point X/Y squaring (offset to correct over the gantry width). **MACROS**: editable M6, PROBE START and PROBE END; editable M6 macro (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, SYNC / PROMPT / MSG lines, saved in `macros/m6.nc`) and probing previews. **PARAMETERS**: every `$` of the board (axes 4-5 named from `$I`, grblHAL settings) and value checks (2 motors of one axis that differ, $30...). **SETTING** (software settings, language, shortcuts), **ALARMS**, **CURRENT COMMANDS** |
+| JOG | Ctrl+4 | **POSITIONS** X / Y / Z: **OPERATOR** (free display position: ZERO or SET a typed value, nothing changes in the machine), **WORK** (active work offset: ZERO or SET with G10 L20), **MACHINE**; ZERO RET ($H), UNLOCK ($X), NEXT TOOL; handwheel and jog pad (steps, axis, CONTINUOUS); **GO TO** the 4 machine corners (BACK / FRONT, LEFT / RIGHT) or one axis limit (X−, X+, Y−, Y+, Z−, Z+) in G53 G0, Z up first, stopping a margin inside the travel (2 mm, SETTING); needs homing since the connection; Z− asks for confirmation |
+| OFFSET | Ctrl+5 | G54 to G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
+| TOOL | Ctrl+6 | Tool table (diameter, teeth, material, H) and TOOL OFFSET MEASURE |
+| VPS | Ctrl+7 | a) Probing (2-pass probing cycles). b) Toolpaths: templates that generate G-code for GRBL (GENERATE TO MDI; TO LIST PROG, which saves it in the machine folder; INSERT AT Ln (cursor line) / INSERT BEFORE M30, which adds it to the MEMORY program in EDIT, without its M30, then SAVE) |
+| LIST PROG | Ctrl+8 | **The only way programs come in.** Machine folder (`~/grbl-programmes`): NEW, COPY IN / COPY OUT (USB stick), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
+| MACHINE | Ctrl+9 | **CALIBRATION**: steps per mm motor by motor (axes with 1 or 2 motors, like gSender) and 3-point X/Y squaring (offset to correct over the gantry width). **MACROS**: editable M6, PROBE START and PROBE END; editable M6 macro (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, SYNC / PROMPT / MSG lines, saved in `macros/m6.nc`) and probing previews. **PARAMETERS**: every `$` of the board (axes 4-5 named from `$I`, grblHAL settings) and value checks (2 motors of one axis that differ, $30...). **SETTING** (software settings, language, shortcuts), **ALARMS**, **CURRENT COMMANDS** |
 
 ## VPS: toolpaths
 Templates: facing (zigzag), rectangular pocket (corner or center, corner radius), circular pocket (helical entry), rectangle and circle contour (inside / outside), slot A → B, grid drilling and bolt circle (simple or peck).
@@ -107,7 +108,7 @@ No F keys. All shortcuts are edited in MACHINE → SETTING (2 combinations per a
 
 | Default | Action |
 |---|---|
-| Ctrl + 1 to 8 | Tabs EDIT to MACHINE |
+| Ctrl + 1 to 9 | Tabs EDIT to MACHINE |
 | Space | FEED HOLD |
 | Escape | RESET |
 | Arrows, Page Up / Down | Jog X Y, jog Z (by step, or continuous if CONTINUOUS is on) |

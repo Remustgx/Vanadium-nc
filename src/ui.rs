@@ -243,6 +243,7 @@ enum Screen {
     Edit,
     Memory,
     Mdi,
+    Jog,
     Offset,
     Tool,
     Vps,
@@ -250,11 +251,12 @@ enum Screen {
     Machine,
 }
 
-/// Main tabs, in order (default shortcuts Ctrl + 1 to 8).
-const MAIN_SCREENS: [(Screen, &str); 8] = [
+/// Main tabs, in order (default shortcuts Ctrl + 1 to 9).
+const MAIN_SCREENS: [(Screen, &str); 9] = [
     (Screen::Edit, "EDIT"),
     (Screen::Memory, "MEMORY"),
     (Screen::Mdi, "MDI"),
+    (Screen::Jog, "JOG"),
     (Screen::Offset, "OFFSET"),
     (Screen::Tool, "TOOL"),
     (Screen::Vps, "VPS"),
@@ -883,6 +885,8 @@ enum ConfirmAct {
     /// Delete this program from LIST PROG
     Delete(PathBuf),
     Restart { start: usize, pre: Vec<String>, tool: u32 },
+    /// GO TO lines (G53, mm) that need a confirmation (Z down).
+    Goto(Vec<String>),
 }
 
 struct Confirm {
@@ -904,6 +908,8 @@ enum UiAct {
     AttachFile(PathBuf),
     /// Smoothieware config.txt editor.
     OpenSmoothieFile,
+    /// GO TO (JOG page): G53 lines in mm.
+    Goto(Vec<String>),
     OpenFile(PathBuf),
     EditNew,
     EditOpen(PathBuf),
@@ -972,6 +978,11 @@ struct Acts {
 
 pub struct App {
     ports: Vec<String>,
+    /// OPERATOR position: machine position where it reads 0 (mm), set on the JOG page.
+    op_zero: [f64; 3],
+    /// Homing done since the connection (machine position known): GO TO allowed.
+    homed: bool,
+    homing_sent: bool,
     /// Boards detected on USB (port path) and their names.
     boards: Vec<(String, String)>,
     /// Simulators and network shown in the port list (always when no board is plugged in).
@@ -1133,6 +1144,9 @@ impl App {
         let saved = config::snapshot(&settings, &tools);
         let mut app = Self {
             ports: vec![],
+            op_zero: [0.0; 3],
+            homed: false,
+            homing_sent: false,
             boards: vec![],
             show_more: false,
             port_user_pick: false,
@@ -1998,6 +2012,13 @@ impl App {
                     self.alarm = None;
                 }
                 let idle = s.state == "Idle";
+                // homed: $H sent and the machine is idle again after moving (GO TO needs it)
+                if s.state == "Alarm" {
+                    self.homed = false;
+                } else if idle && self.homing_sent && self.st.state != "Idle" {
+                    self.homed = true;
+                    self.homing_sent = false;
+                }
                 if idle && self.st.state == "Home" && !self.powered_up {
                     self.powered_up = true;
                     self.log(t!("[ZERO RETURN terminé : machine prête]", "[ZERO RETURN done: machine ready]"));
@@ -2139,6 +2160,8 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                self.homed = false;
+                self.homing_sent = false;
                 self.hal_settings.clear();
                 self.hal_groups.clear();
                 // back to the startup screen; on the next CONNECT, the POWER UP screen comes back
@@ -2532,11 +2555,21 @@ impl App {
                                 ConfirmAct::Overwrite(p) => self.edit_write(&p),
                                 ConfirmAct::Import(p) => self.lp_import(&p, true),
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
+                                ConfirmAct::Goto(lines) => {
+                                    for l in lines {
+                                        self.send_mm(l);
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 UiAct::Mm(s) => self.send_mm(s),
+                UiAct::Goto(lines) => {
+                    for l in lines {
+                        self.send_mm(l);
+                    }
+                }
                 UiAct::ToolChange(t) => self.tool_change(t, false, None),
                 UiAct::NextTool => {
                     let mut nums: Vec<u32> = self.tools.iter().map(|t| t.num).collect();
@@ -2609,6 +2642,9 @@ impl App {
             }
         }
         for c in a.cmds {
+            if matches!(&c, Cmd::Line(l) if l == "$H") {
+                self.homing_sent = true;
+            }
             self.guess_from(&c);
             self.send(c);
         }
@@ -2717,7 +2753,6 @@ impl eframe::App for App {
         self.top_bar(ctx, &mut a);
         self.nav_bar(ctx);
         self.bottom_panel(ctx, &mut a);
-        self.left_panel(ctx, &mut a);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.banner(ui, &mut a);
             // Program running (CYCLE START): nothing can be changed, only viewed.
@@ -2731,6 +2766,7 @@ impl eframe::App for App {
                 Screen::Edit => self.screen_edit(ui, &mut a),
                 Screen::Memory => self.screen_memory(ui, &mut a),
                 Screen::Mdi => self.screen_mdi(ui, &mut a),
+                Screen::Jog => self.screen_jog(ui, &mut a),
                 Screen::Offset => {
                     ui.add_enabled_ui(!lock, |ui| self.screen_offset(ui, &mut a));
                 }
@@ -3222,81 +3258,220 @@ impl App {
         });
     }
 
-    fn left_panel(&mut self, ctx: &egui::Context, a: &mut Acts) {
+    /// GO TO target on one axis (mm, machine coordinates): travel limit minus the margin.
+    /// None if the travel is unknown or smaller than twice the margin.
+    fn goto_limit(&self, axis: usize, plus: bool) -> Option<f64> {
+        let m = self.settings.goto_margin.max(0.0);
+        let (lo, hi) = (self.settings.env_min[axis] + m, self.settings.env_max[axis] - m);
+        (hi > lo).then_some(if plus { hi } else { lo })
+    }
+
+    /// GO TO lines (G53 G0, mm): Z up first, then X / Y. `z_only`: only Z moves (to `z_plus`).
+    fn goto_lines(&self, x: Option<bool>, y: Option<bool>, z_plus: bool, z_only: bool) -> Option<Vec<String>> {
+        let z = self.goto_limit(2, z_plus)?;
+        let mut v = vec![format!("G53G0Z{z:.3}")];
+        if z_only {
+            return Some(v);
+        }
+        let mut xy = String::from("G53G0");
+        if let Some(p) = x {
+            xy += &format!("X{:.3}", self.goto_limit(0, p)?);
+        }
+        if let Some(p) = y {
+            xy += &format!("Y{:.3}", self.goto_limit(1, p)?);
+        }
+        v.push(xy);
+        Some(v)
+    }
+
+    /// JOG page: positions (OPERATOR, WORK, MACHINE), machine actions, GO TO,
+    /// handwheel and jog pad.
+    fn screen_jog(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let inch = self.settings.inch;
+        let u = unit_f(inch);
         let free = self.can_move();
         let c = self.connected();
         let run = self.streaming;
-        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin { left: 10.0, right: 8.0, top: 2.0, bottom: 10.0 });
-        egui::SidePanel::left("pos").resizable(false).exact_width(350.0).frame(frame).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                // --- Position
+        egui::ScrollArea::vertical().id_salt("jog-page").auto_shrink([false; 2]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            // ---------------- positions, full width
                 tc::card(ui, "", |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(head(tr("POSITION PIÈCE")));
+                        ui.label(head("POSITIONS"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(format!("{}  ·  {}", self.modal.wcs(), ulabel(inch))).strong().color(CYAN));
                         });
                     });
-                    for i in 0..3 {
-                        // DRO: monospace, large, on FOND background
-                        egui::Frame::none().fill(theme::FOND).rounding(3.0).inner_margin(egui::Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
+                    let wcs = self.modal.wcs();
+                    let dec = if inch { 4 } else { 3 };
+                    egui::Grid::new("jog-pos").num_columns(6).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
+                        ui.label("");
+                        ui.label(head("OPERATOR")).on_hover_text(t!(
+                            "Position libre pour mesurer : ZERO ou une valeur tapée, rien n'est changé dans la machine",
+                            "Free position for measuring: ZERO or a typed value, nothing changes in the machine"
+                        ));
+                        ui.label("");
+                        ui.label(head(&format!("WORK ({wcs})"))).on_hover_text(t!(
+                            "Repère pièce actif : ZERO ou une valeur tapée redéfinit le zéro (G10 L20)",
+                            "Active work offset: ZERO or a typed value redefines the zero (G10 L20)"
+                        ));
+                        ui.label("");
+                        ui.label(head("MACHINE"));
+                        ui.end_row();
+                        for i in 0..3 {
                             ui.label(RichText::new(AXES[i]).size(30.0).monospace().strong().color(AXIS_COL[i]));
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.wpos[i], inch))).size(30.0).monospace().color(CYAN));
-                                ui.label(RichText::new(format!("MACH {:>10}", fmt_len(self.st.mpos[i], inch))).size(12.0).monospace().color(DIM));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if tc::btn(ui, &format!("{}0", AXES[i]), vec2(54.0, 42.0), CARD_HI, free)
-                                    .on_hover_text(tr("PART ZERO SET : cet axe devient 0 dans le repère actif"))
-                                    .clicked()
-                                {
-                                    a.ui.push(UiAct::Mm(format!("G10L20P0{}0", AXES[i])));
-                                    a.cmds.push(Cmd::Hidden("$#".into()));
-                                }
-                            });
-                        });
-                        });
-                    }
+                            let op = self.st.mpos[i] - self.op_zero[i];
+                            let spec = NumSpec::new(format!("OPERATOR {}", AXES[i]), dec).suffix(ulabel(inch));
+                            // OPERATOR: display only
+                            ui.label(RichText::new(format!("{:>9}", fmt_len(op, inch))).size(28.0).monospace().color(TEXT));
+                            {
+                                ui.horizontal(|ui| {
+                                    if tc::btn(ui, "ZERO", vec2(70.0, 40.0), CARD_HI, c).clicked() {
+                                        self.op_zero[i] = self.st.mpos[i];
+                                    }
+                                    if let Some(v) = tc::pad_button(ui, "SET", op / u, &spec, vec2(60.0, 40.0), c) {
+                                        self.op_zero[i] = self.st.mpos[i] - v * u;
+                                    }
+                                });
+                            }
+                            // WORK: G10 L20 in the active work offset
+                            let spec = NumSpec::new(format!("WORK {} ({wcs})", AXES[i]), dec).suffix(ulabel(inch));
+                            ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.wpos[i], inch))).size(28.0).monospace().color(CYAN));
+                            {
+                                ui.horizontal(|ui| {
+                                    if tc::btn(ui, "ZERO", vec2(70.0, 40.0), CARD_HI, free)
+                                        .on_hover_text(tr("PART ZERO SET : cet axe devient 0 dans le repère actif"))
+                                        .clicked()
+                                    {
+                                        a.ui.push(UiAct::Mm(format!("G10L20P0{}0", AXES[i])));
+                                        a.cmds.push(Cmd::Hidden("$#".into()));
+                                    }
+                                    if let Some(v) = tc::pad_button(ui, "SET", self.st.wpos[i] / u, &spec, vec2(60.0, 40.0), free) {
+                                        a.ui.push(UiAct::Mm(format!("G10L20P0{}{:.4}", AXES[i], v * u)));
+                                        a.cmds.push(Cmd::Hidden("$#".into()));
+                                    }
+                                });
+                            }
+                            ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.mpos[i], inch))).size(22.0).monospace().color(DIM));
+                            ui.end_row();
+                        }
+                    });
                 });
-                // --- Machine actions
+            ui.columns(2, |cols| {
+                // ---------------- left: actions, GO TO
+                let ui = &mut cols[0];
+                ui.spacing_mut().item_spacing.y = 8.0;
+                // --- machine actions
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let w = ((ui.available_width() - 12.0) / 3.0).floor();
-                    if tc::btn(ui, "ZERO RET\n$H", vec2(w, 48.0), CARD_HI, free).on_hover_text(tr("Homing")).clicked() {
+                    if tc::btn(ui, "ZERO RET\n$H", vec2(w, 52.0), CARD_HI, free).on_hover_text(tr("Homing")).clicked() {
                         a.cmds.push(Cmd::Line("$H".into()));
                     }
-                    if tc::btn(ui, "UNLOCK\n$X", vec2(w, 48.0), CARD_HI, c && !run).on_hover_text(tr("Déverrouiller l'alarme")).clicked() {
+                    if tc::btn(ui, "UNLOCK\n$X", vec2(w, 52.0), CARD_HI, c && !run).on_hover_text(tr("Déverrouiller l'alarme")).clicked() {
                         a.cmds.push(Cmd::Line("$X".into()));
                     }
-                    if tc::btn(ui, "NEXT\nTOOL", vec2(w, 48.0), CARD_HI, free).on_hover_text(tr("Charger l'outil suivant de la table")).clicked() {
+                    if tc::btn(ui, "NEXT\nTOOL", vec2(w, 52.0), CARD_HI, free).on_hover_text(tr("Charger l'outil suivant de la table")).clicked() {
                         a.ui.push(UiAct::NextTool);
                     }
                 });
-                // --- Handwheel and jog
+                // --- GO TO
+                tc::card(ui, "", |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(head("GO TO"));
+                        ui.label(
+                            RichText::new(t!(
+                                "G53 G0 · Z monte d'abord · {} mm des limites",
+                                "G53 G0 · Z up first · {} mm from the limits",
+                                fmt_param(self.settings.goto_margin)
+                            ))
+                            .color(DIM),
+                        );
+                    });
+                    let ok = free && self.homed && self.goto_limit(2, true).is_some();
+                    if !self.homed {
+                        ui.label(RichText::new(t!(
+                            "Fais ZERO RET ($H) d'abord : sans homing, la position machine (et donc les coins) est inconnue.",
+                            "Do ZERO RET ($H) first: without homing, the machine position (so the corners) is unknown."
+                        ))
+                        .color(AMBER));
+                    } else if self.goto_limit(0, true).is_none() || self.goto_limit(1, true).is_none() || self.goto_limit(2, true).is_none() {
+                        ui.label(RichText::new(t!("Course machine inconnue : règle-la dans SETTING (ou AUTO).", "Machine travel unknown: set it in SETTING (or AUTO).")).color(AMBER));
+                    }
+                    let mut go: Option<Vec<String>> = None;
+                    ui.horizontal(|ui| {
+                        // 4 corners, seen from above: back (Y+) at the top
+                        egui::Grid::new("goto-corners").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+                            for (label, x, y) in [("↖ BACK LEFT", false, true), ("BACK RIGHT ↗", true, true)] {
+                                if tc::btn(ui, label, vec2(150.0, 50.0), CARD_HI, ok).clicked() {
+                                    go = self.goto_lines(Some(x), Some(y), true, false);
+                                }
+                            }
+                            ui.end_row();
+                            for (label, x, y) in [("↙ FRONT LEFT", false, false), ("FRONT RIGHT ↘", true, false)] {
+                                if tc::btn(ui, label, vec2(150.0, 50.0), CARD_HI, ok).clicked() {
+                                    go = self.goto_lines(Some(x), Some(y), true, false);
+                                }
+                            }
+                            ui.end_row();
+                        });
+                        ui.add_space(10.0);
+                        // per axis: X / Y raise Z first, Z alone moves Z
+                        egui::Grid::new("goto-axes").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+                            for (k, name) in ["X", "Y", "Z"].iter().enumerate() {
+                                for plus in [false, true] {
+                                    let label = format!("{name}{}", if plus { "+" } else { "−" });
+                                    let r = tc::btn(ui, &label, vec2(70.0, 44.0), if k == 2 { Color32::from_rgb(36, 50, 72) } else { CARD_HI }, ok);
+                                    if r.clicked() {
+                                        go = match k {
+                                            0 => self.goto_lines(Some(plus), None, true, false),
+                                            1 => self.goto_lines(None, Some(plus), true, false),
+                                            _ => self.goto_lines(None, None, plus, true),
+                                        };
+                                        if k == 2 && !plus {
+                                            // Z down to the bottom of its travel: confirmed first
+                                            if let Some(lines) = go.take() {
+                                                self.confirm = Some(Confirm {
+                                                    title: "GO TO Z−".into(),
+                                                    text: t!(
+                                                        "Descendre Z en rapide jusqu'au bas de sa course ?\n\nVérifie qu'il n'y a ni pièce ni bride sous l'outil.",
+                                                        "Bring Z down in rapid to the bottom of its travel?\n\nCheck that there is no part or clamp under the tool."
+                                                    ),
+                                                    action: ConfirmAct::Goto(lines),
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    if let Some(lines) = go {
+                        a.ui.push(UiAct::Goto(lines));
+                    }
+                });
+
+                // ---------------- right: handwheel and jog
+                let ui = &mut cols[1];
+                ui.spacing_mut().item_spacing.y = 8.0;
                 tc::card(ui, "", |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(head(tr("MANIVELLE  ·  JOG")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if tc::lamp(ui, "CONTINUOUS", self.continuous, vec2(118.0, 36.0)).on_hover_text(tr("Jog continu tant que le bouton (ou la flèche) est maintenu")).clicked() {
+                            if tc::lamp(ui, "CONTINUOUS", self.continuous, vec2(130.0, 38.0)).on_hover_text(tr("Jog continu tant que le bouton (ou la flèche) est maintenu")).clicked() {
                                 self.continuous = !self.continuous;
                             }
                         });
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        // "0.0001" (inches) must fit in the button: otherwise the panel widens
-                        // and leaves an unpainted black band next to the central area.
-                        ui.spacing_mut().button_padding.x = 2.0;
                         let w = ((ui.available_width() - 16.0) / 5.0).floor();
                         for i in 0..5 {
-                            tc::choice(ui, &mut self.step_idx, i, &step_label(i, inch), vec2(w, 42.0));
+                            tc::choice(ui, &mut self.step_idx, i, &step_label(i, inch), vec2(w, 46.0));
                         }
                     });
                     ui.horizontal(|ui| {
@@ -3306,7 +3481,7 @@ impl App {
                             for (i, ax) in AXES.iter().enumerate() {
                                 let k = self.key_label(acts[i]);
                                 let label = if k.is_empty() || k == *ax { ax.to_string() } else { format!("{ax} ({k})") };
-                                tc::choice(ui, &mut self.h_axis, i, &label, vec2(58.0, 40.0));
+                                tc::choice(ui, &mut self.h_axis, i, &label, vec2(70.0, 46.0));
                             }
                         });
                         self.handle_widget(ui, a, free);
@@ -5130,6 +5305,9 @@ impl App {
                 ui.end_row();
                 ui.label(tr("Avance de la manivelle"));
                 feed_edit(ui, tr("Avance de la manivelle"), &mut s.handle_feed, inch);
+                ui.end_row();
+                ui.label(t!("Marge des GO TO (page JOG)", "GO TO margin (JOG page)"));
+                len_edit(ui, &t!("Marge des GO TO", "GO TO margin"), &mut s.goto_margin, inch);
                 ui.end_row();
             });
             ui.label(RichText::new(tr("La vitesse des rapides sert au temps estimé : recharge le programme après l'avoir changée.")).color(DIM));

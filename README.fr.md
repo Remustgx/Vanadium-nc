@@ -24,7 +24,7 @@ src/
 │                translate.rs (traducteur, registre des fonctions étendues, vérification),
 │                cycles.rs (état modal, émulation des cycles de perçage),
 │                window.rs (tampon de réception selon les capacités)
-├── ui.rs        interface (pages, panneau, manivelle)
+├── ui.rs        interface (pages, panneau, page JOG avec manivelle et GO TO)
 ├── ui/vps_page.rs  page VPS « Toolpaths » : formulaire, schéma coté, aperçu
 ├── ui/listprog.rs  page LIST PROG
 ├── i18n.rs      langue des descriptions (table FR → EN)
@@ -49,11 +49,12 @@ Bouton **🐞 REPORT** dans le bandeau : un **BUG** ou une demande de fonction (
 | EDIT | Ctrl+1 | Éditeur du programme de MEMORY : numéros de ligne, couleurs, SAVE, SAVE AS, UNDO / REDO, FIND / REPLACE, aller à la ligne N, **CHECK** (ce que GRBL ne supporte pas). SAVE recharge le programme dans MEMORY. Lecture seule pendant qu'un programme roule. |
 | MEMORY | Ctrl+2 | Vues PROGRAM, GRAPHICS et PROGRAM CHECK (programme + graphique + distance to go), progression, temps restant, reprise à la ligne N |
 | MDI | Ctrl+3 | Petit programme exécuté par CYCLE START, historique, $$ $# $G $I $C, console, option GRAPHICS |
-| OFFSET | Ctrl+4 | G54 à G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
-| TOOL | Ctrl+5 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
-| VPS | Ctrl+6 | a) Probing (cycles de palpage en 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI ; TO LIST PROG qui l'enregistre dans le dossier machine ; INSERT AT Ln (ligne du curseur) / INSERT BEFORE M30 qui l'ajoute au programme de MEMORY dans EDIT, sans son M30, puis SAVE) |
-| LIST PROG | Ctrl+7 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
-| MACHINE | Ctrl+8 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START et PROBE END modifiables ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
+| JOG | Ctrl+4 | **POSITIONS** X / Y / Z : **OPERATOR** (position libre d'affichage : ZERO ou SET d'une valeur tapée, rien ne change dans la machine), **WORK** (repère pièce actif : ZERO ou SET avec G10 L20), **MACHINE** ; ZERO RET ($H), UNLOCK ($X), NEXT TOOL ; manivelle et pavé de jog (pas, axe, CONTINUOUS) ; **GO TO** aux 4 coins de la machine (BACK / FRONT, LEFT / RIGHT) ou à la limite d'un axe (X−, X+, Y−, Y+, Z−, Z+) en G53 G0, Z monte d'abord, arrêt à une marge dans la course (2 mm, SETTING) ; il faut un homing depuis la connexion ; Z− demande une confirmation |
+| OFFSET | Ctrl+5 | G54 à G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
+| TOOL | Ctrl+6 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
+| VPS | Ctrl+7 | a) Probing (cycles de palpage en 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI ; TO LIST PROG qui l'enregistre dans le dossier machine ; INSERT AT Ln (ligne du curseur) / INSERT BEFORE M30 qui l'ajoute au programme de MEMORY dans EDIT, sans son M30, puis SAVE) |
+| LIST PROG | Ctrl+8 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
+| MACHINE | Ctrl+9 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START et PROBE END modifiables ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
 
 ## VPS : parcours
 Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de coin), poche circulaire (entrée en hélice), contour rectangle et cercle (intérieur / extérieur), rainure A → B, perçage en grille et cercle de trous (simple ou débourrage).
@@ -107,7 +108,7 @@ Aucune touche F. Tous les raccourcis se modifient dans MACHINE → SETTING (2 co
 
 | Par défaut | Action |
 |---|---|
-| Ctrl + 1 à 8 | Onglets EDIT à MACHINE |
+| Ctrl + 1 à 9 | Onglets EDIT à MACHINE |
 | Espace | FEED HOLD |
 | Échap | RESET |
 | Flèches, Page Haut / Bas | Jog X Y, jog Z (par pas, ou continu si CONTINUOUS est actif) |

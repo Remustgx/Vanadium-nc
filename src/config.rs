@@ -41,6 +41,8 @@ impl Default for ProbeParams {
 pub struct Settings {
     pub inch: bool,
     pub jog_feed: f64,
+    /// GO TO (JOG page): stop this far (mm) inside the machine travel.
+    pub goto_margin: f64,
     pub handle_feed: f64,
     pub tc_pos: [f64; 3], // tool change position (machine, mm)
     pub safe_z: f64,      // safe machine Z (G53) for restarts
@@ -81,6 +83,7 @@ impl Default for Settings {
         Self {
             inch: false,
             jog_feed: 1000.0,
+            goto_margin: 2.0,
             handle_feed: 600.0,
             tc_pos: [-2.0, -2.0, -2.0],
             safe_z: -2.0,
@@ -155,7 +158,7 @@ impl Settings {
             self.last_dir, self.current_tool, p.tip_d, p.fast, p.slow, p.dist, p.backoff, p.clear,
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
-        s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\n", self.prog_dir, self.english, self.show_keys);
+        s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin);
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         s += &self.keys.to_text();
         s
@@ -170,6 +173,7 @@ impl Settings {
         Self {
             inch: m.get("inch").map(|v| *v == "true").unwrap_or(d.inch),
             jog_feed: f("jog_feed", d.jog_feed),
+            goto_margin: f("goto_margin", d.goto_margin),
             handle_feed: f("handle_feed", d.handle_feed),
             tc_pos: v3("tc_pos", d.tc_pos),
             safe_z: f("safe_z", d.safe_z),

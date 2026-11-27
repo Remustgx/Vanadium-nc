@@ -259,6 +259,18 @@ pub fn num_field(ui: &mut egui::Ui, v: &mut f64, spec: &NumSpec) -> bool {
     changed
 }
 
+/// Button with its own label (e.g. "SET") that opens the numeric keypad on `v`.
+/// Returns the confirmed value.
+pub fn pad_button(ui: &mut egui::Ui, label: &str, v: f64, spec: &NumSpec, size: Vec2, enabled: bool) -> Option<f64> {
+    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(label).strong().size(15.0).color(TEXT)).fill(CARD_HI).rounding(7.0).min_size(size));
+    let res = ui.ctx().data_mut(|d| d.remove_temp::<KpResult>(r.id)).map(|KpResult(nv)| nv);
+    if r.clicked() {
+        let kp = Keypad { target: r.id, spec: spec.clone(), cur: v, text: spec.fmt(v), fresh: true };
+        ui.ctx().data_mut(|d| d.insert_temp(kp_id(), kp));
+    }
+    res
+}
+
 /// Integer variant.
 pub fn int_field<T: Copy + Into<f64> + TryFrom<i64>>(ui: &mut egui::Ui, v: &mut T, spec: &NumSpec) -> bool {
     let mut f: f64 = (*v).into();
