@@ -30,7 +30,7 @@ Fais un commit Git avant de commencer.
      assets/vanadium-logo-sombre.png centré, sous le logo la version
      (env!("CARGO_PKG_VERSION")) et le bouton Connecter.
 
-4. Style industrielle
+4. Style commande industrielle
    - Rangée de touches de mode en bas (MEMORY, MDI, EDIT, OFFSET, TOOL, VPS),
      page active en ACIER avec une bordure VANADIUM.
    - DRO en police monospace, grand (28 px et plus), sur fond FOND.

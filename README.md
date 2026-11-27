@@ -1,8 +1,8 @@
-# VANADIUM NC — commande style industriel (Rust)
+# VANADIUM NC — commande CNC style industriel (Rust)
 
 ![VANADIUM NC](assets/vanadium-bandeau-sombre.png)
 
-Programme pour piloter une fraiseuse CNC sous GRBL 1.1 depuis Linux, avec une interface inspirée de la commande commande industrielle, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
+Programme pour piloter une fraiseuse CNC sous GRBL 1.1 depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
 
 ## Installation (Ubuntu)
 ```bash
@@ -32,14 +32,14 @@ src/
 ├── link.rs      fil série : tampon GRBL, envoi de programme, SB / M01 / / / M6
 ├── sim.rs       simulateur GRBL
 ├── gcode.rs     analyse G-code : graphique, étendue, temps, reprise, vérification GRBL
-├── routines.rs  changement d'outil et palpage type palpage 2 passes
+├── routines.rs  changement d'outil et palpage en 2 passes
 ├── protocol.rs  messages GRBL, alarmes et erreurs en français
 └── config.rs    réglages et table d'outils (~/.config/grbl-sender/)
 assets/          logos, icônes et bandeaux VANADIUM NC (sombre, clair, mono)
 ```
 
 ## Pages
-Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/.config/grbl-sender/bugs.txt`). **🌐 SIGNALER UN BUG** (ou **↗** sur une note) crée le ticket GitHub avec la version, le firmware vu au branchement, le système et le texte de la note : directement si `gh` (GitHub CLI) est installé et connecté (le lien du ticket est copié et écrit dans la console), sinon par le formulaire `.github/ISSUE_TEMPLATE/bug_report.yml` ouvert pré-rempli dans le navigateur. Le **temps estimé** suit le planificateur de GRBL : vitesses max ($110-$112), accélérations ($120-$122) et jonctions ($11) lues dans la carte (le moteur le plus lent d'un axe doublé limite l'axe). La **course machine** vient de $130-$132 et la **plage de la broche** de $30-$31 (SETTING : AUTO / MANUAL pour chacune) ; le graphique la dessine en pointillés et montre en rouge ce qui en sort. **MM / INCH** change l'affichage et envoie aussi `G21` / `G20` à la machine dès qu'elle est au repos (et à chaque connexion), jamais pendant un programme. Touches de mode en haut, sous le bandeau, comme les touches de mode de une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
+Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/.config/grbl-sender/bugs.txt`). **🌐 SIGNALER UN BUG** (ou **↗** sur une note) crée le ticket GitHub avec la version, le firmware vu au branchement, le système et le texte de la note : directement si `gh` (GitHub CLI) est installé et connecté (le lien du ticket est copié et écrit dans la console), sinon par le formulaire `.github/ISSUE_TEMPLATE/bug_report.yml` ouvert pré-rempli dans le navigateur. Le **temps estimé** suit le planificateur de GRBL : vitesses max ($110-$112), accélérations ($120-$122) et jonctions ($11) lues dans la carte (le moteur le plus lent d'un axe doublé limite l'axe). La **course machine** vient de $130-$132 et la **plage de la broche** de $30-$31 (SETTING : AUTO / MANUAL pour chacune) ; le graphique la dessine en pointillés et montre en rouge ce qui en sort. **MM / INCH** change l'affichage et envoie aussi `G21` / `G20` à la machine dès qu'elle est au repos (et à chaque connexion), jamais pendant un programme. Touches de mode en haut, sous le bandeau, comme les touches de mode d’une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
 
 | Page | Raccourci par défaut | Contenu |
 |---|---|---|
@@ -48,7 +48,7 @@ Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/
 | MDI | Ctrl+3 | Petit programme exécuté par CYCLE START, historique, $$ $# $G $I $C, console, option GRAPHICS |
 | OFFSET | Ctrl+4 | G54 à G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
 | TOOL | Ctrl+5 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
-| VPS | Ctrl+6 | a) Probing (cycles type palpage 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI ; TO LIST PROG qui l'enregistre dans le dossier machine ; INSERT AT Ln (ligne du curseur) / INSERT BEFORE M30 qui l'ajoute au programme de MEMORY dans EDIT, sans son M30, puis SAVE) |
+| VPS | Ctrl+6 | a) Probing (cycles de palpage en 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI ; TO LIST PROG qui l'enregistre dans le dossier machine ; INSERT AT Ln (ligne du curseur) / INSERT BEFORE M30 qui l'ajoute au programme de MEMORY dans EDIT, sans son M30, puis SAVE) |
 | LIST PROG | Ctrl+7 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
 | MACHINE | Ctrl+8 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START et PROBE END modifiables ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
 
@@ -71,17 +71,17 @@ Chaque ligne du programme est **traduite au moment de l'envoyer** : elle part te
 - **Cycles de perçage** : sur GRBL 1.1, G73, G81, G82, G83, G85, G86 et G89 (plan G17) sont émulés en G0/G1/G4, un trou = une expansion visible dans SOUS-PROGRAMME. Cycle modal (lignes « X20 » jusqu'à G80 ou G0/G1/G2/G3), G98 (Z initial) / G99 (R), G91 avec L, dégagement G73/G83 de 0,25 mm (G21) ou 0,010 po (G20). Vérifié au chargement : Z sous R, Q > 0 (G73/G83), F défini, plan G17. G84 (taraudage), G87 et G88 restent bloqués. Sur grblHAL avec cycles natifs, les lignes partent telles quelles. La reprise sur une ligne de trou reconstruit le cycle et refait le trou au complet.
 - **SOUS-PROGRAMME** (MEMORY) : panneau à droite du programme quand la ligne en cours est émulée (ligne en cours surlignée, progression 5/40), native étendue (« exécuté par le contrôleur ») ou pendant un changement d'outil / palpage. SINGLE BLOCK : un CYCLE START = une ligne émulée. La reprise repart toujours au début d'une ligne du programme.
 
-## Correspondance industrielle
-| industrielle | Ici |
+## Fonctions d'une commande industrielle
+| Fonction | Ici |
 |---|---|
 | SINGLE BLOCK | Une ligne à la fois ; CYCLE START pour la suivante (attend la fin du mouvement) |
 | OPTION STOP | M01 devient M0 quand c'est actif ; sinon il est ignoré |
 | BLOCK DELETE | Les lignes qui commencent par `/` sont sautées quand c'est actif |
 | NEXT TOOL / M6 | Arrêt de la broche, va à la position de changement, attend CYCLE START, applique H |
-| palpage 2 passes | Surface Z, arête X±/Y±, coin extérieur, centre d'alésage, centre de bossage (2 touches : rapide puis lente) |
+| PALPAGE | Surface Z, arête X±/Y±, coin extérieur, centre d'alésage, centre de bossage (2 touches : rapide puis lente) |
 | HANDLE JOG | Manivelle (tourner du doigt ou molette), pas .001 à 10 mm ou .0001 à 1 po ; jog CONTINU « homme mort » : bouge tant que le bouton est maintenu |
 | SPINDLE / COOLANT | FWD (M3), REV (M4), STOP (M5), M8, M7, M9 |
-| Setting 9 | Affichage en mm ou en pouces |
+| UNITÉS | Affichage en mm ou en pouces |
 
 ## Écran tactile
 - Toucher un champ numérique ouvre un **pavé** (OK, ANNULER, + AJOUTER pour ajouter à la valeur actuelle). Une valeur ne change jamais par un glisser accidentel.

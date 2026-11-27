@@ -398,7 +398,7 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
 }
 
 // ---------------------------------------------------------------------------
-// Reprise de programme (comme le setting 36 de industrielle)
+// Reprise de programme (comme sur une commande industrielle)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
@@ -590,7 +590,7 @@ pub(crate) fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
             "cycle fixe G{} non supporté par GRBL (non émulé)", "canned cycle G{} not supported by GRBL (not emulated)",
             code / 10
         )),
-        120 | 130 => e(t!("G{} (poche circulaire industrielle) non supporté : utilise VPS « Poche circulaire »", "G{} (industrielle circular pocket) not supported: use VPS “CIRC POCKET”", code / 10)),
+        120 | 130 => e(t!("G{} (poche circulaire) non supporté : utilise VPS « Poche circulaire »", "G{} (circular pocket) not supported: use VPS “CIRC POCKET”", code / 10)),
         640 => e(tr("G64 non supporté : GRBL travaille toujours en G61 (arrêt exact)").into()),
         650 => e(tr("G65 (appel de macro) non supporté par GRBL").into()),
         680 | 690 => e(tr("rotation de repère (G68/G69) non supportée par GRBL").into()),
@@ -753,7 +753,7 @@ mod tests {
     #[test]
     fn verification_grbl() {
         let p = lines(&[
-            "O1234 (programme industrielle)",
+            "O1234 (programme industriel)",
             "G90 G54 G17",
             "T1 M6",
             "G43 H1 Z5.",

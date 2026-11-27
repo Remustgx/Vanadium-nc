@@ -1,5 +1,5 @@
 //! Page LIST PROG : programmes du dossier de la machine (comme la mémoire
-//! d'une industrielle). Copier dedans (clé USB, autre dossier), charger dans MEMORY,
+//! d'une commande industrielle). Copier dedans (clé USB, autre dossier), charger dans MEMORY,
 //! ouvrir dans EDIT, copier dehors, renommer, supprimer.
 
 use super::*;

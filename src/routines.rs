@@ -1,5 +1,5 @@
 //! Routines en plusieurs étapes : changement d'outil (M6) et cycles de
-//! palpage inspirés du palpage 2 passes de industrielle. Toutes les valeurs sont en mm et la
+//! palpage en 2 passes (rapide puis lente). Toutes les valeurs sont en mm et la
 //! routine force G21 (puis remet G20 si le programme est en pouces).
 
 use crate::i18n::tr;
@@ -85,7 +85,7 @@ fn wcs_line(wcs: usize, parts: &[(char, f64)]) -> String {
     s
 }
 
-/// Palpage en 2 passes (rapide puis lente) sur un axe, comme le palpage 2 passes.
+/// Palpage en 2 passes (rapide puis lente) sur un axe.
 pub fn probe_axis(axis: usize, dir: f64, dist: f64, p: &ProbeParams, key: &str) -> Vec<Step> {
     let a = AX[axis];
     vec![

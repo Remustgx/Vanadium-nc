@@ -1,5 +1,5 @@
 //! Langue des descriptions : français (par défaut) ou anglais.
-//! Les boutons restent toujours en anglais (style industriel).
+//! Les boutons restent toujours en anglais (style commande industrielle).
 //!
 //! - `tr("texte français")` : texte fixe, traduit d'après la table ci-dessous ;
 //!   un texte absent de la table reste en français.
@@ -145,7 +145,7 @@ const TABLE: &[(&str, &str)] = &[
     ("COIN EXTÉRIEUR (XYZ)", "OUTSIDE CORNER (XYZ)"),
     ("COMMANDES GRBL", "GRBL COMMANDS"),
     ("COPY IN : copier un programme dans la machine", "COPY IN: copy a program into the machine"),
-    ("CYCLES DE PALPAGE (type palpage 2 passes)", "PROBING CYCLES (palpage 2 passes style)"),
+    ("CYCLES DE PALPAGE (2 PASSES)", "PROBING CYCLES (2 PASSES)"),
     ("Carbure", "Carbide"),
     ("Carbure revêtu", "Coated carbide"),
     ("Ce cycle", "This cycle"),

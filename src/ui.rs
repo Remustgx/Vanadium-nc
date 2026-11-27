@@ -1,4 +1,4 @@
-//! Interface façon commande commande industrielle, pensée pour l'écran tactile.
+//! Interface façon commande CNC industrielle, pensée pour l'écran tactile.
 //! Touches de mode : EDIT, MEMORY, MDI, OFFSET, TOOL, VPS (Ctrl + 1 à 6) ;
 //! écrans secondaires : GRAPHICS, CURRENT COMMANDS, ALARMS, SETTING LOGICIEL,
 //! PARAMÈTRES MACHINE (Alt + 1 à 5) ; panneau opérateur et manivelle.
@@ -236,7 +236,7 @@ fn wcs_index(k: &str) -> Option<usize> {
 // Types de l'interface
 // ---------------------------------------------------------------------------
 
-/// Pages : touches de mode de une commande industrielle + LIST PROG + MACHINE.
+/// Pages : touches de mode d'une commande industrielle + LIST PROG + MACHINE.
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Edit,
@@ -352,7 +352,7 @@ enum PK {
     Mask,
 }
 
-/// Paramètres GRBL 1.1 ($$), groupés comme les pages PARAMETERS de industrielle.
+/// Paramètres GRBL 1.1 ($$), groupés comme les pages PARAMETERS d'une commande industrielle.
 const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
     (
         "Moteurs et signaux",
@@ -2793,7 +2793,7 @@ impl App {
         }
     }
 
-    /// Écran POWER UP (comme la industrielle) : après la connexion, ZERO RETURN ($H) avant tout
+    /// Écran POWER UP (comme sur une commande industrielle) : après la connexion, ZERO RETURN ($H) avant tout
     /// mouvement. Sans fins de course ($22=0) : déverrouiller ($X) pour continuer.
     fn power_up(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let state = self.st.state.clone();
@@ -4591,7 +4591,7 @@ impl App {
         ui.columns(2, |cols| {
             let k = &mut self.probe_kind;
             let ui = &mut cols[0];
-            tc::section(ui, tr("CYCLES DE PALPAGE (type palpage 2 passes)"));
+            tc::section(ui, tr("CYCLES DE PALPAGE (2 PASSES)"));
             let w = vec2(150.0, 46.0);
             ui.horizontal(|ui| {
                 tc::choice(ui, k, ProbeKind::SurfaceZ, "SURFACE Z", w);
@@ -5259,7 +5259,7 @@ impl App {
         self.macros.get(id).and_then(|m| m.1.clone()).unwrap_or_else(|| macro_default(id))
     }
 
-    /// MACHINE > MACROS : macros du logiciel (comme les macros industrielle). M6, PROBE START et
+    /// MACHINE > MACROS : macros du logiciel (comme les macros d'une commande industrielle). M6, PROBE START et
     /// PROBE END sont modifiables ; les cycles de palpage sont montrés tels qu'ils seront envoyés.
     fn screen_macros(&mut self, ui: &mut egui::Ui) {
         let run = self.streaming || self.routine.is_some();
@@ -5274,7 +5274,7 @@ impl App {
         ui.columns(2, |c| {
             let ui = &mut c[0];
             tc::section(ui, "MACROS");
-            ui.label(RichText::new(t!("Programmes internes du logiciel, comme les macros d'une industrielle. ✎ = modifiée. Les cycles de palpage se règlent dans VPS > PROBING ; PROBE START / PROBE END tournent avant / après chacun.", "Built-in programs of the software, like industrielle macros. ✎ = edited. Probing cycles are set in VPS > PROBING; PROBE START / PROBE END run before / after each one.")).color(DIM));
+            ui.label(RichText::new(t!("Programmes internes du logiciel, comme les macros d'une commande industrielle. ✎ = modifiée. Les cycles de palpage se règlent dans VPS > PROBING ; PROBE START / PROBE END tournent avant / après chacun.", "Built-in programs of the software, like the macros of an industrial control. ✎ = edited. Probing cycles are set in VPS > PROBING; PROBE START / PROBE END run before / after each one.")).color(DIM));
             for (m, name) in &list {
                 let custom = matches!(m, MacroSel::Edit(id) if self.macros.get(id).is_some_and(|x| x.1.is_some()));
                 let label = if custom { format!("{name}  ✎") } else { name.clone() };
@@ -5363,8 +5363,8 @@ impl App {
                 MacroSel::Probe(_) => {
                     tc::section(ui, "PROBE CYCLE");
                     ui.label(RichText::new(t!(
-                        "Cycle de palpage en 2 passes (rapide, puis lente), comme le palpage 2 passes. Aperçu calculé avec la position actuelle et les réglages de VPS > PROBING ; les « calculs » écrivent l'origine pièce (G10 L2) à partir des mesures. Les macros PROBE START et PROBE END sont incluses.",
-                        "Two-pass probing cycle (fast, then slow), like palpage 2 passes. Preview computed from the current position and the VPS > PROBING settings; the “compute” steps write the work offset (G10 L2) from the measurements. PROBE START and PROBE END macros are included."
+                        "Cycle de palpage en 2 passes (rapide, puis lente). Aperçu calculé avec la position actuelle et les réglages de VPS > PROBING ; les « calculs » écrivent l'origine pièce (G10 L2) à partir des mesures. Les macros PROBE START et PROBE END sont incluses.",
+                        "Two-pass probing cycle (fast, then slow). Preview computed from the current position and the VPS > PROBING settings; the “compute” steps write the work offset (G10 L2) from the measurements. PROBE START and PROBE END macros are included."
                     )).color(DIM));
                     let p = &self.settings.probe;
                     egui::Grid::new("probe-vars").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
