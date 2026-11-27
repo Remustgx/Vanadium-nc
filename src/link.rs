@@ -149,6 +149,8 @@ pub enum Cmd {
     ResumeFile,
     AbortFile,
     SetOpts { sb: bool, opt: bool, bd: bool },
+    /// RAPIDS 5 %: G0 moves sent as G1 at this feed (mm/min); None = normal rapids.
+    SlowRapid(Option<f64>),
     /// Smoothieware: `config-get sd <key>`.
     ConfGet(String),
     /// Smoothieware: `config-set sd <key> <value>` (written to config.txt, effect after a board reset).
@@ -227,6 +229,56 @@ struct Stream {
     tr: Translator,
     /// M6 of the current source line: pause once all its lines are sent.
     m6_after: Option<Pause>,
+    /// RAPIDS 5 % (done by the software, below what GRBL offers): G0 → G1 at this feed (mm/min).
+    slow_rapid: Option<f64>,
+    /// Modal state of the lines sent so far (motion code × 10, G20, F in program units).
+    sent_motion: i32,
+    sent_inch: bool,
+    sent_f: f64,
+}
+
+/// RAPIDS 5 %: a rapid move (modal G0 with axis words) becomes `G1 … F<slow>`, followed by
+/// `G0 F<program feed>` so that GRBL is back in G0 with the program feed afterwards.
+/// Other lines are returned unchanged. Tracks the modal state of every line sent.
+fn slow_rapid_line(l: String, slow: Option<f64>, motion: &mut i32, inch: &mut bool, f: &mut f64) -> Vec<String> {
+    let toks = gcode::tokens(&l);
+    let (mut axis, mut non_modal) = (false, false);
+    for (c, v, _, _) in &toks {
+        match c {
+            'G' => match (v * 10.0).round() as i32 {
+                m @ (0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 730 | 800 | 810..=890) => *motion = m,
+                200 => *inch = true,
+                210 => *inch = false,
+                // axis words of these codes are not a motion of the modal mode
+                100 | 280 | 281 | 300 | 301 | 920 | 921 | 922 | 923 => non_modal = true,
+                _ => {}
+            },
+            'F' => *f = *v,
+            'X' | 'Y' | 'Z' | 'A' | 'B' | 'C' => axis = true,
+            _ => {}
+        }
+    }
+    let Some(slow) = slow.filter(|_| *motion == 0 && axis && !non_modal) else { return vec![l] };
+    let feed = if *inch { slow / 25.4 } else { slow };
+    let mut rest = String::new();
+    let mut last = 0;
+    for (c, v, a, b) in &toks {
+        if (*c == 'G' && (v * 10.0).round() as i32 == 0) || *c == 'F' {
+            rest += &l[last..*a];
+            last = *b;
+        }
+    }
+    rest += &l[last..];
+    let mut back = String::from("G0");
+    if *f > 0.0 {
+        back += &format!("F{}", trim_num(*f));
+    }
+    vec![format!("G1{rest}F{}", trim_num(feed)), back]
+}
+
+fn trim_num(v: f64) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 impl Stream {
@@ -252,6 +304,10 @@ impl Stream {
             sent: start,
             tr,
             m6_after: None,
+            slow_rapid: None,
+            sent_motion: 0,
+            sent_inch: false,
+            sent_f: 0.0,
         }
     }
 
@@ -262,13 +318,17 @@ impl Stream {
             return Ok(());
         }
         if let Some(p) = self.preamble.pop_front() {
-            self.pending.push_back((Kind::Preamble, p));
+            for x in slow_rapid_line(p, self.slow_rapid, &mut self.sent_motion, &mut self.sent_inch, &mut self.sent_f) {
+                self.pending.push_back((Kind::Preamble, x));
+            }
             return Ok(());
         }
         while self.pending.is_empty() {
             // a) lines of the current expansion
             if let Some((pos, l)) = self.tr.next_line() {
-                self.pending.push_back((Kind::File(pos), l));
+                for x in slow_rapid_line(l, self.slow_rapid, &mut self.sent_motion, &mut self.sent_inch, &mut self.sent_f) {
+                    self.pending.push_back((Kind::File(pos), x));
+                }
                 if self.tr.is_idle() && self.m6_after.is_some() {
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                     self.waiting = self.m6_after.take();
@@ -437,6 +497,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
     let mut modal_inch = false;
     let mut modal_f: Option<f64> = None;
     let mut feed_ov: u32 = 100;
+    let mut slow_rapid: Option<f64> = None;
 
     macro_rules! out {
         ($d:expr) => {{
@@ -541,7 +602,18 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                     bd = c;
                 }
                 Ok(Cmd::StartFile { lines, start, preamble, tool }) => {
-                    stream = Some(Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()), last_wpos));
+                    let mut s = Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()), last_wpos);
+                    s.slow_rapid = slow_rapid;
+                    s.sent_inch = modal_inch;
+                    s.sent_f = modal_f.unwrap_or(0.0);
+                    stream = Some(s);
+                }
+                Ok(Cmd::SlowRapid(v)) => {
+                    // applies to the lines not sent yet
+                    slow_rapid = v;
+                    if let Some(s) = stream.as_mut() {
+                        s.slow_rapid = v;
+                    }
                 }
                 Ok(Cmd::ResumeFile) => {
                     if let Some(s) = stream.as_mut() {
@@ -845,6 +917,25 @@ mod tests {
         requires: ("", ""),
         emulate: Emu::Lines(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
     }];
+
+    #[test]
+    fn rapides_5_pourcent() {
+        let (mut m, mut inch, mut f) = (0, false, 0.0);
+        let mut go = |l: &str, slow: Option<f64>| slow_rapid_line(l.to_string(), slow, &mut m, &mut inch, &mut f);
+        // feed move: unchanged, the program feed is remembered
+        assert_eq!(go("G1X10F500", Some(200.0)), vec!["G1X10F500"]);
+        // explicit G0 → G1 at the slow feed, then back to G0 with F500
+        assert_eq!(go("G0X0Y0", Some(200.0)), vec!["G1X0Y0F200", "G0F500"]);
+        // modal G0 (no G word) is a rapid too
+        assert_eq!(go("Z5", Some(200.0)), vec!["G1Z5F200", "G0F500"]);
+        // inches: feed converted
+        assert_eq!(go("G20G0X1", Some(254.0)), vec!["G1G20X1F10", "G0F500"]);
+        // off: unchanged; G28 / G53 lines with no slow rapid stay as is
+        assert_eq!(go("G0X2", None), vec!["G0X2"]);
+        assert_eq!(go("G28X0", Some(200.0)), vec!["G28X0"]);
+        // G0 without axis words (mode change only): unchanged
+        assert_eq!(go("G0", Some(200.0)), vec!["G0"]);
+    }
 
     #[test]
     fn noms_des_cartes() {

@@ -917,6 +917,8 @@ enum UiAct {
     OpenSmoothieFile,
     /// GO TO (JOG page): G53 lines in mm.
     Goto(Vec<String>),
+    /// RAPIDS 5 % on (feed mm/min) or off.
+    SlowRapid(Option<f64>),
     OpenFile(PathBuf),
     EditNew,
     EditOpen(PathBuf),
@@ -990,6 +992,8 @@ pub struct App {
     /// Homing done since the connection (machine position known): GO TO allowed.
     homed: bool,
     homing_sent: bool,
+    /// RAPIDS 5 % active (software).
+    rapid5: bool,
     /// Boards detected on USB (port path) and their names.
     boards: Vec<(String, String)>,
     /// Simulators and network shown in the port list (always when no board is plugged in).
@@ -1154,6 +1158,7 @@ impl App {
             op_zero: [0.0; 3],
             homed: false,
             homing_sent: false,
+            rapid5: false,
             boards: vec![],
             show_more: false,
             port_user_pick: false,
@@ -2167,6 +2172,7 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                self.rapid5 = false;
                 self.homed = false;
                 self.homing_sent = false;
                 self.hal_settings.clear();
@@ -2572,6 +2578,10 @@ impl App {
                     }
                 }
                 UiAct::Mm(s) => self.send_mm(s),
+                UiAct::SlowRapid(v) => {
+                    self.rapid5 = v.is_some();
+                    self.send(Cmd::SlowRapid(v));
+                }
                 UiAct::Goto(lines) => {
                     for l in lines {
                         self.send_mm(l);
@@ -3209,16 +3219,35 @@ impl App {
                 Self::ov_group(ui, a, tr("BROCHE"), ov[2], [rt::SPINDLE_MINUS_10, rt::SPINDLE_100, rt::SPINDLE_PLUS_10], rt_ov);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
+                    // RAPIDS 5 %: done by the software (GRBL stops at 25 %)
+                    let shown = if self.rapid5 { 5 } else { ov[1] };
                     ui.horizontal(|ui| {
                         ui.label(head(tr("RAPIDES")));
-                        ui.label(RichText::new(format!("{} %", ov[1])).size(19.0).strong().color(if ov[1] == 100 { TEXT } else { tc::LAMP }));
+                        ui.label(RichText::new(format!("{shown} %")).size(19.0).strong().color(if shown == 100 { TEXT } else { tc::LAMP }));
                     });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        for (t, v, code) in [("25", 25u32, rt::RAPID_25), ("50", 50, rt::RAPID_50), ("100", 100, rt::RAPID_100)] {
-                            let fill = if ov[1] == v { tc::ACCENT_BG } else { CARD_HI };
-                            if tc::btn(ui, t, vec2(48.0, 42.0), fill, rt_ov).clicked() {
-                                a.cmds.push(Cmd::Realtime(code));
+                        for (t, v, code) in [("5", 5u32, rt::RAPID_25), ("25", 25, rt::RAPID_25), ("50", 50, rt::RAPID_50), ("100", 100, rt::RAPID_100)] {
+                            let fill = if shown == v { tc::ACCENT_BG } else { CARD_HI };
+                            // without realtime overrides (Smoothieware) only 5 % and back to 100 % work
+                            let on = c && (rt_ov || v == 5 || v == 100);
+                            let mut r = tc::btn(ui, t, vec2(42.0, 42.0), fill, on);
+                            if v == 5 {
+                                r = r.on_hover_text(t!(
+                                    "Rapides à 5 % : fait par le logiciel (les G0 partent en G1 lents), à partir des lignes pas encore envoyées",
+                                    "Rapids at 5 %: done by the software (G0 moves sent as slow G1), from the lines not sent yet"
+                                ));
+                            }
+                            if r.clicked() {
+                                if v == 5 {
+                                    let vmax = self.kin().map(|k| k.vmax.iter().take(3).cloned().fold(f64::MAX, f64::min)).unwrap_or(self.settings.rapid);
+                                    a.ui.push(UiAct::SlowRapid(Some((vmax * 0.05).max(1.0))));
+                                } else {
+                                    a.ui.push(UiAct::SlowRapid(None));
+                                    if rt_ov {
+                                        a.cmds.push(Cmd::Realtime(code));
+                                    }
+                                }
                             }
                         }
                     });
