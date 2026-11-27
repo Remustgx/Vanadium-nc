@@ -2760,14 +2760,14 @@ impl eframe::App for App {
                 return;
             }
         }
-        if self.connected() && !self.powered_up && self.settings.power_up {
+        let power_up = self.connected() && !self.powered_up && self.settings.power_up;
+        if power_up {
+            // only the POWER UP keys (CYCLE START = HOME ALL, RESET, FEED HOLD)
             self.power_up_keys(ctx, &mut a);
-            self.power_up(ctx, &mut a);
-            self.apply(a, ctx);
             ctx.request_repaint_after(Duration::from_millis(100));
-            return;
+        } else {
+            self.keys(ctx, &mut a);
         }
-        self.keys(ctx, &mut a);
         self.top_bar(ctx, &mut a);
         self.bottom_panel(ctx, &mut a);
         // after the bottom panel: the column of mode keys sits between the top bar and the panel
@@ -2800,6 +2800,10 @@ impl eframe::App for App {
             }
         });
         self.windows(ctx, &mut a);
+        if power_up {
+            // small POWER UP window over the interface; it closes once homing is done
+            self.power_up(ctx, &mut a);
+        }
         tc::keypad_window(ctx);
         self.apply(a, ctx);
 
@@ -2963,13 +2967,24 @@ impl App {
         let ready = self.grbl_ready;
         let h22 = self.grbl.get(&22).copied();
         let hom_off = h22.is_some_and(|v| v == 0.0);
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::FOND)).show(ctx, |ui| {
-            let h = ui.available_height();
+        // the interface stays visible behind, darkened and impossible to touch
+        egui::Area::new(egui::Id::new("power-up-veil")).order(egui::Order::Middle).fixed_pos(pos2(0.0, 0.0)).show(ctx, |ui| {
+            let r = ctx.screen_rect();
+            ui.allocate_rect(r, Sense::click_and_drag());
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
+        });
+        egui::Window::new(RichText::new("POWER UP — ZERO RETURN").strong())
+            .id(egui::Id::new("power-up"))
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+            ui.set_width(780.0);
             ui.vertical_centered(|ui| {
-                ui.add_space((h - 600.0).max(0.0) / 2.0);
-                ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-logo-sombre.png")).fit_to_exact_size(vec2(300.0, 300.0 * 660.0 / 1020.0)));
-                ui.add_space(10.0);
-                ui.label(RichText::new("POWER UP — ZERO RETURN").size(30.0).strong().color(TEXT));
+                ui.add_space(6.0);
+                ui.label(RichText::new("POWER UP — ZERO RETURN").size(26.0).strong().color(TEXT));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - 170.0).max(0.0) / 2.0);
@@ -2995,9 +3010,9 @@ impl App {
                 if let Some(n) = self.alarm {
                     ui.label(RichText::new(format!("ALARM:{n}  {}", protocol::alarm_text(n))).size(16.0).color(theme::ETAT_ALARME));
                 }
-                ui.add_space(20.0);
+                ui.add_space(14.0);
                 if !hom_off {
-                    let r = tc::big(ui, "⌂ HOME ALL\n$H", vec2(300.0, 90.0), GREEN, ready && !homing)
+                    let r = tc::big(ui, "HOME ALL\n$H", vec2(300.0, 80.0), GREEN, ready && !homing)
                         .on_hover_text(t!("Retour machine de tous les axes ($H) — touche CYCLE START", "Home all axes ($H) — CYCLE START key"));
                     self.key_hint(ui, &r, keys::Action::CycleStart);
                     if r.clicked() {
@@ -3040,7 +3055,7 @@ impl App {
                 egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
                     ui.set_width(760.0);
                     let n = self.console.len();
-                    for l in self.console.iter().skip(n.saturating_sub(8)) {
+                    for l in self.console.iter().skip(n.saturating_sub(6)) {
                         let col = if l.contains("error") || l.contains("ALARM") { theme::ETAT_ALARME } else { DIM };
                         ui.label(RichText::new(l).monospace().size(13.0).color(col));
                     }
