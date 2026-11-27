@@ -12,7 +12,7 @@ use crate::report;
 use crate::theme;
 use crate::core::translate::{Expansion, Mode, Pos, Problem, Translator};
 use crate::core::Capabilities;
-use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT, TCP_PORT};
+use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT, SIM_SMOOTHIE_PORT, TCP_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::routines::{self, PCtx, Routine, Step, Wait};
 use crate::vps::{self, Anchor, Side, Template};
@@ -547,6 +547,37 @@ enum BrowseFor {
     Attach,
 }
 
+/// config.txt editor: the file of the SD card mounted by the computer (editable),
+/// or a read-only copy read with `cat` through the port.
+struct SmoothieFile {
+    path: Option<PathBuf>,
+    text: String,
+    orig: String,
+    status: String,
+    /// Waiting for the `cat` reply.
+    loading: bool,
+}
+
+/// config.txt on the Smoothieboard SD card mounted over USB (/media/<user>/<card>/).
+fn find_smoothie_sd() -> Option<PathBuf> {
+    let user = std::env::var("USER").unwrap_or_default();
+    for base in [PathBuf::from("/media").join(&user), PathBuf::from("/run/media").join(&user)] {
+        let Ok(rd) = std::fs::read_dir(&base) else { continue };
+        for card in rd.flatten() {
+            for name in ["config.txt", "config"] {
+                let p = card.path().join(name);
+                if p.is_file() && std::fs::read_to_string(&p).map_or(false, |t| t.contains("steps_per_mm")) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Smoothieware stepper names, in axis order (X, Y, Z, A, B, C).
+const SMOOTHIE_MOTORS: [&str; 6] = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+
 /// State of the REPORT window.
 struct ReportForm {
     open: bool,
@@ -872,6 +903,8 @@ enum UiAct {
     OpenBrowser(BrowseFor),
     /// File chosen for the REPORT window.
     AttachFile(PathBuf),
+    /// Smoothieware config.txt editor.
+    OpenSmoothieFile,
     OpenFile(PathBuf),
     EditNew,
     EditOpen(PathBuf),
@@ -953,6 +986,14 @@ pub struct App {
     last_prb: Option<([f64; 3], bool)>,
     grbl: BTreeMap<u32, f64>,
     grbl_edit: BTreeMap<u32, f64>,
+    /// Smoothieware config.txt values read with config-get (None: not in the file).
+    smoothie_conf: BTreeMap<String, Option<String>>,
+    /// Values being edited on the Smoothieware PARAMETERS page.
+    smoothie_edit: BTreeMap<String, String>,
+    /// Another config.txt key to read.
+    smoothie_key: String,
+    /// config.txt editor window.
+    smoothie_file: Option<SmoothieFile>,
     alarm: Option<u32>,
 
     console: VecDeque<String>,
@@ -1098,6 +1139,10 @@ impl App {
             last_prb: None,
             grbl: BTreeMap::new(),
             grbl_edit: BTreeMap::new(),
+            smoothie_conf: BTreeMap::new(),
+            smoothie_edit: BTreeMap::new(),
+            smoothie_key: String::new(),
+            smoothie_file: None,
             alarm: None,
             console: VecDeque::new(),
             mdi: String::new(),
@@ -1330,14 +1375,10 @@ impl App {
         v.push(TCP_PORT.to_string());
         v.push(SIM_PORT.to_string());
         v.push(SIM_HAL_PORT.to_string());
+        v.push(SIM_SMOOTHIE_PORT.to_string());
         self.ports = v;
         if !self.ports.contains(&self.port) {
-            self.port = self
-                .ports
-                .iter()
-                .find(|p| p.contains("ttyUSB") || p.contains("ttyACM"))
-                .unwrap_or(&self.ports[self.ports.len() - 2])
-                .clone();
+            self.port = self.ports.iter().find(|p| p.contains("ttyUSB") || p.contains("ttyACM")).cloned().unwrap_or_else(|| SIM_PORT.to_string());
         }
     }
 
@@ -1345,6 +1386,7 @@ impl App {
         let target = match self.port.as_str() {
             SIM_PORT => Target::Sim,
             SIM_HAL_PORT => Target::SimHal,
+            SIM_SMOOTHIE_PORT => Target::SimSmoothie,
             TCP_PORT => Target::Tcp(self.settings.tcp_addr.trim().to_string()),
             _ => Target::Serial(self.port.clone(), self.baud),
         };
@@ -1915,6 +1957,10 @@ impl App {
             }
             Event::Caps(c) => {
                 self.log(t!("[Contrôleur : {}]", "[Controller: {}]", c.summary()));
+                if c.firmware == crate::core::Firmware::Smoothie {
+                    self.smoothie_conf.clear();
+                    self.smoothie_edit.clear();
+                }
                 if c.firmware == crate::core::Firmware::GrblHal && self.hal_settings.is_empty() {
                     // grblHAL describes its settings: names, units, groups
                     self.send(Cmd::Hidden("$EG".into()));
@@ -1987,6 +2033,18 @@ impl App {
                 let e = self.grbl_edit.entry(k).or_insert(v);
                 if old.map_or(true, |o| (*e - o).abs() < 1e-9) {
                     *e = v;
+                }
+            }
+            Event::Config(k, v) => self.on_smoothie_conf(k, v),
+            Event::ConfigFile(text) => {
+                if let Some(f) = self.smoothie_file.as_mut().filter(|f| f.loading) {
+                    f.loading = false;
+                    f.orig = text.clone();
+                    f.text = text;
+                    f.status = t!(
+                        "Copie lue par le port (lecture seule). Pour modifier : branche la carte en USB pour que sa carte SD apparaisse sur l'ordinateur.",
+                        "Copy read through the port (read-only). To edit: plug the board in over USB so its SD card shows up on the computer."
+                    );
                 }
             }
             Event::Synced(id) => self.on_synced(id),
@@ -2272,6 +2330,7 @@ impl App {
                     self.send_opts();
                 }
                 UiAct::OpenBrowser(f) => self.browse(f),
+                UiAct::OpenSmoothieFile => self.open_smoothie_file(),
                 UiAct::AttachFile(p) => {
                     if !self.report.files.contains(&p) {
                         self.report.files.push(p);
@@ -2986,6 +3045,9 @@ impl App {
         });
         ui.add_space(4.0);
         match self.mach_sub {
+            MachSub::Parameters if self.caps.firmware == crate::core::Firmware::Smoothie => {
+                ui.add_enabled_ui(!self.streaming, |ui| self.screen_smoothie_params(ui, a));
+            }
             MachSub::Parameters => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_params(ui, a));
             }
@@ -3053,7 +3115,9 @@ impl App {
                 }
                 vsep(ui, bh);
                 Self::ov_group(ui, a, tr("AVANCE"), ov[0], [rt::FEED_MINUS_10, rt::FEED_100, rt::FEED_PLUS_10], c);
-                Self::ov_group(ui, a, tr("BROCHE"), ov[2], [rt::SPINDLE_MINUS_10, rt::SPINDLE_100, rt::SPINDLE_PLUS_10], c);
+                // Smoothieware: feed override with M220 only (no realtime spindle / rapid overrides)
+                let rt_ov = c && self.caps.realtime_ov;
+                Self::ov_group(ui, a, tr("BROCHE"), ov[2], [rt::SPINDLE_MINUS_10, rt::SPINDLE_100, rt::SPINDLE_PLUS_10], rt_ov);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
@@ -3064,7 +3128,7 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (t, v, code) in [("25", 25u32, rt::RAPID_25), ("50", 50, rt::RAPID_50), ("100", 100, rt::RAPID_100)] {
                             let fill = if ov[1] == v { tc::ACCENT_BG } else { CARD_HI };
-                            if tc::btn(ui, t, vec2(48.0, 42.0), fill, c).clicked() {
+                            if tc::btn(ui, t, vec2(48.0, 42.0), fill, rt_ov).clicked() {
                                 a.cmds.push(Cmd::Realtime(code));
                             }
                         }
@@ -5118,6 +5182,224 @@ impl App {
         ui.label(RichText::new(tr("Ctrl + / Ctrl − : agrandir / réduire toute l'interface (fixe). Dans MDI, Ctrl + Entrée exécute le programme.")).color(DIM));
     }
 
+    /// Smoothieware config.txt value: kept for the PARAMETERS page and mapped to the
+    /// GRBL numbers the rest of the app uses (estimated time, travel, spindle, calibration).
+    fn on_smoothie_conf(&mut self, k: String, v: Option<String>) {
+        let num = v.as_deref().and_then(|x| x.trim().parse::<f64>().ok());
+        self.smoothie_edit.insert(k.clone(), v.clone().unwrap_or_default());
+        self.smoothie_conf.insert(k.clone(), v);
+        let get = |c: &BTreeMap<String, Option<String>>, key: &str| c.get(key).and_then(|x| x.as_deref()).and_then(|x| x.trim().parse::<f64>().ok());
+        let mut set: Vec<(u32, f64)> = Vec::new();
+        for (i, m) in SMOOTHIE_MOTORS.iter().take(3).enumerate() {
+            let axis = ["x", "y", "z"][i];
+            if k == format!("{m}_steps_per_mm") {
+                set.extend(num.map(|n| (100 + i as u32, n)));
+            }
+            if k == format!("{m}_max_rate") || k == format!("{axis}_axis_max_speed") {
+                // the slower of the motor and the axis limits
+                let a = get(&self.smoothie_conf, &format!("{m}_max_rate"));
+                let b = get(&self.smoothie_conf, &format!("{axis}_axis_max_speed"));
+                if let Some(v) = match (a, b) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                } {
+                    set.push((110 + i as u32, v));
+                }
+            }
+            if (k == format!("{m}_min") || k == format!("{m}_max")) && self.settings.env_auto {
+                // Smoothieware gives the machine travel as min / max positions
+                if let (Some(lo), Some(hi)) = (get(&self.smoothie_conf, &format!("{m}_min")), get(&self.smoothie_conf, &format!("{m}_max"))) {
+                    if hi > lo {
+                        self.settings.env_min[i] = lo;
+                        self.settings.env_max[i] = hi;
+                        set.push((130 + i as u32, hi - lo));
+                    }
+                }
+            }
+        }
+        match k.as_str() {
+            "acceleration" => {
+                if let Some(n) = num {
+                    set.push((120, n));
+                    set.push((121, n));
+                    if get(&self.smoothie_conf, "z_acceleration").is_none() {
+                        set.push((122, n));
+                    }
+                }
+            }
+            "z_acceleration" => set.extend(num.map(|n| (122, n))),
+            "junction_deviation" => set.extend(num.map(|n| (11, n))),
+            "spindle.max_rpm" => set.extend(num.map(|n| (30, n))),
+            _ => {}
+        }
+        for (id, v) in set {
+            if matches!(id, 11 | 110..=112 | 120..=122) && self.grbl.get(&id) != Some(&v) {
+                self.reanalyze = true;
+            }
+            self.grbl.insert(id, v);
+            self.grbl_edit.insert(id, v);
+        }
+    }
+
+    /// Opens the config.txt editor: the SD card mounted over USB, otherwise a read-only `cat`.
+    fn open_smoothie_file(&mut self) {
+        if let Some(p) = find_smoothie_sd() {
+            match std::fs::read_to_string(&p) {
+                Ok(t) => {
+                    self.smoothie_file = Some(SmoothieFile {
+                        status: t!("Carte SD de la Smoothieboard : {}", "Smoothieboard SD card: {}", p.display()),
+                        path: Some(p),
+                        orig: t.clone(),
+                        text: t,
+                        loading: false,
+                    });
+                    return;
+                }
+                Err(e) => self.log(t!("[config.txt illisible : {e}]", "[config.txt unreadable: {e}]")),
+            }
+        }
+        self.smoothie_file = Some(SmoothieFile { path: None, text: String::new(), orig: String::new(), status: t!("Lecture par le port…", "Reading through the port…"), loading: true });
+        self.send(Cmd::Cat("/sd/config.txt".into()));
+    }
+
+    /// MACHINE > PARAMETERS on Smoothieware: config.txt values (config-get / config-set)
+    /// and the editor of the whole file.
+    fn screen_smoothie_params(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let c = self.connected();
+        let can = c && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
+        ui.horizontal(|ui| {
+            tc::section(ui, "SMOOTHIEWARE (config.txt)");
+            if tc::btn(ui, "READ", vec2(100.0, 42.0), CARD_HI, c).clicked() {
+                let keys: Vec<String> = link::SMOOTHIE_KEYS.iter().map(|k| k.to_string()).chain(self.smoothie_conf.keys().cloned()).collect();
+                let mut seen = std::collections::BTreeSet::new();
+                for k in keys {
+                    if seen.insert(k.clone()) {
+                        a.cmds.push(Cmd::ConfGet(k));
+                    }
+                }
+            }
+            if tc::btn(ui, &t!("FICHIER config.txt", "config.txt FILE"), vec2(190.0, 42.0), tc::ACCENT_BG, true)
+                .on_hover_text(t!(
+                    "Tout le fichier : modifiable sur la carte SD montée en USB, sinon copie en lecture seule lue par le port",
+                    "The whole file: editable on the SD card mounted over USB, otherwise a read-only copy read through the port"
+                ))
+                .clicked()
+            {
+                a.ui.push(UiAct::OpenSmoothieFile);
+            }
+            if tc::btn(ui, "RESET BOARD", vec2(160.0, 42.0), AMBER, can)
+                .on_hover_text(t!("Redémarre la Smoothieboard (commande « reset ») : config.txt est relu. La connexion USB se coupe un instant.", "Restarts the Smoothieboard (\"reset\" command): config.txt is read again. The USB connection drops for a moment."))
+                .clicked()
+            {
+                a.cmds.push(Cmd::Line("reset".into()));
+            }
+        });
+        ui.label(RichText::new(t!(
+            "Les valeurs modifiées sont écrites dans config.txt (config-set) et s'appliquent au prochain RESET BOARD.",
+            "Changed values are written to config.txt (config-set) and apply at the next RESET BOARD."
+        ))
+        .color(DIM));
+        ui.add_space(4.0);
+        let mut sets: Vec<(String, String)> = Vec::new();
+        egui::ScrollArea::vertical().id_salt("smoothie-params").max_height(ui.available_height() - 60.0).show(ui, |ui| {
+            egui::Grid::new("smoothie-grid").num_columns(4).spacing(vec2(14.0, 6.0)).striped(true).show(ui, |ui| {
+                ui.label(head("KEY"));
+                ui.label(head(&t!("VALEUR", "VALUE")));
+                ui.label(head(&t!("NOUVELLE", "NEW")));
+                ui.label("");
+                ui.end_row();
+                let keys: Vec<String> = self.smoothie_conf.keys().cloned().collect();
+                for k in keys {
+                    let cur = self.smoothie_conf.get(&k).cloned().flatten();
+                    ui.monospace(&k);
+                    ui.monospace(RichText::new(cur.clone().unwrap_or_else(|| "—".into())).color(if cur.is_some() { TEXT } else { DIM }));
+                    let e = self.smoothie_edit.entry(k.clone()).or_default();
+                    ui.add_sized(vec2(170.0, 34.0), egui::TextEdit::singleline(e).font(FontId::monospace(16.0)).vertical_align(egui::Align::Center));
+                    let new = e.trim().to_string();
+                    let changed = !new.is_empty() && Some(new.as_str()) != cur.as_deref() && !new.contains(char::is_whitespace);
+                    if tc::btn(ui, "SET", vec2(80.0, 34.0), if changed { AMBER } else { CARD_HI }, can && changed).clicked() {
+                        sets.push((k.clone(), new));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        for (k, v) in sets {
+            a.cmds.push(Cmd::ConfSet(k, v));
+        }
+        ui.horizontal(|ui| {
+            ui.label(t!("Autre clé :", "Other key:"));
+            ui.add(egui::TextEdit::singleline(&mut self.smoothie_key).hint_text("zprobe.debounce_ms").font(FontId::monospace(16.0)).desired_width(260.0).min_size(vec2(0.0, 36.0)));
+            let k = self.smoothie_key.trim().to_string();
+            if tc::btn(ui, "GET", vec2(80.0, 36.0), CARD_HI, c && !k.is_empty() && !k.contains(' ')).clicked() {
+                a.cmds.push(Cmd::ConfGet(k));
+                self.smoothie_key.clear();
+            }
+        });
+    }
+
+    /// config.txt editor window (Smoothieware).
+    fn smoothie_file_window(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        let Some(f) = self.smoothie_file.as_mut() else { return };
+        let mut open = true;
+        let mut save = false;
+        let mut reload = false;
+        let max_h = (ctx.screen_rect().height() - 60.0).max(400.0);
+        egui::Window::new(RichText::new("config.txt").strong())
+            .id(egui::Id::new("smoothie-file"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([900.0, max_h.min(760.0)])
+            .max_height(max_h)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.add(egui::Label::new(RichText::new(&f.status).color(if f.path.is_some() { CYAN } else { AMBER })).wrap());
+                ui.horizontal(|ui| {
+                    let dirty = f.text != f.orig;
+                    if tc::btn(ui, "SAVE", vec2(120.0, 44.0), if dirty { GREEN } else { CARD_HI }, f.path.is_some() && dirty)
+                        .on_hover_text(t!("Enregistre sur la carte SD (copie de l'ancien fichier dans config.txt.bak)", "Saves to the SD card (copy of the old file in config.txt.bak)"))
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if tc::btn(ui, "RELOAD", vec2(120.0, 44.0), CARD_HI, !f.loading).clicked() {
+                        reload = true;
+                    }
+                    if tc::btn(ui, "RESET BOARD", vec2(160.0, 44.0), AMBER, f.text == f.orig).on_hover_text(t!("Redémarre la carte pour appliquer config.txt", "Restarts the board to apply config.txt")).clicked() {
+                        a.cmds.push(Cmd::Line("reset".into()));
+                    }
+                    if f.loading {
+                        ui.spinner();
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("smoothie-file-text").show(ui, |ui| {
+                    let te = egui::TextEdit::multiline(&mut f.text).font(FontId::monospace(15.0)).desired_width(f32::INFINITY).desired_rows(30).code_editor();
+                    ui.add_enabled(f.path.is_some(), te);
+                });
+            });
+        if save {
+            if let Some(p) = f.path.clone() {
+                let bak = p.with_extension(if p.extension().is_some() { "txt.bak" } else { "bak" });
+                let res = std::fs::write(&bak, &f.orig).and_then(|_| std::fs::write(&p, &f.text));
+                // flush the card before the board reads it
+                let _ = std::process::Command::new("sync").status();
+                match res {
+                    Ok(()) => {
+                        f.orig = f.text.clone();
+                        f.status = t!("Enregistré sur la carte SD ({}). RESET BOARD pour l'appliquer.", "Saved to the SD card ({}). RESET BOARD to apply it.", p.display());
+                    }
+                    Err(e) => f.status = t!("Enregistrement impossible : {e}", "Save failed: {e}"),
+                }
+            }
+        }
+        if !open {
+            self.smoothie_file = None;
+        } else if reload {
+            self.open_smoothie_file();
+        }
+    }
+
     fn screen_params(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let can = self.connected() && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
         let changed: usize = self
@@ -5469,7 +5751,10 @@ impl App {
                         continue;
                     }
                     let id = 100 + k as u32;
-                    ui.label(RichText::new(format!("{}  (${id})", axis_name(&self.caps.axis_letters, k))).strong());
+                    let smoothie = self.caps.firmware == crate::core::Firmware::Smoothie;
+                    let key = format!("{}_steps_per_mm", SMOOTHIE_MOTORS[k.min(5)]);
+                    let src = if smoothie { key.clone() } else { format!("${id}") };
+                    ui.label(RichText::new(format!("{}  ({src})", axis_name(&self.caps.axis_letters, k))).strong());
                     tc::num_field(ui, &mut self.calib.measured[k], &NumSpec::new(t!("Distance mesurée", "Measured distance"), 3).suffix("mm").range(0.001, 5000.0).width(120.0));
                     let old = self.grbl.get(&id).copied();
                     ui.monospace(old.map_or("—".into(), fmt_param));
@@ -5485,13 +5770,20 @@ impl App {
                     }
                     ui.monospace(RichText::new(new.map_or("—".into(), |n| format!("{n:.3}"))).color(CYAN));
                     let changed = matches!((old, new), (Some(o), Some(n)) if (o - n).abs() > 0.0005);
-                    if tc::btn(ui, &format!("APPLY ${id}"), vec2(140.0, 40.0), if changed { AMBER } else { CARD_HI }, can_write && changed)
-                        .on_hover_text(t!("Écrire la nouvelle valeur dans la carte GRBL", "Write the new value to the GRBL board"))
-                        .clicked()
-                    {
+                    let label = if smoothie { "APPLY".to_string() } else { format!("APPLY ${id}") };
+                    let hover = if smoothie {
+                        t!("Écrire la valeur dans config.txt (config-set) ; elle s'applique au prochain RESET BOARD", "Write the value to config.txt (config-set); it applies at the next RESET BOARD")
+                    } else {
+                        t!("Écrire la nouvelle valeur dans la carte GRBL", "Write the new value to the GRBL board")
+                    };
+                    if tc::btn(ui, &label, vec2(140.0, 40.0), if changed { AMBER } else { CARD_HI }, can_write && changed).on_hover_text(hover).clicked() {
                         if let Some(n) = new {
-                            a.cmds.push(Cmd::Line(format!("${id}={n:.3}")));
-                            a.cmds.push(Cmd::Hidden("$$".into()));
+                            if smoothie {
+                                a.cmds.push(Cmd::ConfSet(key.clone(), format!("{n:.3}")));
+                            } else {
+                                a.cmds.push(Cmd::Line(format!("${id}={n:.3}")));
+                                a.cmds.push(Cmd::Hidden("$$".into()));
+                            }
                             self.calib.measured[k] = d;
                         }
                     }
@@ -5817,6 +6109,7 @@ impl App {
 
     fn windows(&mut self, ctx: &egui::Context, a: &mut Acts) {
         self.report_window(ctx, a);
+        self.smoothie_file_window(ctx, a);
         let mut close_browser = false;
         if let Some(b) = &mut self.browser {
             let mut open = true;

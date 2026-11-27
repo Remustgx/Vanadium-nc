@@ -4,7 +4,7 @@
 
 🇬🇧 [English version](README.md)
 
-Programme pour piloter une fraiseuse CNC sous GRBL 1.1 depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
+Programme pour piloter une fraiseuse CNC sous GRBL 1.1, grblHAL ou Smoothieware depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
 
 ## Installation (Ubuntu)
 ```bash
@@ -62,6 +62,16 @@ Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de co
 - GRBL n'a ni G41/G42 ni cycles G81-G83 : tout est développé en G0/G1/G2/G3 et la compensation de rayon est calculée par le logiciel.
 - Programme : entête commentée, `T M6`, `S M3`, parcours, `M5`, `M30`. Z0 = dessus de la pièce.
 - Chaque gabarit montre un schéma coté et un aperçu du parcours ; « GENERATE TO MDI » (petit programme prêt pour CYCLE START dans MDI) ou « GENERATE + LOAD MEMORY ».
+
+## Smoothieware
+Une Smoothieboard (Smoothieware **version CNC**) se branche en **USB** (reconnue à son identifiant USB 1d50:6015 : pas d'attente de 6 s) ou en **Ethernet** (port **NETWORK (TCP)**, adresse `IP:23` ; reconnue à sa réponse à `version`). Le port **SIMULATION Smoothie** en simule une.
+
+- Envoi ligne par ligne (`ok` avant la suivante), statut lu dans les deux formats (`<Idle|MPos:…|WPos:…|F:…>` et l'ancien `<Idle,MPos:…,WPos:…>`), `!!` (carte arrêtée) arrête le programme comme une alarme ; `$X` / `$H` / `$G` / `$#` / `G38.2` comme sur GRBL.
+- **Correction d'avance (FEED)** envoyée en `M220 S…` (pas instantanée) ; corrections BROCHE et RAPIDES grisées (pas de corrections en temps réel sur Smoothieware).
+- **Jog** : Smoothieware n'a pas de `$J=` ; le jog part en petits `G1` (0,12 s de mouvement chacun), le jog CONTINU « homme mort » s'arrête donc à quelques millimètres près au relâchement ; G90, unités et F sont remis ensuite.
+- **MACHINE > PARAMETERS** : valeurs de config.txt (`config-get`) : pas/mm, vitesses max, accélération, déviation de jonction, course (min / max), broche, palpeur… chacune modifiable avec **SET** (`config-set`, écrit dans config.txt, appliqué au prochain **RESET BOARD**) ; **Autre clé** lit n'importe quelle clé. Ces valeurs servent aussi au temps estimé, à la course machine et à la plage de broche en AUTO, et à CALIBRATION (APPLY écrit `alpha_steps_per_mm`…).
+- **Fichier config.txt** : tout le fichier dans un éditeur, sur la carte SD de la Smoothieboard montée par l'ordinateur en USB (SAVE garde l'ancien fichier dans `config.txt.bak`) ; si la carte n'est pas montée, copie en lecture seule lue par le port (`cat`).
+- À vérifier sur une vraie carte : longueur d'outil (`G43.1`) et cycles de perçage envoyés comme pour GRBL 1.1 (cycles émulés).
 
 ## GRBL 1.1 et grblHAL
 Au branchement, `$I` remplit les **capacités** du contrôleur : firmware, nombre d'axes, taille du tampon de réception (128 sur GRBL 1.1, souvent 1024 sur grblHAL), M6 natif, table d'outils, cycles de perçage, synchro broche. Les décisions se prennent sur ces capacités, jamais sur la version. Le port **SIMULATION grblHAL** simule un grblHAL (tampon de 1024, M6 natif).

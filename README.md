@@ -4,7 +4,7 @@
 
 🇫🇷 [Version française](README.fr.md)
 
-Software to drive a GRBL 1.1 / grblHAL CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
+Software to drive a GRBL 1.1 / grblHAL / Smoothieware CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
 
 ## Installation (Ubuntu)
 ```bash
@@ -62,6 +62,16 @@ Templates: facing (zigzag), rectangular pocket (corner or center, corner radius)
 - GRBL has neither G41/G42 nor G81-G83 cycles: everything is expanded into G0/G1/G2/G3 and the radius compensation is computed by the software.
 - Program: commented header, `T M6`, `S M3`, toolpath, `M5`, `M30`. Z0 = top of the part.
 - Each template shows a dimensioned sketch and a toolpath preview; "GENERATE TO MDI" (small program ready for CYCLE START in MDI) or "GENERATE + LOAD MEMORY".
+
+## Smoothieware
+A Smoothieboard (Smoothieware **CNC build**) connects over **USB** (recognized by its USB identifier 1d50:6015: no 6 s wait) or **Ethernet** (**NETWORK (TCP)** port, address `IP:23`; recognized by its reply to `version`). The **SIMULATION Smoothie** port simulates one.
+
+- Lines are sent one at a time (`ok` before the next), the status is read in both formats (`<Idle|MPos:…|WPos:…|F:…>` and the old `<Idle,MPos:…,WPos:…>`), `!!` (halted) stops the program like an alarm; `$X` / `$H` / `$G` / `$#` / `G38.2` as on GRBL.
+- **FEED override** is sent as `M220 S…` (not instantaneous); SPINDLE and RAPIDS overrides are grayed out (no realtime overrides on Smoothieware).
+- **Jog**: Smoothieware has no `$J=`; the jog is sent as small `G1` moves (0.12 s of motion each), so the "dead man" CONTINUOUS jog stops within a few millimeters when released; G90, units and F are restored afterwards.
+- **MACHINE > PARAMETERS**: config.txt values (`config-get`): steps/mm, max speeds, acceleration, junction deviation, travel (min / max), spindle, probe… each editable with **SET** (`config-set`, written to config.txt, applies at the next **RESET BOARD**); **Other key** reads any key. These values also feed the estimated time, the AUTO machine travel and spindle range, and CALIBRATION (APPLY writes `alpha_steps_per_mm`…).
+- **config.txt FILE**: the whole file in an editor, on the Smoothieboard SD card mounted by the computer over USB (SAVE keeps the old file in `config.txt.bak`); if the card isn't mounted, a read-only copy is read through the port (`cat`).
+- To check on a real board: tool length (`G43.1`) and drilling cycles are sent as on GRBL 1.1 (cycles emulated).
 
 ## GRBL 1.1 and grblHAL
 On connection, `$I` fills in the controller **capabilities**: firmware, number of axes, receive buffer size (128 on GRBL 1.1, often 1024 on grblHAL), native M6, tool table, drilling cycles, spindle sync. Decisions are made on these capabilities, never on the version. The **SIMULATION grblHAL** port simulates a grblHAL (1024 buffer, native M6).

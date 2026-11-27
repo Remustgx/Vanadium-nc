@@ -8,7 +8,7 @@ use crate::core::transport::{SerialT, TcpT};
 pub use crate::core::transport::Transport;
 use crate::core::translate::{Pos, Problem, Translator};
 use crate::core::window::RxWindow;
-use crate::core::Capabilities;
+use crate::core::{Capabilities, Firmware};
 use crate::gcode::{self, SYNC};
 use crate::protocol::{self, Msg, Status, StatusParser};
 use crate::sim::Sim;
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 pub const SIM_PORT: &str = "SIMULATION";
 /// Simulator that presents itself as grblHAL (1024 buffer, native M6).
 pub const SIM_HAL_PORT: &str = "SIMULATION grblHAL";
+/// Simulator that answers like Smoothieware (CNC build).
+pub const SIM_SMOOTHIE_PORT: &str = "SIMULATION Smoothie";
 /// Port list entry: grblHAL board over the network (address in SETTING / next to it).
 pub const TCP_PORT: &str = "NETWORK (TCP)";
 const POLL: Duration = Duration::from_millis(150);
@@ -29,11 +31,62 @@ const POLL: Duration = Duration::from_millis(150);
 /// We wait for the "Grbl ..." greeting; with no greeting after this delay (board that
 /// doesn't restart when the port opens), we start anyway.
 const BOOT_WAIT: Duration = Duration::from_millis(6000);
+/// Smoothieboard on USB (or a board that doesn't restart): no bootloader to wait for.
+const QUICK_WAIT: Duration = Duration::from_millis(400);
+/// Smoothieware jog: small moves sent while the jog lasts (seconds of motion each),
+/// so that releasing the button stops within a few millimeters.
+const JOG_CHUNK_S: f64 = 0.12;
 
+/// Smoothieware settings read with `config-get` (config.txt on the SD card).
+pub const SMOOTHIE_KEYS: &[&str] = &[
+    "alpha_steps_per_mm",
+    "beta_steps_per_mm",
+    "gamma_steps_per_mm",
+    "alpha_max_rate",
+    "beta_max_rate",
+    "gamma_max_rate",
+    "x_axis_max_speed",
+    "y_axis_max_speed",
+    "z_axis_max_speed",
+    "acceleration",
+    "z_acceleration",
+    "junction_deviation",
+    "default_feed_rate",
+    "default_seek_rate",
+    "alpha_min",
+    "alpha_max",
+    "beta_min",
+    "beta_max",
+    "gamma_min",
+    "gamma_max",
+    "alpha_homing_direction",
+    "beta_homing_direction",
+    "gamma_homing_direction",
+    "homing_order",
+    "spindle.enable",
+    "spindle.type",
+    "spindle.max_rpm",
+    "zprobe.enable",
+    "zprobe.fast_feedrate",
+    "zprobe.slow_feedrate",
+    "laser_module_enable",
+];
+
+/// Smoothieboard USB identifier (1d50:6015), also used by Re-ARM / MKS SBase with Smoothieware.
+pub fn is_smoothie_usb(port: &str) -> bool {
+    serialport::available_ports().map_or(false, |ps| {
+        ps.iter().any(|p| {
+            p.port_name == port
+                && matches!(&p.port_type, serialport::SerialPortType::UsbPort(u)
+                    if (u.vid == 0x1d50 && u.pid == 0x6015) || u.product.as_deref().map_or(false, |n| n.to_lowercase().contains("smoothie")))
+        })
+    })
+}
 pub enum Target {
     Serial(String, u32),
     Sim,
     SimHal,
+    SimSmoothie,
     /// grblHAL Ethernet / WiFi: "192.168.5.1:23".
     Tcp(String),
 }
@@ -49,6 +102,12 @@ pub enum Cmd {
     ResumeFile,
     AbortFile,
     SetOpts { sb: bool, opt: bool, bd: bool },
+    /// Smoothieware: `config-get sd <key>`.
+    ConfGet(String),
+    /// Smoothieware: `config-set sd <key> <value>` (written to config.txt, effect after a board reset).
+    ConfSet(String, String),
+    /// Smoothieware: `cat <path>` (read-only copy of a file on the SD card).
+    Cat(String),
     SoftReset,
     Disconnect,
 }
@@ -68,6 +127,10 @@ pub enum Event {
     Status(Status),
     Msg(Msg),
     Setting(u32, f64),
+    /// Smoothieware setting: key, value (None: not in config.txt).
+    Config(String, Option<String>),
+    /// Smoothieware file read with `cat`.
+    ConfigFile(String),
     Synced(u64),
     /// `at`: position (source line, sub-line) of the last finished line.
     Progress { sent: usize, acked: usize, at: Pos },
@@ -88,6 +151,14 @@ enum Kind {
     Hidden,
     /// Reply to `$I` being read.
     Caps,
+    /// Reply to `version` being read (Smoothieware).
+    CapsVersion,
+    /// `config-get` / `config-set` (Smoothieware).
+    Conf,
+    /// `cat` of a file (Smoothieware).
+    Cat,
+    /// Smoothieware jog move.
+    JogChunk,
     File(Pos),
     Preamble,
     Sync(u64),
@@ -221,17 +292,62 @@ pub fn spawn(target: Target, ctx: egui::Context) -> (Sender<Cmd>, Receiver<Event
     (tc, re)
 }
 
+/// Smoothieware jog in progress (`$J=` is translated into small G1 moves).
+struct JogEmu {
+    axis: char,
+    dir: f64,
+    remaining: f64,
+    feed: f64,
+    started: bool,
+    last: Option<Instant>,
+}
+
+/// Lines that end a Smoothieware jog: absolute mode, units and feed back as they were.
+fn jog_end(j: &JogEmu, inch: bool, f: Option<f64>) -> Option<String> {
+    j.started.then(|| {
+        let mut l = String::from("G90");
+        if inch {
+            l += " G20";
+        }
+        if let Some(f) = f.filter(|f| *f > 0.0) {
+            l += &format!(" F{f}");
+        }
+        l
+    })
+}
+
+/// `$J=G91G21X-1.0000F500` → (axis, signed distance mm, feed).
+fn parse_jog(l: &str) -> Option<(char, f64, f64)> {
+    let w = gcode::words(l.strip_prefix("$J=")?);
+    let f = w.iter().find(|(c, _)| *c == 'F').map(|(_, v)| *v)?;
+    let (c, d) = w.into_iter().find(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C'))?;
+    Some((c, d, f))
+}
+
 fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Context) {
     let emit = |e: Event| {
         let _ = tx.send(e);
         ctx.request_repaint();
     };
 
+    // Smoothieboard (USB identifier): answers `version`, no bootloader to wait for
+    let smoothie_hint = match &target {
+        Target::Serial(n, _) => is_smoothie_usb(n),
+        Target::SimSmoothie => true,
+        _ => false,
+    };
     // network: no board restart when opening, no need to wait long
-    let boot_wait = if matches!(target, Target::Tcp(_)) { Duration::from_millis(500) } else { BOOT_WAIT };
+    let boot_wait = if matches!(target, Target::Tcp(_)) {
+        Duration::from_millis(500)
+    } else if smoothie_hint {
+        QUICK_WAIT
+    } else {
+        BOOT_WAIT
+    };
     let opened: Result<(Box<dyn Transport>, String), String> = match target {
         Target::Sim => Ok((Box::new(Sim::new()) as Box<dyn Transport>, SIM_PORT.to_string())),
         Target::SimHal => Ok((Box::new(Sim::new_hal()) as Box<dyn Transport>, SIM_HAL_PORT.to_string())),
+        Target::SimSmoothie => Ok((Box::new(Sim::new_smoothie()) as Box<dyn Transport>, SIM_SMOOTHIE_PORT.to_string())),
         Target::Serial(n, b) => serialport::new(&n, b)
             .timeout(Duration::from_millis(10))
             .open()
@@ -264,6 +380,16 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
     let mut greeted = false;
     let mut last_poll = Instant::now();
     let mut last_gc = Instant::now();
+    // `$I` got no version (Smoothieware over the network...): `version` is tried once
+    let mut tried_version = smoothie_hint;
+    // last line sent or received (status reports excluded): end of replies without "ok"
+    let mut quiet = Instant::now();
+    let mut cat_buf: Vec<String> = Vec::new();
+    let mut jog: Option<JogEmu> = None;
+    // modal state seen in $G (Smoothieware jog puts it back)
+    let mut modal_inch = false;
+    let mut modal_f: Option<f64> = None;
+    let mut feed_ov: u32 = 100;
 
     macro_rules! out {
         ($d:expr) => {{
@@ -275,23 +401,91 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
         }};
     }
 
-    let queries = |m: &mut VecDeque<(Kind, String)>| {
-        m.push_back((Kind::Caps, "$I".to_string()));
-        for q in ["$$", "$#", "$G"] {
-            m.push_back((Kind::Hidden, q.to_string()));
+    let queries = |m: &mut VecDeque<(Kind, String)>, smoothie: bool| {
+        if smoothie {
+            m.push_back((Kind::CapsVersion, "version".to_string()));
+        } else {
+            m.push_back((Kind::Caps, "$I".to_string()));
         }
     };
+
+    // End of the capability reply: settings, offsets and modal state follow.
+    macro_rules! finish_caps {
+        () => {{
+            let c = std::mem::take(&mut caps_rx);
+            if c.firmware == Firmware::Grbl && c.version.is_empty() && !tried_version {
+                tried_version = true;
+                manual.push_front((Kind::CapsVersion, "version".to_string()));
+            } else {
+                caps = c;
+                in_flight.set_size(caps.rx_buffer);
+                in_flight.set_max_lines(caps.ping_pong.then_some(1));
+                emit(Event::Caps(caps.clone()));
+                if caps.dollar_settings {
+                    manual.push_back((Kind::Hidden, "$$".to_string()));
+                }
+                if caps.firmware == Firmware::Smoothie {
+                    for k in SMOOTHIE_KEYS {
+                        manual.push_back((Kind::Conf, format!("config-get sd {k}")));
+                    }
+                }
+                for q in ["$#", "$G"] {
+                    manual.push_back((Kind::Hidden, q.to_string()));
+                }
+            }
+        }};
+    }
 
     loop {
         // 1) Commands from the interface
         loop {
             match cmds.try_recv() {
+                Ok(Cmd::Line(l)) if !caps.dollar_jog && l.starts_with("$J=") => {
+                    // Smoothieware: no $J=, the jog is sent as small G1 moves
+                    if let Some(old) = jog.take() {
+                        if let Some(e) = jog_end(&old, modal_inch, modal_f) {
+                            manual.push_back((Kind::Hidden, e));
+                        }
+                    }
+                    if let Some((axis, d, feed)) = parse_jog(&l) {
+                        jog = Some(JogEmu { axis, dir: d.signum(), remaining: d.abs(), feed, started: false, last: None });
+                    }
+                }
                 Ok(Cmd::Line(l)) => manual.push_back((Kind::Manual, l)),
+                Ok(Cmd::ConfGet(k)) => manual.push_back((Kind::Conf, format!("config-get sd {k}"))),
+                Ok(Cmd::ConfSet(k, v)) => {
+                    manual.push_back((Kind::Conf, format!("config-set sd {k} {v}")));
+                    manual.push_back((Kind::Conf, format!("config-get sd {k}")));
+                }
+                Ok(Cmd::Cat(p)) => manual.push_back((Kind::Cat, format!("cat {p}"))),
                 Ok(Cmd::Hidden(l)) => manual.push_back((Kind::Hidden, l)),
                 Ok(Cmd::Sync(id)) => manual.push_back((Kind::Sync(id), SYNC.to_string())),
                 Ok(Cmd::Realtime(b)) => {
-                    if greeted {
-                        out!(&[b]); // while the board is starting: nothing is sent
+                    if !greeted {
+                        // while the board is starting: nothing is sent
+                    } else if caps.realtime_ov || b < 0x80 {
+                        out!(&[b]);
+                    } else {
+                        // Smoothieware: feed override with M220, jog cancel stops the small moves
+                        use protocol::rt;
+                        let new_ov = match b {
+                            rt::FEED_100 => Some(100),
+                            rt::FEED_PLUS_10 => Some((feed_ov + 10).min(200)),
+                            rt::FEED_MINUS_10 => Some(feed_ov.saturating_sub(10).max(10)),
+                            _ => None,
+                        };
+                        if let Some(v) = new_ov {
+                            feed_ov = v;
+                            manual.push_back((Kind::Manual, format!("M220 S{v}")));
+                        } else if b == rt::JOG_CANCEL {
+                            if let Some(j) = jog.take() {
+                                if let Some(e) = jog_end(&j, modal_inch, modal_f) {
+                                    manual.push_back((Kind::Hidden, e));
+                                }
+                            }
+                        } else {
+                            emit(Event::Rx(t!("[Non disponible sur {} : corrections broche / rapides]", "[Not available on {}: spindle / rapid overrides]", caps.summary())));
+                        }
                     }
                 }
                 Ok(Cmd::SetOpts { sb: a, opt: b, bd: c }) => {
@@ -314,6 +508,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 }
                 Ok(Cmd::SoftReset) => {
                     out!(&[protocol::rt::SOFT_RESET]);
+                    jog = None;
                     manual.clear();
                     in_flight.clear();
                     if stream.take().is_some() {
@@ -336,6 +531,25 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 emit(Event::Fault { line: p.line, msg: p.reason.clone() });
                 stream = None;
                 emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté avant la ligne {} : {}", p.line + 1, p.reason) });
+            }
+        }
+
+        // Smoothieware jog: next small move once the previous one is accepted and nearly done
+        if let Some(j) = jog.as_mut() {
+            let due = j.last.map_or(true, |t| t.elapsed().as_secs_f64() >= JOG_CHUNK_S * 0.8);
+            if greeted && due && manual.is_empty() && in_flight.is_empty() {
+                let step = (j.feed / 60.0 * JOG_CHUNK_S).max(0.05).min(j.remaining);
+                let pre = if j.started { "" } else { "G21 G91 " };
+                manual.push_back((Kind::JogChunk, format!("{pre}G1 {}{:.4} F{:.0}", j.axis, j.dir * step, j.feed)));
+                j.started = true;
+                j.remaining -= step;
+                j.last = Some(Instant::now());
+                if j.remaining <= 1e-6 {
+                    if let Some(e) = jog_end(j, modal_inch, modal_f) {
+                        manual.push_back((Kind::Hidden, e));
+                    }
+                    jog = None;
+                }
             }
         }
 
@@ -371,6 +585,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
             }
             out!(format!("{line}\n").as_bytes());
             in_flight.push(kind, n);
+            quiet = Instant::now();
             if kind == Kind::Manual {
                 emit(Event::Tx(line));
             }
@@ -389,24 +604,50 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
         while let Some(pos) = rxb.iter().position(|&b| b == b'\n') {
             let raw: Vec<u8> = rxb.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&raw).trim().to_string();
+            // Smoothieware network shell: replies may follow a "> " prompt
+            let line = line.strip_prefix("> ").map(str::to_string).unwrap_or(line);
             if line.is_empty() {
                 continue;
             }
-            let front_hidden = matches!(in_flight.front(), Some(Kind::Hidden | Kind::Caps));
+            let front_hidden = matches!(in_flight.front(), Some(Kind::Hidden | Kind::Caps | Kind::Conf | Kind::JogChunk));
+            let is_ok = line == "ok" || line.starts_with("ok ");
+            // Smoothieware answers "!!" instead of "ok" while halted (alarm)
+            let is_err = line.starts_with("error:") || line == "!!";
+            if !line.starts_with('<') {
+                quiet = Instant::now();
+            }
 
             if line.starts_with('<') {
                 if let Some(st) = parser.parse(&line) {
                     last_wpos = Some(st.wpos);
+                    if caps.firmware == Firmware::Smoothie {
+                        feed_ov = st.ov[0];
+                    }
                     emit(Event::Status(st));
                 }
-            } else if line == "ok" || line.starts_with("error:") {
-                let code = line.strip_prefix("error:").and_then(|c| c.trim().parse::<u32>().ok());
+            } else if matches!(in_flight.front(), Some(Kind::Cat)) && !is_ok && !is_err {
+                cat_buf.push(line);
+            } else if is_ok || is_err {
+                // "error:Alarm lock" (Smoothieware) has no number: the text is shown as is
+                let code = if line == "!!" {
+                    Some(9)
+                } else {
+                    line.strip_prefix("error:").map(|c| c.trim().parse::<u32>().unwrap_or(0))
+                };
+                if code == Some(0) {
+                    emit(Event::Rx(line.clone()));
+                }
                 match in_flight.pop() {
-                    Some(Kind::Caps) => {
-                        // end of $I (or "error" from a board that doesn't know it: safe defaults)
-                        caps = std::mem::take(&mut caps_rx);
-                        in_flight.set_size(caps.rx_buffer);
-                        emit(Event::Caps(caps.clone()));
+                    Some(Kind::Caps) | Some(Kind::CapsVersion) => {
+                        // end of $I / version (or "error" from a board that doesn't know it: safe defaults)
+                        finish_caps!();
+                    }
+                    Some(Kind::Conf) => {}
+                    Some(Kind::Cat) => emit(Event::ConfigFile(std::mem::take(&mut cat_buf).join("\n"))),
+                    Some(Kind::JogChunk) => {
+                        if code.is_some() {
+                            jog = None; // alarm, limit...: the jog stops
+                        }
                     }
                     Some(Kind::File(p)) => {
                         let i = p.source;
@@ -450,11 +691,23 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                         }
                     }
                 }
+            } else if matches!(in_flight.front(), Some(Kind::CapsVersion)) {
+                caps_rx.feed(&line);
+                emit(Event::Rx(line));
+            } else if let Some((k, v)) = protocol::parse_smoothie_config(&line) {
+                emit(Event::Config(k, v));
+                if !matches!(in_flight.front(), Some(Kind::Conf)) {
+                    emit(Event::Rx(line));
+                }
             } else if line.starts_with('[') {
                 if matches!(in_flight.front(), Some(Kind::Caps)) {
                     caps_rx.feed(&line);
                 }
                 if let Some(m) = protocol::parse_bracket(&line) {
+                    if let protocol::Msg::Gc(w) = &m {
+                        modal_inch = w.iter().any(|x| x == "G20");
+                        modal_f = w.iter().find_map(|x| x.strip_prefix('F').and_then(|f| f.parse().ok()));
+                    }
                     emit(Event::Msg(m));
                 }
                 if !front_hidden {
@@ -476,18 +729,21 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 if stream.take().is_some() {
                     emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté : {line}") });
                 }
-            } else if line.starts_with("Grbl") {
+            } else if line.starts_with("Grbl") || line == "Smoothie" {
                 // Startup or reset: the GRBL buffer is empty.
+                let smoothie = line == "Smoothie" || caps.firmware == Firmware::Smoothie;
                 in_flight.clear();
                 manual.clear();
+                jog = None;
                 caps_rx = Capabilities::default();
+                tried_version = smoothie;
                 greeted = true;
                 if stream.take().is_some() {
                     emit(Event::FileEnd { ok: false, msg: "Programme arrêté : GRBL a redémarré.".into() });
                 }
                 emit(Event::Reset);
                 emit(Event::Rx(line));
-                queries(&mut manual);
+                queries(&mut manual, smoothie);
             } else {
                 emit(Event::Rx(line));
             }
@@ -500,9 +756,26 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
         }
         if !greeted && t0.elapsed() > boot_wait {
             greeted = true; // board that doesn't restart when the port opens
-            queries(&mut manual);
+            queries(&mut manual, smoothie_hint);
         }
-        let hidden_busy = in_flight.kinds().any(|k| matches!(k, Kind::Hidden | Kind::Caps)) || manual.iter().any(|(k, _)| matches!(k, Kind::Hidden | Kind::Caps));
+        // Smoothieware console commands (version, config-get, cat) may not answer "ok":
+        // the reply ends after a short silence. `$I` gets 2 s before safe defaults.
+        let limit = match in_flight.front() {
+            Some(Kind::CapsVersion | Kind::Conf) => Some(Duration::from_millis(400)),
+            Some(Kind::Cat) => Some(Duration::from_millis(700)),
+            Some(Kind::Caps) => Some(Duration::from_millis(2000)),
+            _ => None,
+        };
+        if limit.map_or(false, |l| quiet.elapsed() > l) {
+            match in_flight.pop() {
+                Some(Kind::Caps | Kind::CapsVersion) => finish_caps!(),
+                Some(Kind::Cat) => emit(Event::ConfigFile(std::mem::take(&mut cat_buf).join("\n"))),
+                _ => {}
+            }
+            quiet = Instant::now();
+        }
+        let busy = |k: &Kind| matches!(k, Kind::Hidden | Kind::Caps | Kind::CapsVersion | Kind::Conf | Kind::Cat | Kind::JogChunk);
+        let hidden_busy = in_flight.kinds().any(busy) || manual.iter().any(|(k, _)| busy(k)) || jog.is_some();
         if greeted && !hidden_busy && last_gc.elapsed() >= Duration::from_secs(1) {
             manual.push_back((Kind::Hidden, "$G".to_string()));
             last_gc = Instant::now();
@@ -525,6 +798,63 @@ mod tests {
         requires: ("", ""),
         emulate: Emu::Lines(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
     }];
+
+    /// Waits for an event that `f` accepts (and returns its value), at most `secs` seconds.
+    fn wait<T>(re: &Receiver<Event>, secs: u64, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            if let Ok(e) = re.recv_timeout(Duration::from_millis(50)) {
+                if let Some(v) = f(&e) {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
+    /// Whole Smoothieware session against the simulator: detection, config-get,
+    /// jog as small moves, M220 feed override, cat and config-set.
+    #[test]
+    fn session_smoothie() {
+        let (tc, re) = spawn(Target::SimSmoothie, egui::Context::default());
+        let caps = wait(&re, 5, |e| if let Event::Caps(c) = e { Some(c.clone()) } else { None }).expect("caps");
+        assert_eq!(caps.firmware, Firmware::Smoothie);
+        assert!(caps.ping_pong && !caps.realtime_ov);
+        let steps = wait(&re, 5, |e| match e {
+            Event::Config(k, v) if k == "alpha_steps_per_mm" => v.clone(),
+            _ => None,
+        });
+        assert_eq!(steps.as_deref(), Some("80"));
+        // all the config-get are answered before the jog starts
+        wait(&re, 8, |e| matches!(e, Event::Config(k, _) if k == "laser_module_enable").then_some(()));
+
+        // jog 5 mm in X (simulator starts at X-120): small G1 moves, back in G90
+        tc.send(Cmd::Line("$J=G91G21X5.0000F3000".into())).unwrap();
+        let x = wait(&re, 10, |e| match e {
+            Event::Status(st) if st.state == "Idle" && (st.mpos[0] + 115.0).abs() < 1e-3 => Some(st.mpos[0]),
+            _ => None,
+        });
+        assert!(x.is_some(), "jog did not reach X-115");
+        tc.send(Cmd::Line("$G".into())).unwrap();
+        let gc = wait(&re, 5, |e| if let Event::Msg(protocol::Msg::Gc(w)) = e { Some(w.clone()) } else { None }).unwrap();
+        assert!(gc.iter().any(|w| w == "G90"), "{gc:?}");
+
+        // feed override → M220 S90, read back in the status
+        tc.send(Cmd::Realtime(protocol::rt::FEED_MINUS_10)).unwrap();
+        assert!(wait(&re, 5, |e| matches!(e, Event::Status(st) if st.ov[0] == 90).then_some(())).is_some());
+
+        tc.send(Cmd::Cat("/sd/config.txt".into())).unwrap();
+        let f = wait(&re, 5, |e| if let Event::ConfigFile(t) = e { Some(t.clone()) } else { None }).unwrap();
+        assert!(f.contains("alpha_steps_per_mm") && f.lines().count() > 5, "{f}");
+
+        tc.send(Cmd::ConfSet("alpha_steps_per_mm".into(), "81.5".into())).unwrap();
+        let v = wait(&re, 5, |e| match e {
+            Event::Config(k, Some(v)) if k == "alpha_steps_per_mm" && v == "81.5" => Some(()),
+            _ => None,
+        });
+        assert!(v.is_some());
+        tc.send(Cmd::Disconnect).unwrap();
+    }
 
     fn stream(lines: &[&str], start: usize, features: &'static [Feature]) -> Stream {
         let lines = lines.iter().map(|s| s.to_string()).collect();
