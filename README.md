@@ -98,7 +98,7 @@ Each program line is **translated when it is sent**: it goes as is (native) or b
 | UNITS | Display in mm or inches |
 
 ## Overrides
-FEED and SPINDLE: −10 / 100 / +10 % (10 to 200 %, the limits of the board, instantaneous). RAPIDS: 100 / 50 / 25 % by the board, plus **5 %** done by the software: from the lines not sent yet, every rapid move (G0) is sent as a G1 at 5 % of the slowest axis max speed, then `G0 F<program feed>` puts the program state back; 25 / 50 / 100 turn it off.
+FEED and SPINDLE: −10 / 100 / +10 % (10 to 200 %, the limits of the board, instantaneous). RAPIDS: 100 / 50 / 25 % by the board, plus **5 %** done by the software: from the lines not sent yet, every rapid move (G0, program or sent directly like GO TO) is sent as a G1 at 5 % of the slowest axis max speed, then `G0 F<program feed>` puts the program state back; the rapids already in the board drop at once to 25 % (its minimum); 25 / 50 / 100 turn it off.
 
 ## Touch screen
 - Touching a numeric field opens a **keypad** (OK, CANCEL, + ADD to add to the current value). A value never changes from an accidental drag.

@@ -3242,6 +3242,10 @@ impl App {
                                 if v == 5 {
                                     let vmax = self.kin().map(|k| k.vmax.iter().take(3).cloned().fold(f64::MAX, f64::min)).unwrap_or(self.settings.rapid);
                                     a.ui.push(UiAct::SlowRapid(Some((vmax * 0.05).max(1.0))));
+                                    // the rapids already in the board slow down at once to 25 % (its minimum)
+                                    if rt_ov {
+                                        a.cmds.push(Cmd::Realtime(rt::RAPID_25));
+                                    }
                                 } else {
                                     a.ui.push(UiAct::SlowRapid(None));
                                     if rt_ov {

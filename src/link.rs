@@ -498,6 +498,8 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
     let mut modal_f: Option<f64> = None;
     let mut feed_ov: u32 = 100;
     let mut slow_rapid: Option<f64> = None;
+    // units of the lines sent directly (G20 / G21 seen in $G or in those lines)
+    let mut man_inch = false;
 
     macro_rules! out {
         ($d:expr) => {{
@@ -559,7 +561,25 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                         jog = Some(JogEmu { axis, dir: d.signum(), remaining: d.abs(), feed, started: false, last: None });
                     }
                 }
-                Ok(Cmd::Line(l)) => manual.push_back((Kind::Manual, l)),
+                Ok(Cmd::Line(l)) => {
+                    // RAPIDS 5 % also for the moves sent directly (GO TO, console):
+                    // only an explicit G0 is converted (the modal motion of the board isn't known here)
+                    if l.contains(['G', 'g']) && gcode::tokens(&gcode::clean_line(&l)).iter().any(|(c, v, _, _)| *c == 'G' && *v == 20.0) {
+                        man_inch = true;
+                    }
+                    if gcode::tokens(&gcode::clean_line(&l)).iter().any(|(c, v, _, _)| *c == 'G' && *v == 21.0) {
+                        man_inch = false;
+                    }
+                    let explicit_g0 = gcode::tokens(&gcode::clean_line(&l)).iter().any(|(c, v, _, _)| *c == 'G' && *v == 0.0);
+                    if slow_rapid.is_some() && explicit_g0 {
+                        let (mut m, mut inch, mut f) = (0, man_inch, modal_f.unwrap_or(0.0));
+                        for (i, x) in slow_rapid_line(gcode::clean_line(&l), slow_rapid, &mut m, &mut inch, &mut f).into_iter().enumerate() {
+                            manual.push_back((if i == 0 { Kind::Manual } else { Kind::Hidden }, x));
+                        }
+                    } else {
+                        manual.push_back((Kind::Manual, l));
+                    }
+                }
                 Ok(Cmd::ConfGet(k)) => manual.push_back((Kind::Conf, format!("config-get sd {k}"))),
                 Ok(Cmd::ConfSet(k, v)) => {
                     manual.push_back((Kind::Conf, format!("config-set sd {k} {v}")));
@@ -825,6 +845,7 @@ fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::Contex
                 if let Some(m) = protocol::parse_bracket(&line) {
                     if let protocol::Msg::Gc(w) = &m {
                         modal_inch = w.iter().any(|x| x == "G20");
+                        man_inch = modal_inch;
                         modal_f = w.iter().find_map(|x| x.strip_prefix('F').and_then(|f| f.parse().ok()));
                     }
                     emit(Event::Msg(m));
@@ -917,6 +938,37 @@ mod tests {
         requires: ("", ""),
         emulate: Emu::Lines(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
     }];
+
+    /// RAPIDS 5 %: a program rapid and a direct G0 (GO TO, console) both run at the slow feed,
+    /// and the program ends normally.
+    #[test]
+    fn rapides_5_pourcent_session() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        tc.send(Cmd::SlowRapid(Some(120.0))).unwrap();
+        tc.send(Cmd::StartFile { lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()], start: 0, preamble: vec![], tool: 0 }).unwrap();
+        let f = wait(&re, 10, |e| match e {
+            Event::Status(st) if st.state == "Run" && st.feed > 0.0 => Some(st.feed),
+            _ => None,
+        });
+        assert_eq!(f, Some(120.0));
+        let end = wait(&re, 15, |e| match e {
+            Event::FileEnd { ok, .. } => Some(*ok),
+            _ => None,
+        });
+        assert_eq!(end, Some(true), "the slow rapid program must end normally");
+        // a move sent directly: G0 converted too
+        tc.send(Cmd::Line("G21".into())).unwrap();
+        tc.send(Cmd::Line("G91G0X-2".into())).unwrap();
+        tc.send(Cmd::Line("G90".into())).unwrap();
+        let g = wait(&re, 10, |e| match e {
+            Event::Status(st) if st.state == "Run" && st.feed > 0.0 => Some(st.feed),
+            _ => None,
+        });
+        assert_eq!(g, Some(120.0));
+        tc.send(Cmd::Disconnect).unwrap();
+    }
 
     #[test]
     fn rapides_5_pourcent() {

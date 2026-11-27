@@ -98,7 +98,7 @@ Chaque ligne du programme est **traduite au moment de l'envoyer** : elle part te
 | UNITÉS | Affichage en mm ou en pouces |
 
 ## Corrections (overrides)
-AVANCE et BROCHE : −10 / 100 / +10 % (de 10 à 200 %, les limites de la carte, instantané). RAPIDES : 100 / 50 / 25 % par la carte, plus **5 %** fait par le logiciel : à partir des lignes pas encore envoyées, chaque rapide (G0) part en G1 à 5 % de la vitesse max de l'axe le plus lent, puis `G0 F<avance du programme>` remet l'état du programme ; 25 / 50 / 100 l'arrêtent.
+AVANCE et BROCHE : −10 / 100 / +10 % (de 10 à 200 %, les limites de la carte, instantané). RAPIDES : 100 / 50 / 25 % par la carte, plus **5 %** fait par le logiciel : à partir des lignes pas encore envoyées, chaque rapide (G0, du programme ou envoyé directement comme les GO TO) part en G1 à 5 % de la vitesse max de l'axe le plus lent, puis `G0 F<avance du programme>` remet l'état du programme ; les rapides déjà dans la carte passent tout de suite à 25 % (son minimum) ; 25 / 50 / 100 l'arrêtent.
 
 ## Écran tactile
 - Toucher un champ numérique ouvre un **pavé** (OK, ANNULER, + AJOUTER pour ajouter à la valeur actuelle). Une valeur ne change jamais par un glisser accidentel.
