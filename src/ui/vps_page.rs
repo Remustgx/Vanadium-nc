@@ -144,7 +144,12 @@ fn dim(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, off: Vec2, text: &str) {
 
 fn label(p: &egui::Painter, at: egui::Pos2, align: Align2, text: &str) {
     let g = p.layout_no_wrap(text.to_string(), FontId::proportional(14.0), VAL);
-    let r = align.anchor_size(at, g.size()).expand(2.0);
+    let mut r = align.anchor_size(at, g.size()).expand(2.0);
+    // keep the text inside the sketch (it was cut on the left for "Width …")
+    let clip = p.clip_rect().shrink(4.0);
+    let dx = (clip.min.x - r.min.x).max(0.0) - (r.max.x - clip.max.x).max(0.0);
+    let dy = (clip.min.y - r.min.y).max(0.0) - (r.max.y - clip.max.y).max(0.0);
+    r = r.translate(vec2(dx, dy));
     p.rect_filled(r, 3.0, Color32::from_rgb(12, 15, 20).gamma_multiply(0.85));
     p.galley(r.min + vec2(2.0, 2.0), g, VAL);
 }
