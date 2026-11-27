@@ -1,112 +1,118 @@
-# VANADIUM NC — commande CNC style industriel (Rust)
+# VANADIUM NC — industrial-style CNC control (Rust)
 
 ![VANADIUM NC](assets/vanadium-bandeau-sombre.png)
 
-Programme pour piloter une fraiseuse CNC sous GRBL 1.1 depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
+🇫🇷 [Version française](README.fr.md)
+
+Software to drive a GRBL 1.1 / grblHAL CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
 
 ## Installation (Ubuntu)
 ```bash
-sudo apt install libudev-dev pkg-config      # requis par la crate serialport
-sudo usermod -aG dialout $USER               # accès au port série (se reconnecter ensuite)
+sudo apt install libudev-dev pkg-config      # required by the serialport crate
+sudo usermod -aG dialout $USER               # serial port access (log in again afterwards)
 cargo run --release
-./install-desktop.sh                         # icône et nom « VANADIUM NC » dans le menu et le dock d'Ubuntu
+./install-desktop.sh                         # "VANADIUM NC" icon and name in the Ubuntu menu and dock
 ```
-Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, l'écran **POWER UP — ZERO RETURN** demande le retour machine (**HOME ALL**, `$H`) avant tout mouvement ; sans fins de course (`$22=0`), **UNLOCK ($X)** permet de continuer. Pour essayer sans machine, choisis le port **SIMULATION** puis **CONNECT**. Carte grblHAL réseau : port **NETWORK (TCP)** et son adresse (ex. `192.168.5.1:23`). Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
+At launch, the startup screen shows the logo, the version and the port choice; **CONTINUE OFFLINE** opens the interface without a machine. After CONNECT, the **POWER UP — ZERO RETURN** screen asks for machine homing (**HOME ALL**, `$H`) before any motion; without limit switches (`$22=0`), **UNLOCK ($X)** lets you continue. To try it without a machine, pick the **SIMULATION** port, then **CONNECT**. Networked grblHAL board: **NETWORK (TCP)** port and its address (e.g. `192.168.5.1:23`). The simulator starts in alarm like a real GRBL: do ZERO RETURN ($H) or $X.
 
 ## Structure
 ```
 src/
-├── main.rs      démarrage (titre, icône, chargeurs d'images)
-├── theme.rs     thème VANADIUM NC : couleurs, couleurs d'état
-├── core/        sans egui : caps.rs (capacités lues par $I), transport.rs (série, TCP prévu),
-│                translate.rs (traducteur, registre des fonctions étendues, vérification),
-│                cycles.rs (état modal, émulation des cycles de perçage),
-│                window.rs (tampon de réception selon les capacités)
-├── ui.rs        interface (pages, panneau, manivelle)
-├── ui/vps_page.rs  page VPS « Toolpaths » : formulaire, schéma coté, aperçu
-├── ui/listprog.rs  page LIST PROG
-├── i18n.rs      langue des descriptions (table FR → EN)
-├── keys.rs      raccourcis clavier modifiables
-├── vps.rs       générateurs de parcours VPS (sans egui, testés)
-├── touch.rs     composants tactiles : pavé numérique, boutons, cartes, coloration G-code
-├── link.rs      fil série : tampon GRBL, envoi de programme, SB / M01 / / / M6
-├── sim.rs       simulateur GRBL
-├── gcode.rs     analyse G-code : graphique, étendue, temps, reprise, vérification GRBL
-├── routines.rs  changement d'outil et palpage en 2 passes
-├── protocol.rs  messages GRBL, alarmes et erreurs en français
-└── config.rs    réglages et table d'outils (~/.config/grbl-sender/)
-assets/          logos, icônes et bandeaux VANADIUM NC (sombre, clair, mono)
+├── main.rs      startup (title, icon, image loaders)
+├── theme.rs     VANADIUM NC theme: colors, state colors
+├── core/        no egui: caps.rs (capabilities read with $I), transport.rs (serial, TCP),
+│                translate.rs (translator, extended feature registry, checking),
+│                cycles.rs (modal state, drilling cycle emulation),
+│                window.rs (receive buffer sized from the capabilities)
+├── ui.rs        interface (pages, panel, handwheel)
+├── ui/vps_page.rs  VPS "Toolpaths" page: form, dimensioned sketch, preview
+├── ui/listprog.rs  LIST PROG page
+├── i18n.rs      description language (FR → EN table)
+├── keys.rs      editable keyboard shortcuts
+├── vps.rs       VPS toolpath generators (no egui, tested)
+├── touch.rs     touch components: numeric keypad, buttons, cards, G-code coloring
+├── link.rs      serial thread: GRBL buffer, program streaming, SB / M01 / / / M6
+├── sim.rs       GRBL simulator
+├── gcode.rs     G-code analysis: graphic, extent, time, restart, GRBL checking
+├── routines.rs  tool change and 2-pass probing
+├── report.rs    GitHub bug report (gh or pre-filled form)
+├── protocol.rs  GRBL messages, alarm and error texts
+└── config.rs    settings and tool table (~/.config/grbl-sender/)
+assets/          VANADIUM NC logos, icons and banners (dark, light, mono)
 ```
 
 ## Pages
-Bouton **🐞 BUGS** dans le bandeau : liste de notes à corriger plus tard (`~/.config/grbl-sender/bugs.txt`). **🌐 SIGNALER UN BUG** (ou **↗** sur une note) crée le ticket GitHub avec la version, le firmware vu au branchement, le système et le texte de la note : directement si `gh` (GitHub CLI) est installé et connecté (le lien du ticket est copié et écrit dans la console), sinon par le formulaire `.github/ISSUE_TEMPLATE/bug_report.yml` ouvert pré-rempli dans le navigateur. Le **temps estimé** suit le planificateur de GRBL : vitesses max ($110-$112), accélérations ($120-$122) et jonctions ($11) lues dans la carte (le moteur le plus lent d'un axe doublé limite l'axe). La **course machine** vient de $130-$132 et la **plage de la broche** de $30-$31 (SETTING : AUTO / MANUAL pour chacune) ; le graphique la dessine en pointillés et montre en rouge ce qui en sort. **MM / INCH** change l'affichage et envoie aussi `G21` / `G20` à la machine dès qu'elle est au repos (et à chaque connexion), jamais pendant un programme. Touches de mode en haut, sous le bandeau, comme les touches de mode d’une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en français ou en anglais (SETTING).
+**🐞 BUGS** button in the top bar: list of notes to fix later (`~/.config/grbl-sender/bugs.txt`). **🌐 REPORT A BUG** (or **↗** on a note) creates the GitHub issue with the version, the firmware seen on connection, the OS and the note text: directly if `gh` (GitHub CLI) is installed and logged in (the issue link is copied and written to the console), otherwise through the `.github/ISSUE_TEMPLATE/bug_report.yml` form opened pre-filled in the browser. The **estimated time** follows the GRBL planner: max speeds ($110-$112), accelerations ($120-$122) and junctions ($11) read from the board (the slower motor of a doubled axis limits the axis). The **machine travel** comes from $130-$132 and the **spindle range** from $30-$31 (SETTING: AUTO / MANUAL for each); the graphic draws the travel dashed and shows in red what goes outside it. **MM / INCH** changes the display and also sends `G21` / `G20` to the machine as soon as it is idle (and on every connection), never during a program. Mode keys at the top, under the top bar, like the mode keys of an industrial control (active page in steel, vanadium border). The top bar shows the logo, the active page in the middle, the machine state (colored by Idle / Run / Hold / Alarm) and the unit. Buttons are in English; descriptions in English (default) or French (SETTING).
 
-| Page | Raccourci par défaut | Contenu |
+| Page | Default shortcut | Content |
 |---|---|---|
-| EDIT | Ctrl+1 | Éditeur du programme de MEMORY : numéros de ligne, couleurs, SAVE, SAVE AS, UNDO / REDO, FIND / REPLACE, aller à la ligne N, **CHECK** (ce que GRBL ne supporte pas). SAVE recharge le programme dans MEMORY. Lecture seule pendant qu'un programme roule. |
-| MEMORY | Ctrl+2 | Vues PROGRAM, GRAPHICS et PROGRAM CHECK (programme + graphique + distance to go), progression, temps restant, reprise à la ligne N |
-| MDI | Ctrl+3 | Petit programme exécuté par CYCLE START, historique, $$ $# $G $I $C, console, option GRAPHICS |
-| OFFSET | Ctrl+4 | G54 à G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
-| TOOL | Ctrl+5 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
-| VPS | Ctrl+6 | a) Probing (cycles de palpage en 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI ; TO LIST PROG qui l'enregistre dans le dossier machine ; INSERT AT Ln (ligne du curseur) / INSERT BEFORE M30 qui l'ajoute au programme de MEMORY dans EDIT, sans son M30, puis SAVE) |
-| LIST PROG | Ctrl+7 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
-| MACHINE | Ctrl+8 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START et PROBE END modifiables ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
+| EDIT | Ctrl+1 | Editor for the MEMORY program: line numbers, colors, SAVE, SAVE AS, UNDO / REDO, FIND / REPLACE, go to line N, **CHECK** (what GRBL doesn't support). SAVE reloads the program into MEMORY. Read-only while a program runs. |
+| MEMORY | Ctrl+2 | PROGRAM, GRAPHICS and PROGRAM CHECK views (program + graphic + distance to go), progress, remaining time, restart at line N |
+| MDI | Ctrl+3 | Small program run by CYCLE START, history, $$ $# $G $I $C, console, GRAPHICS option |
+| OFFSET | Ctrl+4 | G54 to G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
+| TOOL | Ctrl+5 | Tool table (diameter, teeth, material, H) and TOOL OFFSET MEASURE |
+| VPS | Ctrl+6 | a) Probing (2-pass probing cycles). b) Toolpaths: templates that generate G-code for GRBL (GENERATE TO MDI; TO LIST PROG, which saves it in the machine folder; INSERT AT Ln (cursor line) / INSERT BEFORE M30, which adds it to the MEMORY program in EDIT, without its M30, then SAVE) |
+| LIST PROG | Ctrl+7 | **The only way programs come in.** Machine folder (`~/grbl-programmes`): NEW, COPY IN / COPY OUT (USB stick), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
+| MACHINE | Ctrl+8 | **CALIBRATION**: steps per mm motor by motor (axes with 1 or 2 motors, like gSender) and 3-point X/Y squaring (offset to correct over the gantry width). **MACROS**: editable M6, PROBE START and PROBE END; editable M6 macro (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, SYNC / PROMPT / MSG lines, saved in `macros/m6.nc`) and probing previews. **PARAMETERS**: every `$` of the board (axes 4-5 named from `$I`, grblHAL settings) and value checks (2 motors of one axis that differ, $30...). **SETTING** (software settings, language, shortcuts), **ALARMS**, **CURRENT COMMANDS** |
 
-## VPS : parcours
-Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de coin), poche circulaire (entrée en hélice), contour rectangle et cercle (intérieur / extérieur), rainure A → B, perçage en grille et cercle de trous (simple ou débourrage).
+## VPS: toolpaths
+Templates: facing (zigzag), rectangular pocket (corner or center, corner radius), circular pocket (helical entry), rectangle and circle contour (inside / outside), slot A → B, grid drilling and bolt circle (simple or peck).
 
-- Paramètres communs : outil choisi dans TOOL (diamètre repris automatiquement), broche, avance, plongée, profondeur totale, passe en Z, Z sécuritaire, repère G54 à G59, avalant / opposition, mm / po.
-- GRBL n'a ni G41/G42 ni cycles G81-G83 : tout est développé en G0/G1/G2/G3 et la compensation de rayon est calculée par le logiciel.
-- Programme : entête commentée, `T M6`, `S M3`, parcours, `M5`, `M30`. Z0 = dessus de la pièce.
-- Chaque gabarit montre un schéma coté et un aperçu du parcours ; « GENERATE TO MDI » (petit programme prêt pour CYCLE START dans MDI) ou « GENERATE + LOAD MEMORY ».
+- Shared parameters: tool chosen in TOOL (diameter taken automatically), spindle, feed, plunge, total depth, Z step-down, safe Z, work offset G54 to G59, climb / conventional, mm / in.
+- GRBL has neither G41/G42 nor G81-G83 cycles: everything is expanded into G0/G1/G2/G3 and the radius compensation is computed by the software.
+- Program: commented header, `T M6`, `S M3`, toolpath, `M5`, `M30`. Z0 = top of the part.
+- Each template shows a dimensioned sketch and a toolpath preview; "GENERATE TO MDI" (small program ready for CYCLE START in MDI) or "GENERATE + LOAD MEMORY".
 
-## GRBL 1.1 et grblHAL
-Au branchement, `$I` remplit les **capacités** du contrôleur : firmware, nombre d'axes, taille du tampon de réception (128 sur GRBL 1.1, souvent 1024 sur grblHAL), M6 natif, table d'outils, cycles de perçage, synchro broche. Les décisions se prennent sur ces capacités, jamais sur la version. Le port **SIMULATION grblHAL** simule un grblHAL (tampon de 1024, M6 natif).
+## GRBL 1.1 and grblHAL
+On connection, `$I` fills in the controller **capabilities**: firmware, number of axes, receive buffer size (128 on GRBL 1.1, often 1024 on grblHAL), native M6, tool table, drilling cycles, spindle sync. Decisions are made on these capabilities, never on the version. The **SIMULATION grblHAL** port simulates a grblHAL (1024 buffer, native M6).
 
-Chaque ligne du programme est **traduite au moment de l'envoyer** : elle part telle quelle (natif) ou devient plusieurs lignes (émulé). Les émulations s'ajoutent dans le registre `FEATURES` de `core/translate.rs`.
+Each program line is **translated when it is sent**: it goes as is (native) or becomes several lines (emulated). Emulations are added in the `FEATURES` registry of `core/translate.rs`.
 
-- **Vérification au chargement** (et à chaque connexion) : les lignes impossibles avec ce contrôleur (ex. « G76 : nécessite grblHAL avec synchro broche ») bloquent CYCLE START et RESTART. Un bandeau rouge les liste ; toucher une ligne l'ouvre dans EDIT, surlignée en rouge. EDIT se revérifie après chaque modification.
-- **COMMENT LINE** (EDIT) : `G76 …` devient `(G76 … — désactivé)`. **VIEW EMULATION** montre les lignes qui seraient envoyées pour la ligne sous le curseur, sans rien envoyer.
-- **Filet** : si une ligne impossible arrive en cours d'usinage (MDI par exemple), FEED HOLD et alarme avant de l'envoyer.
-- **Cycles de perçage** : sur GRBL 1.1, G73, G81, G82, G83, G85, G86 et G89 (plan G17) sont émulés en G0/G1/G4, un trou = une expansion visible dans SOUS-PROGRAMME. Cycle modal (lignes « X20 » jusqu'à G80 ou G0/G1/G2/G3), G98 (Z initial) / G99 (R), G91 avec L, dégagement G73/G83 de 0,25 mm (G21) ou 0,010 po (G20). Vérifié au chargement : Z sous R, Q > 0 (G73/G83), F défini, plan G17. G84 (taraudage), G87 et G88 restent bloqués. Sur grblHAL avec cycles natifs, les lignes partent telles quelles. La reprise sur une ligne de trou reconstruit le cycle et refait le trou au complet.
-- **SOUS-PROGRAMME** (MEMORY) : panneau à droite du programme quand la ligne en cours est émulée (ligne en cours surlignée, progression 5/40), native étendue (« exécuté par le contrôleur ») ou pendant un changement d'outil / palpage. SINGLE BLOCK : un CYCLE START = une ligne émulée. La reprise repart toujours au début d'une ligne du programme.
+- **Check on load** (and on every connection): lines that are impossible with this controller (e.g. "G76: requires grblHAL with spindle sync") block CYCLE START and RESTART. A red banner lists them; touching a line opens it in EDIT, highlighted in red. EDIT re-checks itself after every change.
+- **COMMENT LINE** (EDIT): `G76 …` becomes `(G76 … — disabled)`. **VIEW EMULATION** shows the lines that would be sent for the line under the cursor, without sending anything.
+- **Safety net**: if an impossible line shows up while machining (from MDI for example), FEED HOLD and an alarm before it is sent.
+- **Drilling cycles**: on GRBL 1.1, G73, G81, G82, G83, G85, G86 and G89 (G17 plane) are emulated as G0/G1/G4, one hole = one expansion visible in SUB-PROGRAM. Modal cycle ("X20" lines until G80 or G0/G1/G2/G3), G98 (initial Z) / G99 (R), G91 with L, G73/G83 clearance of 0.25 mm (G21) or 0.010 in (G20). Checked on load: Z below R, Q > 0 (G73/G83), F defined, G17 plane. G84 (tapping), G87 and G88 stay blocked. On grblHAL with native cycles, the lines go as is. Restarting on a hole line rebuilds the cycle and drills the whole hole again.
+- **SUB-PROGRAM** (MEMORY): panel to the right of the program when the current line is emulated (current line highlighted, progress 5/40), extended native ("run by the controller") or during a tool change / probing. SINGLE BLOCK: one CYCLE START = one emulated line. A restart always begins at the start of a program line.
 
-## Fonctions d'une commande industrielle
-| Fonction | Ici |
+## Industrial control features
+| Feature | Here |
 |---|---|
-| SINGLE BLOCK | Une ligne à la fois ; CYCLE START pour la suivante (attend la fin du mouvement) |
-| OPTION STOP | M01 devient M0 quand c'est actif ; sinon il est ignoré |
-| BLOCK DELETE | Les lignes qui commencent par `/` sont sautées quand c'est actif |
-| NEXT TOOL / M6 | Arrêt de la broche, va à la position de changement, attend CYCLE START, applique H |
-| PALPAGE | Surface Z, arête X±/Y±, coin extérieur, centre d'alésage, centre de bossage (2 touches : rapide puis lente) |
-| HANDLE JOG | Manivelle (tourner du doigt ou molette), pas .001 à 10 mm ou .0001 à 1 po ; jog CONTINU « homme mort » : bouge tant que le bouton est maintenu |
+| SINGLE BLOCK | One line at a time; CYCLE START for the next one (waits for the end of the move) |
+| OPTION STOP | M01 becomes M0 when active; otherwise it is ignored |
+| BLOCK DELETE | Lines starting with `/` are skipped when active |
+| NEXT TOOL / M6 | Stops the spindle, goes to the change position, waits for CYCLE START, applies H |
+| PROBING | Z surface, X±/Y± edge, outside corner, bore center, boss center (2 touches: fast then slow) |
+| HANDLE JOG | Handwheel (turn with a finger or the mouse wheel), steps .001 to 10 mm or .0001 to 1 in; "dead man" CONTINUOUS jog: moves as long as the button is held |
 | SPINDLE / COOLANT | FWD (M3), REV (M4), STOP (M5), M8, M7, M9 |
-| UNITÉS | Affichage en mm ou en pouces |
+| UNITS | Display in mm or inches |
 
-## Écran tactile
-- Toucher un champ numérique ouvre un **pavé** (OK, ANNULER, + AJOUTER pour ajouter à la valeur actuelle). Une valeur ne change jamais par un glisser accidentel.
-- MDI : clavier G-code à l'écran (lettres, chiffres, retour à la ligne, effacer).
-- GRAPHIQUE : un doigt tourne, deux doigts zooment et déplacent, double-toucher recadre.
-- Tout l'affichage peut être agrandi ou réduit avec Ctrl + / Ctrl − si l'écran est petit.
+## Touch screen
+- Touching a numeric field opens a **keypad** (OK, CANCEL, + ADD to add to the current value). A value never changes from an accidental drag.
+- MDI: on-screen G-code keyboard (letters, digits, new line, delete).
+- GRAPHIC: one finger rotates, two fingers zoom and pan, double-tap re-frames.
+- The whole display can be scaled up or down with Ctrl + / Ctrl − on a small screen.
 
-## Clavier (facultatif)
-Aucune touche F. Tous les raccourcis se modifient dans MACHINE → SETTING (2 combinaisons par action, conflits signalés, DEFAULTS pour revenir aux valeurs de départ) ; l'option SHOW / HIDE écrit ou non le raccourci sur les boutons.
+## Keyboard (optional)
+No F keys. All shortcuts are edited in MACHINE → SETTING (2 combinations per action, conflicts flagged, DEFAULTS to go back to the starting values); the SHOW / HIDE option writes the shortcut on the buttons or not.
 
-| Par défaut | Action |
+| Default | Action |
 |---|---|
-| Ctrl + 1 à 8 | Onglets EDIT à MACHINE |
-| Espace | FEED HOLD |
-| Échap | RESET |
-| Flèches, Page Haut / Bas | Jog X Y, jog Z (par pas, ou continu si CONTINUOUS est actif) |
-| + / − | Pas de jog |
-| X / Y / Z | Axe de la manivelle |
+| Ctrl + 1 to 8 | Tabs EDIT to MACHINE |
+| Space | FEED HOLD |
+| Escape | RESET |
+| Arrows, Page Up / Down | Jog X Y, jog Z (by step, or continuous if CONTINUOUS is on) |
+| + / − | Jog step |
+| X / Y / Z | Handwheel axis |
 | C | CYCLE START |
 
-## Notes importantes
-- **GRBL n'a pas de table d'outils.** Le programme garde la table et envoie `G43.1 Z<H>`. Après un reset, GRBL efface la correction ; le programme la réapplique dès que la machine est au repos (Idle).
-- **Longueurs d'outils sans capteur :** descends chaque outil sur la même surface (cale ou papier), puis MESURE. Le premier outil mesuré sert de référence (H = 0). Fais le Z0 de la pièce avec un outil déjà mesuré.
-- **Palpage :** il faut un palpeur branché sur l'entrée « probe » de GRBL. Teste d'abord à la main que l'écran PALPAGE affiche « DÉCLENCHÉ » quand tu touches la bille.
-- **Vérification de course :** avant CYCLE START, l'étendue du programme est comparée à la course définie dans SETTING (bouton « Lire la course de GRBL »).
-- **Bloc en cours et distance restante :** GRBL ne dit pas quelle ligne il exécute (il a une quinzaine de blocs d'avance). Le programme la retrouve d'après la position de l'outil sur le parcours ; la distance restante est calculée jusqu'à la fin de ce bloc.
-- **Fin de programme :** elle est détectée quand la machine a vraiment fini de bouger, pas seulement quand la dernière ligne est envoyée.
-- Les mouvements sont envoyés en mm (G21) pour les commandes internes, puis G20 est remis si le programme est en pouces.
+## Important notes
+- **GRBL has no tool table.** The software keeps the table and sends `G43.1 Z<H>`. After a reset, GRBL clears the offset; the software reapplies it as soon as the machine is idle.
+- **Tool lengths without a tool setter:** bring each tool down onto the same surface (gauge block or paper), then MEASURE. The first measured tool is the reference (H = 0). Set the part Z0 with a tool that is already measured.
+- **Probing:** a probe must be wired to the GRBL "probe" input. First check by hand that the PROBING screen shows "TRIGGERED" when you touch the ball.
+- **Travel check:** before CYCLE START, the program extent is compared with the travel set in SETTING (or read from $130-$132 in AUTO).
+- **Current block and distance to go:** GRBL doesn't say which line it is running (it is about fifteen blocks ahead). The software finds it from the tool position on the toolpath; the distance to go is computed to the end of that block.
+- **End of program:** it is detected when the machine has really stopped moving, not just when the last line is sent.
+- Moves are sent in mm (G21) for internal commands, then G20 is restored if the program is in inches.
+
+## License
+GPL-3.0-or-later: see [LICENSE](LICENSE).

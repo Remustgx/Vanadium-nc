@@ -69,13 +69,13 @@ pub fn title_of(description: &str) -> String {
 /// Issue body sent by `gh`, with the same sections as the form.
 pub fn issue_body(firmware: &str, os: &str, description: &str) -> String {
     let d = cut(description.trim());
-    let d = if d.is_empty() { "_(à compléter / to be completed)_" } else { d };
+    let d = if d.is_empty() { "_(to be completed / à compléter)_" } else { d };
     format!(
-        "### Que se passe-t-il ? / What happens?\n\n{d}\n\n\
-         ### Version de VANADIUM NC\n\n{VERSION}\n\n\
-         ### Firmware du contrôleur / Controller firmware\n\n{}\n\n\
-         ### Système / OS\n\n{}\n\n\
-         _Envoyé depuis VANADIUM NC (SIGNALER UN BUG) / Sent from VANADIUM NC_\n",
+        "### What happens? / Que se passe-t-il ?\n\n{d}\n\n\
+         ### VANADIUM NC version / Version de VANADIUM NC\n\n{VERSION}\n\n\
+         ### Controller firmware / Firmware du contrôleur\n\n{}\n\n\
+         ### OS / Système\n\n{}\n\n\
+         _Sent from VANADIUM NC (REPORT A BUG) / Envoyé depuis VANADIUM NC_\n",
         cut(firmware),
         cut(os)
     )
