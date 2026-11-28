@@ -111,7 +111,10 @@ jobs:
           chmod +x appimagetool
           packaging/linux/build-appimage.sh target/release/vanadium-nc "$VER" ${{ matrix.appimage }} "$PWD/appimagetool"
           # check: the package holds the program, the menu entry and the icon
-          dpkg-deb -c "vanadium-nc_${VER}_${{ matrix.deb }}.deb" | grep -q usr/share/applications/vanadium-nc.desktop
+          # (listing kept in a file: "grep -q" would cut the pipe, an error with pipefail)
+          dpkg-deb -c "vanadium-nc_${VER}_${{ matrix.deb }}.deb" > deb-contents.txt
+          grep -q usr/share/applications/vanadium-nc.desktop deb-contents.txt
+          grep -q usr/bin/vanadium-nc deb-contents.txt
           mv vanadium-nc_*.deb VANADIUM_NC-*.AppImage out/
 
       - name: Disk image (macOS)
