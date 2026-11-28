@@ -1163,6 +1163,34 @@ mod tests {
         tc.send(Cmd::Disconnect).unwrap();
     }
 
+    /// SET G28 HERE against the simulator: G28.1 then $# → the G28 line is the machine
+    /// position; SET G30 still works the same way.
+    #[test]
+    fn set_g28_g30_ici() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(())).expect("caps");
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        tc.send(Cmd::Line("G53 G0 X-20 Y-35 Z-4".into())).unwrap();
+        let m = wait(&re, 10, |e| match e {
+            Event::Status(st) if st.state == "Idle" && (st.mpos[0] + 20.0).abs() < 1e-6 && (st.mpos[1] + 35.0).abs() < 1e-6 => Some(st.mpos),
+            _ => None,
+        })
+        .expect("machine at X-20 Y-35");
+        for n in [28, 30] {
+            tc.send(Cmd::Line(format!("G{n}.1"))).unwrap();
+            tc.send(Cmd::Hidden("$#".into())).unwrap();
+            let key = format!("G{n}");
+            // (the previous $# also printed this line, with the old value)
+            let same = |v: &[f64; 3]| (0..3).all(|i| (v[i] - m[i]).abs() < 1e-3);
+            let v = wait(&re, 5, |e| match e {
+                Event::Msg(protocol::Msg::Offset(k, v)) if *k == key && same(v) => Some(*v),
+                _ => None,
+            });
+            assert!(v.is_some(), "{key} never became the machine position {m:?}");
+        }
+        tc.send(Cmd::Disconnect).unwrap();
+    }
+
     /// Waits for an event that `f` accepts (and returns its value), at most `secs` seconds.
     fn wait<T>(re: &Receiver<Event>, secs: u64, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {
         let end = Instant::now() + Duration::from_secs(secs);

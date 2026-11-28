@@ -916,6 +916,39 @@ enum ConfirmAct {
     Goto(Vec<String>),
     /// Install the latest version and restart.
     Update,
+    /// G28.1 / G30.1: the current machine position becomes G28 / G30 (28 or 30).
+    SetHomePos(u32),
+}
+
+/// SET G28 / SET G30: allowed or not, and why.
+#[derive(Debug, PartialEq)]
+enum HomeSet {
+    Ok,
+    /// Allowed with a warning (homing disabled, $22=0).
+    Warn(String),
+    Blocked(String),
+}
+
+/// Same rule for both buttons: machine Idle, homing done since the connection
+/// (GRBL already refuses most commands without homing when $22=1; this is the
+/// safety net). Homing disabled ($22=0): a warning instead of a block.
+fn home_set_rule(connected: bool, streaming: bool, state: &str, homed: bool, s22: Option<f64>) -> HomeSet {
+    if !connected {
+        return HomeSet::Blocked(t!("Non connecté", "Not connected"));
+    }
+    if streaming || state != "Idle" {
+        return HomeSet::Blocked(t!("Machine pas en Idle ({state})", "Machine not Idle ({state})"));
+    }
+    if s22 == Some(0.0) {
+        return HomeSet::Warn(t!(
+            "Homing désactivé ($22=0) : la position machine n'est pas une référence fiable",
+            "Homing disabled ($22=0): the machine position is not a reliable reference"
+        ));
+    }
+    if !homed {
+        return HomeSet::Blocked(t!("Faire le homing d'abord (pas de homing depuis la connexion)", "Home the machine first (no homing since the connection)"));
+    }
+    HomeSet::Ok
 }
 
 struct Confirm {
@@ -960,6 +993,8 @@ enum UiAct {
     /// Unit changed in SETTING: send G20 / G21 as soon as possible.
     SyncUnits,
     /// VPS toolpath into the EDIT program: (title, lines, before M30 otherwise at the cursor).
+    /// SET G28 / G30 HERE: confirmation with the machine position.
+    AskSetHome(u32),
     /// VPS toolpath into the program: where (None = EDIT cursor line).
     VpsInsert(String, Vec<String>, Option<vps::Insert>),
     ImportFile(PathBuf),
@@ -2585,6 +2620,26 @@ impl App {
                     self.log(tr("[Alarmes effacées, programme à la ligne 1]"));
                 }
                 UiAct::GotoListProg => self.screen = Screen::ListProg,
+                UiAct::AskSetHome(n) => {
+                    // the rule again: the state may have changed since the frame
+                    if let HomeSet::Blocked(w) = home_set_rule(self.connected(), self.streaming, &self.st.state, self.homed, self.grbl.get(&22).copied()) {
+                        self.log(format!("[SET G{n} : {w}]"));
+                        continue;
+                    }
+                    let inch = self.settings.inch;
+                    let m = self.st.mpos;
+                    self.confirm = Some(Confirm {
+                        title: format!("SET G{n} HERE"),
+                        text: t!(
+                            "Mémoriser la position actuelle comme G{n} ?\n\nPosition machine :\nX {}   Y {}   Z {}\n\nEnvoie G{n}.1 (enregistré dans l'EEPROM du contrôleur).",
+                            "Store the current position as G{n}?\n\nMachine position:\nX {}   Y {}   Z {}\n\nSends G{n}.1 (stored in the controller EEPROM).",
+                            fmt_len(m[0], inch),
+                            fmt_len(m[1], inch),
+                            fmt_len(m[2], inch)
+                        ),
+                        action: ConfirmAct::SetHomePos(n),
+                    });
+                }
                 UiAct::SyncUnits => self.units_pending = true,
                 UiAct::VpsInsert(title, lines, at) => {
                     if self.streaming {
@@ -2657,6 +2712,12 @@ impl App {
                                 ConfirmAct::Import(p) => self.lp_import(&p, true),
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
                                 ConfirmAct::Update => self.start_update_install(),
+                                ConfirmAct::SetHomePos(n) => {
+                                    self.send(Cmd::Line(format!("G{n}.1")));
+                                    // read $# again: the G28 / G30 line is updated
+                                    self.send(Cmd::Hidden("$#".into()));
+                                    self.log(t!("[G{n} mémorisé à la position machine actuelle]", "[G{n} stored at the current machine position]"));
+                                }
                                 ConfirmAct::Goto(lines) => {
                                     for l in lines {
                                         self.send_mm(l);
@@ -4891,11 +4952,35 @@ impl App {
                             a.cmds.push(Cmd::Line("G92.1".into()));
                             a.cmds.push(Cmd::Hidden("$#".into()));
                         }
-                        if tc::btn(ui, "SET G30", vec2(bw, 40.0), CARD_HI, free).on_hover_text(t!("G30.1 : la position actuelle devient G30", "G30.1: the current position becomes G30")).clicked() {
-                            a.cmds.push(Cmd::Line("G30.1".into()));
-                            a.cmds.push(Cmd::Hidden("$#".into()));
+                    });
+                    // SET G28 / SET G30: same rule, same size (58 px ≈ 15 mm, touch)
+                    let rule = home_set_rule(self.connected(), self.streaming, &self.st.state, self.homed, self.grbl.get(&22).copied());
+                    let on = !matches!(rule, HomeSet::Blocked(_));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let bw = ((ui.available_width() - 6.0) / 2.0).floor().clamp(120.0, 230.0);
+                        for (n, tip) in [
+                            (28u32, t!("G28.1 : la position machine actuelle devient G28 (EEPROM)", "G28.1: the current machine position becomes G28 (EEPROM)")),
+                            (30, t!("G30.1 : la position machine actuelle devient G30 (EEPROM)", "G30.1: the current machine position becomes G30 (EEPROM)")),
+                        ] {
+                            let r = tc::btn(ui, &format!("SET G{n} HERE"), vec2(bw, 58.0), CARD_HI, on);
+                            if r.on_hover_text(tip).on_disabled_hover_text(match &rule {
+                                HomeSet::Blocked(w) => w.clone(),
+                                _ => String::new(),
+                            }).clicked() {
+                                a.ui.push(UiAct::AskSetHome(n));
+                            }
                         }
                     });
+                    match &rule {
+                        HomeSet::Blocked(w) => {
+                            ui.label(RichText::new(format!("SET G28 / G30 : {w}")).color(DIM));
+                        }
+                        HomeSet::Warn(w) => {
+                            ui.label(RichText::new(format!("⚠ {w}")).color(AMBER));
+                        }
+                        HomeSet::Ok => {}
+                    }
                 });
             });
         });
@@ -6913,6 +6998,42 @@ mod tests {
     fn test_app() -> App {
         // French like the other tests (the language is global)
         App::build(config::Settings { english: false, ..Default::default() }, vec![])
+    }
+
+    /// SET G28 / SET G30: same rule for both buttons.
+    #[test]
+    fn regle_set_g28_g30() {
+        use HomeSet::*;
+        assert_eq!(home_set_rule(true, false, "Idle", true, Some(1.0)), Ok);
+        for st in ["Run", "Hold:0", "Jog", "Alarm", "Home"] {
+            assert!(matches!(home_set_rule(true, false, st, true, Some(1.0)), Blocked(_)), "{st}");
+        }
+        assert!(matches!(home_set_rule(true, true, "Idle", true, Some(1.0)), Blocked(_)), "program running");
+        assert!(matches!(home_set_rule(false, false, "Idle", true, Some(1.0)), Blocked(_)));
+        // no homing since the connection, $22=1 (or unknown): blocked
+        assert!(matches!(home_set_rule(true, false, "Idle", false, Some(1.0)), Blocked(_)));
+        assert!(matches!(home_set_rule(true, false, "Idle", false, None), Blocked(_)));
+        // homing disabled: warning only
+        assert!(matches!(home_set_rule(true, false, "Idle", false, Some(0.0)), Warn(_)));
+    }
+
+    /// The button asks first (machine position shown), then nothing is sent without OK.
+    #[test]
+    fn set_g28_confirmation() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        app.apply(Acts { ui: vec![UiAct::AskSetHome(28)], ..Default::default() }, &ctx);
+        assert!(app.confirm.is_none(), "not connected: blocked");
+        // pretend: connected, Idle, homed
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.st.state = "Idle".into();
+        app.st.mpos = [-12.5, -30.0, -2.0];
+        app.homed = true;
+        app.apply(Acts { ui: vec![UiAct::AskSetHome(28)], ..Default::default() }, &ctx);
+        let c = app.confirm.as_ref().expect("confirmation");
+        assert!(c.text.contains("G28") && c.text.contains("-12.500") && c.text.contains("-30.000"), "{}", c.text);
+        assert!(matches!(c.action, ConfirmAct::SetHomePos(28)));
     }
 
     /// EDIT and MEMORY are one program: a change in EDIT is in MEMORY right away,
