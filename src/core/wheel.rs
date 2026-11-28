@@ -13,7 +13,8 @@
 //!
 //! Pure state machine: the time is given by the caller (tests without waiting).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// `$J` lines sent and not acknowledged yet, at most.
 pub const MAX_IN_FLIGHT: usize = 2;
