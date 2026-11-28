@@ -122,6 +122,13 @@ impl Report {
         b
     }
 
+    /// Whole report as text (title + body), copied to the clipboard with the browser form:
+    /// nothing is lost if the address is cut or the browser does not open.
+    pub fn clipboard_text(&self) -> String {
+        let names: Vec<String> = self.files.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
+        format!("{}\n\n{}", self.full_title(), self.body(&[], &names))
+    }
+
     /// Address of the pre-filled form in the browser (files must then be dropped by hand).
     pub fn form_url(&self) -> String {
         let k = self.kind();
@@ -245,6 +252,9 @@ fn repo_slug() -> &'static str {
 // gh (GitHub CLI)
 // ---------------------------------------------------------------------------
 
+/// Error of a send when GitHub CLI is not installed: the interface opens the browser form instead.
+pub const GH_MISSING: &str = "gh absent";
+
 /// Runs `gh` with `args`, `input` on stdin. Returns stdout, or the first error line.
 fn gh(args: &[&str], input: Option<&str>) -> Result<String, String> {
     let mut c = Command::new("gh");
@@ -254,7 +264,7 @@ fn gh(args: &[&str], input: Option<&str>) -> Result<String, String> {
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(|e| format!("gh: {e}"))?;
+    let mut child = c.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { GH_MISSING.to_string() } else { format!("gh: {e}") })?;
     if let Some(inp) = input {
         let mut stdin = child.stdin.take().ok_or("gh: stdin")?;
         stdin.write_all(inp.as_bytes()).map_err(|e| format!("gh: {e}"))?;
@@ -377,8 +387,11 @@ fn send_inner(r: &Report, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Sent
     Ok(Sent { url, missing })
 }
 
-/// Opens the address in the desktop's default browser (`xdg-open`, then `gio open`).
-/// Needed for snap or flatpak browsers, which egui's built-in opener misses silently.
+/// Opens the address in the default browser.
+/// Linux: `xdg-open`, then `gio open` (snap or flatpak browsers, which the generic
+/// opener can miss silently), then the `webbrowser` crate.
+/// Windows / macOS: the `webbrowser` crate (ShellExecute / `open`). Never `explorer.exe`:
+/// with a long address full of `&` it opens the Documents folder instead (#3).
 #[cfg(target_arch = "wasm32")]
 pub fn open_in_browser(url: &str) -> Result<(), String> {
     web_sys::window().and_then(|w| w.open_with_url_and_target(url, "_blank").ok().flatten()).map(|_| ()).ok_or_else(|| "window.open".to_string())
@@ -386,25 +399,23 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_in_browser(url: &str) -> Result<(), String> {
-    let tries: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
-        &[("open", &[])]
-    } else if cfg!(target_os = "windows") {
-        &[("explorer", &[])]
-    } else {
-        &[("xdg-open", &[]), ("gio", &["open"])]
-    };
+    if !url.starts_with("https://") {
+        return Err(format!("not a web address: {url}"));
+    }
     let mut last = String::from("no opener program");
-    for (prog, pre) in tries {
-        match Command::new(prog).args(*pre).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-            Ok(mut child) => {
-                // wait in a separate thread: no zombie process, the interface doesn't block
-                std::thread::spawn(move || child.wait());
-                return Ok(());
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        for (prog, pre) in [("xdg-open", &[][..]), ("gio", &["open"][..])] {
+            match Command::new(prog).args(pre).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                Ok(mut child) => {
+                    // wait in a separate thread: no zombie process, the interface doesn't block
+                    std::thread::spawn(move || child.wait());
+                    return Ok(());
+                }
+                Err(e) => last = format!("{prog}: {e}"),
             }
-            Err(e) => last = format!("{prog}: {e}"),
         }
     }
-    Err(last)
+    webbrowser::open(url).map_err(|e| format!("{last}; webbrowser: {e}"))
 }
 
 #[cfg(test)]
@@ -440,6 +451,20 @@ mod tests {
         let v = rep(Kind::Request, "Idée", "x").form_url();
         assert!(v.contains("template=feature_request.yml&labels=enhancement&title=%5BRequest%5D%20Id%C3%A9e"), "{v}");
         assert!(!v.contains(' ') && rep(Kind::Bug, "", &"é".repeat(5000)).form_url().len() < 10_000);
+    }
+
+    /// #3: the whole report goes to the clipboard (nothing lost if the address is cut),
+    /// and only web addresses are handed to the opener.
+    #[test]
+    fn repli_sans_gh() {
+        let mut r = rep(Kind::Bug, "Titre", &"long ".repeat(2000));
+        r.files = vec!["/tmp/vue.png".into()];
+        let c = r.clipboard_text();
+        assert!(c.starts_with("[Bug] Titre\n\n### What happens?"));
+        assert!(c.contains(&"long ".repeat(2000).trim().to_string()), "full text, not cut like the address");
+        assert!(c.contains("vue.png _(to be attached"));
+        assert!(open_in_browser("/home/x/Documents").is_err(), "never a file path");
+        assert_eq!(GH_MISSING, "gh absent");
     }
 
     #[test]

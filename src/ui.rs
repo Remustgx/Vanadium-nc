@@ -681,6 +681,7 @@ struct ReportForm {
     /// Current step of the send.
     step: String,
     /// Last result: (issue address, files not sent) or the error.
+    /// Empty address: the browser form was opened (the issue is created there).
     done: Option<Result<(String, Vec<PathBuf>), String>>,
 }
 
@@ -8251,9 +8252,37 @@ impl App {
                 self.report.text.clear();
                 self.report.files.clear();
             }
+            // GitHub CLI not installed (or web version): the pre-filled form in the browser
+            Err(e) if e == report::GH_MISSING => {
+                self.log(t!("[gh absent : formulaire GitHub ouvert dans le navigateur]", "[gh not installed: GitHub form opened in the browser]"));
+                self.browser_form(ctx);
+            }
+            // gh not logged in, no network to the API...: same fallback, the reason in the console
             Err(e) => {
-                self.log(t!("[Envoi direct impossible : {e}]", "[Direct send failed: {e}]"));
-                self.report.done = Some(Err(e));
+                self.log(t!("[Envoi direct impossible ({e}) : formulaire GitHub ouvert dans le navigateur]", "[Direct send failed ({e}): GitHub form opened in the browser]"));
+                self.browser_form(ctx);
+            }
+        }
+    }
+
+    /// BROWSER FORM: the whole report goes to the clipboard, then the pre-filled GitHub
+    /// form opens in the default browser (files are dropped there by hand).
+    fn browser_form(&mut self, ctx: &egui::Context) {
+        let r = self.build_report();
+        ctx.copy_text(r.clipboard_text());
+        let url = r.form_url();
+        match report::open_in_browser(&url) {
+            Ok(()) => {
+                // empty address = form opened in the browser (no issue created yet)
+                self.report.done = Some(Ok((String::new(), r.files.clone())));
+            }
+            Err(e) => {
+                self.log(t!("[Navigateur introuvable ({e})]", "[No browser found ({e})]"));
+                self.report.done = Some(Err(t!(
+                    "navigateur introuvable ({e}). Le rapport est copié : colle-le dans un nouveau ticket sur {}",
+                    "no browser found ({e}). The report is copied: paste it into a new issue on {}",
+                    format!("{}/issues/new/choose", report::REPO)
+                )));
             }
         }
     }
@@ -8469,7 +8498,7 @@ impl App {
                         let (tx, rx) = std::sync::mpsc::channel();
                         if cfg!(target_arch = "wasm32") {
                             // no gh in the browser: the form opens instead
-                            let _ = tx.send(report::Progress::Done(Err(t!("pas d'envoi direct dans la version web", "no direct send in the web version"))));
+                            let _ = tx.send(report::Progress::Done(Err(report::GH_MISSING.to_string())));
                         } else {
                             std::thread::spawn(move || report::send(r, tx));
                         }
@@ -8484,17 +8513,23 @@ impl App {
                         ))
                         .clicked()
                     {
-                        let url = self.build_report().form_url();
-                        if let Err(e) = report::open_in_browser(&url) {
-                            ctx.copy_text(url);
-                            self.log(t!("[Navigateur introuvable ({e}) : adresse copiée]", "[No browser found ({e}): address copied]"));
-                        }
+                        self.browser_form(ctx);
                     }
                     if sending {
                         ui.label(RichText::new(&self.report.step).color(CYAN));
                     }
                 });
                 match &self.report.done {
+                    Some(Ok((url, missing))) if url.is_empty() => {
+                        ui.label(RichText::new(t!(
+                            "Formulaire GitHub ouvert dans le navigateur : vérifie et clique « Create ». Le rapport complet est aussi copié (Ctrl+V) si un champ est vide.",
+                            "GitHub form opened in the browser: check it and click “Create”. The whole report is also copied (Ctrl+V) in case a field is empty."
+                        ))
+                        .color(GREEN));
+                        if !missing.is_empty() {
+                            ui.label(RichText::new(t!("Glisse les fichiers joints dans le formulaire.", "Drop the attached files into the form.")).color(AMBER));
+                        }
+                    }
                     Some(Ok((url, missing))) => {
                         let url = url.clone();
                         ui.horizontal(|ui| {
@@ -8512,7 +8547,7 @@ impl App {
                         }
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(t!("Envoi impossible : {e}. Utilise BROWSER FORM.", "Send failed: {e}. Use BROWSER FORM.")).color(theme::ETAT_ALARME));
+                        ui.label(RichText::new(t!("Envoi impossible : {e}", "Send failed: {e}")).color(theme::ETAT_ALARME));
                     }
                     None => {}
                 }
@@ -9413,6 +9448,7 @@ mod tests {
 
 /// Touch target drawn this frame (axis buttons of JOG, positions), checked by the layout tests.
 #[derive(Clone, Debug)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct Probe {
     pub name: String,
     pub rect: Rect,
@@ -9558,6 +9594,7 @@ pub mod shots {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 /// Layout rules for the touch targets: inside the page, at least 15 mm,
 /// 3 mm between buttons, no overlap. Empty = OK.
 pub fn layout_problems(probes: &[Probe], page: Rect, px_per_mm: f32) -> Vec<String> {

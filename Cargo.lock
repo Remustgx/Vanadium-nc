@@ -3364,6 +3364,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "webbrowser",
 ]
 
 [[package]]
