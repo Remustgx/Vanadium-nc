@@ -65,6 +65,10 @@ pub struct Settings {
     /// M6 left to the controller when it has its own tool change (grblHAL TC);
     /// off: VANADIUM pauses the program and runs its tool change.
     pub m6_native: bool,
+    /// Spindle warm-up proposed after this many hours without spindle (0 = never),
+    /// minutes per step (25, 50, 75, 100 % of the max speed).
+    pub warmup_after_h: f64,
+    pub warmup_step_min: f64,
     pub probe: ProbeParams,
     /// Machine folder: LIST PROG programs.
     pub prog_dir: String,
@@ -116,6 +120,8 @@ impl Default for Settings {
             last_dir: home().to_string_lossy().to_string(),
             current_tool: 0,
             m6_native: false,
+            warmup_after_h: 4.0,
+            warmup_step_min: 2.0,
             probe: ProbeParams::default(),
             prog_dir: default_prog_dir(),
             data_dir: String::new(),
@@ -187,6 +193,7 @@ impl Settings {
         );
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right);
         s += &format!("handle_stop_ms={}\nm6_native={}\ndata_dir={}\n", self.handle_stop_ms, self.m6_native, self.data_dir);
+        s += &format!("warmup_after_h={}\nwarmup_step_min={}\n", self.warmup_after_h, self.warmup_step_min);
         s += &format!("pause_clear={}\npause_slow={}\npause_dwell={}\n", self.pause_clear, self.pause_slow, self.pause_dwell);
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         s += &self.keys.to_text();
@@ -221,6 +228,8 @@ impl Settings {
             current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
             m6_native: m.get("m6_native").is_some_and(|v| *v == "true"),
             data_dir: m.get("data_dir").map(|v| v.to_string()).unwrap_or_default(),
+            warmup_after_h: f("warmup_after_h", d.warmup_after_h).max(0.0),
+            warmup_step_min: f("warmup_step_min", d.warmup_step_min).max(0.05),
             english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
             nav_right: m.get("nav_right").map(|v| *v == "true").unwrap_or(false),
