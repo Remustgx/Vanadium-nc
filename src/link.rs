@@ -27,6 +27,12 @@ pub const SIM_PORT: &str = "SIMULATION";
 pub const SIM_HAL_PORT: &str = "SIMULATION grblHAL";
 /// Simulator that answers like Smoothieware (CNC build).
 pub const SIM_SMOOTHIE_PORT: &str = "SIMULATION Smoothie";
+/// Simulators of the other members of the GRBL family (port name, kind).
+pub const SIM_FAMILY: [(&str, crate::sim::SimKind); 3] = [
+    ("SIMULATION grbl-Mega-5X", crate::sim::SimKind::Mega5x),
+    ("SIMULATION Grbl_ESP32", crate::sim::SimKind::Esp32),
+    ("SIMULATION FluidNC", crate::sim::SimKind::Fluid),
+];
 /// Port list entry: grblHAL board over the network (address in SETTING / next to it).
 pub const TCP_PORT: &str = "NETWORK (TCP)";
 const POLL: Duration = Duration::from_millis(150);
@@ -150,6 +156,8 @@ pub enum Target {
     Sim,
     SimHal,
     SimSmoothie,
+    /// grbl-Mega-5X, Grbl_ESP32 or FluidNC simulator.
+    SimKind(crate::sim::SimKind),
     /// grblHAL Ethernet / WiFi: "192.168.5.1:23".
     Tcp(String),
 }
@@ -511,6 +519,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         Target::Sim => Ok((Box::new(Sim::new()) as Box<dyn Transport>, SIM_PORT.to_string())),
         Target::SimHal => Ok((Box::new(Sim::new_hal()) as Box<dyn Transport>, SIM_HAL_PORT.to_string())),
         Target::SimSmoothie => Ok((Box::new(Sim::new_smoothie()) as Box<dyn Transport>, SIM_SMOOTHIE_PORT.to_string())),
+        Target::SimKind(k) => {
+            let name = SIM_FAMILY.iter().find(|(_, x)| *x == k).map_or(SIM_PORT, |(n, _)| n);
+            Ok((Box::new(Sim::new_kind(k)) as Box<dyn Transport>, name.to_string()))
+        }
         #[cfg(target_arch = "wasm32")]
         Target::Serial(n, _) => Err(format!("{n} : pas de port série dans la version web")),
         #[cfg(not(target_arch = "wasm32"))]
@@ -1218,6 +1230,33 @@ mod tests {
             assert!(v.is_some(), "{key} never became the machine position {m:?}");
         }
         tc.send(Cmd::Disconnect).unwrap();
+    }
+
+    /// A whole program on each member of the family (buffers 128, 255, 1024 bytes):
+    /// detected, streamed to the end without error.
+    #[test]
+    fn programme_sur_chaque_variante() {
+        use crate::sim::SimKind;
+        let prog: Vec<String> = std::iter::once("G21G90".to_string()).chain((0..60).map(|i| format!("G1X{}Y{}F6000", -100 - (i % 10), -80 - (i % 7)))).collect();
+        for (t, rx) in [(Target::Sim, 128), (Target::SimKind(SimKind::Mega5x), 255), (Target::SimHal, 1024), (Target::SimKind(SimKind::Esp32), 128), (Target::SimKind(SimKind::Fluid), 128)] {
+            let (tc, re) = spawn(t, egui::Context::default());
+            let caps = wait(&re, 10, |e| if let Event::Caps(c) = e { Some(c.clone()) } else { None }).expect("caps");
+            assert_eq!(caps.rx_buffer, rx, "{}", caps.summary());
+            tc.send(Cmd::Line("$X".into())).unwrap();
+            tc.send(Cmd::StartFile { lines: prog.clone(), start: 0, preamble: vec![], tool: 0 }).unwrap();
+            let mut errors = 0;
+            let end = wait(&re, 30, |e| match e {
+                Event::GrblError { .. } => {
+                    errors += 1;
+                    None
+                }
+                Event::FileEnd { ok, .. } => Some(*ok),
+                _ => None,
+            });
+            assert_eq!(end, Some(true), "{}", caps.summary());
+            assert_eq!(errors, 0, "{}", caps.summary());
+            tc.send(Cmd::Disconnect).unwrap();
+        }
     }
 
     /// Waits for an event that `f` accepts (and returns its value), at most `secs` seconds.

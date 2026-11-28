@@ -431,3 +431,39 @@ mod hal_tests {
         assert!(parse_hal_setting("MSG:x").is_none());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 3, 4 and 5 axes in the status report: the first three are read, nothing breaks;
+    /// unknown fields are ignored.
+    #[test]
+    fn rapport_3_4_5_axes_et_champs_inconnus() {
+        let mut p = StatusParser::new();
+        for (line, want) in [
+            ("<Idle|MPos:1.000,2.000,3.000|FS:0,0>", [1.0, 2.0, 3.0]),
+            ("<Run|MPos:1.000,2.000,3.000,90.000|FS:500,0|Bf:15,128>", [1.0, 2.0, 3.0]),
+            ("<Jog|MPos:4.000,5.000,6.000,4.000,5.000|Bf:15,255|Ln:12|XX:what|FS:300,0>", [4.0, 5.0, 6.0]),
+        ] {
+            let st = p.parse(line).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!(st.mpos, want, "{line}");
+        }
+        // malformed: no panic, position not invented
+        for bad in ["<Idle|MPos:1,2>", "<>", "<Idle|MPos:a,b,c|FS:x>"] {
+            if let Some(st) = p.parse(bad) {
+                assert_ne!(st.mpos, [1.0, 2.0, 0.0], "{bad}");
+            }
+        }
+        assert!(p.parse("garbage").is_none());
+    }
+
+    #[test]
+    fn messages_et_codes_inconnus() {
+        assert!(matches!(parse_bracket("[JSON:{\"a\":1}]"), Some(Msg::Text(_))));
+        assert!(matches!(parse_bracket("[CLUSTER:16]"), Some(Msg::Text(_))));
+        assert!(error_text(250).contains("250"));
+        assert!(alarm_text(99).contains("99"));
+        assert!(!error_text(9).contains("inconnu"), "known code keeps its text");
+    }
+}

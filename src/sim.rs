@@ -26,6 +26,17 @@ enum Blk {
     Pause,
 }
 
+/// Other members of the GRBL family (same motion, their own identity).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimKind {
+    /// grbl-Mega-5X (MPCNC: X and Y doubled, 255-byte buffer, 5 positions in the reports).
+    Mega5x,
+    /// Grbl_ESP32 (1.3a, numbered settings, WiFi, SD).
+    Esp32,
+    /// FluidNC (YAML config: `$CD`, `$/path=value`, `$CD=file`).
+    Fluid,
+}
+
 pub struct Sim {
     out: VecDeque<u8>,
     inb: Vec<u8>,
@@ -64,7 +75,40 @@ pub struct Sim {
     smoothie: bool,
     /// Smoothieware config.txt (key, value).
     conf: Vec<(String, String)>,
+    kind: Option<SimKind>,
+    /// FluidNC: running config, and the file written by `$CD=file`.
+    yaml: Vec<crate::core::yaml::Entry>,
+    saved: Option<(String, String)>,
 }
+
+/// Small FluidNC config of the simulator (same kinematics as the `$$` of the fake GRBL).
+pub const FLUID_YAML: &str = "board: VANADIUM simulation
+name: Sim FluidNC
+
+stepping:
+  engine: RMT
+  idle_ms: 255
+
+axes:
+  x:
+    steps_per_mm: 800.000
+    max_rate_mm_per_min: 4000.000
+    acceleration_mm_per_sec2: 200.000
+    max_travel_mm: 400.000
+  y:
+    steps_per_mm: 800.000
+    max_rate_mm_per_min: 4000.000
+    acceleration_mm_per_sec2: 200.000
+    max_travel_mm: 300.000
+  z:
+    steps_per_mm: 800.000
+    max_rate_mm_per_min: 1500.000
+    acceleration_mm_per_sec2: 100.000
+    max_travel_mm: 100.000
+
+spindle:
+  speed_map: 0=0% 24000=100%
+";
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
@@ -121,6 +165,9 @@ impl Sim {
             hal: false,
             smoothie: false,
             conf: Vec::new(),
+            kind: None,
+            yaml: Vec::new(),
+            saved: None,
         };
         s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
@@ -131,6 +178,19 @@ impl Sim {
     pub fn new_hal() -> Self {
         let mut s = Self::new();
         s.hal = true;
+        s.out.clear();
+        s.greet();
+        s.say("[MSG:'$H'|'$X' to unlock]");
+        s
+    }
+
+    /// Fake member of the GRBL family (grbl-Mega-5X, Grbl_ESP32, FluidNC).
+    pub fn new_kind(k: SimKind) -> Self {
+        let mut s = Self::new();
+        s.kind = Some(k);
+        if k == SimKind::Fluid {
+            s.yaml = crate::core::yaml::parse(FLUID_YAML).unwrap_or_default();
+        }
         s.out.clear();
         s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
@@ -227,10 +287,11 @@ impl Sim {
             return;
         }
         self.say("");
-        if self.hal {
-            self.say("GrblHAL 1.1f ['$' or '$HELP' for help]");
-        } else {
-            self.say("Grbl 1.1h ['$' for help]");
+        match self.kind {
+            _ if self.hal => self.say("GrblHAL 1.1f ['$' or '$HELP' for help]"),
+            Some(SimKind::Esp32) => self.say("Grbl 1.3a ['$' for help]"),
+            Some(SimKind::Fluid) => self.say("Grbl 3.7 [FluidNC v3.7.8 (esp32-wifi) '$' for help]"),
+            _ => self.say("Grbl 1.1h ['$' for help]"),
         }
     }
 
@@ -366,9 +427,12 @@ impl Sim {
             self.say(&s);
             return;
         }
-        let mut s = format!("<{state}|MPos:{:.3},{:.3},{:.3}|FS:{:.0},{:.0}", m[0], m[1], m[2], feed, spin);
+        let mut s = format!("<{state}|MPos:{}|FS:{:.0},{:.0}", self.axes_text(m), feed, spin);
+        if self.kind == Some(SimKind::Fluid) {
+            s = s.replace("|FS:", "|Bf:15,128|FS:"); // FluidNC reports its buffers
+        }
         if self.reports % 10 == 0 {
-            s += &format!("|WCO:{:.3},{:.3},{:.3}", self.off(0), self.off(1), self.off(2));
+            s += &format!("|WCO:{}", self.axes_text([self.off(0), self.off(1), self.off(2)]));
         }
         if self.reports % 10 == 5 {
             s += &format!("|Ov:{},{},{}", self.ov[0], self.ov[1], self.ov[2]);
@@ -394,6 +458,45 @@ impl Sim {
         self.say(&s);
     }
 
+    /// Positions as the board reports them: grbl-Mega-5X gives 5 values (XYZXY).
+    fn axes_text(&self, v: [f64; 3]) -> String {
+        match self.kind {
+            Some(SimKind::Mega5x) => format!("{:.3},{:.3},{:.3},{:.3},{:.3}", v[0], v[1], v[2], v[0], v[1]),
+            _ => format!("{:.3},{:.3},{:.3}", v[0], v[1], v[2]),
+        }
+    }
+
+    /// FluidNC commands on the config tree (the original line, not upper-cased).
+    fn fluid_cmd(&mut self, line: &str) -> Option<Result<bool, u32>> {
+        use crate::core::yaml;
+        let t = line.trim();
+        let low = t.to_ascii_lowercase();
+        if low == "$cd" || low == "$config/dump" {
+            let text = yaml::render(&self.yaml);
+            for l in text.lines() {
+                self.say(l);
+            }
+            return Some(Ok(true));
+        }
+        if let Some(f) = low.strip_prefix("$cd=").or_else(|| low.strip_prefix("$config/dump=")) {
+            self.saved = Some((f.to_string(), yaml::render(&self.yaml)));
+            return Some(Ok(true));
+        }
+        if low == "$config/filename" {
+            self.say("$Config/Filename=config.yaml");
+            return Some(Ok(true));
+        }
+        let rest = t.strip_prefix("$/")?;
+        let (path, val) = rest.split_once('=')?;
+        match self.yaml.iter_mut().find(|e| e.path.eq_ignore_ascii_case(path.trim()) && !e.value.is_empty()) {
+            Some(e) => {
+                e.value = val.trim().to_string();
+                Some(Ok(true))
+            }
+            None => Some(Err(3)),
+        }
+    }
+
     fn process_lines(&mut self) {
         while !self.blocked && self.q.len() < 15 {
             let Some(l) = self.lines.pop_front() else { break };
@@ -414,6 +517,11 @@ impl Sim {
             if self.alarm && !u.starts_with('$') && !u.is_empty() {
                 self.say("!!"); // halted: every G-code line gets "!!"
                 return Ok(false);
+            }
+        }
+        if self.kind == Some(SimKind::Fluid) {
+            if let Some(r) = self.fluid_cmd(line) {
+                return r;
             }
         }
         let l: String = line.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase();
@@ -527,8 +635,28 @@ impl Sim {
                 Ok(true)
             }
             "$I" => {
-                self.say("[VER:1.1h.SIMULATION:]");
-                self.say("[OPT:V,15,128]");
+                match self.kind {
+                    Some(SimKind::Mega5x) => {
+                        self.say("[VER:1.1l.20190605:]");
+                        self.say("[AXS:5:XYZXY]");
+                        self.say("[OPT:VNM,35,255,48]");
+                    }
+                    Some(SimKind::Esp32) => {
+                        self.say("[VER:1.3a.20210424:]");
+                        self.say("[OPT:VNMHSL,15,128,0]");
+                        self.say("[MSG: Machine: Test Drive]");
+                    }
+                    Some(SimKind::Fluid) => {
+                        self.say("[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :]");
+                        self.say("[OPT:PHS]");
+                        self.say("[CLUSTER:16]");
+                        self.say("[MSG:INFO: Machine: Sim FluidNC]");
+                    }
+                    None => {
+                        self.say("[VER:1.1h.SIMULATION:]");
+                        self.say("[OPT:V,15,128]");
+                    }
+                }
                 Ok(true)
             }
             "$C" => {
@@ -940,5 +1068,53 @@ mod tests {
             let o = run(&mut s, 30);
             assert!(o.lines().last().unwrap_or("").contains(want), "{o}");
         }
+    }
+
+    /// Each member of the GRBL family is detected from its realistic $I.
+    #[test]
+    fn famille_grbl_detectee() {
+        use crate::core::{Firmware, SettingsStyle};
+        let (m, hello) = caps_of(Sim::new_kind(SimKind::Mega5x));
+        assert!(hello.contains("Grbl 1.1h"));
+        assert_eq!((m.firmware, m.variant.as_str(), m.axes, m.rx_buffer), (Firmware::Grbl, "grbl-Mega-5X", 5, 255));
+        let (e, _) = caps_of(Sim::new_kind(SimKind::Esp32));
+        assert_eq!((e.firmware, e.settings), (Firmware::GrblEsp32, SettingsStyle::Numbered));
+        let (f, hello) = caps_of(Sim::new_kind(SimKind::Fluid));
+        assert!(hello.contains("FluidNC"));
+        assert_eq!((f.firmware, f.settings, f.rx_buffer), (Firmware::FluidNc, SettingsStyle::Yaml, 128));
+        for c in [&m, &e, &f] {
+            assert!(c.warning.is_none(), "{c:?}");
+        }
+    }
+
+    /// Fake FluidNC: $CD prints the YAML, $/path=value changes it, unknown path = error,
+    /// $CD=file writes it.
+    #[test]
+    fn fluidnc_yaml() {
+        let mut s = Sim::new_kind(SimKind::Fluid);
+        run(&mut s, 20);
+        s.send(b"$CD\n").unwrap();
+        let o = run(&mut s, 30);
+        assert!(o.contains("steps_per_mm: 800.000") && o.trim_end().ends_with("ok"), "{o}");
+        s.send(b"$/axes/x/steps_per_mm=81.5\n").unwrap();
+        assert!(run(&mut s, 20).contains("ok"));
+        s.send(b"$/axes/x/stepz_per_mm=1\n").unwrap();
+        assert!(run(&mut s, 20).contains("error:3"));
+        s.send(b"$CD=config.yaml\n").unwrap();
+        run(&mut s, 20);
+        let (name, text) = s.saved.clone().expect("file written");
+        assert_eq!(name, "config.yaml");
+        assert!(text.contains("steps_per_mm: 81.5"));
+    }
+
+    /// grbl-Mega-5X reports 5 positions (XYZXY).
+    #[test]
+    fn mega5x_cinq_positions() {
+        let mut s = Sim::new_kind(SimKind::Mega5x);
+        run(&mut s, 20);
+        s.send(b"?").unwrap();
+        let o = run(&mut s, 20);
+        let mpos = o.split("MPos:").nth(1).and_then(|r| r.split('|').next()).unwrap_or("");
+        assert_eq!(mpos.split(',').count(), 5, "{o}");
     }
 }

@@ -1630,6 +1630,7 @@ impl App {
         self.boards = link::board_ports();
         let mut v: Vec<String> = self.boards.iter().map(|(p, _)| p.clone()).collect();
         v.extend([TCP_PORT, SIM_PORT, SIM_HAL_PORT, SIM_SMOOTHIE_PORT].map(String::from));
+        v.extend(link::SIM_FAMILY.iter().map(|(n, _)| n.to_string()));
         self.ports = v;
         let is_board = |p: &str| self.boards.iter().any(|(b, _)| b == p);
         // a single board plugged in: chosen (not connected: CONNECT stays a manual step)
@@ -1651,6 +1652,7 @@ impl App {
             SIM_PORT => Target::Sim,
             SIM_HAL_PORT => Target::SimHal,
             SIM_SMOOTHIE_PORT => Target::SimSmoothie,
+            p if link::SIM_FAMILY.iter().any(|(n, _)| *n == p) => Target::SimKind(link::SIM_FAMILY.iter().find(|(n, _)| *n == p).map(|(_, k)| *k).unwrap_or(crate::sim::SimKind::Mega5x)),
             TCP_PORT => Target::Tcp(self.settings.tcp_addr.trim().to_string()),
             _ => Target::Serial(self.port.clone(), self.baud),
         };
@@ -3515,7 +3517,7 @@ impl App {
             }
             if extras {
                 ui.separator();
-                for p in [TCP_PORT, SIM_PORT, SIM_HAL_PORT, SIM_SMOOTHIE_PORT] {
+                for p in [TCP_PORT, SIM_PORT, SIM_HAL_PORT, SIM_SMOOTHIE_PORT].into_iter().chain(link::SIM_FAMILY.iter().map(|(n, _)| *n)) {
                     ui.selectable_value(&mut self.port, p.to_string(), RichText::new(p).size(17.0).color(if p == TCP_PORT { TEXT } else { DIM }));
                 }
             }
