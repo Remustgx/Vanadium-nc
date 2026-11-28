@@ -167,6 +167,10 @@ pub enum Cmd {
     Sync(u64),
     StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32 },
     ResumeFile,
+    /// Pause at the end of the current block: no more lines sent, the controller
+    /// buffer empties, then `Event::Paused(Pause::Operator)`. An arc or an emulated
+    /// cycle (G81-G89) is finished first.
+    PauseFile,
     AbortFile,
     SetOpts { sb: bool, opt: bool, bd: bool },
     /// RAPIDS 5 %: G0 moves sent as G1 at this feed (mm/min); None = normal rapids.
@@ -185,6 +189,9 @@ pub enum Cmd {
 pub enum Pause {
     SingleBlock,
     ToolChange { tool: u32, line: usize },
+    /// Operator pause at the end of a block (`Cmd::PauseFile`): everything sent is
+    /// finished, `next` is the first source line not sent yet.
+    Operator { next: usize },
 }
 
 pub enum Event {
@@ -251,6 +258,8 @@ struct Stream {
     tr: Translator,
     /// M6 of the current source line: pause once all its lines are sent.
     m6_after: Option<Pause>,
+    /// Operator pause asked (`Cmd::PauseFile`), taken at the end of the current block.
+    pause_req: bool,
     /// RAPIDS 5 % (done by the software, below what GRBL offers): G0 → G1 at this feed (mm/min).
     slow_rapid: Option<f64>,
     /// Modal state of the lines sent so far (motion code × 10, G20, F in program units).
@@ -326,6 +335,7 @@ impl Stream {
             sent: start,
             tr,
             m6_after: None,
+            pause_req: false,
             slow_rapid: None,
             sent_motion: 0,
             sent_inch: false,
@@ -337,6 +347,14 @@ impl Stream {
     /// Error: the next source line is impossible (nothing of it is sent).
     fn prepare(&mut self, sb: bool, opt: bool, bd: bool) -> Result<(), Problem> {
         if !self.pending.is_empty() || self.paused || self.waiting.is_some() {
+            return Ok(());
+        }
+        // operator pause: once the current source line is completely sent
+        // (whole emulated cycle, whole preamble), never in the middle of it
+        if self.pause_req && self.preamble.is_empty() && self.tr.is_idle() && self.m6_after.is_none() {
+            self.pause_req = false;
+            self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
+            self.waiting = Some(Pause::Operator { next: self.next });
             return Ok(());
         }
         if let Some(p) = self.preamble.pop_front() {
@@ -354,6 +372,7 @@ impl Stream {
                 if self.tr.is_idle() && self.m6_after.is_some() {
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                     self.waiting = self.m6_after.take();
+                    self.pause_req = false; // the tool change already stops the program
                 } else if sb {
                     // SINGLE BLOCK: one line sent (native or emulated) per CYCLE START
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
@@ -365,6 +384,7 @@ impl Stream {
             if let Some(p) = self.m6_after.take() {
                 self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                 self.waiting = Some(p);
+                self.pause_req = false;
                 break;
             }
             // c) next source line, translated now
@@ -722,6 +742,13 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 Ok(Cmd::ResumeFile) => {
                     if let Some(s) = stream.as_mut() {
                         s.paused = false;
+                    }
+                }
+                Ok(Cmd::PauseFile) => {
+                    if let Some(s) = stream.as_mut() {
+                        if !s.paused && s.waiting.is_none() {
+                            s.pause_req = true;
+                        }
                     }
                 }
                 Ok(Cmd::AbortFile) => {
@@ -1362,5 +1389,49 @@ mod tests {
         assert_eq!(v[0].1, "T2");
         assert!(matches!(v[1].0, Kind::StreamSync));
         assert!(matches!(s.waiting, Some(Pause::ToolChange { tool: 2, line: 0 })));
+    }
+
+    /// Operator pause in the middle of an emulated G83: the whole cycle is sent
+    /// first, then the sync and the pause before the next source line.
+    #[test]
+    fn pause_fin_de_bloc_g83() {
+        let mut s = stream(&["G21G90G17", "G0X0Y0Z10", "G83X10Y0Z-5R2Q3F100", "G80", "G0X20"], 2, FEATURES);
+        // first generated line of the G83 sent, then PAUSE asked
+        s.prepare(false, false, false).unwrap();
+        let first: Vec<(Kind, String)> = s.pending.drain(..).collect();
+        assert!(matches!(first[0].0, Kind::File(p) if p.source == 2));
+        s.pause_req = true;
+        let mut g83 = 1;
+        loop {
+            s.prepare(false, false, false).unwrap();
+            let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
+            if v.iter().any(|(k, _)| *k == Kind::StreamSync) {
+                assert_eq!(v.len(), 1, "the sync alone: {v:?}");
+                break;
+            }
+            assert!(v.iter().all(|(k, _)| matches!(k, Kind::File(p) if p.source == 2)), "only the G83 before the pause: {v:?}");
+            g83 += v.len();
+            assert!(g83 < 100);
+        }
+        assert_eq!(g83, 10, "the whole G83 is finished before the pause");
+        assert!(matches!(s.waiting, Some(Pause::Operator { next: 3 })));
+        // CYCLE START (after the return): the program goes on with G80
+        s.waiting = None;
+        s.prepare(false, false, false).unwrap();
+        assert!(matches!(s.pending.front(), Some((Kind::File(p), _)) if p.source >= 3), "{:?}", s.pending);
+    }
+
+    /// Native arc: the pause comes after the line, the arc is never cut.
+    #[test]
+    fn pause_fin_de_bloc_arc() {
+        let mut s = stream(&["G21G90", "G0X0Y0", "G2X10Y0I5J0F300", "G1X20"], 2, FEATURES);
+        s.prepare(false, false, false).unwrap();
+        let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].1, "G2X10Y0I5J0F300");
+        s.pause_req = true;
+        s.prepare(false, false, false).unwrap();
+        assert!(matches!(s.pending.front(), Some((Kind::StreamSync, _))));
+        assert!(matches!(s.waiting, Some(Pause::Operator { next: 3 })));
     }
 }

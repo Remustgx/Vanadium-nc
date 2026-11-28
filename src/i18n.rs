@@ -118,6 +118,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Avance de jog", "Jog feed"),
     ("Avance de jog (boutons, flèches)", "Jog feed (buttons, arrows)"),
     ("Avance de la manivelle", "Handle feed"),
+    ("Retour de pause", "Pause return"),
+    ("RETOUR DE PAUSE", "PAUSE RETURN"),
     ("Avance de palpage lente", "Slow probing feed"),
     ("Avance de palpage rapide", "Fast probing feed"),
     ("Avance de perçage", "Drilling feed"),

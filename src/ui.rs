@@ -918,6 +918,111 @@ enum ConfirmAct {
     Update,
     /// G28.1 / G30.1: the current machine position becomes G28 / G30 (28 or 30).
     SetHomePos(u32),
+    /// Return from an operator pause (these lines), then resume the program.
+    PauseReturn(Vec<String>),
+}
+
+/// Operator pause at the end of a block: jog allowed, automatic return on CYCLE START.
+struct OpPause {
+    /// First source line not sent (the program goes on from there).
+    next: usize,
+    /// Machine position where the program stopped (first Idle report after the pause).
+    at: Option<[f64; 3]>,
+    /// Controller modal state at the pause ($G).
+    gc: Option<Vec<String>>,
+    /// The position is no longer reliable (alarm, homing): no automatic return.
+    unreliable: Option<String>,
+    /// Return routine running.
+    returning: bool,
+}
+
+/// Lines that may not be sent during an operator pause (the return would not
+/// bring the program back to the same state): offsets, G92, tool length, tool change.
+fn pause_forbidden(line: &str) -> Option<String> {
+    let c = gcode::clean_line(line);
+    if c.starts_with('$') {
+        return None; // $J jog, $# / $G queries, $X
+    }
+    for (k, v) in gcode::words(&c) {
+        let g = (v * 10.0).round() as i32;
+        let why = match (k, g) {
+            ('G', 100) => Some(t!("G10 change un offset", "G10 changes an offset")),
+            ('G', 920..=923) => Some(t!("G92 change l'origine", "G92 changes the origin")),
+            ('G', 430..=439 | 490) => Some(t!("la longueur d'outil (TLO) ne doit pas changer", "the tool length (TLO) must not change")),
+            ('M', 60) | ('T', _) => Some(t!("pas de changement d'outil", "no tool change")),
+            _ => None,
+        };
+        if let Some(w) = why {
+            return Some(t!("PAUSE : « {} » bloqué, {w}", "PAUSE: “{}” blocked, {w}", line.trim()));
+        }
+    }
+    None
+}
+
+/// Settings of the return from a pause.
+struct PauseReturn {
+    clear: f64,
+    slow: f64,
+    dwell: f64,
+    /// Highest machine Z allowed (top of the travel).
+    z_max: f64,
+}
+
+/// Return from an operator pause (machine mm), in this order:
+/// 1. Z up to the safe height (highest of the current Z and pause Z + clearance),
+/// 2. rapid XY to the pause point, never below the pause Z,
+/// 3. spindle and coolant as at the pause, dwell for the spindle to spin up,
+/// 4. rapid Z down to the clearance, slow feed to the exact point,
+/// 5. full modal state of the program restored (G91 included), F of the program.
+fn pause_return_lines(at: [f64; 3], cur: [f64; 3], gc: &[String], feed_raw: f64, r: &PauseReturn) -> Vec<String> {
+    let has = |w: &str| gc.iter().any(|x| x == w);
+    let mut v = vec!["G94G21".to_string()];
+    let zc = at[2] + r.clear;
+    let zs = cur[2].max(zc).min(r.z_max.max(at[2]).max(cur[2]));
+    v.push(format!("G53G0Z{zs:.3}"));
+    v.push(format!("G53G0X{:.3}Y{:.3}", at[0], at[1]));
+    let s = gc.iter().find_map(|w| w.strip_prefix('S').and_then(|x| x.parse::<f64>().ok())).unwrap_or(0.0);
+    if has("M3") || has("M4") {
+        v.push(format!("S{s:.0}{}", if has("M4") { "M4" } else { "M3" }));
+        if r.dwell > 0.0 {
+            v.push(format!("G4P{:.1}", r.dwell));
+        }
+    } else {
+        v.push("M5".into());
+    }
+    match (has("M7"), has("M8")) {
+        (false, false) => v.push("M9".into()),
+        (m, f) => {
+            if m {
+                v.push("M7".into());
+            }
+            if f {
+                v.push("M8".into());
+            }
+        }
+    }
+    if zs > zc + 1e-6 {
+        v.push(format!("G53G0Z{zc:.3}"));
+    }
+    v.push(format!("G53G1Z{:.3}F{:.0}", at[2], r.slow));
+    // modal state of the program: motion, plane, units, distance, feed mode, work offset
+    let keep = |w: &str| {
+        matches!(w, "G0" | "G1" | "G2" | "G3" | "G80" | "G17" | "G18" | "G19" | "G20" | "G21" | "G90" | "G91" | "G93" | "G94")
+            || (w.starts_with("G5") && w != "G53")
+    };
+    let mut m: String = gc.iter().filter(|w| keep(w)).map(String::as_str).collect();
+    if feed_raw > 0.0 && !has("G93") {
+        m += &format!("F{}", gcode_num(feed_raw));
+    }
+    if !m.is_empty() {
+        v.push(m);
+    }
+    v
+}
+
+fn gcode_num(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// SET G28 / SET G30: allowed or not, and why.
@@ -993,6 +1098,8 @@ enum UiAct {
     /// Unit changed in SETTING: send G20 / G21 as soon as possible.
     SyncUnits,
     /// VPS toolpath into the EDIT program: (title, lines, before M30 otherwise at the cursor).
+    /// PAUSE (end of block): jog allowed, automatic return on CYCLE START.
+    OpPause,
     /// SET G28 / G30 HERE: confirmation with the machine position.
     AskSetHome(u32),
     /// VPS toolpath into the program: where (None = EDIT cursor line).
@@ -1179,6 +1286,11 @@ pub struct App {
     h_axis: usize,
     h_acc: f32,
     h_rot: f32,
+    /// Operator pause (end of block) and pause asked but not reached yet.
+    op_pause: Option<OpPause>,
+    pause_asked: bool,
+    /// Lines refused by `send` during a pause (logged at the next frame).
+    refused: std::cell::RefCell<Vec<String>>,
     /// Handwheel turned recently: (page, axis) at that time, and when.
     wheel_live: Option<(Screen, usize, Instant)>,
     h_angle: f32,
@@ -1326,6 +1438,9 @@ impl App {
             h_acc: 0.0,
             h_rot: 0.0,
             wheel_live: None,
+            op_pause: None,
+            pause_asked: false,
+            refused: Default::default(),
             h_angle: 0.0,
             continuous: false,
             gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
@@ -1453,6 +1568,15 @@ impl App {
     }
 
     fn send(&self, c: Cmd) {
+        // operator pause: no change of offset, G92, TLO or tool (the return routine itself may)
+        if let (Some(p), Cmd::Line(l) | Cmd::Hidden(l)) = (&self.op_pause, &c) {
+            if !p.returning {
+                if let Some(w) = pause_forbidden(l) {
+                    self.refused.borrow_mut().push(w);
+                    return;
+                }
+            }
+        }
         if let Some(tx) = &self.tx {
             let _ = tx.send(c);
         }
@@ -1494,7 +1618,9 @@ impl App {
     }
 
     fn can_move(&self) -> bool {
-        self.connected() && !self.streaming && self.routine.is_none()
+        // operator pause: the program is stopped (Idle), jogging is allowed
+        let paused = self.op_pause.as_ref().is_some_and(|p| p.at.is_some() && !p.returning);
+        self.connected() && (!self.streaming || paused) && self.routine.is_none()
     }
 
     /// Boards plugged in (USB), then network and simulators. Called every 2 s while
@@ -1830,6 +1956,10 @@ impl App {
             self.send(Cmd::ResumeFile);
             return;
         }
+        if self.op_pause.as_ref().is_some_and(|p| !p.returning) {
+            self.pause_cycle_start();
+            return;
+        }
         if self.st.state == "Hold" {
             self.send(Cmd::Realtime(rt::CYCLE_START));
             return;
@@ -1852,6 +1982,46 @@ impl App {
                 self.start_file(0, vec![], t);
             }
         }
+    }
+
+    /// CYCLE START during an operator pause: return to the pause point (after a
+    /// confirmation showing the moves), or, when the position is not reliable,
+    /// the program is cancelled and RESTART at line N is prepared.
+    fn pause_cycle_start(&mut self) {
+        let Some(p) = &self.op_pause else { return };
+        if self.st.state != "Idle" {
+            self.log(t!("[PAUSE : attendre que la machine soit à l'arrêt (Idle)]", "[PAUSE: wait for the machine to be stopped (Idle)]"));
+            return;
+        }
+        let next = p.next;
+        let why = p.unreliable.clone().or_else(|| p.at.is_none().then(|| t!("position de pause inconnue", "pause position unknown"))).or_else(|| p.gc.is_none().then(|| t!("état modal ($G) non lu", "modal state ($G) not read")));
+        if let Some(w) = why {
+            let t = t!(
+                "Retour automatique impossible ({w}) : programme annulé, reprise préparée à la ligne {} (RESTART)",
+                "Automatic return impossible ({w}): program cancelled, restart prepared at line {} (RESTART)",
+                next + 1
+            );
+            self.log(format!("[{t}]"));
+            self.hist("PAUSE", 0, t);
+            self.op_pause = None;
+            self.send(Cmd::AbortFile);
+            self.restart_line = next;
+            return;
+        }
+        let (Some(at), Some(gc)) = (p.at, p.gc.clone()) else { return };
+        let feed_raw = self.prog.as_ref().map_or(0.0, |pr| gcode::scan_to(&pr.clean, next).feed_raw);
+        let r = PauseReturn { clear: self.settings.pause_clear, slow: self.settings.pause_slow, dwell: self.settings.pause_dwell, z_max: self.settings.env_max[2] };
+        let lines = pause_return_lines(at, self.st.mpos, &gc, feed_raw, &r);
+        let mut text = t!(
+            "Retour au point de pause, puis reprise à la ligne {} :\n\n",
+            "Return to the pause point, then resume at line {}:\n\n",
+            next + 1
+        );
+        for l in &lines {
+            text += &format!("    {l}\n");
+        }
+        text += &t!("\nZ monte d'abord, XY ne passe jamais sous le Z de pause.", "\nZ goes up first, XY never goes below the pause Z.");
+        self.confirm = Some(Confirm { title: tr("Retour de pause").into(), text, action: ConfirmAct::PauseReturn(lines) });
     }
 
     fn prepare_restart(&mut self) {
@@ -1888,6 +2058,12 @@ impl App {
         }
         if self.routine.is_some() {
             self.log(tr("[Une routine est déjà en cours]"));
+            return;
+        }
+        if self.op_pause.as_ref().is_some_and(|p| !p.returning) {
+            let w = t!("PAUSE : « {name} » interdit pendant la pause (jog seulement)", "PAUSE: “{name}” not allowed during the pause (jog only)");
+            self.log(format!("[{w}]"));
+            self.hist("PAUSE", 0, w);
             return;
         }
         self.log(format!("[Routine : {name}]"));
@@ -1973,7 +2149,12 @@ impl App {
                     }
                 },
                 Step::SetTool(t) => self.settings.current_tool = t,
-                Step::ResumeFile => self.send(Cmd::ResumeFile),
+                Step::ResumeFile => {
+                    self.send(Cmd::ResumeFile);
+                    if self.op_pause.as_ref().is_some_and(|p| p.returning) {
+                        self.op_pause = None;
+                    }
+                }
                 Step::Msg(m) => {
                     self.log(format!("[{m}]"));
                     self.hist("MESURE", 0, m);
@@ -2148,6 +2329,14 @@ impl App {
                 if s.state != "Alarm" {
                     self.alarm = None;
                 }
+                if let Some(p) = self.op_pause.as_mut() {
+                    if p.at.is_none() && s.state == "Idle" {
+                        p.at = Some(s.mpos);
+                    }
+                    if s.state == "Alarm" && p.unreliable.is_none() {
+                        p.unreliable = Some(t!("alarme pendant la pause", "alarm during the pause"));
+                    }
+                }
                 let idle = s.state == "Idle";
                 // homed: $H sent and the machine is idle again after moving (GO TO needs it)
                 if s.state == "Alarm" {
@@ -2175,7 +2364,14 @@ impl App {
                 }
             }
             Event::Msg(m) => match m {
-                Msg::Gc(w) => self.modal = Modal { words: w },
+                Msg::Gc(w) => {
+                    if let Some(p) = self.op_pause.as_mut() {
+                        if p.gc.is_none() {
+                            p.gc = Some(w.clone());
+                        }
+                    }
+                    self.modal = Modal { words: w };
+                }
                 Msg::Offset(k, v) => {
                     if let Some(n) = wcs_index(&k) {
                         if !self.wcs_dirty[n] {
@@ -2240,6 +2436,15 @@ impl App {
             Event::Paused(p) => match p {
                 Pause::SingleBlock => self.paused = true,
                 Pause::ToolChange { tool, line } => self.on_m6(tool, line),
+                Pause::Operator { next } => {
+                    self.pause_asked = false;
+                    self.op_pause = Some(OpPause { next, at: None, gc: None, unreliable: None, returning: false });
+                    // modal state of the controller now (all lines are parsed)
+                    self.send(Cmd::Hidden("$G".into()));
+                    let t = t!("Pause en fin de bloc : arrêt avant la ligne {}", "End-of-block pause: stopped before line {}", next + 1);
+                    self.log(format!("[{t}]"));
+                    self.hist("PAUSE", 0, t);
+                }
             },
             Event::FileEnd { ok, msg } if self.mdi_running => {
                 self.streaming = false;
@@ -2253,6 +2458,8 @@ impl App {
             Event::FileEnd { ok, msg } => {
                 self.streaming = false;
                 self.paused = false;
+                self.op_pause = None;
+                self.pause_asked = false;
                 self.log(format!("[{msg}]"));
                 if ok {
                     self.settings.parts += 1;
@@ -2268,6 +2475,9 @@ impl App {
             }
             Event::Alarm(n) => {
                 self.alarm = Some(n);
+                if let Some(p) = self.op_pause.as_mut() {
+                    p.unreliable.get_or_insert_with(|| t!("alarme pendant la pause", "alarm during the pause"));
+                }
                 self.hist("ALARME", n, protocol::alarm_text(n).to_string());
                 if self.routine.take().is_some() {
                     self.log(tr("[Routine annulée par l'alarme]"));
@@ -2282,6 +2492,8 @@ impl App {
                 self.hist("ERREUR", code, t);
             }
             Event::Reset => {
+                self.op_pause = None;
+                self.pause_asked = false;
                 self.exec_line = None;
                 self.mdi_running = false;
                 self.streaming = false;
@@ -2297,6 +2509,8 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                self.op_pause = None;
+                self.pause_asked = false;
                 self.rapid5 = false;
                 self.homed = false;
                 self.homing_sent = false;
@@ -2495,6 +2709,11 @@ impl App {
                     self.send(Cmd::SoftReset);
                     self.routine = None;
                     self.paused = false;
+                    // RESET during a pause or its return: stop and cancel, no resume
+                    if self.op_pause.take().is_some() {
+                        self.hist("PAUSE", 0, t!("RESET : pause annulée, pas de reprise", "RESET: pause cancelled, no resume").into());
+                    }
+                    self.pause_asked = false;
                 }
                 UiAct::ToggleSB => {
                     self.sb = !self.sb;
@@ -2620,6 +2839,16 @@ impl App {
                     self.log(tr("[Alarmes effacées, programme à la ligne 1]"));
                 }
                 UiAct::GotoListProg => self.screen = Screen::ListProg,
+                UiAct::OpPause => {
+                    let can = self.streaming && !self.mdi_running && self.routine.is_none() && self.op_pause.is_none() && !self.paused && !self.pause_asked;
+                    if can && matches!(self.st.state.as_str(), "Run" | "Idle") {
+                        self.send(Cmd::PauseFile);
+                        self.pause_asked = true;
+                        let line = self.active_line() + 1;
+                        self.log(t!("[PAUSE demandée (ligne {line}) : arrêt à la fin du bloc]", "[PAUSE asked (line {line}): stop at the end of the block]"));
+                        self.hist("PAUSE", 0, t!("Pause demandée à la ligne {line}", "Pause asked at line {line}"));
+                    }
+                }
                 UiAct::AskSetHome(n) => {
                     // the rule again: the state may have changed since the frame
                     if let HomeSet::Blocked(w) = home_set_rule(self.connected(), self.streaming, &self.st.state, self.homed, self.grbl.get(&22).copied()) {
@@ -2712,6 +2941,17 @@ impl App {
                                 ConfirmAct::Import(p) => self.lp_import(&p, true),
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
                                 ConfirmAct::Update => self.start_update_install(),
+                                ConfirmAct::PauseReturn(lines) => {
+                                    if let Some(p) = self.op_pause.as_mut() {
+                                        p.returning = true;
+                                        let mut steps: Vec<Step> = lines.into_iter().map(Step::G).collect();
+                                        steps.push(Step::Sync);
+                                        steps.push(Step::Msg(t!("Retour de pause terminé : reprise du programme", "Pause return done: program resumed")));
+                                        steps.push(Step::ResumeFile);
+                                        self.hist("PAUSE", 0, t!("Retour de pause lancé", "Pause return started"));
+                                        self.start_routine(tr("RETOUR DE PAUSE").into(), steps, false);
+                                    }
+                                }
                                 ConfirmAct::SetHomePos(n) => {
                                     self.send(Cmd::Line(format!("G{n}.1")));
                                     // read $# again: the G28 / G30 line is updated
@@ -2830,6 +3070,9 @@ impl App {
         for c in a.cmds {
             if matches!(&c, Cmd::Line(l) if l == "$H") {
                 self.homing_sent = true;
+                if let Some(p) = self.op_pause.as_mut() {
+                    p.unreliable.get_or_insert_with(|| t!("homing refait pendant la pause", "homing done again during the pause"));
+                }
             }
             self.guess_from(&c);
             self.send(c);
@@ -2898,6 +3141,10 @@ impl eframe::App for App {
         self.tick_routine();
 
         self.wheel_guard(ctx);
+        for w in self.refused.take() {
+            self.log(format!("[{w}]"));
+            self.hist("PAUSE", 0, w);
+        }
         self.recheck_edit();
         self.sync_mem_from_edit();
         self.refresh_sub_cache();
@@ -3402,6 +3649,14 @@ impl App {
                 self.key_hint(ui, &r, keys::Action::FeedHold);
                 if r.clicked() {
                     a.cmds.push(Cmd::Realtime(rt::FEED_HOLD));
+                }
+                // end-of-block pause: jog allowed, automatic return on CYCLE START
+                let can_pause = c && self.streaming && !self.mdi_running && self.routine.is_none() && self.op_pause.is_none() && !self.paused && !self.pause_asked;
+                if tc::big(ui, "⏸ PAUSE\n+ JOG", vec2(110.0, bh), Color32::from_rgb(120, 90, 20), can_pause)
+                    .on_hover_text(t!("Arrêt à la fin du bloc en cours, jog permis, retour automatique au point de pause au CYCLE START", "Stop at the end of the current block, jog allowed, automatic return to the pause point on CYCLE START"))
+                    .clicked()
+                {
+                    a.ui.push(UiAct::OpPause);
                 }
                 let r = tc::big(ui, "⏹ RESET", vec2(104.0, bh), RED, c);
                 self.key_hint(ui, &r, keys::Action::Reset);
@@ -4009,6 +4264,46 @@ impl App {
         if self.paused {
             banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
                 ui.label(white(tr("SINGLE BLOCK : CYCLE START pour la ligne suivante").into(), 17.0));
+            });
+        }
+        if self.pause_asked {
+            banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
+                ui.label(white(t!("PAUSE demandée : arrêt à la fin du bloc en cours…", "PAUSE asked: stopping at the end of the current block…"), 17.0));
+            });
+        }
+        if let Some(p) = &self.op_pause {
+            let bad = p.unreliable.clone();
+            let fill = if bad.is_some() { Color32::from_rgb(120, 25, 25) } else { Color32::from_rgb(150, 105, 10) };
+            let returning = p.returning;
+            let next = p.next;
+            banner_frame(ui, fill, |ui| {
+                if returning {
+                    ui.label(white(t!("RETOUR DE PAUSE en cours (RESET = arrêt et annulation)", "PAUSE RETURN running (RESET = stop and cancel)"), 18.0));
+                    return;
+                }
+                ui.label(white(t!("PAUSE : jog permis, retour automatique au Cycle Start", "PAUSE: jog allowed, automatic return on Cycle Start"), 18.0));
+                let sub = match &bad {
+                    Some(w) => t!(
+                        "Retour automatique désactivé ({w}) : CYCLE START annule et prépare la reprise à la ligne {}",
+                        "Automatic return disabled ({w}): CYCLE START cancels and prepares the restart at line {}",
+                        next + 1
+                    ),
+                    None => t!(
+                        "Reprise à la ligne {}. Offsets, G92, TLO et changement d'outil bloqués.",
+                        "Resume at line {}. Offsets, G92, TLO and tool change blocked.",
+                        next + 1
+                    ),
+                };
+                ui.label(RichText::new(sub).color(Color32::WHITE));
+                ui.horizontal(|ui| {
+                    let ok = self.st.state == "Idle";
+                    if tc::btn(ui, "SPINDLE STOP (M5)", vec2(190.0, 44.0), Color32::from_rgb(90, 60, 10), ok).clicked() {
+                        a.cmds.push(Cmd::Line("M5".into()));
+                    }
+                    if tc::btn(ui, "COOLANT OFF (M9)", vec2(190.0, 44.0), Color32::from_rgb(90, 60, 10), ok).clicked() {
+                        a.cmds.push(Cmd::Line("M9".into()));
+                    }
+                });
             });
         }
     }
@@ -5718,6 +6013,15 @@ impl App {
                 ui.label(tr("Avance de la manivelle"));
                 feed_edit(ui, tr("Avance de la manivelle"), &mut s.handle_feed, inch);
                 ui.end_row();
+                ui.label(t!("Retour de pause : dégagement Z", "Pause return: Z clearance"));
+                len_edit(ui, &t!("Dégagement Z du retour de pause", "Pause return Z clearance"), &mut s.pause_clear, inch);
+                ui.end_row();
+                ui.label(t!("Retour de pause : avance lente Z", "Pause return: slow Z feed"));
+                feed_edit(ui, &t!("Avance lente du retour de pause", "Pause return slow feed"), &mut s.pause_slow, inch);
+                ui.end_row();
+                ui.label(t!("Retour de pause : montée en vitesse broche", "Pause return: spindle spin-up"));
+                tc::num_field(ui, &mut s.pause_dwell, &NumSpec::new(&t!("Temporisation broche (s)", "Spindle dwell (s)"), 1).suffix("s"));
+                ui.end_row();
                 ui.label(t!("Arrêt de la manivelle sans clic", "Handwheel stop without a click"));
                 tc::num_field(ui, &mut s.handle_stop_ms, &NumSpec::new(&t!("Arrêt de la manivelle (ms)", "Handwheel stop (ms)"), 0).suffix("ms"));
                 ui.end_row();
@@ -6998,6 +7302,167 @@ mod tests {
     fn test_app() -> App {
         // French like the other tests (the language is global)
         App::build(config::Settings { english: false, ..Default::default() }, vec![])
+    }
+
+    fn ret() -> PauseReturn {
+        PauseReturn { clear: 5.0, slow: 100.0, dwell: 3.0, z_max: 0.0 }
+    }
+
+    fn gc(w: &str) -> Vec<String> {
+        w.split_whitespace().map(String::from).collect()
+    }
+
+    /// Return order: Z up, XY, spindle + dwell, Z rapid to the clearance, Z slow,
+    /// modal state (G91 included) last.
+    #[test]
+    fn retour_de_pause_ordre() {
+        let at = [-50.0, -40.0, -30.0];
+        let cur = [-10.0, -12.0, -29.0]; // jogged away, Z a little higher
+        let v = pause_return_lines(at, cur, &gc("G1 G55 G17 G21 G91 G94 M3 M8 T2 F500. S12000."), 500.0, &ret());
+        assert_eq!(
+            v,
+            vec!["G94G21", "G53G0Z-25.000", "G53G0X-50.000Y-40.000", "S12000M3", "G4P3.0", "M8", "G53G1Z-30.000F100", "G1G55G17G21G91G94F500"]
+        );
+        // jogged high: rapid down to the clearance first
+        let v = pause_return_lines(at, [-10.0, -12.0, -2.0], &gc("G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0"), 0.0, &ret());
+        let i = |x: &str| v.iter().position(|l| l == x).unwrap_or_else(|| panic!("{x} in {v:?}"));
+        assert!(i("G53G0Z-2.000") < i("G53G0X-50.000Y-40.000"));
+        assert!(i("G53G0X-50.000Y-40.000") < i("G53G0Z-25.000"));
+        assert!(i("G53G0Z-25.000") < i("G53G1Z-30.000F100"));
+        // spindle off at the pause: stays off, no dwell; coolant off
+        assert!(v.contains(&"M5".to_string()) && v.contains(&"M9".to_string()) && !v.iter().any(|l| l.starts_with("G4")));
+        assert_eq!(v.last().map(String::as_str), Some("G0G54G17G21G90G94"));
+        // XY move never below the pause Z (pause Z + clearance above the top: capped at the top)
+        let v = pause_return_lines([-50.0, -40.0, -2.0], [-50.0, -40.0, -3.0], &gc("G1 G54 G17 G21 G90 G94 M5 M9"), 0.0, &ret());
+        assert_eq!(v[1], "G53G0Z0.000");
+        // inches: F of the program in inches after G20
+        let v = pause_return_lines(at, cur, &gc("G1 G54 G17 G20 G90 G94 M5 M9"), 20.0, &ret());
+        assert_eq!(v.last().map(String::as_str), Some("G1G54G17G20G90G94F20"));
+    }
+
+    /// During a pause: offsets, G92, TLO and tool change are blocked, jog and M5 / M9 are not.
+    #[test]
+    fn pause_lignes_bloquees() {
+        for l in ["G10 L20 P1 X0", "G92 X0", "G92.1", "G43.1 Z-2", "G49", "T3 M6", "M6"] {
+            assert!(pause_forbidden(l).is_some(), "{l}");
+        }
+        for l in ["$J=G91G21Z1F500", "M5", "M9", "G53 G0 Z-2", "$#", "$G", "G21", "G0 X10"] {
+            assert!(pause_forbidden(l).is_none(), "{l}");
+        }
+    }
+
+    /// Runs the app against the simulator until `done` (or `secs`).
+    fn pump(app: &mut App, ctx: &egui::Context, secs: u64, mut done: impl FnMut(&App) -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            app.poll_events();
+            app.tick_routine();
+            if done(app) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = ctx;
+        false
+    }
+
+    fn act(app: &mut App, ctx: &egui::Context, u: UiAct) {
+        app.apply(Acts { ui: vec![u], ..Default::default() }, ctx);
+    }
+
+    /// Whole pause against the simulator, program in G91: pause at the end of a
+    /// block, jog Z+ and X, CYCLE START → return to the exact point, the rest of the
+    /// program gives the same final position as without the pause.
+    #[test]
+    fn pause_jog_retour_simulateur() {
+        // long enough to outlast what the controller buffer holds (128 bytes ahead)
+        let mut prog = String::from("G21 G90 G17 G54\nG0 X-100 Y-100 Z-10\nS10000 M3\nG1 Z-20 F1200\nG91\n");
+        for i in 0..40 {
+            prog += if i % 2 == 0 { "G1 X1\n" } else { "G1 Y0.5\n" };
+        }
+        prog += "G90\nG1 Z-15\nM5\nM30";
+        let prog = prog.as_str();
+        let run = |pause: bool| -> ([f64; 3], Vec<String>) {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            app.port = SIM_PORT.to_string();
+            app.connect(&ctx);
+            assert!(pump(&mut app, &ctx, 10, |a| a.caps.rx_buffer > 0 && a.st.state != "Déconnecté"), "sim");
+            app.send(Cmd::Line("$X".into()));
+            assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+            app.load_text("p.nc".into(), None, prog);
+            let t = app.settings.current_tool;
+            app.start_file(0, vec![], t);
+            let mut log = vec![];
+            if pause {
+                // pause once the G91 moves have started
+                assert!(pump(&mut app, &ctx, 20, |a| a.active_line() >= 8 && a.st.state == "Run"), "running");
+                act(&mut app, &ctx, UiAct::OpPause);
+                assert!(app.pause_asked);
+                let ok = pump(&mut app, &ctx, 20, |a| a.op_pause.as_ref().is_some_and(|p| p.at.is_some() && p.gc.is_some()));
+                assert!(ok, "paused (asked {}, streaming {}, line {})", app.pause_asked, app.streaming, app.active_line());
+                let p = app.op_pause.as_ref().unwrap();
+                let at = p.at.unwrap();
+                assert!(p.gc.as_ref().unwrap().iter().any(|w| w == "G91"), "paused in G91: {:?}", p.gc);
+                // offset change blocked
+                app.send(Cmd::Line("G10 L20 P1 X0".into()));
+                assert_eq!(app.refused.borrow().len(), 1);
+                // jog Z+ then X (dead man jog on the JOG page)
+                assert!(app.can_move(), "jog allowed during the pause");
+                app.send(Cmd::Line("$J=G91G21Z8F3000".into()));
+                app.send(Cmd::Line("$J=G91G21X-15F3000".into()));
+                assert!(pump(&mut app, &ctx, 10, |a| a.st.state == "Idle" && (a.st.mpos[2] - at[2] - 8.0).abs() < 1e-3 && (a.st.mpos[0] - at[0] + 15.0).abs() < 1e-3), "jogged");
+                // spindle stopped during the pause
+                app.send(Cmd::Line("M5".into()));
+                app.cycle_start();
+                let lines = match &app.confirm {
+                    Some(Confirm { action: ConfirmAct::PauseReturn(l), .. }) => l.clone(),
+                    _ => panic!("confirmation with the return moves"),
+                };
+                log = lines.clone();
+                act(&mut app, &ctx, UiAct::Confirm(true));
+                // back at the pause point before the program goes on
+                assert!(pump(&mut app, &ctx, 20, |a| a.op_pause.is_none()), "return finished");
+                // the rest of the G91 moves are in XY: Z stays exactly at the pause Z
+                let z = pump(&mut app, &ctx, 5, |a| a.streaming && (a.st.mpos[2] - at[2]).abs() < 1e-3);
+                assert!(z, "back at the pause Z {:?} {at:?}", app.st.mpos);
+            }
+            assert!(pump(&mut app, &ctx, 30, |a| !a.streaming), "program end");
+            assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+            let m = app.st.mpos;
+            app.send(Cmd::Disconnect);
+            (m, log)
+        };
+        let (plain, _) = run(false);
+        let (paused, lines) = run(true);
+        eprintln!("return: {lines:?}");
+        for i in 0..3 {
+            assert!((plain[i] - paused[i]).abs() < 1e-3, "same end with and without the pause: {plain:?} {paused:?}");
+        }
+        // spindle restarted before going down
+        let sp = lines.iter().position(|l| l == "S10000M3").expect("spindle restart");
+        let down = lines.iter().position(|l| l.starts_with("G53G1Z")).unwrap();
+        assert!(sp < down);
+        assert!(lines.last().unwrap().contains("G91"), "G91 restored: {lines:?}");
+    }
+
+    /// Alarm during the pause: no automatic return, restart at line N prepared.
+    #[test]
+    fn pause_alarme_pas_de_retour() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.streaming = true;
+        app.st.state = "Idle".into();
+        app.op_pause = Some(OpPause { next: 7, at: Some([0.0; 3]), gc: Some(gc("G1 G54 G21 G90")), unreliable: None, returning: false });
+        app.on_event(Event::Alarm(1));
+        app.st.state = "Idle".into();
+        app.cycle_start();
+        assert!(app.confirm.is_none(), "no automatic return");
+        assert!(app.op_pause.is_none());
+        assert_eq!(app.restart_line, 7);
+        let _ = ctx;
     }
 
     /// SET G28 / SET G30: same rule for both buttons.
