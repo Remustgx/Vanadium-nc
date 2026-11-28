@@ -629,6 +629,11 @@ pub(crate) fn letter_issue(c: char) -> Option<String> {
 
 /// Reports, line by line, what GRBL 1.1 does not support.
 pub fn check(raw: &[String]) -> Vec<Issue> {
+    check_axes(raw, [false; 3])
+}
+
+/// Same, A / B / C allowed where `rotary` says the controller has them.
+pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
     let mut out: Vec<Issue> = Vec::new();
     let mut last_code: Option<usize> = None;
     let mut has_end = false;
@@ -684,6 +689,7 @@ pub fn check(raw: &[String]) -> Vec<Issue> {
                         m_issue(code / 10)
                     }
                 }
+                'A' | 'B' | 'C' if rotary[(c as u8 - b'A') as usize] => None,
                 c => letter_issue(c).map(|m| (Level::Error, m)),
             };
             if let Some((l, m)) = issue {

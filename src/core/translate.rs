@@ -321,6 +321,13 @@ impl Translator {
                 continue;
             }
             let issue = match c {
+                // rotary axes: allowed only if the controller has them
+                'A' | 'B' | 'C' if self.caps.has_axis(c) => None,
+                'A' | 'B' | 'C' => Some((Level::Error, t!("Axe {c} absent sur ce contrôleur", "Axis {c} not on this controller"))),
+                'G' if code == 930 && !self.caps.inverse_time => Some((
+                    Level::Error,
+                    t!("G93 (avance en temps inverse) non supporté par ce contrôleur", "G93 (inverse time feed) not supported by this controller"),
+                )),
                 'G' => gcode::g_issue(code, &cl),
                 'M' if code % 10 != 0 => Some((Level::Error, t!("M{v} non supporté", "M{v} not supported"))),
                 'M' => gcode::m_issue(code / 10),
@@ -502,5 +509,32 @@ mod tests {
         let hal = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,0]", "[FIRMWARE:grblHAL]"]);
         assert!(hal.extra_wcs);
         assert!(Translator::new(hal).check(&p).is_empty());
+    }
+
+    #[test]
+    fn axe_rotatif_selon_les_capacites() {
+        let p = prog(&["G21G90", "G0X0Y0Z5", "G1A90F500", "G0B45", "M30"]);
+        // GRBL 1.1 (3 axes): A and B blocked, with the line and the reason
+        let pb = Translator::new(Capabilities::default()).check(&p);
+        assert_eq!(pb.iter().map(|p| (p.line, p.code.as_str())).collect::<Vec<_>>(), vec![(2, "A"), (3, "B")]);
+        assert_eq!(pb[1].reason, "Axe B absent sur ce contrôleur");
+        // 4 axes (XYZA): A allowed, B still blocked
+        let four = Capabilities::from_lines(["[OPT:VNMSL,35,1024,4,0]", "[AXS:4:XYZA]", "[FIRMWARE:grblHAL]"]);
+        let mut t = Translator::new(four.clone());
+        assert_eq!(t.check(&p).iter().map(|p| p.line).collect::<Vec<_>>(), vec![3]);
+        // safety net while running: refused before sending
+        assert!(t.translate(3, &p[3]).is_err());
+        assert_eq!(t.translate(2, &p[2]).unwrap().lines, vec!["G1A90F500".to_string()]);
+        // the drilling emulation keeps the rotary word working
+        assert!(Translator::new(four).check(&prog(&["G0A90", "G81X5Y5Z-3R1F100", "A180", "G80"])).is_empty());
+        // G93: sent as is when supported, blocked with a reason otherwise
+        let g93 = prog(&["G93G1X10A90F2", "G94"]);
+        let six = Capabilities::from_lines(["[OPT:VNMSL,35,1024,6,0]", "[AXS:6:XYZABC]", "[FIRMWARE:grblHAL]"]);
+        assert!(Translator::new(six).check(&g93).is_empty());
+        let mut sm = Capabilities::from_lines(["Build version: edge-1, Build date: x", "  CNC Build ", "  4 axis"]);
+        assert!(sm.has_axis('A'));
+        sm.finish();
+        let pb = Translator::new(sm).check(&g93);
+        assert!(pb.iter().any(|p| p.reason.contains("G93")), "{pb:?}");
     }
 }

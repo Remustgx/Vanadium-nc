@@ -1,6 +1,7 @@
 //! GRBL 1.1 messages: status reports, bracketed messages,
 //! realtime codes and alarm / error texts.
 
+use crate::core::axes::{parse_n, AxisMap};
 use crate::i18n::tr;
 /// GRBL 1.1 realtime commands (a single byte, outside the buffer).
 pub mod rt {
@@ -26,6 +27,10 @@ pub struct Status {
     pub mpos: [f64; 3],
     pub wpos: [f64; 3],
     pub wco: [f64; 3],
+    /// A, B, C (degrees): machine, work, work offset. 0 when the axis is absent.
+    pub rm: [f64; 3],
+    pub rw: [f64; 3],
+    pub rwco: [f64; 3],
     pub feed: f64,
     pub spindle: f64,
     pub ov: [u32; 3], // feed, rapids, spindle
@@ -41,6 +46,9 @@ impl Default for Status {
             mpos: [0.0; 3],
             wpos: [0.0; 3],
             wco: [0.0; 3],
+            rm: [0.0; 3],
+            rw: [0.0; 3],
+            rwco: [0.0; 3],
             feed: 0.0,
             spindle: 0.0,
             ov: [100, 100, 100],
@@ -53,13 +61,16 @@ impl Default for Status {
 /// GRBL only sends WCO and Ov occasionally: the last value is kept.
 pub struct StatusParser {
     wco: [f64; 3],
+    rwco: [f64; 3],
+    /// Report columns → axes (from the capabilities).
+    pub map: AxisMap,
     ov: [u32; 3],
     acc: String,
 }
 
 impl StatusParser {
     pub fn new() -> Self {
-        Self { wco: [0.0; 3], ov: [100, 100, 100], acc: String::new() }
+        Self { wco: [0.0; 3], rwco: [0.0; 3], map: AxisMap::default(), ov: [100, 100, 100], acc: String::new() }
     }
 
     /// `<Idle|MPos:0.000,0.000,0.000|FS:0,0|WCO:...|Ov:...|A:SF|Pn:P>`
@@ -89,11 +100,12 @@ impl StatusParser {
         for p in parts {
             let Some((k, v)) = p.split_once(':') else { continue };
             match k {
-                "MPos" => mpos = parse3(v),
-                "WPos" => wpos = parse3(v),
+                "MPos" => mpos = self.map.split(&parse_n(v)),
+                "WPos" => wpos = self.map.split(&parse_n(v)),
                 "WCO" => {
-                    if let Some(w) = parse3(v) {
+                    if let Some((w, r)) = self.map.split(&parse_n(v)) {
                         self.wco = w;
+                        self.rwco = r;
                     }
                 }
                 "FS" => {
@@ -137,17 +149,20 @@ impl StatusParser {
             self.acc.clear();
         }
         let acc = self.acc.clone();
+        let sub3 = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let add3 = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
         // both positions (Smoothieware): the work offset is their difference
         if let (Some(m), Some(p)) = (mpos, wpos) {
-            self.wco = [m[0] - p[0], m[1] - p[1], m[2] - p[2]];
+            self.wco = sub3(m.0, p.0);
+            self.rwco = sub3(m.1, p.1);
         }
-        let w = self.wco;
-        let (m, wp) = match (mpos, wpos) {
-            (Some(m), _) => (m, [m[0] - w[0], m[1] - w[1], m[2] - w[2]]),
-            (None, Some(p)) => ([p[0] + w[0], p[1] + w[1], p[2] + w[2]], p),
+        let (w, rw) = (self.wco, self.rwco);
+        let ((m, rm), (wp, rwp)) = match (mpos, wpos) {
+            (Some(m), _) => (m, (sub3(m.0, w), sub3(m.1, rw))),
+            (None, Some(p)) => ((add3(p.0, w), add3(p.1, rw)), p),
             _ => return None,
         };
-        Some(Status { state, sub, mpos: m, wpos: wp, wco: w, feed, spindle, ov: self.ov, pins, acc })
+        Some(Status { state, sub, mpos: m, wpos: wp, wco: w, rm, rw: rwp, rwco: rw, feed, spindle, ov: self.ov, pins, acc })
     }
 }
 
@@ -174,7 +189,8 @@ pub fn parse3(v: &str) -> Option<[f64; 3]> {
 #[derive(Clone, Debug)]
 pub enum Msg {
     Gc(Vec<String>),
-    Offset(String, [f64; 3]),
+    /// X Y Z, then A B C.
+    Offset(String, [f64; 3], [f64; 3]),
     Tlo(f64),
     Prb([f64; 3], bool),
     Text(String),
@@ -182,12 +198,18 @@ pub enum Msg {
 
 /// `[GC:...]`, `[G54:x,y,z]`, `[TLO:z]`, `[PRB:x,y,z:1]`, `[MSG:...]`
 pub fn parse_bracket(line: &str) -> Option<Msg> {
+    parse_bracket_axes(line, &AxisMap::default())
+}
+
+/// Same, with the axes of the controller (`[G54:x,y,z,a]`).
+pub fn parse_bracket_axes(line: &str, map: &AxisMap) -> Option<Msg> {
     let inner = line.strip_prefix('[')?.strip_suffix(']')?;
     let (k, v) = inner.split_once(':')?;
     Some(match k {
         "GC" => Msg::Gc(v.split_whitespace().map(|s| s.to_string()).collect()),
         "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3" | "G28" | "G30" | "G92" => {
-            Msg::Offset(k.to_string(), parse3(v)?)
+            let (l, r) = map.split(&parse_n(v))?;
+            Msg::Offset(k.to_string(), l, r)
         }
         "TLO" => Msg::Tlo(v.trim().parse().ok()?),
         "PRB" => {

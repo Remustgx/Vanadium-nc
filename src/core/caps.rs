@@ -73,6 +73,8 @@ pub struct Capabilities {
     pub wifi: bool,
     /// Wired network (grblHAL `ETH`): streaming over TCP stays allowed.
     pub ethernet: bool,
+    /// G93 (inverse time feed) run by the controller.
+    pub inverse_time: bool,
     /// Reply not recognized but GRBL-like: safe GRBL 1.1 values are used.
     pub warning: Option<String>,
 }
@@ -105,6 +107,7 @@ impl Default for Capabilities {
             sd_card: false,
             wifi: false,
             ethernet: false,
+            inverse_time: true,
             warning: None,
         }
     }
@@ -241,6 +244,10 @@ impl Capabilities {
 
     /// End of the reply: a GRBL-like board that was not recognized gets a warning.
     pub fn finish(&mut self) {
+        // axes announced without their letters ([OPT:...,4,...]): X Y Z then A B C
+        if (4..=6).contains(&self.axes) && self.axis_letters.len() < self.axes as usize {
+            self.axis_letters = "XYZABC"[..self.axes as usize].to_string();
+        }
         if self.firmware == Firmware::Grbl {
             if self.axis_letters.len() >= 5 || self.rx_buffer >= 255 {
                 self.variant = if self.axis_letters.len() >= 5 { "grbl-Mega-5X".into() } else { "grbl-Mega".into() };
@@ -267,6 +274,7 @@ impl Capabilities {
             realtime_ov: false,
             dollar_settings: false,
             dollar_jog: false,
+            inverse_time: false,
             ..Self::default()
         };
     }

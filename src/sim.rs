@@ -19,8 +19,8 @@ const RAPID: f64 = 4000.0;
 
 #[derive(Clone)]
 enum Blk {
-    Move { to: [f64; 3], rate: f64, jog: bool, rapid: bool },
-    Probe { to: [f64; 3], rate: f64 },
+    Move { to: [f64; 6], rate: f64, jog: bool, rapid: bool },
+    Probe { to: [f64; 6], rate: f64 },
     Dwell(f64),
     Home(f64),
     Pause,
@@ -35,6 +35,8 @@ pub enum SimKind {
     Esp32,
     /// FluidNC (YAML config: `$CD`, `$/path=value`, `$CD=file`).
     Fluid,
+    /// grblHAL with rotary axes: 4 (XYZA), 5 (XYZAC, trunnion table) or 6 (XYZABC).
+    HalAxes(u8),
 }
 
 pub struct Sim {
@@ -42,15 +44,15 @@ pub struct Sim {
     inb: Vec<u8>,
     lines: VecDeque<String>,
     last: Instant,
-    mpos: [f64; 3],
-    plan: [f64; 3],
-    wcs: [[f64; 3]; 9],
+    mpos: [f64; 6],
+    plan: [f64; 6],
+    wcs: [[f64; 6]; 9],
     active: usize,
-    g92: [f64; 3],
+    g92: [f64; 6],
     tlo: f64,
-    g28: [f64; 3],
-    g30: [f64; 3],
-    prb: [f64; 3],
+    g28: [f64; 6],
+    g30: [f64; 6],
+    prb: [f64; 6],
     inch: bool,
     abs: bool,
     motion: i32,
@@ -79,6 +81,8 @@ pub struct Sim {
     /// FluidNC: running config, and the file written by `$CD=file`.
     yaml: Vec<crate::core::yaml::Entry>,
     saved: Option<(String, String)>,
+    /// Rotary axes of the grblHAL 4 / 5 / 6 axes simulators ("A", "AC", "ABC").
+    rot_axes: String,
 }
 
 /// Small FluidNC config of the simulator (same kinematics as the `$$` of the fake GRBL).
@@ -110,8 +114,17 @@ spindle:
   speed_map: 0=0% 24000=100%
 ";
 
-fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+/// Like GRBL: every axis counts in the length of a move (degrees as mm).
+fn dist(a: [f64; 6], b: [f64; 6]) -> f64 {
+    (0..6).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+}
+
+fn p6(v: [f64; 3]) -> [f64; 6] {
+    [v[0], v[1], v[2], 0.0, 0.0, 0.0]
+}
+
+fn xyz(v: [f64; 6]) -> [f64; 3] {
+    [v[0], v[1], v[2]]
 }
 
 fn mname(m: i32) -> &'static str {
@@ -135,15 +148,15 @@ impl Sim {
             inb: Vec::new(),
             lines: VecDeque::new(),
             last: Instant::now(),
-            mpos: [-120.0, -80.0, -20.0],
-            plan: [-120.0, -80.0, -20.0],
-            wcs: [[-200.0, -150.0, -60.0], [-100.0, -100.0, -50.0], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3]],
+            mpos: p6([-120.0, -80.0, -20.0]),
+            plan: p6([-120.0, -80.0, -20.0]),
+            wcs: [p6([-200.0, -150.0, -60.0]), p6([-100.0, -100.0, -50.0]), [0.0; 6], [0.0; 6], [0.0; 6], [0.0; 6], [0.0; 6], [0.0; 6], [0.0; 6]],
             active: 0,
-            g92: [0.0; 3],
+            g92: [0.0; 6],
             tlo: 0.0,
-            g28: [0.0; 3],
-            g30: [-2.0, -2.0, -2.0],
-            prb: [0.0; 3],
+            g28: [0.0; 6],
+            g30: p6([-2.0, -2.0, -2.0]),
+            prb: [0.0; 6],
             inch: false,
             abs: true,
             motion: 0,
@@ -168,6 +181,7 @@ impl Sim {
             kind: None,
             yaml: Vec::new(),
             saved: None,
+            rot_axes: String::new(),
         };
         s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
@@ -188,6 +202,15 @@ impl Sim {
     pub fn new_kind(k: SimKind) -> Self {
         let mut s = Self::new();
         s.kind = Some(k);
+        if let SimKind::HalAxes(n) = k {
+            s.hal = true;
+            s.rot_axes = match n {
+                4 => "A",
+                5 => "AC",
+                _ => "ABC",
+            }
+            .into();
+        }
         if k == SimKind::Fluid {
             s.yaml = crate::core::yaml::parse(FLUID_YAML).unwrap_or_default();
         }
@@ -432,7 +455,7 @@ impl Sim {
             s = s.replace("|FS:", "|Bf:15,128|FS:"); // FluidNC reports its buffers
         }
         if self.reports % 10 == 0 {
-            s += &format!("|WCO:{}", self.axes_text([self.off(0), self.off(1), self.off(2)]));
+            s += &format!("|WCO:{}", self.axes_text(std::array::from_fn(|k| self.off(k))));
         }
         if self.reports % 10 == 5 {
             s += &format!("|Ov:{},{},{}", self.ov[0], self.ov[1], self.ov[2]);
@@ -459,10 +482,17 @@ impl Sim {
     }
 
     /// Positions as the board reports them: grbl-Mega-5X gives 5 values (XYZXY).
-    fn axes_text(&self, v: [f64; 3]) -> String {
+    /// grblHAL 4 / 5 / 6 axes: one value per axis present (XYZA, XYZAC, XYZABC).
+    fn axes_text(&self, v: [f64; 6]) -> String {
         match self.kind {
             Some(SimKind::Mega5x) => format!("{:.3},{:.3},{:.3},{:.3},{:.3}", v[0], v[1], v[2], v[0], v[1]),
-            _ => format!("{:.3},{:.3},{:.3}", v[0], v[1], v[2]),
+            _ => {
+                let mut s = format!("{:.3},{:.3},{:.3}", v[0], v[1], v[2]);
+                for c in self.rot_axes.chars() {
+                    s += &format!(",{:.3}", v[3 + (c as u8 - b'A') as usize]);
+                }
+                s
+            }
         }
     }
 
@@ -593,14 +623,14 @@ impl Sim {
                 for i in 0..if self.hal { 9 } else { 6 } {
                     let w = self.wcs[i];
                     let name = if i < 6 { format!("G{}", 54 + i) } else { format!("G59.{}", i - 5) };
-                    self.say(&format!("[{name}:{:.3},{:.3},{:.3}]", w[0], w[1], w[2]));
+                    self.say(&format!("[{name}:{}]", self.axes_text(w)));
                 }
                 let (a, b, c, p) = (self.g28, self.g30, self.g92, self.prb);
-                self.say(&format!("[G28:{:.3},{:.3},{:.3}]", a[0], a[1], a[2]));
-                self.say(&format!("[G30:{:.3},{:.3},{:.3}]", b[0], b[1], b[2]));
-                self.say(&format!("[G92:{:.3},{:.3},{:.3}]", c[0], c[1], c[2]));
+                self.say(&format!("[G28:{}]", self.axes_text(a)));
+                self.say(&format!("[G30:{}]", self.axes_text(b)));
+                self.say(&format!("[G92:{}]", self.axes_text(c)));
                 self.say(&format!("[TLO:{:.3}]", self.tlo));
-                self.say(&format!("[PRB:{:.3},{:.3},{:.3}:1]", p[0], p[1], p[2]));
+                self.say(&format!("[PRB:{}:1]", self.axes_text(p)));
                 Ok(true)
             }
             "$$" => {
@@ -612,6 +642,13 @@ impl Sim {
                     "$122=100.000", "$130=400.000", "$131=300.000", "$132=100.000",
                 ] {
                     self.say(s);
+                }
+                // rotary axes (grblHAL numbering: A = 3, B = 4, C = 5): degrees
+                for c in self.rot_axes.clone().chars() {
+                    let k = 3 + (c as u8 - b'A') as u32;
+                    for (base, v) in [(100, "88.889"), (110, "7200.000"), (120, "300.000"), (130, "360.000")] {
+                        self.say(&format!("${}={v}", base + k));
+                    }
                 }
                 Ok(true)
             }
@@ -635,8 +672,9 @@ impl Sim {
             }
             "$I" if self.hal => {
                 self.say("[VER:1.1f.SIMULATION:]");
-                self.say("[OPT:VNMSL,35,1024,3,0]");
-                self.say("[AXS:3:XYZ]");
+                let n = 3 + self.rot_axes.len();
+                self.say(&format!("[OPT:VNMSL,35,1024,{n},0]"));
+                self.say(&format!("[AXS:{n}:XYZ{}]", self.rot_axes));
                 self.say("[NEWOPT:ENUMS,RT+,HOME,TC]");
                 self.say("[FIRMWARE:grblHAL]");
                 Ok(true)
@@ -659,7 +697,7 @@ impl Sim {
                         self.say("[CLUSTER:16]");
                         self.say("[MSG:INFO: Machine: Sim FluidNC]");
                     }
-                    None => {
+                    None | Some(SimKind::HalAxes(_)) => {
                         self.say("[VER:1.1h.SIMULATION:]");
                         self.say("[OPT:V,15,128]");
                     }
@@ -678,7 +716,7 @@ impl Sim {
 
     fn jog(&mut self, rest: &str) -> Result<bool, u32> {
         let (mut inch, mut abs, mut g53, mut f) = (self.inch, self.abs, false, None);
-        let mut axis: [Option<f64>; 3] = [None; 3];
+        let mut axis: [Option<f64>; 6] = [None; 6];
         for (c, v) in words(rest) {
             match c {
                 'G' => match (v * 10.0).round() as i32 {
@@ -692,6 +730,9 @@ impl Sim {
                 'X' => axis[0] = Some(v),
                 'Y' => axis[1] = Some(v),
                 'Z' => axis[2] = Some(v),
+                'A' if self.rot_axes.contains('A') => axis[3] = Some(v),
+                'B' if self.rot_axes.contains('B') => axis[4] = Some(v),
+                'C' if self.rot_axes.contains('C') => axis[5] = Some(v),
                 'F' => f = Some(v),
                 _ => return Err(16),
             }
@@ -699,7 +740,7 @@ impl Sim {
         let Some(f) = f else { return Err(22) };
         let u = if inch { 25.4 } else { 1.0 };
         let mut to = self.plan;
-        for k in 0..3 {
+        for k in 0..6 {
             if let Some(v) = axis[k] {
                 to[k] = if g53 {
                     v * u
@@ -714,7 +755,7 @@ impl Sim {
         Ok(true)
     }
 
-    fn push_move(&mut self, to: [f64; 3], rate: f64, jog: bool, rapid: bool) {
+    fn push_move(&mut self, to: [f64; 6], rate: f64, jog: bool, rapid: bool) {
         self.q.push_back(Blk::Move { to, rate, jog, rapid });
         self.plan = to;
     }
@@ -724,7 +765,7 @@ impl Sim {
         if ws.is_empty() {
             return Err(1);
         }
-        let mut axis: [Option<f64>; 3] = [None; 3];
+        let mut axis: [Option<f64>; 6] = [None; 6];
         let mut ijk: [Option<f64>; 3] = [None; 3];
         let mut rw: Option<f64> = None;
         let (mut non, mut g53, mut lw, mut pw, mut fw, mut motion, mut m0) = (None, false, None, None, None, None, false);
@@ -765,6 +806,9 @@ impl Sim {
                 'X' => axis[0] = Some(v),
                 'Y' => axis[1] = Some(v),
                 'Z' => axis[2] = Some(v),
+                'A' if self.rot_axes.contains('A') => axis[3] = Some(v),
+                'B' if self.rot_axes.contains('B') => axis[4] = Some(v),
+                'C' if self.rot_axes.contains('C') => axis[5] = Some(v),
                 'F' => fw = Some(v),
                 'S' => self.s = v,
                 'T' => self.tool = v as u32,
@@ -802,14 +846,14 @@ impl Sim {
                     let idx = if pn == 0 { self.active } else { pn - 1 };
                     match lw {
                         Some(2) => {
-                            for k in 0..3 {
+                            for k in 0..6 {
                                 if let Some(v) = axis[k] {
                                     self.wcs[idx][k] = v * u;
                                 }
                             }
                         }
                         Some(20) => {
-                            for k in 0..3 {
+                            for k in 0..6 {
                                 if let Some(v) = axis[k] {
                                     self.wcs[idx][k] = self.plan[k] - self.g92[k] - self.tz(k) - v * u;
                                 }
@@ -823,13 +867,13 @@ impl Sim {
                 281 => self.g28 = self.plan,
                 301 => self.g30 = self.plan,
                 920 => {
-                    for k in 0..3 {
+                    for k in 0..6 {
                         if let Some(v) = axis[k] {
                             self.g92[k] = self.plan[k] - self.wcs[self.active][k] - self.tz(k) - v * u;
                         }
                     }
                 }
-                921 => self.g92 = [0.0; 3],
+                921 => self.g92 = [0.0; 6],
                 431 => {
                     if axis[0].is_some() || axis[1].is_some() {
                         return Err(37);
@@ -851,7 +895,7 @@ impl Sim {
             }
             let m = self.motion;
             let mut to = self.plan;
-            for k in 0..3 {
+            for k in 0..6 {
                 if let Some(v) = axis[k] {
                     to[k] = if g53 {
                         v * u
@@ -877,9 +921,15 @@ impl Sim {
                     }
                     // Arc split into small segments, like GRBL
                     let f = self.feed;
-                    let pts = arc(self.plan, to, ijk.map(|o| o.map(|v| v * u)), rw.map(|v| v * u), m == 20, self.plane);
-                    for q in pts {
-                        self.push_move(q, f, false, false);
+                    let pts = arc(xyz(self.plan), xyz(to), ijk.map(|o| o.map(|v| v * u)), rw.map(|v| v * u), m == 20, self.plane);
+                    // rotary axes during an arc: linear from start to end
+                    let (from, n) = (self.plan, pts.len().max(1) as f64);
+                    for (i, q) in pts.into_iter().enumerate() {
+                        let mut p = p6(q);
+                        for k in 3..6 {
+                            p[k] = from[k] + (to[k] - from[k]) * (i + 1) as f64 / n;
+                        }
+                        self.push_move(p, f, false, false);
                     }
                 }
                 382 | 383 | 384 | 385 => {
@@ -890,7 +940,7 @@ impl Sim {
                         return Err(33);
                     }
                     let mut c = self.plan;
-                    for k in 0..3 {
+                    for k in 0..6 {
                         c[k] += (to[k] - self.plan[k]) * 0.6;
                     }
                     self.q.push_back(Blk::Probe { to: c, rate: self.feed });
@@ -909,7 +959,7 @@ impl Sim {
     }
 
     /// Moves towards `to`. Returns true if the target is reached.
-    fn advance(&mut self, to: [f64; 3], rate: f64, dt: &mut f64) -> bool {
+    fn advance(&mut self, to: [f64; 6], rate: f64, dt: &mut f64) -> bool {
         let speed = (rate / 60.0).max(0.01);
         let d = dist(self.mpos, to);
         let step = speed * *dt;
@@ -918,7 +968,7 @@ impl Sim {
             self.mpos = to;
             true
         } else {
-            for k in 0..3 {
+            for k in 0..6 {
                 self.mpos[k] += (to[k] - self.mpos[k]) * step / d;
             }
             *dt = 0.0;
@@ -952,7 +1002,8 @@ impl Sim {
                         self.q.pop_front();
                         self.prb = to;
                         self.plan = to;
-                        self.say(&format!("[PRB:{:.3},{:.3},{:.3}:1]", to[0], to[1], to[2]));
+                        let t = self.axes_text(to);
+                        self.say(&format!("[PRB:{t}:1]"));
                         self.say("ok");
                         self.blocked = false;
                     }
@@ -977,7 +1028,8 @@ impl Sim {
                     if left <= dt {
                         dt -= left;
                         self.q.pop_front();
-                        self.mpos = [-1.0; 3];
+                        // rotary axes: no homing switch, they stay where they are
+                        self.mpos[..3].copy_from_slice(&[-1.0; 3]);
                         self.plan = self.mpos;
                         self.say("ok");
                         self.blocked = false;
@@ -1135,5 +1187,36 @@ mod tests {
         s.send(b"?").unwrap();
         let o = run(&mut s, 30);
         assert!(o.contains("|FS:600,10000"), "spindle still on during the moves: {o}");
+    }
+
+    #[test]
+    fn simulateur_4_5_6_axes() {
+        use crate::core::Firmware;
+        for (n, letters) in [(4u8, "XYZA"), (5, "XYZAC"), (6, "XYZABC")] {
+            let (c, _) = caps_of(Sim::new_kind(SimKind::HalAxes(n)));
+            assert_eq!((c.firmware, c.axes, c.axis_letters.as_str()), (Firmware::GrblHal, n, letters));
+            let mut s = Sim::new_kind(SimKind::HalAxes(n));
+            let last = letters.chars().last().unwrap();
+            s.send(format!("$X\nG21G90G1{last}90F7200\n").as_bytes()).unwrap();
+            run(&mut s, 1200);
+            s.send(b"?").unwrap();
+            let o = run(&mut s, 30);
+            let st = o.lines().find(|l| l.starts_with('<')).unwrap_or("");
+            let mut p = crate::protocol::StatusParser::new();
+            p.map = c.axis_map();
+            let r = p.parse(st).expect(st);
+            assert_eq!(r.mpos, [-120.0, -80.0, -20.0], "{st}");
+            let k = (last as u8 - b'A') as usize;
+            assert!((r.rm[k] - 90.0).abs() < 1e-3, "{last} {st}");
+            // $#: one value per axis
+            s.send(b"$#\n").unwrap();
+            let o = run(&mut s, 30);
+            let g54 = o.lines().find(|l| l.starts_with("[G54:")).unwrap();
+            assert_eq!(g54.matches(',').count(), n as usize - 1, "{g54}");
+        }
+        // B absent on the 4-axis simulator: error, nothing moves
+        let mut s = Sim::new_kind(SimKind::HalAxes(4));
+        s.send(b"$X\nG0B10\n").unwrap();
+        assert!(run(&mut s, 50).contains("error:20"));
     }
 }

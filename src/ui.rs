@@ -1205,6 +1205,10 @@ pub struct App {
     st: Status,
     modal: Modal,
     offsets: HashMap<String, [f64; 3]>,
+    /// A, B, C of the same offsets (degrees).
+    rot_offsets: HashMap<String, [f64; 3]>,
+    /// OPERATOR zero of A, B, C.
+    op_zero_rot: [f64; 3],
     tlo: f64,
     last_prb: Option<([f64; 3], bool)>,
     grbl: BTreeMap<u32, f64>,
@@ -1355,6 +1359,7 @@ pub struct App {
     mem_cache: Option<(usize, MemInfo)>,
 
     wcs_edit: [[f64; 3]; 9],
+    wcs_rot_edit: [[f64; 3]; 9],
     wcs_dirty: [bool; 9],
 
     tools: Vec<Tool>,
@@ -1409,6 +1414,8 @@ impl App {
             st: Status::default(),
             modal: Modal::default(),
             offsets: HashMap::new(),
+            rot_offsets: HashMap::new(),
+            op_zero_rot: [0.0; 3],
             tlo: 0.0,
             last_prb: None,
             grbl: BTreeMap::new(),
@@ -1517,6 +1524,7 @@ impl App {
             track_prev: [0.0; 3],
             mem_cache: None,
             wcs_edit: [[0.0; 3]; 9],
+            wcs_rot_edit: [[0.0; 3]; 9],
             wcs_dirty: [false; 9],
             tools,
             settings,
@@ -2632,12 +2640,14 @@ impl App {
                     }
                     self.modal = Modal { words: w };
                 }
-                Msg::Offset(k, v) => {
+                Msg::Offset(k, v, r) => {
                     if let Some(n) = wcs_index(&k) {
                         if !self.wcs_dirty[n] {
                             self.wcs_edit[n] = v;
+                            self.wcs_rot_edit[n] = r;
                         }
                     }
+                    self.rot_offsets.insert(k.clone(), r);
                     self.offsets.insert(k, v);
                 }
                 Msg::Tlo(v) => self.tlo = v,
@@ -5914,6 +5924,7 @@ impl App {
         let bad: HashSet<usize> = self.edit_problems.iter().map(|p| p.line).collect();
         let mut close_emu = false;
         let emu = self.emu_view.clone();
+        let rotary = self.caps.rotary();
         let e = &mut self.edit;
 
         // --- File and edit bar
@@ -5941,7 +5952,7 @@ impl App {
             vsep(ui, 44.0);
             if tc::btn(ui, "✔ CHECK", vec2(130.0, 44.0), tc::ACCENT_BG, true).on_hover_text(tr("Signale ce que GRBL ne supporte pas")).clicked() {
                 let lines: Vec<String> = e.text.split('\n').map(|l| l.to_string()).collect();
-                let v = gcode::check(&lines);
+                let v = gcode::check_axes(&lines, rotary);
                 e.status = if v.is_empty() { tr("Vérification : aucun problème pour GRBL").into() } else { t!("Vérification : {} remarque(s)", "Check: {} remark(s)", v.len()) };
                 e.issues = Some(v);
             }

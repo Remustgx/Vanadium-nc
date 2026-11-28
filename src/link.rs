@@ -28,10 +28,13 @@ pub const SIM_HAL_PORT: &str = "SIMULATION grblHAL";
 /// Simulator that answers like Smoothieware (CNC build).
 pub const SIM_SMOOTHIE_PORT: &str = "SIMULATION Smoothie";
 /// Simulators of the other members of the GRBL family (port name, kind).
-pub const SIM_FAMILY: [(&str, crate::sim::SimKind); 3] = [
+pub const SIM_FAMILY: [(&str, crate::sim::SimKind); 6] = [
     ("SIMULATION grbl-Mega-5X", crate::sim::SimKind::Mega5x),
     ("SIMULATION Grbl_ESP32", crate::sim::SimKind::Esp32),
     ("SIMULATION FluidNC", crate::sim::SimKind::Fluid),
+    ("SIMULATION grblHAL 4 axes", crate::sim::SimKind::HalAxes(4)),
+    ("SIMULATION grblHAL 5 axes", crate::sim::SimKind::HalAxes(5)),
+    ("SIMULATION grblHAL 6 axes", crate::sim::SimKind::HalAxes(6)),
 ];
 /// Port list entry: grblHAL board over the network (address in SETTING / next to it).
 pub const TCP_PORT: &str = "NETWORK (TCP)";
@@ -613,6 +616,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 manual.push_front((Kind::CapsVersion, "version".to_string()));
             } else {
                 caps = c;
+                parser.map = caps.axis_map();
                 in_flight.set_size(caps.rx_buffer);
                 in_flight.set_max_lines(caps.ping_pong.then_some(1));
                 emit(Event::Caps(caps.clone()));
@@ -1013,7 +1017,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 if matches!(in_flight.front(), Some(Kind::Caps)) {
                     caps_rx.feed(&line);
                 }
-                if let Some(m) = protocol::parse_bracket(&line) {
+                if let Some(m) = protocol::parse_bracket_axes(&line, &parser.map) {
                     if let protocol::Msg::Gc(w) = &m {
                         modal_inch = w.iter().any(|x| x == "G20");
                         man_inch = modal_inch;
@@ -1255,7 +1259,7 @@ mod tests {
             // (the previous $# also printed this line, with the old value)
             let same = |v: &[f64; 3]| (0..3).all(|i| (v[i] - m[i]).abs() < 1e-3);
             let v = wait(&re, 5, |e| match e {
-                Event::Msg(protocol::Msg::Offset(k, v)) if *k == key && same(v) => Some(*v),
+                Event::Msg(protocol::Msg::Offset(k, v, _)) if *k == key && same(v) => Some(*v),
                 _ => None,
             });
             assert!(v.is_some(), "{key} never became the machine position {m:?}");
