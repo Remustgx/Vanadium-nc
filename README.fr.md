@@ -65,7 +65,7 @@
 | 🐧 PC Linux (Ubuntu, Debian) | [vanadium-nc_amd64.deb](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_amd64.deb) · [AppImage](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-x86_64.tar.gz) |
 | 🍓 Raspberry Pi 4 / 5 (système 64 bits) | [vanadium-nc_arm64.deb](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_arm64.deb) · [AppImage](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-arm64-raspberry-pi.tar.gz) |
 | 🍎 macOS (Apple Silicon et Intel) | [vanadium-nc-macos-universal.dmg](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.tar.gz) |
-| 🌐 Version test web (simulateurs seulement) | — | [vanadium-nc-web.zip](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-web.zip) |
+| 🌐 Version test web (simulateurs seulement) | [▶ ouvrir dans le navigateur](https://remustgx.github.io/Vanadium-nc/) | [vanadium-nc-web.zip](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-web.zip) |
 
 Toutes les versions : [Releases](https://github.com/Remustgx/Vanadium-nc/releases). Une fois installée, l'appli se met à jour toute seule (bouton **UPDATE**).
 
@@ -106,7 +106,7 @@ Installeurs dans les [Releases](https://github.com/Remustgx/Vanadium-nc/releases
 | **Linux**, tout système | [`VANADIUM_NC-x86_64.AppImage`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) / [`aarch64`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | un seul fichier : `chmod +x`, puis le lancer |
 | **macOS** 11+ | [`vanadium-nc-macos-universal.dmg`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | glisser VANADIUM NC dans Applications ; la 1re fois : clic droit › Ouvrir |
 
-Les archives sans installation (`.tar.gz`, `.zip`) restent disponibles, chacune avec un `INSTALL.txt`. Le programme n'est pas signé : Windows SmartScreen et macOS demandent une confirmation la première fois. **Version test web** (simulateurs seulement, rien à installer) : `vanadium-nc-…-web.zip` dans la release, et sur GitHub Pages quand le dépôt sera public.
+Les archives sans installation (`.tar.gz`, `.zip`) restent disponibles, chacune avec un `INSTALL.txt`. Le programme n'est pas signé : Windows SmartScreen et macOS demandent une confirmation la première fois. **Version test web** (simulateurs seulement, rien à installer) : `vanadium-nc-…-web.zip` dans la release, ou directement en ligne : [https://remustgx.github.io/Vanadium-nc/](https://remustgx.github.io/Vanadium-nc/).
 
 **Mises à jour** : au démarrage, l'appli regarde la dernière release ; **UPDATE x.y.z** dans le bandeau (ou MACHINE > SETTING > UPDATES) télécharge le paquet de ton système, remplace le programme et redémarre (installé par `.deb` : installe le nouveau `.deb` après le mot de passe ; AppImage : remplace le fichier AppImage). Passe par `gh` s'il est connecté, sinon `curl`.
 
