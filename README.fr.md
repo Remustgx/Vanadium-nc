@@ -30,8 +30,14 @@
 **JOG**
 ![JOG](docs/screenshots/07-jog.png)
 
+**JOG · 5 axes (X Y Z A C)** — A et C en degrés, rotation continue affichée modulo 360°
+![JOG 5 axes](docs/screenshots/07b-jog-5-axes.png)
+
 **OFFSET**
 ![OFFSET](docs/screenshots/08-offset.png)
+
+**OFFSET · 6 axes** — sélecteur d'axe pour le zéro, A B C sur la ligne de chaque repère
+![OFFSET 6 axes](docs/screenshots/08b-offset-6-axes.png)
 
 **TOOL**
 ![TOOL](docs/screenshots/09-tool.png)
@@ -50,13 +56,13 @@
 </details>
 
 ### ⬇ Téléchargement (dernière version)
-| Système | Paquet |
-|---|---|
-| 🐧 PC Linux (x86_64) | [vanadium-nc-linux-x86_64.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-x86_64.tar.gz) |
-| 🍓 Raspberry Pi 4 / 5 (système 64 bits) | [vanadium-nc-linux-arm64-raspberry-pi.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-arm64-raspberry-pi.tar.gz) |
-| 🪟 Windows 10 / 11 | [vanadium-nc-windows-x86_64.zip](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-windows-x86_64.zip) |
-| 🍎 macOS (Apple Silicon et Intel) | [vanadium-nc-macos-universal.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.tar.gz) |
-| 🌐 Version test web (simulateurs seulement) | [vanadium-nc-web.zip](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-web.zip) |
+| Système | Installeur (raccourci dans le menu, désinstallation) | Sans installation |
+|---|---|---|
+| 🪟 Windows 10 / 11 | [vanadium-nc-windows-x86_64-setup.exe](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-windows-x86_64-setup.exe) | [.zip](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-windows-x86_64.zip) |
+| 🐧 PC Linux (Ubuntu, Debian) | [vanadium-nc_amd64.deb](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_amd64.deb) · [AppImage](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-x86_64.tar.gz) |
+| 🍓 Raspberry Pi 4 / 5 (système 64 bits) | [vanadium-nc_arm64.deb](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_arm64.deb) · [AppImage](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-arm64-raspberry-pi.tar.gz) |
+| 🍎 macOS (Apple Silicon et Intel) | [vanadium-nc-macos-universal.dmg](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.tar.gz) |
+| 🌐 Version test web (simulateurs seulement) | — | [vanadium-nc-web.zip](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-web.zip) |
 
 Toutes les versions : [Releases](https://github.com/Remustgx/Vanadium-nc/releases). Une fois installée, l'appli se met à jour toute seule (bouton **UPDATE**).
 
