@@ -4,6 +4,9 @@
 
 🇫🇷 [Version française](README.fr.md)
 
+> [!WARNING]
+> **VANADIUM NC moves a real cutting machine.** Software in development (version 0.x), provided **without any warranty** (GPL-3.0 license). Always test **dry** first (tool up, no part), keep a **hardware emergency stop** within reach and never leave the machine unattended. See [Safety](#safety).
+
 ![VANADIUM NC: all pages from POWER UP to MACHINE › CALIBRATION](docs/screenshots/tour.gif)
 
 <details>
@@ -238,6 +241,14 @@ No F keys. All shortcuts are edited in MACHINE → SETTING (2 combinations per a
 | + / − | Jog step |
 | X / Y / Z | Handwheel axis |
 | C | CYCLE START |
+
+<a id="safety"></a>
+## ⚠️ Safety
+- **A hardware emergency stop is required**: a real button that cuts the power to the motors and the spindle, independent of the computer. RESET and FEED HOLD on the screen do not replace it (an unplugged USB cable, a frozen computer or a crashed board no longer hear them).
+- **Every new program, macro or setting is tested dry**: tool up, no part, reduced feed (FEED override), hand near the emergency stop. The load check and the simulator do not see everything (clamps, vise, wrong tool length).
+- **Limit switches and homing**: with `$20` / `$21` (soft and hard limits) set, a program error stops at the edge of the travel instead of running into the stop.
+- **Never leave the machine running unattended.** Safety glasses, hearing protection, an enclosure or a shield; nothing loose near the spindle.
+- The software is provided "as is", **without warranty**, as the GPL-3.0 license says: you remain responsible for your machine and what it does.
 
 ## Important notes
 - **GRBL has no tool table.** The software keeps the table and sends `G43.1 Z<H>`. After a reset, GRBL clears the offset; the software reapplies it as soon as the machine is idle.

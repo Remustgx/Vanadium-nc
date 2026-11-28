@@ -4,6 +4,9 @@
 
 🇬🇧 [English version](README.md)
 
+> [!WARNING]
+> **VANADIUM NC fait bouger une vraie machine qui coupe.** Logiciel en développement (version 0.x), fourni **sans aucune garantie** (licence GPL-3.0). Teste toujours **à vide** d'abord (outil levé, sans pièce), garde un **arrêt d'urgence matériel** à portée de main et ne laisse jamais la machine sans surveillance. Voir [Sécurité](#securite).
+
 ![VANADIUM NC : toutes les pages, de POWER UP à MACHINE › CALIBRATION](docs/screenshots/tour.gif)
 
 <details>
@@ -238,6 +241,14 @@ Aucune touche F. Tous les raccourcis se modifient dans MACHINE → SETTING (2 co
 | + / − | Pas de jog |
 | X / Y / Z | Axe de la manivelle |
 | C | CYCLE START |
+
+<a id="securite"></a>
+## ⚠️ Sécurité
+- **Arrêt d'urgence matériel obligatoire** : un vrai bouton qui coupe l'alimentation des moteurs et de la broche, indépendant de l'ordinateur. RESET et FEED HOLD à l'écran ne le remplacent pas (un câble USB débranché, un ordinateur figé ou une carte plantée ne les entendent plus).
+- **Tout nouveau programme, macro ou réglage se teste à vide** : outil levé, sans pièce, avance réduite (correction AVANCE), main près de l'arrêt d'urgence. La vérification au chargement et le simulateur ne voient pas tout (brides, étau, longueur d'outil fausse).
+- **Fins de course et homing** : avec `$20` / `$21` (limites logicielles et matérielles) réglés, une erreur de programme s'arrête au bord de la course au lieu d'aller dans la butée.
+- **Ne jamais laisser la machine tourner sans surveillance.** Lunettes, protection auditive, carter ou écran ; rien de lâche près de la broche.
+- Le logiciel est fourni « tel quel », **sans garantie**, comme le dit la licence GPL-3.0 : tu restes responsable de ta machine et de ce qu'elle fait.
 
 ## Notes importantes
 - **GRBL n'a pas de table d'outils.** Le programme garde la table et envoie `G43.1 Z<H>`. Après un reset, GRBL efface la correction ; le programme la réapplique dès que la machine est au repos (Idle).
