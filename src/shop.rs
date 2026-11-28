@@ -98,6 +98,104 @@ pub struct Shop {
     pub last_spindle: i64,
     /// Wear of each tool (by number).
     pub tools: BTreeMap<u32, ToolLife>,
+    /// Maintenance reminders (the defaults are put once, then the operator's list).
+    pub maint: Vec<Maint>,
+    pub maint_init: bool,
+}
+
+/// What a maintenance interval counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis {
+    SpindleHours,
+    PowerHours,
+    CutHours,
+    Days,
+}
+
+impl Basis {
+    pub const ALL: [Basis; 4] = [Basis::SpindleHours, Basis::PowerHours, Basis::CutHours, Basis::Days];
+    fn key(self) -> &'static str {
+        match self {
+            Basis::SpindleHours => "spindle",
+            Basis::PowerHours => "power",
+            Basis::CutHours => "cut",
+            Basis::Days => "days",
+        }
+    }
+    fn from_key(k: &str) -> Self {
+        Self::ALL.into_iter().find(|b| b.key() == k).unwrap_or(Basis::CutHours)
+    }
+    pub fn label(self) -> String {
+        match self {
+            Basis::SpindleHours => crate::t!("heures de broche", "spindle hours"),
+            Basis::PowerHours => crate::t!("heures sous tension", "powered hours"),
+            Basis::CutHours => crate::t!("heures d'usinage", "machining hours"),
+            Basis::Days => crate::t!("jours", "days"),
+        }
+    }
+}
+
+/// A maintenance reminder: due every `interval` (hours or days) of `basis`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Maint {
+    pub name: String,
+    pub basis: Basis,
+    pub interval: f64,
+    pub instructions: String,
+    /// Counter at the last "done": seconds of the basis, or Unix seconds for days.
+    pub last: f64,
+}
+
+impl Shop {
+    /// Current value of a basis (seconds, or Unix seconds for days).
+    fn basis_now(&self, b: Basis, now: i64) -> f64 {
+        match b {
+            Basis::SpindleHours => self.spindle_s,
+            Basis::PowerHours => self.power_s,
+            Basis::CutHours => self.cut_s,
+            Basis::Days => now as f64,
+        }
+    }
+
+    /// Part of the interval used (1.0 = due).
+    pub fn maint_level(&self, m: &Maint, now: i64) -> f64 {
+        let unit = if m.basis == Basis::Days { 86400.0 } else { 3600.0 };
+        if m.interval <= 0.0 {
+            return 0.0;
+        }
+        (self.basis_now(m.basis, now) - m.last).max(0.0) / unit / m.interval
+    }
+
+    /// Names of the reminders that are due.
+    pub fn maint_due(&self, now: i64) -> Vec<String> {
+        self.maint.iter().filter(|m| self.maint_level(m, now) >= 1.0).map(|m| m.name.clone()).collect()
+    }
+
+    /// "Done": the counter of the reminder starts again from now.
+    pub fn maint_done(&mut self, i: usize, now: i64) {
+        if let Some(b) = self.maint.get(i).map(|m| m.basis) {
+            let v = self.basis_now(b, now);
+            self.maint[i].last = v;
+        }
+    }
+
+    /// Default reminders, put once (first start), with their counters from now.
+    pub fn maint_defaults(&mut self, now: i64) {
+        if self.maint_init {
+            return;
+        }
+        self.maint_init = true;
+        let d = |name: String, basis: Basis, interval: f64, instructions: String| Maint { name, basis, interval, instructions, last: 0.0 };
+        self.maint = vec![
+            d(crate::t!("Graisser les vis", "Grease the screws"), Basis::CutHours, 50.0, crate::t!("Graisse légère sur les vis et écrous, faire tourner sur toute la course.", "Light grease on screws and nuts, run over the full travel.")),
+            d(crate::t!("Nettoyer les rails", "Clean the rails"), Basis::CutHours, 20.0, crate::t!("Enlever copeaux et poussière, essuyer, une goutte d'huile.", "Remove chips and dust, wipe, a drop of oil.")),
+            d(crate::t!("Vérifier les courroies", "Check the belts"), Basis::Days, 30.0, crate::t!("Tension, usure des dents, poulies serrées.", "Tension, teeth wear, pulleys tight.")),
+            d(crate::t!("Vider l'aspirateur", "Empty the dust collector"), Basis::CutHours, 10.0, crate::t!("Vider le bac et nettoyer le filtre.", "Empty the bin and clean the filter.")),
+        ];
+        for i in 0..self.maint.len() {
+            self.maint_done(i, now);
+        }
+    }
 }
 
 /// Tool life: cutting time (spindle on and feeding) and uses (M6 to this tool),
@@ -137,6 +235,17 @@ impl Shop {
         for (k, v) in &self.by_prog {
             s += &format!("prog.{k}={v}\n");
         }
+        s += &format!("maint_init={}\n", self.maint_init);
+        for (i, m) in self.maint.iter().enumerate() {
+            s += &format!(
+                "maint.{i}.name={}\nmaint.{i}.basis={}\nmaint.{i}.interval={}\nmaint.{i}.last={:.0}\nmaint.{i}.instructions={}\n",
+                m.name.replace('\n', " "),
+                m.basis.key(),
+                m.interval,
+                m.last,
+                m.instructions.replace('\n', " ")
+            );
+        }
         for (n, t) in &self.tools {
             s += &format!("tool.{n}.cut_s={:.0}\ntool.{n}.uses={}\ntool.{n}.limit_min={}\ntool.{n}.limit_uses={}\n", t.cut_s, t.uses, t.limit_min, t.limit_uses);
         }
@@ -155,6 +264,22 @@ impl Shop {
             cut_s: f("cut_s"),
             last_spindle: m.get("last_spindle").and_then(|v| v.parse().ok()).unwrap_or(0),
             by_prog: m.iter().filter_map(|(k, v)| Some((k.strip_prefix("prog.")?.to_string(), v.parse().ok()?))).collect(),
+            maint_init: m.get("maint_init").is_some_and(|v| v == "true"),
+            maint: {
+                let mut v: Vec<Maint> = Vec::new();
+                for i in 0.. {
+                    let g = |f: &str| m.get(&format!("maint.{i}.{f}")).cloned();
+                    let Some(name) = g("name") else { break };
+                    v.push(Maint {
+                        name,
+                        basis: Basis::from_key(&g("basis").unwrap_or_default()),
+                        interval: g("interval").and_then(|x| x.parse().ok()).unwrap_or(0.0),
+                        last: g("last").and_then(|x| x.parse().ok()).unwrap_or(0.0),
+                        instructions: g("instructions").unwrap_or_default(),
+                    });
+                }
+                v
+            },
             tools: {
                 let mut t: BTreeMap<u32, ToolLife> = BTreeMap::new();
                 for (k, v) in m {
@@ -406,5 +531,32 @@ mod tests {
         let mut big: Vec<HistEntry> = (0..1005).map(|i| e(i % 60, "x")).collect();
         trim_hist(&mut big);
         assert_eq!(big.len(), HIST_MAX);
+    }
+
+    /// Due after the simulated interval; "done" starts again; days counted too.
+    #[test]
+    fn entretien_du_et_fait() {
+        let now = 1_800_000_000;
+        let mut s = Shop::default();
+        s.maint_defaults(now);
+        assert_eq!(s.maint.len(), 4);
+        assert!(s.maint_due(now).is_empty());
+        // 9 h of machining: nothing due; 21 h: rails (20 h) and dust collector (10 h)
+        s.cut_s = 9.0 * 3600.0;
+        assert!(s.maint_due(now).is_empty());
+        s.cut_s = 21.0 * 3600.0;
+        let due = s.maint_due(now);
+        assert_eq!(due.len(), 2, "{due:?}"); // rails (20 h) and dust collector (10 h)
+        let i = s.maint.iter().position(|m| m.interval == 20.0).unwrap();
+        s.maint_done(i, now);
+        assert_eq!(s.maint_due(now).len(), 1);
+        // belts: 30 days later
+        assert!(s.maint_due(now + 31 * 86400).iter().any(|n| n.contains("ourroie") || n.contains("elt")));
+        // kept, and the defaults are not put back
+        let back = Shop::from_kv(&s.to_text().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        assert_eq!(back.maint, s.maint);
+        let mut empty = Shop { maint_init: true, ..Default::default() };
+        empty.maint_defaults(now);
+        assert!(empty.maint.is_empty(), "an emptied list stays empty");
     }
 }

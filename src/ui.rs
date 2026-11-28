@@ -275,15 +275,17 @@ enum MachSub {
     Current,
     Macros,
     Calibration,
+    Maintenance,
 }
 
-const MACH_SUBS: [(MachSub, &str); 6] = [
+const MACH_SUBS: [(MachSub, &str); 7] = [
     (MachSub::Parameters, "PARAMETERS"),
     (MachSub::Setting, "SETTING"),
     (MachSub::Alarms, "ALARMS"),
     (MachSub::Current, "CURRENT COMMANDS"),
     (MachSub::Macros, "MACROS"),
     (MachSub::Calibration, "CALIBRATION"),
+    (MachSub::Maintenance, "MAINTENANCE"),
 ];
 
 /// State of the CALIBRATION page.
@@ -1142,6 +1144,8 @@ enum UiAct {
     ResetParts(Counter),
     ClearHistory,
     ExportHistory,
+    /// Maintenance reminder done: counter from now, noted in the history.
+    MaintDone(usize),
     WriteGrbl,
     RevertGrbl,
     ExportGrbl,
@@ -1283,6 +1287,8 @@ pub struct App {
     hist_filter: Option<&'static str>,
     hist_old_first: bool,
     hist_sel: Option<usize>,
+    /// Maintenance banner closed by the operator (shown again after the next program).
+    maint_hidden: bool,
 
     prog: Option<Prog>,
     edit: Editor,
@@ -1454,6 +1460,7 @@ impl App {
             hist_filter: None,
             hist_old_first: false,
             hist_sel: None,
+            maint_hidden: false,
             prog: None,
             edit: Editor::new(),
             lp: listprog::ListProg::new(),
@@ -1551,6 +1558,11 @@ impl App {
                 crate::shop::Shop { parts: app.settings.parts, ..Default::default() }
             });
             app.history = crate::shop::hist_load(&dir);
+            app.shop.maint_defaults(crate::shop::unix_now());
+            let due = app.shop.maint_due(crate::shop::unix_now());
+            if !due.is_empty() {
+                app.log(t!("[Entretien dû : {}]", "[Maintenance due: {}]", due.join(", ")));
+            }
         }
         app.refresh_ports();
         app.log(tr("Bienvenue. Branche la carte : elle apparaît dans la liste. CONNECT pour te connecter (MORE… : réseau et simulateurs)."));
@@ -2432,6 +2444,15 @@ impl App {
         }
     }
 
+    /// Maintenance due to show: never while a program runs, not after LATER
+    /// (until the next program ends).
+    fn maint_banner(&self) -> Option<Vec<String>> {
+        if self.streaming || self.maint_hidden {
+            return None;
+        }
+        Some(self.shop.maint_due(crate::shop::unix_now())).filter(|d| !d.is_empty())
+    }
+
     /// Batch goal reached: CYCLE START (MEMORY) blocked until RESET BATCH.
     fn goal_block(&self) -> Option<String> {
         self.shop.goal_reached().then(|| {
@@ -2669,6 +2690,12 @@ impl App {
                 }
                 self.cycle_t = None;
                 self.exec_line = None;
+                // between two programs: maintenance due is shown again (never during a program)
+                self.maint_hidden = false;
+                let due = self.shop.maint_due(crate::shop::unix_now());
+                if !due.is_empty() {
+                    self.log(t!("[Entretien dû : {}]", "[Maintenance due: {}]", due.join(", ")));
+                }
             }
             Event::Alarm(n) => {
                 self.alarm = Some(n);
@@ -3354,6 +3381,13 @@ impl App {
                         action: ConfirmAct::ClearHistory,
                     });
                 }
+                UiAct::MaintDone(i) => {
+                    if let Some(name) = self.shop.maint.get(i).map(|m| m.name.clone()) {
+                        self.shop.maint_done(i, crate::shop::unix_now());
+                        self.shop_dirty = true;
+                        self.hist("ENTRETIEN", 0, t!("Fait : {name}", "Done: {name}"));
+                    }
+                }
                 UiAct::ExportHistory => {
                     // dated copy in the data folder, then the export browser (USB key...)
                     let dir = crate::shop::data_dir(&self.settings.data_dir);
@@ -3906,12 +3940,18 @@ impl App {
         }
     }
 
-    /// MACHINE tab: PARAMETERS, SETTING, ALARMS, CURRENT COMMANDS.
+    /// MACHINE tab: PARAMETERS, SETTING, ALARMS, CURRENT COMMANDS, MACROS, CALIBRATION, MAINTENANCE.
     fn screen_machine_tab(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        // wraps on a small screen (Pi 800x480) instead of going off the edge
+        let maint_due = !self.shop.maint_due(crate::shop::unix_now()).is_empty();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for (sub, label) in MACH_SUBS {
-                let badge = (sub == MachSub::Alarms && self.alarm.is_some()).then_some(theme::ETAT_ALARME);
+                let badge = match sub {
+                    MachSub::Alarms if self.alarm.is_some() => Some(theme::ETAT_ALARME),
+                    MachSub::Maintenance if maint_due => Some(AMBER),
+                    _ => None,
+                };
                 if tc::tab(ui, label, "", self.mach_sub == sub, badge, vec2(172.0, 40.0)).clicked() {
                     self.mach_sub = sub;
                 }
@@ -3936,6 +3976,7 @@ impl App {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_current(ui, a));
             }
             MachSub::Macros => self.screen_macros(ui),
+            MachSub::Maintenance => self.screen_maintenance(ui, a),
             MachSub::Calibration => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_calibration(ui, a));
             }
@@ -4599,6 +4640,22 @@ impl App {
         if self.paused {
             banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
                 ui.label(white(tr("SINGLE BLOCK : CYCLE START pour la ligne suivante").into(), 17.0));
+            });
+        }
+        if let Some(due) = self.maint_banner() {
+            banner_frame(ui, Color32::from_rgb(110, 85, 20), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(white(t!("ENTRETIEN DÛ : {}", "MAINTENANCE DUE: {}", due.join(", ")), 16.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if tc::btn(ui, "LATER", vec2(100.0, 40.0), Color32::from_rgb(70, 55, 15), true).clicked() {
+                            self.maint_hidden = true;
+                        }
+                        if tc::btn(ui, "MAINTENANCE", vec2(170.0, 40.0), Color32::from_rgb(70, 55, 15), true).clicked() {
+                            self.screen = Screen::Machine;
+                            self.mach_sub = MachSub::Maintenance;
+                        }
+                    });
+                });
             });
         }
         if self.pause_asked {
@@ -6136,6 +6193,79 @@ impl App {
                 }
             });
         });
+    }
+
+    /// MACHINE › MAINTENANCE: reminders (hours of spindle / powered / machining, or days),
+    /// level of each one, DONE (counter from now, noted in the history), edit, add, remove.
+    fn screen_maintenance(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        use crate::shop::{Basis, Maint};
+        let now = crate::shop::unix_now();
+        ui.horizontal(|ui| {
+            tc::section(ui, &t!("ENTRETIEN", "MAINTENANCE"));
+            if tc::btn(ui, "+ ADD", vec2(120.0, 44.0), tc::ACCENT_BG, true).clicked() {
+                self.shop.maint.push(Maint { name: t!("Nouvel entretien", "New maintenance"), basis: Basis::CutHours, interval: 10.0, instructions: String::new(), last: self.shop.cut_s });
+                self.shop_dirty = true;
+            }
+        });
+        ui.label(RichText::new(t!(
+            "Rappelé au démarrage et entre deux programmes, jamais pendant. DONE remet le compteur à zéro et l'inscrit dans l'historique.",
+            "Shown at start-up and between programs, never during one. DONE resets the counter and notes it in the history."
+        ))
+        .color(DIM));
+        ui.add_space(4.0);
+        let mut done: Option<usize> = None;
+        let mut remove: Option<usize> = None;
+        let shop = self.shop.clone();
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            for i in 0..self.shop.maint.len() {
+                let level = shop.maint_level(&shop.maint[i], now);
+                let m = &mut self.shop.maint[i];
+                tc::card(ui, "", |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if ui.add_sized(vec2(260.0, 40.0), egui::TextEdit::singleline(&mut m.name).font(FontId::proportional(17.0)).vertical_align(egui::Align::Center)).changed() {
+                            self.shop_dirty = true;
+                        }
+                        ui.label(t!("tous les", "every"));
+                        if tc::num_field(ui, &mut m.interval, &NumSpec::new(&t!("Intervalle", "Interval"), 1).range(0.1, 100000.0).width(90.0)) {
+                            self.shop_dirty = true;
+                        }
+                        egui::ComboBox::from_id_salt(("maint-basis", i)).width(190.0).selected_text(RichText::new(m.basis.label()).size(16.0)).show_ui(ui, |ui| {
+                            for b in Basis::ALL {
+                                if ui.selectable_value(&mut m.basis, b, RichText::new(b.label()).size(17.0)).changed() {
+                                    // new basis: its counter starts from now
+                                    done = Some(i);
+                                }
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        let col = if level >= 1.0 { Color32::from_rgb(230, 80, 60) } else if level >= 0.9 { AMBER } else { Color32::from_rgb(60, 170, 90) };
+                        ui.allocate_ui(vec2(260.0, 20.0), |ui| tc::bar(ui, level.min(1.0) as f32, 14.0, col));
+                        ui.label(RichText::new(if level >= 1.0 { t!("DÛ ({:.0} %)", "DUE ({:.0} %)", level * 100.0) } else { format!("{:.0} %", level * 100.0) }).strong().color(col));
+                        if tc::btn(ui, "DONE", vec2(110.0, 44.0), if level >= 1.0 { GREEN } else { CARD_HI }, true).clicked() {
+                            done = Some(i);
+                        }
+                        if tc::btn(ui, "🗑", vec2(48.0, 44.0), Color32::from_rgb(90, 40, 40), true).on_hover_text(tr("Supprimer")).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    if ui
+                        .add(egui::TextEdit::multiline(&mut m.instructions).hint_text(t!("Instructions", "Instructions")).desired_rows(2).desired_width(f32::INFINITY).font(FontId::proportional(15.0)))
+                        .changed()
+                    {
+                        self.shop_dirty = true;
+                    }
+                });
+            }
+        });
+        if let Some(i) = done {
+            a.ui.push(UiAct::MaintDone(i));
+        }
+        if let Some(i) = remove {
+            self.shop.maint.remove(i);
+            self.shop_dirty = true;
+        }
     }
 
     /// MACHINE › ALARMS: history kept on the disk, newest first, filter by type,
@@ -8280,6 +8410,29 @@ mod tests {
         let csv = crate::shop::hist_to_csv(&app.history);
         assert_eq!(crate::shop::hist_from_csv(&csv), app.history, "valid CSV");
         app.send(Cmd::Disconnect);
+    }
+
+    /// Maintenance due after the interval: shown between programs, never during one;
+    /// DONE starts the counter again and is noted in the history.
+    #[test]
+    fn entretien_rappel() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.shop.maint_defaults(crate::shop::unix_now());
+        assert!(app.maint_banner().is_none());
+        app.shop.cut_s += 11.0 * 3600.0; // dust collector: every 10 h of machining
+        assert_eq!(app.maint_banner().map(|d| d.len()), Some(1));
+        app.streaming = true;
+        assert!(app.maint_banner().is_none(), "never during a program");
+        app.streaming = false;
+        app.maint_hidden = true;
+        assert!(app.maint_banner().is_none(), "LATER");
+        app.on_event(Event::FileEnd { ok: true, msg: String::new() });
+        assert!(app.maint_banner().is_some(), "shown again after the program");
+        let i = app.shop.maint.iter().position(|m| m.interval == 10.0).unwrap();
+        act(&mut app, &ctx, UiAct::MaintDone(i));
+        assert!(app.maint_banner().is_none());
+        assert!(app.history.iter().any(|h| h.kind == "ENTRETIEN"));
     }
 
     /// SET G28 / SET G30: same rule for both buttons.
