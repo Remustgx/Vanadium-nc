@@ -180,7 +180,8 @@ pub enum Cmd {
     /// cycle (G81-G89) is finished first.
     PauseFile,
     AbortFile,
-    SetOpts { sb: bool, opt: bool, bd: bool },
+    /// SINGLE BLOCK, OPTION STOP, BLOCK DELETE; M6 left to the controller if it can.
+    SetOpts { sb: bool, opt: bool, bd: bool, m6_native: bool },
     /// RAPIDS 5 %: G0 moves sent as G1 at this feed (mm/min); None = normal rapids.
     SlowRapid(Option<f64>),
     /// Smoothieware: `config-get sd <key>`.
@@ -274,6 +275,8 @@ struct Stream {
     m6_after: Option<Pause>,
     /// Operator pause asked (`Cmd::PauseFile`), taken at the end of the current block.
     pause_req: bool,
+    /// M6 sent to the controller as is (its own tool change), no pause.
+    native_m6: bool,
     /// RAPIDS 5 % (done by the software, below what GRBL offers): G0 → G1 at this feed (mm/min).
     slow_rapid: Option<f64>,
     /// Modal state of the lines sent so far (motion code × 10, G20, F in program units).
@@ -350,6 +353,7 @@ impl Stream {
             tr,
             m6_after: None,
             pause_req: false,
+            native_m6: false,
             slow_rapid: None,
             sent_motion: 0,
             sent_inch: false,
@@ -418,7 +422,7 @@ impl Stream {
                 self.next += 1;
                 continue;
             }
-            let m6 = gcode::has_m(&l, 6.0);
+            let m6 = !self.native_m6 && gcode::has_m(&l, 6.0);
             if m6 {
                 l = gcode::remove_m(&l, 6.0);
             }
@@ -572,6 +576,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     let mut dump_buf: Vec<String> = Vec::new();
     let mut jog: Option<JogEmu> = None;
     let mut wheel = crate::core::wheel::Wheel::new();
+    let mut m6_native = false;
     // modal state seen in $G (Smoothieware jog puts it back)
     let mut modal_inch = false;
     let mut modal_f: Option<f64> = None;
@@ -745,14 +750,17 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                         }
                     }
                 }
-                Ok(Cmd::SetOpts { sb: a, opt: b, bd: c }) => {
+                Ok(Cmd::SetOpts { sb: a, opt: b, bd: c, m6_native: m }) => {
                     sb = a;
                     opt = b;
                     bd = c;
+                    m6_native = m;
                 }
                 Ok(Cmd::StartFile { lines, start, preamble, tool }) => {
                     let mut s = Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()), last_wpos);
                     s.slow_rapid = slow_rapid;
+                    // native M6 only if the controller has it (Capabilities) and the operator wants it
+                    s.native_m6 = m6_native && caps.native_m6;
                     s.sent_inch = modal_inch;
                     s.sent_f = modal_f.unwrap_or(0.0);
                     stream = Some(s);
@@ -1514,5 +1522,19 @@ mod tests {
         s.prepare(false, false, false).unwrap();
         assert!(matches!(s.pending.front(), Some((Kind::StreamSync, _))));
         assert!(matches!(s.waiting, Some(Pause::Operator { next: 3 })));
+    }
+
+    /// M6: native (controller tool change, sent as is) or emulated (pause and
+    /// VANADIUM tool change), depending on the Capabilities and the setting.
+    #[test]
+    fn m6_natif_ou_emule() {
+        let mut e = stream(&["T2M6", "G0X1"], 0, FEATURES);
+        e.prepare(false, false, false).unwrap();
+        assert!(matches!(e.waiting, Some(Pause::ToolChange { tool: 2, .. })), "emulated: pause for the tool change");
+        let mut n = stream(&["T2M6", "G0X1"], 0, FEATURES);
+        n.native_m6 = true;
+        let v = drain(&mut n, false);
+        assert!(v.iter().any(|(_, l)| l.contains("M6")), "native: M6 sent to the controller {v:?}");
+        assert!(!v.iter().any(|(k, _)| *k == Kind::StreamSync), "native: no pause {v:?}");
     }
 }

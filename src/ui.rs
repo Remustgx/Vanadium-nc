@@ -1617,7 +1617,7 @@ impl App {
     }
 
     fn send_opts(&self) {
-        self.send(Cmd::SetOpts { sb: self.sb, opt: self.opt, bd: self.bd });
+        self.send(Cmd::SetOpts { sb: self.sb, opt: self.opt, bd: self.bd, m6_native: self.settings.m6_native });
     }
 
     fn log(&mut self, s: impl Into<String>) {
@@ -1943,9 +1943,26 @@ impl App {
         Some(t!("PROGRAMME BLOQUÉ — {n} lignes incompatibles", "PROGRAM BLOCKED — {n} incompatible lines"))
     }
 
+    /// A program is never streamed to a board on WiFi (dropped packets = ruined part):
+    /// only from its SD card. Wired network (Ethernet) and USB are fine.
+    fn stream_block(&self) -> Option<String> {
+        let net = self.port == TCP_PORT;
+        (net && self.caps.wifi && !self.caps.ethernet).then(|| {
+            t!(
+                "Carte en WiFi : pas d'envoi de programme par le réseau sans fil (lancer depuis la carte SD, ou brancher en USB)",
+                "Board on WiFi: no program streaming over the air (run it from the SD card, or plug in USB)"
+            )
+        })
+    }
+
     fn start_file(&mut self, start: usize, preamble: Vec<String>, tool: u32) {
         if let Some(b) = self.blocked() {
             self.log(format!("[{b}]"));
+            return;
+        }
+        if let Some(w) = self.stream_block().filter(|_| !self.mdi_running) {
+            self.log(format!("[{w}]"));
+            self.hist("PROGRAMME", 0, w);
             return;
         }
         self.sub_at = None;
@@ -3727,7 +3744,7 @@ impl App {
                 let bh = 78.0;
                 // Program blocked: CYCLE START can only resume / continue, not start MEMORY
                 let starts_mem = !self.streaming && !self.paused && self.routine.is_none() && self.screen != Screen::Mdi && self.st.state != "Hold";
-                let why = self.blocked().filter(|_| starts_mem);
+                let why = self.blocked().or_else(|| self.stream_block()).filter(|_| starts_mem);
                 let r = tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c && why.is_none());
                 let r = match why {
                     Some(w) => r.on_disabled_hover_text(t!("{w} : corrige ou commente ces lignes dans EDIT", "{w}: fix or comment out these lines in EDIT")),
@@ -4443,7 +4460,7 @@ impl App {
                     self.restart_line = line1.max(1) as usize - 1;
                 }
             });
-            let why = self.blocked();
+            let why = self.blocked().or_else(|| self.stream_block());
             let r = tc::btn(ui, "RESTART…", vec2(110.0, 44.0), CARD_HI, !run && conn && why.is_none()).on_hover_text(tr("Démarrer à la ligne N : dégagement, modes, outil, broche, approche"));
             let r = match why {
                 Some(w) => r.on_disabled_hover_text(w),
@@ -6105,6 +6122,11 @@ impl App {
                 ui.label(tr("Avance de la manivelle"));
                 feed_edit(ui, tr("Avance de la manivelle"), &mut s.handle_feed, inch);
                 ui.end_row();
+                ui.label(t!("M6 : changement d'outil du contrôleur", "M6: controller tool change"));
+                let native = self.caps.native_m6;
+                ui.add_enabled(native, egui::Checkbox::new(&mut s.m6_native, t!("M6 natif (sinon VANADIUM fait le changement)", "Native M6 (otherwise VANADIUM does the change)")))
+                    .on_disabled_hover_text(t!("Ce contrôleur n'annonce pas de changement d'outil (TC)", "This controller does not report a tool change (TC)"));
+                ui.end_row();
                 ui.label(t!("Retour de pause : dégagement Z", "Pause return: Z clearance"));
                 len_edit(ui, &t!("Dégagement Z du retour de pause", "Pause return Z clearance"), &mut s.pause_clear, inch);
                 ui.end_row();
@@ -7731,6 +7753,30 @@ mod tests {
         act(&mut app, &ctx, UiAct::AskYamlApply);
         let c = app.confirm.take().expect("confirmation");
         assert!(c.text.contains("axes/x/max_travel_mm") && c.text.contains("NON"), "{}", c.text);
+    }
+
+    /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
+    #[test]
+    fn pas_de_streaming_en_wifi() {
+        let mut app = test_app();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.load_text("p.nc".into(), None, "G0 X1\nM30");
+        app.port = TCP_PORT.to_string();
+        app.caps = Capabilities::from_lines(["[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :]", "[OPT:PHS]"]);
+        app.start_file(0, vec![], 0);
+        assert!(!app.streaming, "WiFi: blocked");
+        assert!(app.history.iter().any(|h| h.text.contains("WiFi")));
+        // same board on USB: allowed
+        app.port = "/dev/ttyUSB0".into();
+        app.start_file(0, vec![], 0);
+        assert!(app.streaming);
+        // grblHAL on Ethernet: allowed
+        app.streaming = false;
+        app.port = TCP_PORT.to_string();
+        app.caps = Capabilities::from_lines(["[VER:1.1f.20240101:]", "[NEWOPT:ENUMS,ETH]", "[FIRMWARE:grblHAL]"]);
+        app.start_file(0, vec![], 0);
+        assert!(app.streaming);
     }
 
     /// SET G28 / SET G30: same rule for both buttons.

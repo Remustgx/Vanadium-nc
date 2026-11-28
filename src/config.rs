@@ -62,6 +62,9 @@ pub struct Settings {
     pub parts: u64,
     pub last_dir: String,
     pub current_tool: u32,
+    /// M6 left to the controller when it has its own tool change (grblHAL TC);
+    /// off: VANADIUM pauses the program and runs its tool change.
+    pub m6_native: bool,
     pub probe: ProbeParams,
     /// Machine folder: LIST PROG programs.
     pub prog_dir: String,
@@ -109,6 +112,7 @@ impl Default for Settings {
             parts: 0,
             last_dir: home().to_string_lossy().to_string(),
             current_tool: 0,
+            m6_native: false,
             probe: ProbeParams::default(),
             prog_dir: default_prog_dir(),
             english: true,
@@ -178,7 +182,7 @@ impl Settings {
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right);
-        s += &format!("handle_stop_ms={}\n", self.handle_stop_ms);
+        s += &format!("handle_stop_ms={}\nm6_native={}\n", self.handle_stop_ms, self.m6_native);
         s += &format!("pause_clear={}\npause_slow={}\npause_dwell={}\n", self.pause_clear, self.pause_slow, self.pause_dwell);
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         s += &self.keys.to_text();
@@ -211,6 +215,7 @@ impl Settings {
             parts: m.get("parts").and_then(|v| v.parse().ok()).unwrap_or(0),
             last_dir: m.get("last_dir").map(|v| v.to_string()).unwrap_or(d.last_dir),
             current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
+            m6_native: m.get("m6_native").is_some_and(|v| *v == "true"),
             english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
             nav_right: m.get("nav_right").map(|v| *v == "true").unwrap_or(false),

@@ -71,6 +71,8 @@ pub struct Capabilities {
     pub sd_card: bool,
     /// Board on WiFi: a program is never streamed over the air (SD only).
     pub wifi: bool,
+    /// Wired network (grblHAL `ETH`): streaming over TCP stays allowed.
+    pub ethernet: bool,
     /// Reply not recognized but GRBL-like: safe GRBL 1.1 values are used.
     pub warning: Option<String>,
 }
@@ -102,6 +104,7 @@ impl Default for Capabilities {
             splines_scaling: false,
             sd_card: false,
             wifi: false,
+            ethernet: false,
             warning: None,
         }
     }
@@ -178,6 +181,7 @@ impl Capabilities {
                         "SS" => self.spindle_sync = true,
                         "SD" => self.sd_card = true,
                         "WIFI" => self.wifi = true,
+                        "ETH" => self.ethernet = true,
                         _ => {}
                     }
                 }
