@@ -960,7 +960,8 @@ enum UiAct {
     /// Unit changed in SETTING: send G20 / G21 as soon as possible.
     SyncUnits,
     /// VPS toolpath into the EDIT program: (title, lines, before M30 otherwise at the cursor).
-    VpsInsert(String, Vec<String>, bool),
+    /// VPS toolpath into the program: where (None = EDIT cursor line).
+    VpsInsert(String, Vec<String>, Option<vps::Insert>),
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
     ExportHere(PathBuf, PathBuf),
@@ -1088,6 +1089,8 @@ pub struct App {
     /// Same problems for the EDIT text (lines highlighted in red).
     edit_problems: Vec<Problem>,
     edit_checked: Option<(u64, u64)>,
+    /// EDIT revision that MEMORY holds (EDIT and MEMORY are one program).
+    mem_rev: u64,
     /// Changes on every new check of MEMORY (connection, loading).
     caps_gen: u64,
     /// Last finished position (source line, sub-line) of the program.
@@ -1134,6 +1137,8 @@ pub struct App {
     vps_tpls: Vec<Template>,
     vps_c: vps::Common,
     vps_cache: Option<(String, Result<vps::Generated, String>, Option<Analysis>)>,
+    /// Operations of the program (EDIT revision, list) for the VPS insertions.
+    vps_ops: Option<(u64, Vec<vps::Op>)>,
     vps_gfx: Gfx,
     step_idx: usize,
     h_axis: usize,
@@ -1183,6 +1188,11 @@ impl App {
         cc.egui_ctx.set_style(touch_style((*cc.egui_ctx.style()).clone()));
 
         let (settings, tools) = config::load();
+        Self::build(settings, tools)
+    }
+
+    /// The application without its window (the tests build it with default settings).
+    fn build(settings: config::Settings, tools: Vec<config::Tool>) -> Self {
         crate::i18n::set_english(settings.english);
         let saved = config::snapshot(&settings, &tools);
         let mut app = Self {
@@ -1239,6 +1249,7 @@ impl App {
             problems: vec![],
             edit_problems: vec![],
             edit_checked: None,
+            mem_rev: 0,
             caps_gen: 0,
             sub_at: None,
             emu_view: None,
@@ -1272,6 +1283,7 @@ impl App {
             vps_tpls: Template::defaults(),
             vps_c: vps::Common::default(),
             vps_cache: None,
+            vps_ops: None,
             // VPS: framed on the part (MACHINE shows the whole travel)
             vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: true },
             step_idx: 2,
@@ -1324,7 +1336,7 @@ impl App {
             // web test version: a demo program in MEMORY and the simulator selected
             app.port = SIM_PORT.to_string();
             if let Ok(g) = vps::generate(&app.vps_tpls[1], &app.vps_c) {
-                app.load_text("demo-pocket.nc".into(), None, &g.lines.join("\n"), true);
+                app.load_text("demo-pocket.nc".into(), None, &g.lines.join("\n"));
             }
             app.log(t!(
                 "[Version web : essai avec les simulateurs seulement (pas de port série, rien n'est enregistré)]",
@@ -1501,15 +1513,15 @@ impl App {
                 if let Some(d) = path.parent() {
                     self.settings.last_dir = d.to_string_lossy().to_string();
                 }
-                self.load_text(name, Some(path.to_path_buf()), &text, true);
+                self.load_text(name, Some(path.to_path_buf()), &text);
             }
             Err(e) => self.log(t!("[Impossible d'ouvrir {} : {e}]", "[Cannot open {}: {e}]", path.display())),
         }
     }
 
-    /// Puts a program in MEMORY. If `sync_edit` and EDIT has no pending
-    /// changes, EDIT shows this program too.
-    fn load_text(&mut self, name: String, path: Option<PathBuf>, text: &str, sync_edit: bool) {
+    /// Puts a program in MEMORY, and in EDIT (one program, like a real control).
+    /// The callers ask first when EDIT has unsaved changes (`discard_confirm`).
+    fn load_text(&mut self, name: String, path: Option<PathBuf>, text: &str) {
         if self.streaming {
             self.log(tr("[Programme en cours : MEMORY ne peut pas être changé]"));
             return;
@@ -1519,9 +1531,8 @@ impl App {
         let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
         let how = if an.with_accel { t!(" (vitesses et accélérations du contrôleur)", " (controller speeds and accelerations)") } else { String::new() };
         self.log(t!("[MEMORY : {name}, {} lignes, durée estimée {}{how}]", "[MEMORY: {name}, {} lines, estimated time {}{how}]", raw.len(), fmt_secs(an.total)));
-        if sync_edit && !self.edit.dirty {
-            self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
-        }
+        self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
+        self.mem_rev = self.edit.rev;
         self.prog = Some(Prog { name, path, raw, clean, an });
         self.recheck_mem();
         self.restart_line = 0;
@@ -1531,22 +1542,49 @@ impl App {
         self.sent = 0;
     }
 
+    /// LIST PROG › EDIT: the program goes into MEMORY and EDIT (one program).
     fn edit_open(&mut self, path: &Path) {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                if let Some(d) = path.parent() {
-                    self.settings.last_dir = d.to_string_lossy().to_string();
-                }
-                self.edit.set_doc(name, Some(path.to_path_buf()), text, true);
-                self.edit.status = tr("Ouvert dans EDIT (pas encore dans MEMORY : ENREGISTRER pour l'y charger)").into();
-            }
-            Err(e) => self.edit.status = t!("Impossible d'ouvrir {} : {e}", "Cannot open {}: {e}", path.display()),
+        if self.streaming {
+            self.edit.status = t!("Programme en cours : MEMORY ne peut pas être changé", "Program running: MEMORY cannot be changed");
+            return;
+        }
+        self.load_file(path);
+        if self.edit.path.as_deref() == Some(path) {
+            self.edit.status = t!("Ouvert dans EDIT et MEMORY : {}", "Open in EDIT and MEMORY: {}", self.edit.name);
         }
     }
 
-    /// Saves EDIT to `path`, then reloads the program into MEMORY.
+    /// EDIT changed: MEMORY follows right away (once typing pauses for large
+    /// programs). Not while machining: EDIT is read-only then.
+    fn sync_mem_from_edit(&mut self) {
+        if self.streaming || self.edit.rev == self.mem_rev {
+            return;
+        }
+        if self.edit.last_change.elapsed() < Duration::from_millis(300) {
+            return;
+        }
+        self.mem_rev = self.edit.rev;
+        let e = &self.edit;
+        let raw: Vec<String> = e.text.lines().map(|l| l.trim_end().to_string()).collect();
+        if self.prog.is_none() && raw.iter().all(|l| l.trim().is_empty()) {
+            return;
+        }
+        let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+        let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
+        let n = raw.len();
+        self.prog = Some(Prog { name: e.name.clone(), path: e.path.clone(), raw, clean, an });
+        self.recheck_mem();
+        // the start line stays if it still exists (RESTART after a correction)
+        if self.restart_line >= n {
+            self.restart_line = 0;
+        }
+        self.mem_cache = None;
+        self.exec_line = None;
+        self.acked = 0;
+        self.sent = 0;
+    }
+
+    /// Saves EDIT (= the MEMORY program) to `path`.
     fn edit_write(&mut self, path: &Path) {
         if self.streaming {
             self.edit.status = tr("Programme en cours : enregistrement impossible").into();
@@ -1566,9 +1604,14 @@ impl App {
                 self.edit.dirty = false;
                 self.edit.name = name.clone();
                 self.edit.path = Some(path.to_path_buf());
-                let t = self.edit.text.clone();
-                self.load_text(name, Some(path.to_path_buf()), &t, false);
-                self.edit.status = t!("Enregistré : {} · rechargé dans MEMORY", "Saved: {} · reloaded in MEMORY", path.display());
+                // MEMORY is the same program: only its name / file follow (no new analysis)
+                self.edit.last_change = Instant::now() - Duration::from_secs(10);
+                self.sync_mem_from_edit();
+                if let Some(p) = self.prog.as_mut() {
+                    p.name = name;
+                    p.path = Some(path.to_path_buf());
+                }
+                self.edit.status = t!("Enregistré : {}", "Saved: {}", path.display());
             }
             Err(e) => self.edit.status = t!("Enregistrement impossible : {e}", "Save failed: {e}"),
         }
@@ -2440,7 +2483,14 @@ impl App {
                 }
                 UiAct::OpenFile(p) => {
                     self.browser = None;
-                    self.load_file(&p);
+                    if self.edit.dirty && self.edit.path.as_ref() != Some(&p) {
+                        self.discard_confirm(ConfirmAct::EditOpen(p));
+                    } else if self.edit.dirty {
+                        // same file, changed in EDIT: MEMORY already holds these changes
+                        self.screen = Screen::Memory;
+                    } else {
+                        self.load_file(&p);
+                    }
                 }
                 UiAct::EditNew => {
                     if self.edit.dirty {
@@ -2482,14 +2532,7 @@ impl App {
                     }
                 }
                 UiAct::GotoProblem(l) => {
-                    // EDIT must show the MEMORY program (unless another one is being edited)
-                    if let Some(p) = &self.prog {
-                        let same = self.edit.name == p.name && self.edit.path == p.path;
-                        if !same && !self.edit.dirty {
-                            let text = p.raw.join("\n");
-                            self.edit.set_doc(p.name.clone(), p.path.clone(), text, p.path.is_some());
-                        }
-                    }
+                    // EDIT is the MEMORY program
                     self.screen = Screen::Edit;
                     self.edit.goto_line(l);
                 }
@@ -2543,22 +2586,16 @@ impl App {
                 }
                 UiAct::GotoListProg => self.screen = Screen::ListProg,
                 UiAct::SyncUnits => self.units_pending = true,
-                UiAct::VpsInsert(title, lines, end) => {
+                UiAct::VpsInsert(title, lines, at) => {
                     if self.streaming {
                         continue;
                     }
-                    // EDIT shows the MEMORY program if nothing else is in progress
-                    if let Some(p) = &self.prog {
-                        let same = self.edit.name == p.name && self.edit.path == p.path;
-                        if !same && !self.edit.dirty {
-                            self.edit.set_doc(p.name.clone(), p.path.clone(), p.raw.join("\n"), p.path.is_some());
-                        }
-                    }
-                    let at = if end { vps::Insert::BeforeEnd } else { vps::Insert::AtLine(line_of_char(&self.edit.text, self.edit.cursor.1)) };
+                    // EDIT is the MEMORY program
+                    let at = at.unwrap_or_else(|| vps::Insert::AtLine(line_of_char(&self.edit.text, self.edit.cursor.1)));
                     let (text, n) = vps::insert_block(&self.edit.text, &lines, &title, at);
                     self.edit.replace_text(text);
                     self.edit.goto_line(n);
-                    self.edit.status = t!("Parcours VPS inséré ligne {} : SAVE pour mettre MEMORY à jour", "VPS toolpath inserted at line {}: SAVE to update MEMORY", n + 1);
+                    self.edit.status = t!("Parcours VPS inséré ligne {} (déjà dans MEMORY ; SAVE pour l'écrire dans le fichier)", "VPS toolpath inserted at line {} (already in MEMORY; SAVE to write it to the file)", n + 1);
                     self.log(t!("[VPS : {title} inséré dans {} ligne {}]", "[VPS: {title} inserted into {} at line {}]", self.edit.name, n + 1));
                     self.screen = Screen::Edit;
                 }
@@ -2597,7 +2634,11 @@ impl App {
                 }
                 UiAct::Reload => {
                     if let Some(path) = self.prog.as_ref().and_then(|p| p.path.clone()) {
-                        self.load_file(&path);
+                        if self.edit.dirty {
+                            self.discard_confirm(ConfirmAct::EditOpen(path));
+                        } else {
+                            self.load_file(&path);
+                        }
                     }
                 }
                 UiAct::PrepareRestart => self.prepare_restart(),
@@ -2797,6 +2838,7 @@ impl eframe::App for App {
 
         self.wheel_guard(ctx);
         self.recheck_edit();
+        self.sync_mem_from_edit();
         self.refresh_sub_cache();
         self.sync_units();
         self.poll_report(ctx);
@@ -4244,7 +4286,10 @@ impl App {
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add(egui::Label::new(RichText::new(&p.name).size(20.0).strong().color(TEXT)).truncate());
+                    // EDIT = MEMORY: changes not written to the file yet
+                    let name = if self.edit.dirty { format!("{} ●", p.name) } else { p.name.clone() };
+                    ui.add(egui::Label::new(RichText::new(name).size(20.0).strong().color(TEXT)).truncate())
+                        .on_hover_text(if self.edit.dirty { t!("Modifié dans EDIT, pas encore enregistré dans le fichier (SAVE)", "Changed in EDIT, not saved to the file yet (SAVE)") } else { String::new() });
                     ui.add(egui::Label::new(RichText::new(mode).size(13.5).strong().color(mcol)).extend());
                 });
                 ui.add_space(24.0);
@@ -4934,7 +4979,7 @@ impl App {
                 a.ui.push(UiAct::GotoListProg);
             }
             let save_fill = if e.dirty { GREEN } else { CARD_HI };
-            if tc::btn(ui, "SAVE", vec2(136.0, 44.0), save_fill, can).on_hover_text(tr("Enregistre le fichier et le recharge dans MEMORY")).clicked() {
+            if tc::btn(ui, "SAVE", vec2(136.0, 44.0), save_fill, can).on_hover_text(tr("Écrit le programme dans son fichier (MEMORY a déjà les modifications)")).clicked() {
                 a.ui.push(UiAct::EditSave);
             }
             if tc::btn(ui, "SAVE AS…", vec2(136.0, 44.0), CARD_HI, can).clicked() {
@@ -6864,6 +6909,56 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_app() -> App {
+        // French like the other tests (the language is global)
+        App::build(config::Settings { english: false, ..Default::default() }, vec![])
+    }
+
+    /// EDIT and MEMORY are one program: a change in EDIT is in MEMORY right away,
+    /// SAVE writes the file without a new load, VPS inserts between operations.
+    #[test]
+    fn edit_egal_memory() {
+        let mut app = test_app();
+        let dir = std::env::temp_dir().join(format!("vanadium-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("piece.nc");
+        std::fs::write(&f, "G21 G90\n\n(Pocket)\nT1 M6\nG0 X0\nG1 Z-1 F100\n\n(Contour)\nG0 X10\nM30\n").unwrap();
+        app.load_file(&f);
+        assert_eq!(app.edit.text.lines().count(), 10, "EDIT shows the MEMORY program");
+        assert!(!app.edit.dirty);
+        // typing in EDIT: MEMORY follows (after the typing pause)
+        app.edit.text = app.edit.text.replace("G0 X10", "G0 X20");
+        app.edit.typed();
+        app.edit.last_change = Instant::now() - Duration::from_secs(1);
+        app.sync_mem_from_edit();
+        assert_eq!(app.prog.as_ref().unwrap().raw[8], "G0 X20");
+        assert!(app.edit.dirty, "not written to the file yet");
+        // SAVE: file written, MEMORY keeps the same program
+        app.edit_write(&f);
+        assert!(!app.edit.dirty);
+        assert!(std::fs::read_to_string(&f).unwrap().contains("G0 X20"));
+        assert_eq!(app.prog.as_ref().unwrap().path.as_deref(), Some(f.as_path()));
+        // VPS: after the 1st operation = before "(Contour)"
+        let ops = vps::operations(&app.edit.text);
+        assert_eq!(ops.len(), 2);
+        app.apply(Acts { ui: vec![UiAct::VpsInsert("Trou".into(), vec!["G81 X1 Y1 Z-2 R1".into()], Some(vps::Insert::AtLine(ops[0].end)))], ..Default::default() }, &egui::Context::default());
+        app.edit.last_change = Instant::now() - Duration::from_secs(1);
+        app.sync_mem_from_edit();
+        let raw = &app.prog.as_ref().unwrap().raw;
+        let at = raw.iter().position(|l| l == "G81 X1 Y1 Z-2 R1").expect("inserted in MEMORY");
+        let contour = raw.iter().position(|l| l == "(Contour)").unwrap();
+        assert!(at < contour && at > raw.iter().position(|l| l == "G1 Z-1 F100").unwrap());
+        // opening another file with unsaved changes asks first
+        app.edit.text += "\nG0 Z5";
+        app.edit.typed();
+        let g = dir.join("autre.nc");
+        std::fs::write(&g, "G0 X1\nM30\n").unwrap();
+        app.apply(Acts { ui: vec![UiAct::OpenFile(g.clone())], ..Default::default() }, &egui::Context::default());
+        assert!(app.confirm.is_some(), "confirmation before losing the EDIT changes");
+        assert_ne!(app.prog.as_ref().unwrap().path.as_deref(), Some(g.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn verification_parametres_mpcnc() {
