@@ -66,6 +66,23 @@
 
 All versions: [Releases](https://github.com/Remustgx/Vanadium-nc/releases). Once installed, the app updates itself (**UPDATE** button).
 
+### 🧪 Test your board and tell us if it works!
+VANADIUM NC talks to many boards (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32, FluidNC, Smoothieware), but only one real machine has tried it so far. **Your test helps everyone**: even a plain "it works" is valuable.
+
+1. Plug in your board, CONNECT then POWER UP (homing), try the jog and a small program **dry** (tool up, no part).
+2. Tell us the result: **[✍️ send a board report](https://github.com/Remustgx/Vanadium-nc/issues/new?title=%5BBoard%5D%20&body=%2A%2ABoard%2A%2A%20%28e.g.%20Arduino%20Mega%202560%2C%20BTT%20SKR%2C%20ESP32%E2%80%A6%29%3A%0A%0A%2A%2AFirmware%20and%20version%2A%2A%20%28the%20%22%5BController%3A%20%E2%80%A6%5D%22%20line%20of%20the%20console%20on%20connection%29%3A%0A%0A%2A%2AMachine%2A%2A%20%28e.g.%20MPCNC%2C%203018%2C%20home-made%20mill%29%20and%20number%20of%20axes%3A%0A%0A%2A%2ASystem%2A%2A%20%28Windows%2C%20Ubuntu%2C%20Raspberry%20Pi%2C%20macOS%29%3A%0A%0A%2A%2AWhat%20was%20tried%2A%2A%20%28tick%29%3A%0A-%20%5B%20%5D%20Connection%20and%20POWER%20UP%20%28homing%29%0A-%20%5B%20%5D%20Jog%20%28pad%2C%20handwheel%29%0A-%20%5B%20%5D%20Program%20in%20MEMORY%20up%20to%20M30%0A-%20%5B%20%5D%20Probing%0A-%20%5B%20%5D%20Tool%20change%20%28M6%29%0A-%20%5B%20%5D%20A%20/%20B%20/%20C%20axes%0A%0A%2A%2AResult%2A%2A%3A%20%E2%9C%85%20everything%20works%20/%20%E2%9A%A0%EF%B8%8F%20works%20with%20remarks%20/%20%E2%9D%8C%20does%20not%20work%0A%0A%2A%2ARemarks%2A%2A%3A%0A)** (pre-filled form), or in the app **🐞 REPORT → REQUEST** (version, firmware and system are added automatically).
+3. It does not work? **🐞 REPORT → BUG**, with the last 40 console lines.
+
+| Board · firmware | Machine | Result |
+|---|---|---|
+| Arduino Mega 2560 · grbl-Mega-5X (XYZXY) | the author's MPCNC | ✅ used every day |
+| Arduino Uno / Nano · GRBL 1.1 | — | 🧪 simulator only, to be confirmed |
+| grblHAL (Teensy, STM32, ESP32…), 3 to 6 axes | — | 🧪 simulator only, to be confirmed |
+| Grbl_ESP32 · FluidNC | — | 🧪 simulator only, to be confirmed |
+| Smoothieboard · Smoothieware CNC | — | 🧪 simulator only, to be confirmed |
+
+Each "it works" report adds a row to this table.
+
 **Highlights**
 - GRBL 1.1, grblHAL and Smoothieware (USB, network, built-in simulators), boards detected and named automatically.
 - Program check against what the controller can run; drilling cycles G73/G81–G89 emulated on GRBL 1.1.
