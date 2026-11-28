@@ -523,12 +523,6 @@ struct Prog {
     an: Analysis,
 }
 
-struct Hist {
-    t: Duration,
-    kind: &'static str,
-    code: u32,
-    text: String,
-}
 
 #[derive(Clone, Copy)]
 struct Gfx {
@@ -921,6 +915,7 @@ enum ConfirmAct {
     /// Return from an operator pause (these lines), then resume the program.
     PauseReturn(Vec<String>),
     ResetCounter(Counter),
+    ClearHistory,
     /// M6 to a worn tool: OK = go on, cancel = stop the program.
     WornTool { tool: u32, line: usize },
     /// RESET of the wear of a tool (new cutter).
@@ -1146,6 +1141,7 @@ enum UiAct {
     /// RESET of a counter (after a confirmation): batch, this program, or total.
     ResetParts(Counter),
     ClearHistory,
+    ExportHistory,
     WriteGrbl,
     RevertGrbl,
     ExportGrbl,
@@ -1281,8 +1277,12 @@ pub struct App {
     sub_tr: Option<(usize, u64, Translator)>,
     cool_guess: Option<((bool, bool), Instant)>,
     mdi_lines: Vec<String>,
-    history: Vec<Hist>,
-    t0: Instant,
+    /// History of alarms, errors, stops... (historique.csv), and its filter / selection.
+    history: Vec<crate::shop::HistEntry>,
+    hist_dirty: bool,
+    hist_filter: Option<&'static str>,
+    hist_old_first: bool,
+    hist_sel: Option<usize>,
 
     prog: Option<Prog>,
     edit: Editor,
@@ -1450,7 +1450,10 @@ impl App {
             cool_guess: None,
             mdi_lines: vec![],
             history: vec![],
-            t0: Instant::now(),
+            hist_dirty: false,
+            hist_filter: None,
+            hist_old_first: false,
+            hist_sel: None,
             prog: None,
             edit: Editor::new(),
             lp: listprog::ListProg::new(),
@@ -1547,6 +1550,7 @@ impl App {
                 // first start: the old part counter of settings.txt is kept
                 crate::shop::Shop { parts: app.settings.parts, ..Default::default() }
             });
+            app.history = crate::shop::hist_load(&dir);
         }
         app.refresh_ports();
         app.log(tr("Bienvenue. Branche la carte : elle apparaît dans la liste. CONNECT pour te connecter (MORE… : réseau et simulateurs)."));
@@ -1660,7 +1664,14 @@ impl App {
     }
 
     fn hist(&mut self, kind: &'static str, code: u32, text: String) {
-        self.history.push(Hist { t: self.t0.elapsed(), kind, code, text });
+        let (prog, line) = match &self.prog {
+            Some(p) if self.streaming && !self.mdi_running => (p.name.clone(), Some(self.active_line() + 1)),
+            Some(p) => (p.name.clone(), None),
+            None => (String::new(), None),
+        };
+        self.history.push(crate::shop::HistEntry { date: crate::shop::now_local(), kind: kind.to_string(), code, text, prog, line, mpos: self.st.mpos });
+        crate::shop::trim_hist(&mut self.history);
+        self.hist_dirty = true;
     }
 
     fn next_id(&mut self) -> u64 {
@@ -2405,6 +2416,12 @@ impl App {
                 }
             }
         }
+        if self.hist_dirty && !cfg!(target_arch = "wasm32") && !cfg!(test) {
+            self.hist_dirty = false;
+            if let Err(e) = crate::shop::hist_save(&crate::shop::data_dir(&self.settings.data_dir), &self.history) {
+                self.log(t!("[Historique : sauvegarde impossible : {e}]", "[History: save failed: {e}]"));
+            }
+        }
         let due = self.shop_dirty || self.shop_saved.elapsed() >= Duration::from_secs(60);
         if due && !cfg!(target_arch = "wasm32") && !cfg!(test) {
             self.shop_saved = Instant::now();
@@ -2494,6 +2511,9 @@ impl App {
             Event::Status(s) => {
                 if s.state != "Alarm" {
                     self.alarm = None;
+                }
+                if s.state.starts_with("Door") && !self.st.state.starts_with("Door") {
+                    self.hist("PORTE", 0, t!("Porte de sécurité ouverte ({})", "Safety door open ({})", s.state));
                 }
                 if let Some(p) = self.op_pause.as_mut() {
                     if p.at.is_none() && s.state == "Idle" {
@@ -2883,6 +2903,10 @@ impl App {
                 UiAct::Disconnect => self.send(Cmd::Disconnect),
                 UiAct::CycleStart => self.cycle_start(),
                 UiAct::Reset => {
+                    if self.streaming {
+                        let what = if self.mdi_running { "MDI" } else { "MEMORY" };
+                        self.hist("ARRÊT", 0, t!("RESET pendant le programme ({what})", "RESET while running ({what})"));
+                    }
                     self.send(Cmd::SoftReset);
                     self.routine = None;
                     self.paused = false;
@@ -3190,6 +3214,11 @@ impl App {
                                     self.shop_dirty = true;
                                     self.hist("OUTIL", t, t!("Usure de T{t} remise à zéro", "Wear of T{t} reset"));
                                 }
+                                ConfirmAct::ClearHistory => {
+                                    self.history.clear();
+                                    self.hist_sel = None;
+                                    self.hist_dirty = true;
+                                }
                                 ConfirmAct::ResetCounter(c) => {
                                     match c {
                                         Counter::Batch => self.shop.batch = 0,
@@ -3318,7 +3347,28 @@ impl App {
                     };
                     self.confirm = Some(Confirm { title: t!("Remise à zéro", "Reset"), text: t!("Remettre à zéro {what} ?", "Reset {what}?"), action: ConfirmAct::ResetCounter(c) });
                 }
-                UiAct::ClearHistory => self.history.clear(),
+                UiAct::ClearHistory => {
+                    self.confirm = Some(Confirm {
+                        title: t!("Effacer l'historique", "Clear the history"),
+                        text: t!("Effacer les {} entrées de l'historique ?\n(EXPORT CSV d'abord pour les garder.)", "Clear the {} history entries?\n(EXPORT CSV first to keep them.)", self.history.len()),
+                        action: ConfirmAct::ClearHistory,
+                    });
+                }
+                UiAct::ExportHistory => {
+                    // dated copy in the data folder, then the export browser (USB key...)
+                    let dir = crate::shop::data_dir(&self.settings.data_dir);
+                    let f = dir.join(format!("historique-{}.csv", crate::shop::now_local().replace([' ', ':'], "-")));
+                    match crate::shop::atomic_write(&f, &crate::shop::hist_to_csv(&self.history)) {
+                        Ok(()) => {
+                            self.lp.msg = t!("Historique écrit : {}", "History written: {}", f.display());
+                            self.browse(BrowseFor::Export);
+                            if let Some(b) = &mut self.browser {
+                                b.src = Some(f);
+                            }
+                        }
+                        Err(e) => self.log(t!("[Export impossible : {e}]", "[Export failed: {e}]")),
+                    }
+                }
                 UiAct::WriteGrbl => {
                     let changes: Vec<(u32, f64)> = self
                         .grbl_edit
@@ -6088,37 +6138,102 @@ impl App {
         });
     }
 
+    /// MACHINE › ALARMS: history kept on the disk, newest first, filter by type,
+    /// detail of an entry, export as CSV.
     fn screen_alarms(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         ui.horizontal(|ui| {
             tc::section(ui, tr("ALARMES ET MESSAGES"));
-            if tc::btn(ui, "CLEAR HISTORY", vec2(220.0, 42.0), CARD_HI, true).clicked() {
+            if tc::btn(ui, "EXPORT CSV", vec2(160.0, 46.0), tc::ACCENT_BG, !self.history.is_empty()).clicked() {
+                a.ui.push(UiAct::ExportHistory);
+            }
+            if tc::btn(ui, "CLEAR HISTORY", vec2(200.0, 46.0), CARD_HI, !self.history.is_empty()).clicked() {
                 a.ui.push(UiAct::ClearHistory);
             }
+            ui.label(RichText::new(t!("{} / {} entrées", "{} / {} entries", self.history.len(), crate::shop::HIST_MAX)).color(DIM));
         });
         if let Some(n) = self.alarm {
             ui.label(RichText::new(t!("Alarme active : ALARM:{n}, {}", "Active alarm: ALARM:{n}, {}", protocol::alarm_text(n))).strong().color(Color32::from_rgb(255, 90, 90)));
             ui.label(tr("Pour repartir : $X (déverrouiller) ou ZERO RETURN ($H) si la position est perdue."));
         }
+        if !self.lp.msg.is_empty() {
+            ui.label(RichText::new(&self.lp.msg).color(DIM));
+        }
+        // filter (touch chips) and order
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let kinds: [(Option<&'static str>, String); 8] = [
+                (None, t!("TOUT", "ALL")),
+                (Some("ALARME"), t!("ALARMES", "ALARMS")),
+                (Some("ERREUR"), t!("ERREURS", "ERRORS")),
+                (Some("ARRÊT"), t!("ARRÊTS", "STOPS")),
+                (Some("PROGRAMME"), t!("PROGRAMMES", "PROGRAMS")),
+                (Some("OUTIL"), t!("OUTILS", "TOOLS")),
+                (Some("PAUSE"), "PAUSE".into()),
+                (Some("*"), t!("AUTRES", "OTHERS")),
+            ];
+            for (k, label) in kinds {
+                tc::choice(ui, &mut self.hist_filter, k, &label, vec2(128.0, 44.0));
+            }
+            tc::choice(ui, &mut self.hist_old_first, false, &t!("RÉCENT ↓", "NEWEST ↓"), vec2(130.0, 44.0));
+            tc::choice(ui, &mut self.hist_old_first, true, &t!("ANCIEN ↓", "OLDEST ↓"), vec2(130.0, 44.0));
+        });
+        let main = ["ALARME", "ERREUR", "ARRÊT", "PROGRAMME", "OUTIL", "PAUSE"];
+        let keep = |k: &str, f: Option<&str>| match f {
+            None => true,
+            Some("*") => !main.contains(&k),
+            Some(f) => k == f,
+        };
+        let mut idx: Vec<usize> = (0..self.history.len()).filter(|&i| keep(&self.history[i].kind, self.hist_filter)).collect();
+        if !self.hist_old_first {
+            idx.reverse();
+        }
+        // detail of the chosen entry
+        if let Some(h) = self.hist_sel.and_then(|i| self.history.get(i)).cloned() {
+            tc::card(ui, "", |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}  ·  {}  {}", h.date, tr(&h.kind), if h.code > 0 { h.code.to_string() } else { String::new() })).strong().size(17.0));
+                    if tc::btn(ui, "✕", vec2(46.0, 40.0), CARD_HI, true).clicked() {
+                        self.hist_sel = None;
+                    }
+                });
+                ui.label(RichText::new(&h.text).size(16.0));
+                // explanation of the code (the HELP of #11 will open from here)
+                let why = match h.kind.as_str() {
+                    "ALARME" if h.code > 0 => Some(protocol::alarm_text(h.code)),
+                    "ERREUR" if h.code > 0 => Some(protocol::error_text(h.code)),
+                    _ => None,
+                };
+                if let Some(w) = why {
+                    ui.label(RichText::new(w).color(CYAN));
+                }
+                let line = h.line.map(|l| t!(", ligne {l}", ", line {l}")).unwrap_or_default();
+                if !h.prog.is_empty() {
+                    ui.label(t!("Programme : {}{line}", "Program: {}{line}", h.prog));
+                }
+                ui.monospace(t!("Position machine : X {:.3}  Y {:.3}  Z {:.3}", "Machine position: X {:.3}  Y {:.3}  Z {:.3}", h.mpos[0], h.mpos[1], h.mpos[2]));
+            });
+        }
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            if self.history.is_empty() {
+            if idx.is_empty() {
                 ui.label(tr("Aucune alarme."));
             }
-            for h in self.history.iter().rev() {
-                ui.horizontal(|ui| {
-                    ui.monospace(fmt_secs(h.t.as_secs_f64()));
-                    let col = match h.kind {
-                        "ALARME" => Color32::from_rgb(255, 90, 90),
-                        "ERREUR" | "PROGRAMME" | "ROUTINE" | "SYSTÈME" | "MDI" => AMBER,
-                        "MESURE" => Color32::from_rgb(120, 220, 120),
-                        _ => Color32::LIGHT_GRAY,
-                    };
-                    ui.label(RichText::new(tr(h.kind)).strong().color(col));
-                    if h.code > 0 {
-                        ui.monospace(h.code.to_string());
-                    }
-                    ui.label(&h.text);
-                });
+            for i in idx {
+                let h = &self.history[i];
+                let col = match h.kind.as_str() {
+                    "ALARME" | "ARRÊT" | "PORTE" => Color32::from_rgb(255, 90, 90),
+                    "ERREUR" | "PROGRAMME" | "ROUTINE" | "SYSTÈME" | "MDI" | "OUTIL" => AMBER,
+                    "MESURE" => Color32::from_rgb(120, 220, 120),
+                    _ => Color32::LIGHT_GRAY,
+                };
+                let code = if h.code > 0 { format!(" {}", h.code) } else { String::new() };
+                let line = h.line.map(|l| format!("  L{l}")).unwrap_or_default();
+                let t = format!("{}  {}{code}  {}{line}", h.date, tr(&h.kind), h.text);
+                let sel = self.hist_sel == Some(i);
+                if ui.add(egui::SelectableLabel::new(sel, RichText::new(t).size(15.5).color(col))).clicked() {
+                    self.hist_sel = if sel { None } else { Some(i) };
+                }
             }
         });
     }
@@ -7913,7 +8028,7 @@ mod tests {
     fn pause_jog_retour_simulateur() {
         // long enough to outlast what the controller buffer holds (128 bytes ahead)
         let mut prog = String::from("G21 G90 G17 G54\nG0 X-100 Y-100 Z-10\nS10000 M3\nG1 Z-20 F1200\nG91\n");
-        for i in 0..40 {
+        for i in 0..100 {
             prog += if i % 2 == 0 { "G1 X1\n" } else { "G1 Y0.5\n" };
         }
         prog += "G90\nG1 Z-15\nM5\nM30";
@@ -8141,6 +8256,29 @@ mod tests {
         act(&mut app, &ctx, UiAct::AskResetWear(5));
         act(&mut app, &ctx, UiAct::Confirm(true));
         assert_eq!(app.shop.tools.get(&5).map(|t| (t.cut_s, t.uses)), Some((0.0, 0)));
+        app.send(Cmd::Disconnect);
+    }
+
+    /// Alarm while a program runs: kept with date, program, line and machine position;
+    /// the CSV reads back the same; RESET while running is a "stop" entry.
+    #[test]
+    fn historique_alarme_simulateur() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21 G91\nG1 X10 F300\nG1 X-10\nM30");
+        app.cycle_start();
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Run"));
+        // alarm reported by the controller (like a limit switch)
+        app.on_event(Event::Alarm(1));
+        let h = app.history.last().cloned().expect("entry");
+        assert_eq!((h.kind.as_str(), h.code), ("ALARME", 1));
+        assert_eq!(h.prog, "piece.nc");
+        assert!(h.line.is_some_and(|l| l >= 1), "{h:?}");
+        assert_eq!(h.mpos, app.st.mpos);
+        assert_eq!(h.date.len(), 19);
+        act(&mut app, &ctx, UiAct::Reset);
+        assert_eq!(app.history.last().map(|h| h.kind.as_str()), Some("ARRÊT"));
+        let csv = crate::shop::hist_to_csv(&app.history);
+        assert_eq!(crate::shop::hist_from_csv(&csv), app.history, "valid CSV");
         app.send(Cmd::Disconnect);
     }
 

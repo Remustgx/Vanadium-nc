@@ -197,6 +197,119 @@ impl Shop {
     }
 }
 
+/// One line of the history: alarm, error, stop, blocked program, tool, pause...
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistEntry {
+    /// Local date and time "2026-11-27 14:05:09".
+    pub date: String,
+    pub kind: String,
+    pub code: u32,
+    pub text: String,
+    /// Program in MEMORY and its line (1..) when it happened, if it was running.
+    pub prog: String,
+    pub line: Option<usize>,
+    /// Machine position (mm).
+    pub mpos: [f64; 3],
+}
+
+pub const HIST_FILE: &str = "historique.csv";
+/// Oldest entries removed beyond this.
+pub const HIST_MAX: usize = 1000;
+const HIST_HEAD: &str = "date,type,code,programme,ligne,x,y,z,message";
+
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Splits CSV text into records (quoted fields with commas, quotes, line breaks).
+fn csv_records(text: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let (mut rec, mut field, mut q) = (Vec::new(), String::new(), false);
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        match (c, q) {
+            ('"', true) if it.peek() == Some(&'"') => {
+                field.push('"');
+                it.next();
+            }
+            ('"', _) => q = !q,
+            (',', false) => rec.push(std::mem::take(&mut field)),
+            ('\r', false) => {}
+            ('\n', false) => {
+                rec.push(std::mem::take(&mut field));
+                out.push(std::mem::take(&mut rec));
+            }
+            (c, _) => field.push(c),
+        }
+    }
+    if !field.is_empty() || !rec.is_empty() {
+        rec.push(field);
+        out.push(rec);
+    }
+    out
+}
+
+/// History as CSV (header, oldest first): also the export file.
+pub fn hist_to_csv(h: &[HistEntry]) -> String {
+    let mut s = format!("{HIST_HEAD}\n");
+    for e in h {
+        let line = e.line.map(|l| l.to_string()).unwrap_or_default();
+        s += &format!(
+            "{},{},{},{},{},{:.3},{:.3},{:.3},{}\n",
+            csv_field(&e.date),
+            csv_field(&e.kind),
+            e.code,
+            csv_field(&e.prog),
+            line,
+            e.mpos[0],
+            e.mpos[1],
+            e.mpos[2],
+            csv_field(&e.text)
+        );
+    }
+    s
+}
+
+/// Reads the history file (damaged lines are skipped).
+pub fn hist_from_csv(text: &str) -> Vec<HistEntry> {
+    csv_records(text)
+        .into_iter()
+        .skip(1)
+        .filter(|r| r.len() == 9)
+        .map(|r| HistEntry {
+            date: r[0].clone(),
+            kind: r[1].clone(),
+            code: r[2].parse().unwrap_or(0),
+            prog: r[3].clone(),
+            line: r[4].parse().ok(),
+            mpos: [r[5].parse().unwrap_or(0.0), r[6].parse().unwrap_or(0.0), r[7].parse().unwrap_or(0.0)],
+            text: r[8].clone(),
+        })
+        .collect()
+}
+
+pub fn hist_load(dir: &Path) -> Vec<HistEntry> {
+    let mut h = hist_from_csv(&std::fs::read_to_string(dir.join(HIST_FILE)).unwrap_or_default());
+    trim_hist(&mut h);
+    h
+}
+
+pub fn hist_save(dir: &Path, h: &[HistEntry]) -> std::io::Result<()> {
+    atomic_write(&dir.join(HIST_FILE), &hist_to_csv(h))
+}
+
+/// At most `HIST_MAX` entries: the oldest go.
+pub fn trim_hist(h: &mut Vec<HistEntry>) {
+    if h.len() > HIST_MAX {
+        let n = h.len() - HIST_MAX;
+        h.drain(..n);
+    }
+}
+
 pub fn unix_now() -> i64 {
     chrono::Local::now().timestamp()
 }
@@ -270,5 +383,28 @@ mod tests {
         assert_eq!(t.wear(), Some(1.0), "the highest of the two");
         let back = Shop::from_kv(&s.to_text().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect());
         assert_eq!(back.tools.get(&5), s.tools.get(&5));
+    }
+
+    #[test]
+    fn historique_csv() {
+        let e = |i: usize, text: &str| HistEntry {
+            date: format!("2026-11-27 10:00:{i:02}"),
+            kind: "ALARME".into(),
+            code: 2,
+            text: text.into(),
+            prog: "pièce, v2.nc".into(),
+            line: Some(12),
+            mpos: [-1.5, -2.25, -3.0],
+        };
+        let h = vec![e(1, "Limite logicielle"), e(2, "texte avec \"guillemets\", virgule\net retour")];
+        let csv = hist_to_csv(&h);
+        assert!(csv.starts_with("date,type,code,programme,ligne,x,y,z,message\n"));
+        assert_eq!(csv_records(&csv).len(), 3, "header + 2 records, the line break stays inside its field");
+        assert_eq!(hist_from_csv(&csv), h);
+        // damaged line skipped, no panic
+        assert_eq!(hist_from_csv(&format!("{csv}garbage,1\n")).len(), 2);
+        let mut big: Vec<HistEntry> = (0..1005).map(|i| e(i % 60, "x")).collect();
+        trim_hist(&mut big);
+        assert_eq!(big.len(), HIST_MAX);
     }
 }
