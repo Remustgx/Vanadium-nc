@@ -921,6 +921,10 @@ enum ConfirmAct {
     /// Return from an operator pause (these lines), then resume the program.
     PauseReturn(Vec<String>),
     ResetCounter(Counter),
+    /// M6 to a worn tool: OK = go on, cancel = stop the program.
+    WornTool { tool: u32, line: usize },
+    /// RESET of the wear of a tool (new cutter).
+    ResetWear(u32),
     /// FluidNC: these $/path=value lines, then the config is read again.
     YamlApply(Vec<String>),
     /// FluidNC: $CD=file.
@@ -1137,6 +1141,8 @@ enum UiAct {
     TakeTc,
     Jog(usize, f64),
     ResetZref,
+    /// RESET of the wear of a tool (after a confirmation).
+    AskResetWear(u32),
     /// RESET of a counter (after a confirmation): batch, this program, or total.
     ResetParts(Counter),
     ClearHistory,
@@ -2159,6 +2165,25 @@ impl App {
             self.send(Cmd::ResumeFile);
             return;
         }
+        // worn tool: the program is already stopped at the M6, the operator chooses
+        if let Some(w) = self.shop.tools.get(&tool).and_then(|t| t.wear()).filter(|w| *w >= 1.0) {
+            let m = t!("Outil T{tool} usé ({:.0} % de sa durée de vie)", "Tool T{tool} worn ({:.0} % of its life)", w * 100.0);
+            self.log(format!("[⚠ {m}]"));
+            self.hist("OUTIL", tool, m.clone());
+            self.confirm = Some(Confirm {
+                title: t!("Outil T{tool} usé", "Tool T{tool} worn"),
+                text: t!(
+                    "{m}\n\nOK : continuer avec cet outil.\nAnnuler : arrêter le programme (changer la fraise, puis RESET de l'usure dans TOOL).",
+                    "{m}\n\nOK: go on with this tool.\nCancel: stop the program (change the cutter, then RESET its wear in TOOL)."
+                ),
+                action: ConfirmAct::WornTool { tool, line },
+            });
+            return;
+        }
+        self.on_m6_go(tool, line);
+    }
+
+    fn on_m6_go(&mut self, tool: u32, line: usize) {
         let inch = if self.mdi_running {
             gcode::scan_to(&self.mdi_lines, line).inch
         } else {
@@ -2220,7 +2245,13 @@ impl App {
                         keep = false;
                     }
                 },
-                Step::SetTool(t) => self.settings.current_tool = t,
+                Step::SetTool(t) => {
+                    self.settings.current_tool = t;
+                    if t != 0 {
+                        self.shop.tools.entry(t).or_default().uses += 1;
+                        self.shop_dirty = true;
+                    }
+                }
                 Step::ResumeFile => {
                     self.send(Cmd::ResumeFile);
                     if self.op_pause.as_ref().is_some_and(|p| p.returning) {
@@ -2359,6 +2390,20 @@ impl App {
         }
         if self.streaming && !self.mdi_running && st.state == "Run" {
             self.shop.cut_s += dt;
+        }
+        // tool cutting time: spindle on and feeding (program or MDI)
+        let tool = self.settings.current_tool;
+        if spindle && st.state == "Run" && st.feed > 0.0 && tool != 0 {
+            let t = self.shop.tools.entry(tool).or_default();
+            let before = t.wear();
+            t.cut_s += dt;
+            if let (Some(b), Some(w)) = (before, t.wear()) {
+                if b < crate::shop::WEAR_WARN && w >= crate::shop::WEAR_WARN {
+                    let m = t!("Outil T{tool} à {:.0} % de sa durée de vie", "Tool T{tool} at {:.0} % of its life", w * 100.0);
+                    self.log(format!("[⚠ {m}]"));
+                    self.hist("OUTIL", tool, m);
+                }
+            }
         }
         let due = self.shop_dirty || self.shop_saved.elapsed() >= Duration::from_secs(60);
         if due && !cfg!(target_arch = "wasm32") && !cfg!(test) {
@@ -3099,6 +3144,14 @@ impl App {
                     }
                 }
                 UiAct::PrepareRestart => self.prepare_restart(),
+                UiAct::Confirm(false) if matches!(self.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::WornTool { .. })) => {
+                    if let Some(Confirm { action: ConfirmAct::WornTool { tool, .. }, .. }) = self.confirm.take() {
+                        self.send(Cmd::AbortFile);
+                        let m = t!("Programme arrêté : outil T{tool} usé", "Program stopped: tool T{tool} worn");
+                        self.log(format!("[{m}]"));
+                        self.hist("OUTIL", tool, m);
+                    }
+                }
                 UiAct::Confirm(ok) => {
                     if let Some(cf) = self.confirm.take() {
                         if ok {
@@ -3124,6 +3177,18 @@ impl App {
                                         self.hist("PAUSE", 0, t!("Retour de pause lancé", "Pause return started"));
                                         self.start_routine(tr("RETOUR DE PAUSE").into(), steps, false);
                                     }
+                                }
+                                ConfirmAct::WornTool { tool, line } => {
+                                    self.hist("OUTIL", tool, t!("T{tool} usé : continué par l'opérateur", "T{tool} worn: continued by the operator"));
+                                    self.on_m6_go(tool, line);
+                                }
+                                ConfirmAct::ResetWear(t) => {
+                                    if let Some(l) = self.shop.tools.get_mut(&t) {
+                                        l.cut_s = 0.0;
+                                        l.uses = 0;
+                                    }
+                                    self.shop_dirty = true;
+                                    self.hist("OUTIL", t, t!("Usure de T{t} remise à zéro", "Wear of T{t} reset"));
                                 }
                                 ConfirmAct::ResetCounter(c) => {
                                     match c {
@@ -3238,6 +3303,13 @@ impl App {
                 UiAct::TakeTc => self.settings.tc_pos = self.st.mpos,
                 UiAct::Jog(ax, d) => self.key_jog(ax, d),
                 UiAct::ResetZref => self.settings.z_ref = None,
+                UiAct::AskResetWear(t) => {
+                    self.confirm = Some(Confirm {
+                        title: t!("Usure de T{t}", "Wear of T{t}"),
+                        text: t!("Remettre à zéro l'usure de T{t} (temps de coupe et utilisations) ?\nÀ faire après avoir changé la fraise.", "Reset the wear of T{t} (cutting time and uses)?\nDo it after changing the cutter."),
+                        action: ConfirmAct::ResetWear(t),
+                    });
+                }
                 UiAct::ResetParts(c) => {
                     let what = match c {
                         Counter::Batch => t!("le lot ({} pièces)", "the batch ({} parts)", self.shop.batch),
@@ -5591,6 +5663,48 @@ impl App {
             if tc::btn(ui, "+ ADD TOOL", vec2(200.0, 44.0), tc::ACCENT_BG, true).clicked() {
                 a.ui.push(UiAct::AddTool);
             }
+            // ---- tool life
+            ui.add_space(12.0);
+            tc::section(ui, &t!("DURÉE DE VIE DES OUTILS", "TOOL LIFE"));
+            ui.label(RichText::new(t!(
+                "Temps de coupe : broche en marche et avance en cours. Utilisations : chaque M6 vers l'outil. Avertissement à 90 %, à 100 % le M6 vers l'outil arrête le programme avec un choix.",
+                "Cutting time: spindle on and feeding. Uses: each M6 to the tool. Warning at 90 %, at 100 % the M6 to the tool stops the program with a choice."
+            ))
+            .color(DIM));
+            egui::Grid::new("tool-life").striped(true).num_columns(7).spacing([10.0, 8.0]).show(ui, |ui| {
+                for h in ["T", &t!("Coupe", "Cutting"), &t!("Limite (min)", "Limit (min)"), &t!("Utilisations", "Uses"), &t!("Limite", "Limit"), &t!("Usure", "Wear"), ""] {
+                    ui.label(head(h));
+                }
+                ui.end_row();
+                let nums: Vec<u32> = self.tools.iter().map(|t| t.num).collect();
+                for num in nums {
+                    let l = self.shop.tools.entry(num).or_default();
+                    ui.label(RichText::new(format!("T{num}")).strong());
+                    ui.monospace(crate::shop::fmt_hours(l.cut_s));
+                    if tc::num_field(ui, &mut l.limit_min, &NumSpec::new(&t!("T{num} : limite de coupe (min, 0 = aucune)", "T{num}: cutting limit (min, 0 = none)"), 0).range(0.0, 100000.0).width(90.0)) {
+                        self.shop_dirty = true;
+                    }
+                    ui.monospace(l.uses.to_string());
+                    let mut lu = l.limit_uses as f64;
+                    if tc::num_field(ui, &mut lu, &NumSpec::new(&t!("T{num} : limite d'utilisations (0 = aucune)", "T{num}: uses limit (0 = none)"), 0).range(0.0, 100000.0).width(80.0)) {
+                        l.limit_uses = lu.max(0.0) as u64;
+                        self.shop_dirty = true;
+                    }
+                    match l.wear() {
+                        Some(w) => {
+                            let col = if w >= 1.0 { Color32::from_rgb(255, 90, 90) } else if w >= crate::shop::WEAR_WARN { AMBER } else { TEXT };
+                            ui.monospace(RichText::new(format!("{:.0} %", w * 100.0)).strong().color(col));
+                        }
+                        None => {
+                            ui.label(RichText::new("—").color(DIM));
+                        }
+                    }
+                    if tc::btn(ui, "RESET", vec2(90.0, 40.0), CARD_HI, true).clicked() {
+                        a.ui.push(UiAct::AskResetWear(num));
+                    }
+                    ui.end_row();
+                }
+            });
         });
     }
 
@@ -7778,6 +7892,7 @@ mod tests {
         while Instant::now() < end {
             app.poll_events();
             app.tick_routine();
+            app.shop_tick();
             if done(app) {
                 return true;
             }
@@ -7990,6 +8105,42 @@ mod tests {
         assert_eq!(app.shop.batch, 0);
         app.cycle_start();
         assert!(app.streaming);
+        app.send(Cmd::Disconnect);
+    }
+
+    /// Tool cutting time only with the spindle on and feeding; M6 to a worn tool:
+    /// the program stops at the M6 with a choice, cancel = program stopped.
+    #[test]
+    fn usure_outil_simulateur() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21 G91\nG1 X5 F600\nG1 X-5\nM30");
+        app.settings.current_tool = 5;
+        let run = |app: &mut App| {
+            assert!(pump(app, &ctx, 5, |a| a.st.state == "Idle"));
+            app.cycle_start();
+            assert!(app.streaming, "started");
+            assert!(pump(app, &ctx, 15, |a| !a.streaming), "end");
+        };
+        run(&mut app);
+        let cut = |app: &App| app.shop.tools.get(&5).map_or(0.0, |t| t.cut_s);
+        assert!(cut(&app) < 0.05, "spindle off: no cutting time ({})", cut(&app));
+        app.load_text("piece.nc".into(), None, "G21 G91\nS10000 M3\nG1 X5 F600\nG1 X-5\nM5\nM30");
+        run(&mut app);
+        assert!(cut(&app) > 0.5, "spindle on and feeding: {}", cut(&app));
+        // limit reached
+        app.shop.tools.get_mut(&5).unwrap().limit_min = 0.001;
+        app.settings.current_tool = 1;
+        app.load_text("piece.nc".into(), None, "T5 M6\nG0 X1\nM30");
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+        app.cycle_start();
+        assert!(pump(&mut app, &ctx, 10, |a| matches!(a.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::WornTool { tool: 5, .. }))), "stop at the M6 of the worn tool");
+        act(&mut app, &ctx, UiAct::Confirm(false));
+        assert!(pump(&mut app, &ctx, 5, |a| !a.streaming), "cancel: program stopped");
+        assert!(app.history.iter().any(|h| h.text.contains("T5")));
+        // RESET of the wear (confirmed)
+        act(&mut app, &ctx, UiAct::AskResetWear(5));
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert_eq!(app.shop.tools.get(&5).map(|t| (t.cut_s, t.uses)), Some((0.0, 0)));
         app.send(Cmd::Disconnect);
     }
 

@@ -500,6 +500,13 @@ impl Sim {
     fn process_lines(&mut self) {
         while !self.blocked && self.q.len() < 15 {
             let Some(l) = self.lines.pop_front() else { break };
+            // like GRBL: a spindle / coolant change waits for the moves before it
+            let u = l.to_uppercase();
+            let syncs = !u.trim_start().starts_with('$') && words(&u.chars().filter(|c| !c.is_whitespace()).collect::<String>()).iter().any(|(c, v)| *c == 'M' && matches!(*v as i32, 3 | 4 | 5 | 7 | 8 | 9));
+            if syncs && !self.q.is_empty() {
+                self.lines.push_front(l);
+                break;
+            }
             match self.exec(&l) {
                 Ok(true) => self.say("ok"),
                 Ok(false) => {} // "ok" sent at the end of the synchronized move
@@ -1116,5 +1123,17 @@ mod tests {
         let o = run(&mut s, 20);
         let mpos = o.split("MPos:").nth(1).and_then(|r| r.split('|').next()).unwrap_or("");
         assert_eq!(mpos.split(',').count(), 5, "{o}");
+    }
+
+    /// Like GRBL: M5 waits for the moves before it (the spindle turns during the cut).
+    #[test]
+    fn broche_synchronisee() {
+        let mut s = Sim::new();
+        run(&mut s, 20);
+        s.send(b"$X\nG21 G91\nS10000 M3\nG1 X5 F600\nG1 X-5\nM5\n").unwrap();
+        run(&mut s, 200);
+        s.send(b"?").unwrap();
+        let o = run(&mut s, 30);
+        assert!(o.contains("|FS:600,10000"), "spindle still on during the moves: {o}");
     }
 }

@@ -96,7 +96,35 @@ pub struct Shop {
     pub cut_s: f64,
     /// Last time the spindle turned (Unix seconds, 0 = never).
     pub last_spindle: i64,
+    /// Wear of each tool (by number).
+    pub tools: BTreeMap<u32, ToolLife>,
 }
+
+/// Tool life: cutting time (spindle on and feeding) and uses (M6 to this tool),
+/// each with an optional limit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolLife {
+    pub cut_s: f64,
+    pub uses: u64,
+    /// Limits: minutes of cutting, number of uses (0 = none).
+    pub limit_min: f64,
+    pub limit_uses: u64,
+}
+
+impl ToolLife {
+    /// Wear 0..1+ (highest of the two limits); None without a limit.
+    pub fn wear(&self) -> Option<f64> {
+        let a = (self.limit_min > 0.0).then(|| self.cut_s / 60.0 / self.limit_min);
+        let b = (self.limit_uses > 0).then(|| self.uses as f64 / self.limit_uses as f64);
+        match (a, b) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            (x, y) => x.or(y),
+        }
+    }
+}
+
+/// Warning from 90 %, alarm at 100 %.
+pub const WEAR_WARN: f64 = 0.9;
 
 pub const SHOP_FILE: &str = "atelier.txt";
 
@@ -108,6 +136,9 @@ impl Shop {
         );
         for (k, v) in &self.by_prog {
             s += &format!("prog.{k}={v}\n");
+        }
+        for (n, t) in &self.tools {
+            s += &format!("tool.{n}.cut_s={:.0}\ntool.{n}.uses={}\ntool.{n}.limit_min={}\ntool.{n}.limit_uses={}\n", t.cut_s, t.uses, t.limit_min, t.limit_uses);
         }
         s
     }
@@ -124,6 +155,23 @@ impl Shop {
             cut_s: f("cut_s"),
             last_spindle: m.get("last_spindle").and_then(|v| v.parse().ok()).unwrap_or(0),
             by_prog: m.iter().filter_map(|(k, v)| Some((k.strip_prefix("prog.")?.to_string(), v.parse().ok()?))).collect(),
+            tools: {
+                let mut t: BTreeMap<u32, ToolLife> = BTreeMap::new();
+                for (k, v) in m {
+                    let Some(rest) = k.strip_prefix("tool.") else { continue };
+                    let Some((n, field)) = rest.split_once('.') else { continue };
+                    let Ok(n) = n.parse::<u32>() else { continue };
+                    let e = t.entry(n).or_default();
+                    match field {
+                        "cut_s" => e.cut_s = v.parse().unwrap_or(0.0),
+                        "uses" => e.uses = v.parse().unwrap_or(0),
+                        "limit_min" => e.limit_min = v.parse().unwrap_or(0.0),
+                        "limit_uses" => e.limit_uses = v.parse().unwrap_or(0),
+                        _ => {}
+                    }
+                }
+                t
+            },
         }
     }
 
@@ -207,5 +255,20 @@ mod tests {
         assert_eq!(back.by_prog.get("b c.nc"), Some(&1));
         assert_eq!((back.goal, back.batch), (2, 3));
         assert_eq!(back.spindle_s, 3600.0);
+    }
+
+    #[test]
+    fn usure_des_outils() {
+        let mut s = Shop::default();
+        let t = s.tools.entry(5).or_default();
+        assert_eq!(t.wear(), None, "no limit: no wear");
+        t.limit_min = 10.0;
+        t.cut_s = 9.0 * 60.0;
+        assert!((t.wear().unwrap() - 0.9).abs() < 1e-9);
+        t.limit_uses = 4;
+        t.uses = 4;
+        assert_eq!(t.wear(), Some(1.0), "the highest of the two");
+        let back = Shop::from_kv(&s.to_text().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        assert_eq!(back.tools.get(&5), s.tools.get(&5));
     }
 }
