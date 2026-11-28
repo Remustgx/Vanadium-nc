@@ -76,10 +76,10 @@ VANADIUM NC parle à beaucoup de cartes (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_E
 | Carte · firmware | Machine | Résultat |
 |---|---|---|
 | Arduino Mega 2560 · grbl-Mega-5X (XYZXY) | MPCNC de l'auteur | ✅ utilisée tous les jours |
-| Arduino Uno / Nano · GRBL 1.1 | — | 🧪 simulateur seulement, à confirmer |
-| grblHAL (Teensy, STM32, ESP32…), 3 à 6 axes | — | 🧪 simulateur seulement, à confirmer |
-| Grbl_ESP32 · FluidNC | — | 🧪 simulateur seulement, à confirmer |
-| Smoothieboard · Smoothieware CNC | — | 🧪 simulateur seulement, à confirmer |
+| Arduino Uno / Nano · GRBL 1.1 | — | 🧪 à tester par vous, j'attends votre retour |
+| grblHAL (Teensy, STM32, ESP32…), 3 à 6 axes | — | 🧪 à tester par vous, j'attends votre retour |
+| Grbl_ESP32 · FluidNC | — | 🧪 à tester par vous, j'attends votre retour |
+| Smoothieboard · Smoothieware CNC | — | 🧪 à tester par vous, j'attends votre retour |
 
 Chaque rapport « ça fonctionne » ajoute une ligne à ce tableau.
 
