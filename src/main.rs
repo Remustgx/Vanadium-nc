@@ -2,6 +2,7 @@
 
 #[macro_use]
 mod i18n;
+mod backup;
 mod calib;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;

@@ -3,6 +3,7 @@
 //! secondary screens: GRAPHICS, CURRENT COMMANDS, ALARMS, SOFTWARE SETTING,
 //! MACHINE PARAMETERS (Alt + 1 to 5); operator panel and handwheel.
 
+use crate::backup;
 use crate::calib;
 use crate::i18n::tr;
 use crate::config::{self, Settings, Tool};
@@ -617,6 +618,8 @@ enum BrowseFor {
     SaveAs,
     /// File attached to a REPORT (any file)
     Attach,
+    /// Software parameters to import (.vanadium)
+    Params,
 }
 
 /// config.txt editor: the file of the SD card mounted by the computer (editable),
@@ -709,6 +712,23 @@ impl Default for ReportForm {
     }
 }
 
+/// Parameter file read for IMPORT, and what the operator takes from it.
+struct ImportPlan {
+    path: PathBuf,
+    bundle: backup::Bundle,
+    /// Settings, tools, macros, shop data, work offsets.
+    take: [bool; 5],
+}
+
+impl ImportPlan {
+    fn new(path: PathBuf, bundle: backup::Bundle) -> Self {
+        let b = &bundle;
+        // work offsets go into the controller: only when asked
+        let take = [b.settings.is_some(), b.tools.is_some(), !b.macros.is_empty(), b.shop.is_some(), false];
+        Self { path, bundle, take }
+    }
+}
+
 struct Browser {
     dir: PathBuf,
     entries: Vec<(String, bool)>,
@@ -719,7 +739,9 @@ struct Browser {
 
 impl Browser {
     fn new(dir: PathBuf, purpose: BrowseFor, name: String) -> Self {
-        let exts = [".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci"];
+        let gcode = [".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci"];
+        let params = [".vanadium"];
+        let exts: &[&str] = if purpose == BrowseFor::Params { &params } else { &gcode };
         let mut entries: Vec<(String, bool)> = std::fs::read_dir(&dir)
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
@@ -1239,6 +1261,11 @@ enum UiAct {
     WriteGrbl,
     RevertGrbl,
     ExportGrbl,
+    /// Software parameters: export to a file, choose a file to import, apply the import.
+    ExportParams,
+    ImportParams,
+    ParamsFile(PathBuf),
+    ApplyImport,
     /// Opens EDIT at this line of the MEMORY program (compatibility problem).
     GotoProblem(usize),
     /// EDIT: comments out the line under the cursor.
@@ -1477,6 +1504,8 @@ pub struct App {
     need_tlo: bool,
     probe_kind: ProbeKind,
     browser: Option<Browser>,
+    /// Parameter file read, waiting for the operator's choices (IMPORT).
+    import_plan: Option<ImportPlan>,
     confirm: Option<Confirm>,
     last_offsets_req: Instant,
 }
@@ -1642,6 +1671,7 @@ impl App {
             need_tlo: false,
             probe_kind: ProbeKind::SurfaceZ,
             browser: None,
+            import_plan: None,
             confirm: None,
             last_offsets_req: Instant::now(),
         };
@@ -1981,7 +2011,7 @@ impl App {
     fn browse(&mut self, purpose: BrowseFor) {
         let last = PathBuf::from(&self.settings.last_dir);
         let d = match purpose {
-            BrowseFor::Import | BrowseFor::Export => last,
+            BrowseFor::Import | BrowseFor::Export | BrowseFor::Params => last,
             BrowseFor::SaveAs => self.edit.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.prog_dir()),
             // screenshots are in ~/Pictures/Screenshots on Ubuntu
             BrowseFor::Attach => {
@@ -3617,6 +3647,34 @@ impl App {
                     self.log(t!("[{} paramètre(s) machine écrit(s)]", "[{} machine parameter(s) written]", changes.len()));
                 }
                 UiAct::RevertGrbl => self.grbl_edit = self.grbl.clone(),
+                UiAct::ExportParams => match self.write_params(&config::dir(), "vanadium-parametres") {
+                    // dated file in the settings folder, then COPY OUT (USB key...)
+                    Ok(f) => {
+                        self.log(t!("[Paramètres exportés : {}]", "[Parameters exported: {}]", f.display()));
+                        self.browse(BrowseFor::Export);
+                        if let Some(b) = &mut self.browser {
+                            b.src = Some(f);
+                        }
+                    }
+                    Err(e) => self.log(t!("[Export impossible : {e}]", "[Export failed: {e}]")),
+                },
+                UiAct::ImportParams => self.browse(BrowseFor::Params),
+                UiAct::ParamsFile(p) => {
+                    self.browser = None;
+                    match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| backup::Bundle::parse(&t)) {
+                        Ok(bundle) => self.import_plan = Some(ImportPlan::new(p, bundle)),
+                        Err(e) => self.log(t!("[Import impossible ({}) : {e}]", "[Import failed ({}): {e}]", p.display())),
+                    }
+                }
+                UiAct::ApplyImport => {
+                    if let Some(plan) = self.import_plan.take() {
+                        let done = self.apply_import(&plan, &config::dir());
+                        for l in &done {
+                            self.log(format!("[{l}]"));
+                        }
+                        self.hist("SYSTÈME", 0, t!("Paramètres importés depuis {} : {}", "Parameters imported from {}: {}", plan.path.display(), done.join(" · ")));
+                    }
+                }
                 UiAct::ExportGrbl => {
                     let secs = web_time::SystemTime::now()
                         .duration_since(web_time::UNIX_EPOCH)
@@ -7135,6 +7193,22 @@ impl App {
         let rot: Vec<usize> = self.axes().iter().filter_map(|x| x.rot()).collect();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             tc::section(ui, tr("SETTING LOGICIEL"));
+            ui.horizontal(|ui| {
+                let free = !self.streaming;
+                if tc::btn(ui, "EXPORT", vec2(150.0, 44.0), CARD_HI, free)
+                    .on_hover_text(t!(
+                        "Tous les paramètres du logiciel dans un fichier .vanadium : réglages, outils, macros, données d'atelier, décalages lus",
+                        "All the software parameters in a .vanadium file: settings, tools, macros, shop data, offsets read"
+                    ))
+                    .clicked()
+                {
+                    a.ui.push(UiAct::ExportParams);
+                }
+                if tc::btn(ui, "IMPORT", vec2(150.0, 44.0), CARD_HI, free).on_hover_text(t!("Reprendre les paramètres d'un fichier .vanadium", "Take the parameters from a .vanadium file")).clicked() {
+                    a.ui.push(UiAct::ImportParams);
+                }
+                ui.label(RichText::new(t!("sauvegarde, autre ordinateur, réinstallation", "backup, another computer, reinstall")).color(DIM));
+            });
             ui.label(RichText::new(tr("Réglages de ce programme, enregistrés sur l'ordinateur (~/.config/grbl-sender/). Les réglages de la carte GRBL sont dans PARAMÈTRES.")).color(DIM));
             let s = &mut self.settings;
             egui::Grid::new("set").striped(true).num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
@@ -8584,6 +8658,177 @@ impl App {
         }
     }
 
+    /// Everything the software keeps, for EXPORT.
+    fn params_bundle(&self) -> backup::Bundle {
+        let order = ["G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3"];
+        backup::Bundle {
+            version: report::VERSION.into(),
+            date: crate::shop::now_local(),
+            settings: Some(self.settings.to_text()),
+            tools: Some(config::tools_to_text(&self.tools)),
+            shop: Some(self.shop.to_text()),
+            // only the macros edited in MACHINE > MACROS (the others are the defaults)
+            macros: self.macros.iter().filter_map(|(id, (_, saved))| saved.clone().map(|t| (id.to_string(), t))).collect(),
+            // the offsets read from the controller ($#), if it was connected
+            offsets: order
+                .iter()
+                .filter_map(|k| self.offsets.get(*k).map(|v| (k.to_string(), *v, self.rot_offsets.get(*k).copied().unwrap_or([0.0; 3]))))
+                .collect(),
+        }
+    }
+
+    /// Writes the parameters to `<dir>/<prefix>-<date>.vanadium`.
+    fn write_params(&self, dir: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let f = dir.join(format!("{prefix}-{}.{}", crate::shop::now_local().replace([' ', ':'], "-"), backup::EXT));
+        crate::shop::atomic_write(&f, &self.params_bundle().to_text())?;
+        Ok(f)
+    }
+
+    /// Applies the parts chosen in `plan`, after a copy of the current parameters in
+    /// `backup_dir` (no copy, no import). Returns what was done, for the console.
+    fn apply_import(&mut self, plan: &ImportPlan, backup_dir: &Path) -> Vec<String> {
+        let b = &plan.bundle;
+        let mut done = vec![];
+        match self.write_params(backup_dir, "avant-import") {
+            Ok(f) => done.push(t!("copie des paramètres d'avant : {}", "copy of the previous parameters: {}", f.display())),
+            Err(e) => return vec![t!("import annulé : copie de sauvegarde impossible ({e})", "import cancelled: backup copy failed ({e})")],
+        }
+        if let (true, Some(t)) = (plan.take[0], &b.settings) {
+            let old = self.settings.clone();
+            let mut s = Settings::from_text(t);
+            // this computer's own: port, last folder, folders that do not exist here
+            s.port = old.port.clone();
+            s.baud = old.baud;
+            s.last_dir = old.last_dir.clone();
+            if !Path::new(&s.prog_dir).is_dir() {
+                s.prog_dir = old.prog_dir.clone();
+            }
+            if !s.data_dir.trim().is_empty() && !Path::new(&s.data_dir).is_dir() {
+                s.data_dir = old.data_dir.clone();
+            }
+            crate::i18n::set_english(s.english);
+            self.settings = s;
+            self.units_pending = true;
+            done.push(t!("réglages", "settings"));
+        }
+        if let (true, Some(t)) = (plan.take[1], &b.tools) {
+            let v = config::tools_from_text(t);
+            if !v.is_empty() {
+                done.push(t!("table d'outils ({} outils)", "tool table ({} tools)", v.len()));
+                self.tools = v;
+            }
+        }
+        if plan.take[2] {
+            let mut n = 0;
+            for (id, text) in &b.macros {
+                // only the macros this version knows
+                let Some((_, entry)) = self.macros.iter_mut().find(|(k, _)| **k == id.as_str()) else { continue };
+                if !cfg!(test) && !self.dry {
+                    if let Err(e) = config::save_macro(id, text) {
+                        done.push(t!("macro {id} : {e}", "macro {id}: {e}"));
+                        continue;
+                    }
+                }
+                *entry = (text.clone(), Some(text.clone()));
+                n += 1;
+            }
+            done.push(t!("{n} macro(s)", "{n} macro(s)"));
+        }
+        if let (true, Some(t)) = (plan.take[3], &b.shop) {
+            let kv = t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+            self.shop = crate::shop::Shop::from_kv(&kv);
+            self.shop_dirty = true;
+            done.push(t!("données d'atelier", "shop data"));
+        }
+        if plan.take[4] && !b.offsets.is_empty() {
+            if self.offsets_writable() {
+                let rot = self.caps.rotary();
+                let mut n = 0;
+                for (k, l, r) in &b.offsets {
+                    let Some(i) = wcs_index(k).filter(|i| *i < 6 || self.caps.extra_wcs) else { continue };
+                    let mut line = format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", i + 1, l[0], l[1], l[2]);
+                    for (j, c) in ['A', 'B', 'C'].iter().enumerate().filter(|(j, _)| rot[*j]) {
+                        line += &format!("{c}{:.4}", r[j]);
+                    }
+                    self.send_mm(line);
+                    n += 1;
+                }
+                self.send(Cmd::Hidden("$#".into()));
+                done.push(t!("{n} décalage(s) écrit(s) dans le contrôleur", "{n} work offset(s) written to the controller"));
+            } else {
+                done.push(t!("décalages NON écrits : machine non connectée ou pas à l'arrêt", "work offsets NOT written: machine not connected or not stopped"));
+            }
+        }
+        done
+    }
+
+    /// Work offsets can be written now (G10 L2): connected, idle, no program.
+    fn offsets_writable(&self) -> bool {
+        self.connected() && self.can_move() && !self.streaming
+    }
+
+    /// IMPORT window: what the file holds, a box per part, APPLY / CANCEL.
+    fn import_window(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        let writable = self.offsets_writable();
+        let Some(plan) = &mut self.import_plan else { return };
+        let b = &plan.bundle;
+        let mut open = true;
+        let mut cancel = false;
+        egui::Window::new(RichText::new(t!("IMPORT DES PARAMÈTRES", "PARAMETER IMPORT")).strong())
+            .id(egui::Id::new("import-window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(620.0);
+                ui.label(RichText::new(plan.path.display().to_string()).monospace().color(DIM));
+                ui.label(t!("Exporté par VANADIUM NC {} le {}", "Exported by VANADIUM NC {} on {}", b.version, b.date));
+                ui.add_space(8.0);
+                let macro_names: Vec<&str> = b.macros.iter().map(|(n, _)| n.as_str()).collect();
+                let offs: Vec<&str> = b.offsets.iter().map(|(n, _, _)| n.as_str()).collect();
+                let rows = [
+                    (b.settings.is_some(), t!("Réglages et préférences (SETTING, palpage, clavier, axes rotatifs…)", "Settings and preferences (SETTING, probing, keyboard, rotary axes…)")),
+                    (b.tools.is_some(), t!("Table d'outils", "Tool table")),
+                    (!b.macros.is_empty(), t!("Macros modifiées : {}", "Edited macros: {}", if macro_names.is_empty() { "—".to_string() } else { macro_names.join(", ") })),
+                    (b.shop.is_some(), t!("Données d'atelier : compteurs, usure des outils, entretien", "Shop data: counters, tool wear, maintenance")),
+                    (!b.offsets.is_empty() && writable, t!("Décalages de travail {} : écrits dans le contrôleur (G10 L2)", "Work offsets {}: written to the controller (G10 L2)", if offs.is_empty() { "—".to_string() } else { offs.join(" ") })),
+                ];
+                for (k, (avail, label)) in rows.into_iter().enumerate() {
+                    if !avail {
+                        plan.take[k] = false;
+                    }
+                    ui.add_enabled(avail, egui::Checkbox::new(&mut plan.take[k], RichText::new(label).size(16.0)));
+                }
+                if !b.offsets.is_empty() && !writable {
+                    ui.label(RichText::new(t!(
+                        "Décalages : connecte la machine et mets-la à l'arrêt pour pouvoir les écrire.",
+                        "Work offsets: connect the machine and stop it to be able to write them."
+                    ))
+                    .color(AMBER));
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(t!(
+                    "Avant l'import, les paramètres actuels sont copiés dans « avant-import-….vanadium » (dossier des réglages). Le port et les dossiers propres à cet ordinateur sont gardés.",
+                    "Before the import, the current parameters are copied to “avant-import-….vanadium” (settings folder). The port and this computer's own folders are kept."
+                ))
+                .color(DIM));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if tc::btn(ui, "APPLY", vec2(180.0, 50.0), GREEN, plan.take.iter().any(|t| *t)).clicked() {
+                        a.ui.push(UiAct::ApplyImport);
+                    }
+                    if tc::btn(ui, "CANCEL", vec2(150.0, 50.0), CARD_HI, true).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if !open || cancel {
+            self.import_plan = None;
+        }
+    }
+
     fn report_firmware(&self) -> String {
         if self.connected() && !self.caps.version.is_empty() {
             self.caps.summary()
@@ -8613,6 +8858,7 @@ impl App {
 
     fn windows(&mut self, ctx: &egui::Context, a: &mut Acts) {
         self.report_window(ctx, a);
+        self.import_window(ctx, a);
         self.smoothie_file_window(ctx, a);
         let mut close_browser = false;
         if let Some(b) = &mut self.browser {
@@ -8623,6 +8869,7 @@ impl App {
                 BrowseFor::Export => t!("COPY OUT : {}", "COPY OUT: {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
                 BrowseFor::SaveAs => tr("Enregistrer sous").to_string(),
                 BrowseFor::Attach => t!("REPORT : joindre un fichier", "REPORT: attach a file"),
+                BrowseFor::Params => t!("IMPORT : fichier de paramètres (.vanadium)", "IMPORT: parameter file (.vanadium)"),
             };
             // normal-size title (a big title overflowed onto the content), height limited to the screen
             let max_h = (ctx.screen_rect().height() - 140.0).max(300.0);
@@ -8686,7 +8933,11 @@ impl App {
                     egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                             if b.entries.is_empty() {
-                                ui.label(if b.purpose == BrowseFor::Attach { t!("Dossier vide.", "Empty folder.") } else { tr("Aucun dossier ni fichier G-code ici.").to_string() });
+                                ui.label(match b.purpose {
+                                    BrowseFor::Attach => t!("Dossier vide.", "Empty folder."),
+                                    BrowseFor::Params => t!("Aucun dossier ni fichier .vanadium ici.", "No folder or .vanadium file here."),
+                                    _ => tr("Aucun dossier ni fichier G-code ici.").to_string(),
+                                });
                             }
                             for (name, is_dir) in &b.entries {
                                 let label = if *is_dir { format!("📁  {name}") } else { format!("📄  {name}") };
@@ -8701,6 +8952,7 @@ impl App {
                                             BrowseFor::Export => {}
                                             BrowseFor::SaveAs => b.name = name.clone(),
                                             BrowseFor::Attach => a.ui.push(UiAct::AttachFile(p)),
+                                            BrowseFor::Params => a.ui.push(UiAct::ParamsFile(p)),
                                         }
                                     }
                                 }
@@ -9447,6 +9699,79 @@ mod tests {
             }
             app.send(Cmd::Disconnect);
         }
+    }
+
+    // ---- Parameter export / import (#6) ------------------------------------------
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("vanadium-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Export on one computer, import on another: same settings, tools, macros and
+    /// shop data; this computer's port is kept; a copy of the previous parameters is made.
+    #[test]
+    fn export_puis_import() {
+        let mut src = test_app();
+        src.settings.inch = true;
+        src.settings.jog_feed = 777.0;
+        src.settings.rot_cont[0] = false;
+        src.settings.port = "/dev/ttyACM0".into();
+        src.tools = config::default_tools();
+        src.tools[0].desc = "Fraise 6 mm 3 dents".into();
+        src.macros.insert("m6", ("G53 G0 Z0\nM0\n".into(), Some("G53 G0 Z0\nM0\n".into())));
+        src.shop.parts = 12;
+        src.offsets.insert("G54".into(), [-200.0, -150.0, -60.0]);
+        let dir = temp_dir("export");
+        let f = src.write_params(&dir, "vanadium-parametres").unwrap();
+        assert!(f.extension().is_some_and(|e| e == "vanadium"));
+        let b = backup::Bundle::parse(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(b.offsets, vec![("G54".to_string(), [-200.0, -150.0, -60.0], [0.0; 3])]);
+        assert_eq!(b.macros, vec![("m6".to_string(), "G53 G0 Z0\nM0\n".to_string())], "only the edited macro");
+
+        let mut dst = test_app();
+        dst.settings.port = "/dev/ttyUSB9".into();
+        let plan = ImportPlan::new(f.clone(), b);
+        assert_eq!(plan.take, [true, true, true, true, false], "offsets: only when asked");
+        let mut p2 = plan;
+        p2.take[4] = true;
+        let done = dst.apply_import(&p2, &dir);
+        assert!(dst.settings.inch && dst.settings.jog_feed == 777.0 && !dst.settings.rot_cont[0]);
+        assert_eq!(dst.settings.port, "/dev/ttyUSB9", "port of this computer kept");
+        assert_eq!(dst.tools, src.tools);
+        assert_eq!(dst.macros["m6"].0, "G53 G0 Z0\nM0\n");
+        assert_eq!(dst.shop.parts, 12);
+        assert!(done.iter().any(|d| d.contains("NON écrits")), "not connected: offsets not written {done:?}");
+        let copies = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("avant-import-")).count();
+        assert_eq!(copies, 1, "copy of the previous parameters");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Imported work offsets are written to the controller (simulator, 4 axes: A too).
+    #[test]
+    fn import_decalages_simulateur() {
+        let ctx = egui::Context::default();
+        let mut app = shots::sim_app(4, &ctx);
+        let b = backup::Bundle {
+            version: "0.1.3".into(),
+            date: "x".into(),
+            offsets: vec![("G55".into(), [1.5, 2.0, -3.0], [45.0, 0.0, 0.0]), ("G59.3".into(), [9.0; 3], [0.0; 3])],
+            ..Default::default()
+        };
+        let mut plan = ImportPlan::new("p.vanadium".into(), b);
+        plan.take[4] = true;
+        let dir = temp_dir("import-offsets");
+        let done = app.apply_import(&plan, &dir);
+        assert!(done.iter().any(|d| d.contains("2 décalage")), "{done:?}");
+        assert!(
+            pump(&mut app, &ctx, 5, |a| a.offsets.get("G55") == Some(&[1.5, 2.0, -3.0]) && a.rot_offsets.get("G55").is_some_and(|r| (r[0] - 45.0).abs() < 1e-6)),
+            "G55 {:?} {:?}",
+            app.offsets.get("G55"),
+            app.rot_offsets.get("G55")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        app.send(Cmd::Disconnect);
     }
 
     /// Capture mode: one PNG of the interface, frame time measured.

@@ -103,6 +103,7 @@ src/
 ├── link.rs      fil série : tampon GRBL, envoi de programme, SB / M01 / / / M6
 ├── sim.rs       simulateur GRBL (3 à 6 axes)
 ├── capture.rs   mode capture : une image dessinée hors écran dans un PNG
+├── backup.rs    export / import des paramètres du logiciel (.vanadium)
 ├── gcode.rs     analyse G-code : graphique, étendue, temps, reprise, vérification GRBL
 ├── routines.rs  changement d'outil et palpage en 2 passes
 ├── report.rs    tickets GitHub : bug / request, envoi de fichiers (gh ou formulaire pré-rempli)
@@ -165,6 +166,9 @@ Jusqu'à 6 axes : X, Y, Z (linéaires) et A, B, C (rotatifs autour de X, Y, Z). 
 - **Reprise** à la ligne N : A B C sont reconstruits aussi (positionnés au Z sûr, en G21, avant l'approche XY) ; le **retour de pause** remet A B C à leur angle de la pause.
 - **Aperçu** : pas encore de vraie cinématique 5 axes : la vue 3D montre les valeurs A B C de la ligne et l'avertissement « aperçu 3D sans rotation ».
 - **Simulateurs** : SIMULATION grblHAL 4 axes (XYZA), 5 axes (XYZAC) et 6 axes (XYZABC), avec `$I`, rapports d'état et `$#` réalistes.
+
+## Exporter / importer les paramètres
+MACHINE › SETTING › **EXPORT** écrit tous les paramètres du logiciel dans un seul fichier texte `vanadium-parametres-<date>.vanadium` (dossier des réglages), puis propose de le copier ailleurs (clé USB) : réglages et préférences (palpage, clavier, axes rotatifs, densité de l'écran), table d'outils, macros modifiées, données d'atelier (compteurs, usure, entretien) et les décalages G54 à G59.3 lus dans le contrôleur. **IMPORT** ouvre un fichier `.vanadium`, montre ce qu'il contient avec une case par partie, puis applique. Avant d'appliquer, les paramètres actuels sont copiés dans `avant-import-<date>.vanadium` (retour en arrière possible). Le port série, le dernier dossier et les dossiers qui n'existent pas sur cet ordinateur sont gardés. Les décalages sont écrits dans le contrôleur (G10 L2) seulement si la case est cochée et la machine connectée, à l'arrêt.
 
 ## Mode capture
 `vanadium-nc --capture <dossier>` dessine chaque écran (JOG, OFFSET, CURRENT COMMANDS, MEMORY) en 3, 4, 5 et 6 axes, en 800x480, 1024x600, 1280x800 et 1920x1080, dans des fichiers PNG, hors écran (sans fenêtre ni carte graphique), branché sur les simulateurs. `rapport.txt` donne, pour chaque image, le contrôle de mise en page (dans la page, aucun bouton tactile sous 15 mm, 3 mm entre eux, aucun chevauchement) et le temps d'une image. Rien n'est écrit dans les réglages ni dans les données d'atelier. L'interface demande au moins 1260x740 : 800x480 et 1024x600 sont signalés, pas encore mis en page (ticket séparé).

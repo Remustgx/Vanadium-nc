@@ -103,6 +103,7 @@ src/
 ├── link.rs      serial thread: GRBL buffer, program streaming, SB / M01 / / / M6
 ├── sim.rs       GRBL simulator (3 to 6 axes)
 ├── capture.rs   capture mode: a frame drawn off-screen into a PNG
+├── backup.rs    export / import of the software parameters (.vanadium)
 ├── gcode.rs     G-code analysis: graphic, extent, time, restart, GRBL checking
 ├── routines.rs  tool change and 2-pass probing
 ├── report.rs    GitHub issues: bug / request, file upload (gh or pre-filled form)
@@ -165,6 +166,9 @@ Up to 6 axes: X, Y, Z (linear) and A, B, C (rotary around X, Y, Z). The axes com
 - **Restart** at line N rebuilds A B C too (positioned at the safe Z, in G21, before the XY approach); the **pause return** puts A B C back to their angle at the pause.
 - **Preview**: no real 5-axis kinematics yet: the 3D view shows the A B C values of the line and the warning “3D preview without rotation”.
 - **Simulators**: SIMULATION grblHAL 4 axes (XYZA), 5 axes (XYZAC) and 6 axes (XYZABC), with realistic `$I`, reports and `$#`.
+
+## Export / import the parameters
+MACHINE › SETTING › **EXPORT** writes all the software parameters into one text file `vanadium-parametres-<date>.vanadium` (settings folder), then offers to copy it elsewhere (USB key): settings and preferences (probing, keyboard, rotary axes, screen density), tool table, edited macros, shop data (counters, wear, maintenance) and the G54 to G59.3 work offsets read from the controller. **IMPORT** opens a `.vanadium` file, shows what it holds with a box per part, then applies. Before applying, the current parameters are copied to `avant-import-<date>.vanadium` (you can go back). The serial port, the last folder and the folders that do not exist on this computer are kept. The work offsets are written to the controller (G10 L2) only when their box is ticked and the machine is connected and stopped.
 
 ## Capture mode
 `vanadium-nc --capture <folder>` draws every screen (JOG, OFFSET, CURRENT COMMANDS, MEMORY) for 3, 4, 5 and 6 axes at 800x480, 1024x600, 1280x800 and 1920x1080 into PNG files, off-screen (no window, no GPU), against the simulators. `rapport.txt` lists, for each image, the layout check (inside the page, no touch button under 15 mm, 3 mm apart, no overlap) and the frame time. Nothing is written to the settings or the shop data. The interface needs at least 1260x740: 800x480 and 1024x600 are reported, not yet laid out (separate ticket).
