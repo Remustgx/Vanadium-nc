@@ -1,5 +1,12 @@
-# Builds VANADIUM NC for Linux (x86_64, ARM64 / Raspberry Pi), Windows and macOS
-# and attaches the packages to the GitHub release of the tag.
+# Builds VANADIUM NC for Linux (x86_64, ARM64 / Raspberry Pi), Windows and macOS,
+# with its installers, and attaches them to the GitHub release of the tag:
+#   Windows  vanadium-nc-<v>-windows-x86_64-setup.exe  (Inno Setup, no admin rights)
+#   Linux    vanadium-nc_<v>_amd64.deb / _arm64.deb     (menu entry, icon)
+#            VANADIUM_NC-<v>-x86_64.AppImage / -aarch64.AppImage
+#   macOS    vanadium-nc-<v>-macos-universal.dmg        (VANADIUM NC.app)
+#   + the archives .tar.gz / .zip (used by the in-app UPDATE of an unpacked copy).
+# Manual run with "dry" ticked: everything is built and kept as workflow artifacts,
+# nothing is published (to check the installers before a version).
 name: Release builds
 
 on:
@@ -8,14 +15,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build (e.g. v0.1.1)"
+        description: "Existing tag to build (e.g. v0.1.1), or a branch with dry"
         required: true
+      dry:
+        description: "Build only, keep the packages as artifacts (no release)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  DRY: ${{ github.event.inputs.dry || 'false' }}
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -23,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Create the release if it does not exist
+        if: env.DRY != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -37,8 +50,12 @@ jobs:
         include:
           - os: ubuntu-22.04
             name: linux-x86_64
+            deb: amd64
+            appimage: x86_64
           - os: ubuntu-22.04-arm
             name: linux-arm64-raspberry-pi
+            deb: arm64
+            appimage: aarch64
           - os: windows-latest
             name: windows-x86_64
           - os: macos-latest
@@ -51,9 +68,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Version
+        shell: bash
+        run: echo "VER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+
       - name: Linux packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config python3-pil fakeroot
 
       - name: Build (Linux, Windows)
         if: runner.os != 'macOS'
@@ -69,36 +90,68 @@ jobs:
           lipo -create -output target/release/vanadium-nc \
             target/aarch64-apple-darwin/release/vanadium-nc target/x86_64-apple-darwin/release/vanadium-nc
 
-      - name: Package (Linux, macOS)
+      - name: Archive (Linux, macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          D="vanadium-nc-${TAG#v}-${{ matrix.name }}"
+          D="vanadium-nc-$VER-${{ matrix.name }}"
           mkdir "$D"
           cp target/release/vanadium-nc LICENSE README.md "$D/"
           cp assets/vanadium-icone-sombre.png "$D/vanadium-nc.png"
           if [ "$RUNNER_OS" = "macOS" ]; then cp packaging/INSTALL-macos.txt "$D/INSTALL.txt"; else cp packaging/INSTALL-linux.txt "$D/INSTALL.txt"; strip "$D/vanadium-nc"; fi
           tar czf "$D.tar.gz" "$D"
-          echo "PKG=$D.tar.gz" >> "$GITHUB_ENV"
+          mkdir -p out && mv "$D.tar.gz" out/
 
-      - name: Package (Windows)
+      - name: Debian package and AppImage (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          packaging/linux/build-deb.sh target/release/vanadium-nc "$VER" ${{ matrix.deb }}
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.appimage }}.AppImage"
+          chmod +x appimagetool
+          packaging/linux/build-appimage.sh target/release/vanadium-nc "$VER" ${{ matrix.appimage }} "$PWD/appimagetool"
+          # check: the package holds the program, the menu entry and the icon
+          dpkg-deb -c "vanadium-nc_${VER}_${{ matrix.deb }}.deb" | grep -q usr/share/applications/vanadium-nc.desktop
+          mv vanadium-nc_*.deb VANADIUM_NC-*.AppImage out/
+
+      - name: Disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          packaging/macos/build-dmg.sh target/release/vanadium-nc "$VER"
+          mv vanadium-nc-*.dmg out/
+
+      - name: Archive and installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $v = $env:TAG.TrimStart('v')
-          $d = "vanadium-nc-$v-${{ matrix.name }}"
+          $d = "vanadium-nc-$env:VER-${{ matrix.name }}"
           New-Item -ItemType Directory $d | Out-Null
           Copy-Item target/release/vanadium-nc.exe, LICENSE, README.md $d
           Copy-Item packaging/INSTALL-windows.txt "$d/INSTALL.txt"
-          Compress-Archive -Path $d -DestinationPath "$d.zip"
-          "PKG=$d.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          New-Item -ItemType Directory out | Out-Null
+          Compress-Archive -Path $d -DestinationPath "out/$d.zip"
+          choco install innosetup --no-progress -y
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VER" packaging\windows\vanadium-nc.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item packaging/windows/vanadium-nc-*-setup.exe out/
+
+      - name: Keep as artifacts (dry run)
+        if: env.DRY == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vanadium-nc-${{ matrix.name }}
+          path: out/
 
       - name: Upload to the release
+        if: env.DRY != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cd out
           # plus a copy without the version number, for the "latest" download links of the README
-          LATEST="$(echo "$PKG" | sed -E 's/^vanadium-nc-[0-9][^-]*-/vanadium-nc-/')"
-          cp "$PKG" "$LATEST"
-          gh release upload "$TAG" "$PKG" "$LATEST" --clobber --repo "$GITHUB_REPOSITORY"
+          for f in *; do
+            l="$(echo "$f" | sed -E "s/[-_]$VER([-_])/\1/")"
+            [ "$l" != "$f" ] && cp "$f" "$l"
+          done
+          gh release upload "$TAG" * --clobber --repo "$GITHUB_REPOSITORY"

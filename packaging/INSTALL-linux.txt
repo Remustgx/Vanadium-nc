@@ -1,7 +1,11 @@
 VANADIUM NC — Linux (x86_64 PC, or ARM64 for Raspberry Pi 4 / 5 with a 64-bit OS)
 
-Run:
-  ./vanadium-nc
+Easiest (Ubuntu, Debian, Raspberry Pi OS): the .deb package, with the menu entry and icon:
+  sudo apt install ./vanadium-nc_…_amd64.deb      (Raspberry Pi: …_arm64.deb)
+  Remove: sudo apt remove vanadium-nc
+Or the AppImage (one file, nothing to install): chmod +x VANADIUM_NC-…AppImage, then run it.
+
+This archive: run ./vanadium-nc directly (nothing installed).
 
 Serial port access (once, then log out and back in):
   sudo usermod -aG dialout $USER

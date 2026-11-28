@@ -1,6 +1,12 @@
 VANADIUM NC — Windows 10 / 11 (64-bit)
 
-Run vanadium-nc.exe. Windows SmartScreen may warn because the program is not signed:
+Easiest: vanadium-nc-…-windows-x86_64-setup.exe (installer, no administrator rights needed):
+Start menu and desktop shortcuts, uninstall from Settings > Apps. Installed in
+%LOCALAPPDATA%\Programs\VANADIUM NC; the in-app UPDATE keeps working.
+
+This .zip: run vanadium-nc.exe directly (nothing installed, no shortcut).
+
+Windows SmartScreen may warn because the program is not signed:
 "More info" then "Run anyway".
 
 The board shows up in the port list as a COM port.

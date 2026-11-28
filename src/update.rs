@@ -17,16 +17,46 @@ pub struct Latest {
     pub asset: Option<(String, String)>,
 }
 
+/// How this copy of VANADIUM NC was installed: decides what an update downloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Install {
+    /// Unpacked archive (.tar.gz / .zip) or the Windows installer (user folder):
+    /// the program file is replaced.
+    Archive,
+    /// Debian package (/usr/bin): the new .deb is installed with pkexec (password).
+    Deb,
+    /// AppImage ($APPIMAGE): the file itself is replaced.
+    AppImage,
+}
+
+/// This program's installation.
+pub fn install_kind() -> Install {
+    if cfg!(target_os = "linux") {
+        if std::env::var_os("APPIMAGE").is_some() {
+            return Install::AppImage;
+        }
+        if std::env::current_exe().is_ok_and(|e| e.starts_with("/usr/")) {
+            return Install::Deb;
+        }
+    }
+    Install::Archive
+}
+
 /// End of the package name for this system (see .github/workflows/release.yml).
 pub fn asset_suffix() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "windows-x86_64.zip"
-    } else if cfg!(target_os = "macos") {
-        "macos-universal.tar.gz"
-    } else if cfg!(target_arch = "aarch64") {
-        "linux-arm64-raspberry-pi.tar.gz"
-    } else {
-        "linux-x86_64.tar.gz"
+    suffix_for(install_kind(), cfg!(target_os = "windows"), cfg!(target_os = "macos"), cfg!(target_arch = "aarch64"))
+}
+
+fn suffix_for(kind: Install, windows: bool, macos: bool, arm: bool) -> &'static str {
+    match kind {
+        Install::Deb if arm => "_arm64.deb",
+        Install::Deb => "_amd64.deb",
+        Install::AppImage if arm => "-aarch64.AppImage",
+        Install::AppImage => "-x86_64.AppImage",
+        Install::Archive if windows => "windows-x86_64.zip",
+        Install::Archive if macos => "macos-universal.tar.gz",
+        Install::Archive if arm => "linux-arm64-raspberry-pi.tar.gz",
+        Install::Archive => "linux-x86_64.tar.gz",
     }
 }
 
@@ -131,12 +161,33 @@ pub fn install(l: &Latest) -> Result<PathBuf, String> {
     if !file.is_file() {
         return Err(format!("download failed: {name}"));
     }
+    match install_kind() {
+        // Debian package: the system installs it (graphical password prompt)
+        Install::Deb => {
+            run("pkexec", &["apt-get", "install", "-y", "--allow-downgrades", &file.to_string_lossy()])?;
+            return std::env::current_exe().map_err(|e| e.to_string());
+        }
+        // AppImage: the downloaded file replaces the one that is running
+        Install::AppImage => {
+            let target = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("APPIMAGE?")?);
+            replace(&file, &target)?;
+            return Ok(target);
+        }
+        Install::Archive => {}
+    }
     // tar unpacks .tar.gz everywhere and .zip on Windows 10+
     let flags = if name.ends_with(".zip") { "-xf" } else { "-xzf" };
     run("tar", &[flags, &file.to_string_lossy(), "-C", &t])?;
     let new = find_binary(&tmp).ok_or("program not found in the package")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     replace(&new, &exe)?;
+    // macOS: the app bundle is signed (ad hoc); a new program inside breaks the
+    // signature and Apple Silicon would call the app "damaged": sign it again
+    if cfg!(target_os = "macos") {
+        if let Some(app) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) {
+            let _ = run("codesign", &["--force", "--deep", "--sign", "-", &app.to_string_lossy()]);
+        }
+    }
     Ok(exe)
 }
 
@@ -188,5 +239,23 @@ mod tests {
         assert!(name.ends_with(asset_suffix()) && url.ends_with(&name));
         assert_eq!(json_strings(r#"{"a" : "x\"y"}"#, "a"), vec!["x\"y"]);
         assert!(parse_latest("{}").is_none());
+    }
+
+    /// The package an update downloads follows the installation.
+    #[test]
+    fn paquet_selon_installation() {
+        assert_eq!(suffix_for(Install::Deb, false, false, false), "_amd64.deb");
+        assert_eq!(suffix_for(Install::Deb, false, false, true), "_arm64.deb");
+        assert_eq!(suffix_for(Install::AppImage, false, false, false), "-x86_64.AppImage");
+        assert_eq!(suffix_for(Install::Archive, true, false, false), "windows-x86_64.zip");
+        assert_eq!(suffix_for(Install::Archive, false, true, true), "macos-universal.tar.gz");
+        assert_eq!(suffix_for(Install::Archive, false, false, true), "linux-arm64-raspberry-pi.tar.gz");
+        // release assets: the .deb of the Pi is not taken for a PC, the setup.exe never
+        let urls = ["vanadium-nc_0.2.0_arm64.deb", "vanadium-nc_0.2.0_amd64.deb", "vanadium-nc-0.2.0-windows-x86_64-setup.exe", "vanadium-nc-0.2.0-windows-x86_64.zip"];
+        let pick = |suffix: &str| urls.iter().find(|u| u.ends_with(suffix)).copied();
+        assert_eq!(pick("_amd64.deb"), Some("vanadium-nc_0.2.0_amd64.deb"));
+        assert_eq!(pick("windows-x86_64.zip"), Some("vanadium-nc-0.2.0-windows-x86_64.zip"));
+        // from the build folder (cargo): an archive install
+        assert_eq!(install_kind(), Install::Archive);
     }
 }

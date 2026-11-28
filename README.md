@@ -71,9 +71,18 @@ All versions: [Releases](https://github.com/Remustgx/Vanadium-nc/releases). Once
 Software to drive a GRBL 1.1 / grblHAL / Smoothieware CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
 
 ## Download
-Ready-made packages on the [Releases](https://github.com/Remustgx/Vanadium-nc/releases) page: **Linux x86_64**, **Raspberry Pi** (Linux ARM64, Pi 4 / 5 with a 64-bit OS), **Windows** (.exe) and **macOS** (Apple Silicon and Intel). Each one has an `INSTALL.txt`. **Web test version** (simulators only, nothing to install): `vanadium-nc-…-web.zip` in the release, and on GitHub Pages once the repository is public.
+Installers on the [Releases](https://github.com/Remustgx/Vanadium-nc/releases) page, with a menu shortcut and uninstall:
+| System | Installer | Install |
+|---|---|---|
+| **Windows** 10 / 11 | [`vanadium-nc-windows-x86_64-setup.exe`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-windows-x86_64-setup.exe) | double-click; no administrator rights; Start menu and desktop shortcuts; uninstall in Settings › Apps |
+| **Ubuntu / Debian** (PC) | [`vanadium-nc_amd64.deb`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_amd64.deb) | `sudo apt install ./vanadium-nc_amd64.deb` (or double-click); applications menu |
+| **Raspberry Pi** 4 / 5 (64-bit) | [`vanadium-nc_arm64.deb`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_arm64.deb) | `sudo apt install ./vanadium-nc_arm64.deb` |
+| **Linux**, any distribution | [`VANADIUM_NC-x86_64.AppImage`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) / [`aarch64`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | one file: `chmod +x`, then run it |
+| **macOS** 11+ | [`vanadium-nc-macos-universal.dmg`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | drag VANADIUM NC onto Applications; first time: right-click › Open |
 
-**Updates**: at start-up the app checks the latest release; **UPDATE x.y.z** in the top bar (or MACHINE > SETTING > UPDATES) downloads the package of your system, replaces the program and restarts. Uses `gh` when it is logged in, otherwise `curl`.
+The archives without installation (`.tar.gz`, `.zip`) are still there, each with an `INSTALL.txt`. The program is not signed: Windows SmartScreen and macOS ask for a confirmation the first time. **Web test version** (simulators only, nothing to install): `vanadium-nc-…-web.zip` in the release, and on GitHub Pages once the repository is public.
+
+**Updates**: at start-up the app checks the latest release; **UPDATE x.y.z** in the top bar (or MACHINE > SETTING > UPDATES) downloads the package of your system, replaces the program and restarts (installed from the `.deb`: installs the new `.deb` after the password; AppImage: replaces the AppImage file). Uses `gh` when it is logged in, otherwise `curl`.
 
 ## Installation (Ubuntu)
 ```bash

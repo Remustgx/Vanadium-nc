@@ -1,8 +1,10 @@
 VANADIUM NC — macOS 11 or newer (Apple Silicon and Intel)
 
-The program is not signed: the first time, right-click vanadium-nc, "Open", then "Open" again
-(or in a Terminal: xattr -d com.apple.quarantine vanadium-nc).
-Then: ./vanadium-nc
+Easiest: open vanadium-nc-…-macos-universal.dmg and drag VANADIUM NC onto Applications.
+The program is not notarized: the first time, right-click VANADIUM NC, "Open", then "Open"
+again (or System Settings > Privacy & Security > "Open Anyway").
+
+This archive: ./vanadium-nc directly (first time: xattr -d com.apple.quarantine vanadium-nc).
 
 The board shows up in the port list as /dev/cu.usbmodem… or /dev/cu.usbserial…
 Settings: ~/.config/grbl-sender/   Programs: ~/grbl-programmes/

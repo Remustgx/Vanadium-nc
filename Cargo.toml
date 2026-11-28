@@ -29,5 +29,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 gloo-timers = { version = "0.3", features = ["futures"] }
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement"] }
 
+# the icon inside vanadium-nc.exe (build.rs)
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [profile.release]
 opt-level = 3
