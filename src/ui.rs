@@ -920,6 +920,10 @@ enum ConfirmAct {
     SetHomePos(u32),
     /// Return from an operator pause (these lines), then resume the program.
     PauseReturn(Vec<String>),
+    /// FluidNC: these $/path=value lines, then the config is read again.
+    YamlApply(Vec<String>),
+    /// FluidNC: $CD=file.
+    YamlSave(String),
 }
 
 /// Operator pause at the end of a block: jog allowed, automatic return on CYCLE START.
@@ -1100,6 +1104,9 @@ enum UiAct {
     /// VPS toolpath into the EDIT program: (title, lines, before M30 otherwise at the cursor).
     /// PAUSE (end of block): jog allowed, automatic return on CYCLE START.
     OpPause,
+    /// FluidNC: send the editor changes / write the config file (after a confirmation).
+    AskYamlApply,
+    AskYamlSave,
     /// SET G28 / G30 HERE: confirmation with the machine position.
     AskSetHome(u32),
     /// VPS toolpath into the program: where (None = EDIT cursor line).
@@ -1189,6 +1196,15 @@ pub struct App {
     smoothie_edit: BTreeMap<String, String>,
     /// Another config.txt key to read.
     smoothie_key: String,
+    /// FluidNC: config read from the board ($CD), text of the editor, values being
+    /// changed in the tree, editor or tree view, config file name, editor check.
+    yaml: Vec<crate::core::yaml::Entry>,
+    yaml_raw: String,
+    yaml_text: String,
+    yaml_edit: HashMap<String, String>,
+    yaml_editor: bool,
+    yaml_file: String,
+    yaml_note: Option<String>,
     /// config.txt editor window.
     smoothie_file: Option<SmoothieFile>,
     alarm: Option<u32>,
@@ -1367,6 +1383,13 @@ impl App {
             smoothie_conf: BTreeMap::new(),
             smoothie_edit: BTreeMap::new(),
             smoothie_key: String::new(),
+            yaml: vec![],
+            yaml_raw: String::new(),
+            yaml_text: String::new(),
+            yaml_edit: HashMap::new(),
+            yaml_editor: false,
+            yaml_file: "config.yaml".into(),
+            yaml_note: None,
             smoothie_file: None,
             alarm: None,
             console: VecDeque::new(),
@@ -2329,7 +2352,13 @@ impl App {
                 self.reanalyze = true; // doubled motors (AXS): estimated time must be recomputed
                 self.recheck_mem();
             }
-            Event::Rx(l) => self.log(l),
+            Event::Rx(l) => {
+                if let Some(f) = l.strip_prefix("$Config/Filename=") {
+                    self.yaml_file = f.trim().to_string();
+                }
+                self.log(l)
+            }
+            Event::Yaml(text) => self.on_yaml(text),
             Event::Tx(l) => self.log(format!("> {l}")),
             Event::Status(s) => {
                 if s.state != "Alarm" {
@@ -2845,6 +2874,47 @@ impl App {
                     self.log(tr("[Alarmes effacées, programme à la ligne 1]"));
                 }
                 UiAct::GotoListProg => self.screen = Screen::ListProg,
+                UiAct::AskYamlApply => {
+                    use crate::core::yaml;
+                    match yaml::parse(&self.yaml_text) {
+                        Err(e) => self.yaml_note = Some(t!("Rien envoyé : ligne {} : {}", "Nothing sent: line {}: {}", e.line + 1, e.msg)),
+                        Ok(ed) => {
+                            let d = yaml::diff(&self.yaml, &ed);
+                            if !d.unknown.is_empty() {
+                                // never sent: a typo would be refused by the board, or worse
+                                self.yaml_note = Some(t!("Rien envoyé : champ(s) inconnu(s) de la carte : {}", "Nothing sent: field(s) unknown to the board: {}", d.unknown.join(", ")));
+                            } else if d.changed.is_empty() {
+                                self.yaml_note = Some(t!("Aucune valeur changée", "No value changed"));
+                            } else {
+                                let lines: Vec<String> = d.changed.iter().map(|(p, v)| yaml::set_command(p, v)).collect();
+                                let mut text = t!("Envoyer ces {} valeur(s) à la carte ?\n\n", "Send these {} value(s) to the board?\n\n", lines.len());
+                                for l in &lines {
+                                    text += &format!("    {l}\n");
+                                }
+                                if !d.missing.is_empty() {
+                                    text += &t!(
+                                        "\nAbsentes du texte, NON supprimées sur la carte :\n    {}\n",
+                                        "\nMissing from the text, NOT removed on the board:\n    {}\n",
+                                        d.missing.join("\n    ")
+                                    );
+                                }
+                                text += &t!("\nPuis SAVE TO BOARD pour les garder.", "\nThen SAVE TO BOARD to keep them.");
+                                self.confirm = Some(Confirm { title: t!("Config FluidNC", "FluidNC config"), text, action: ConfirmAct::YamlApply(lines) });
+                            }
+                        }
+                    }
+                }
+                UiAct::AskYamlSave => {
+                    let f = self.yaml_file.clone();
+                    self.confirm = Some(Confirm {
+                        title: t!("Écrire la config sur la carte", "Write the config to the board"),
+                        text: t!(
+                            "Écrire la configuration en cours dans « {f} » sur la carte ?\n\nEnvoie $CD={f} : le fichier est remplacé, la carte l'utilisera au prochain démarrage.",
+                            "Write the running configuration to “{f}” on the board?\n\nSends $CD={f}: the file is replaced, the board will use it at the next start."
+                        ),
+                        action: ConfirmAct::YamlSave(f),
+                    });
+                }
                 UiAct::OpPause => {
                     let can = self.streaming && !self.mdi_running && self.routine.is_none() && self.op_pause.is_none() && !self.paused && !self.pause_asked;
                     if can && matches!(self.st.state.as_str(), "Run" | "Idle") {
@@ -2957,6 +3027,19 @@ impl App {
                                         self.hist("PAUSE", 0, t!("Retour de pause lancé", "Pause return started"));
                                         self.start_routine(tr("RETOUR DE PAUSE").into(), steps, false);
                                     }
+                                }
+                                ConfirmAct::YamlApply(lines) => {
+                                    for l in lines {
+                                        self.send(Cmd::Line(l));
+                                    }
+                                    self.send(Cmd::YamlRead);
+                                    self.yaml_note = None;
+                                    self.hist("RÉGLAGE", 0, t!("Config FluidNC modifiée (éditeur)", "FluidNC config changed (editor)"));
+                                }
+                                ConfirmAct::YamlSave(f) => {
+                                    self.send(Cmd::Line(format!("$CD={f}")));
+                                    self.log(t!("[Config FluidNC écrite dans {f}]", "[FluidNC config written to {f}]"));
+                                    self.hist("RÉGLAGE", 0, t!("Config FluidNC écrite dans {f}", "FluidNC config written to {f}"));
                                 }
                                 ConfirmAct::SetHomePos(n) => {
                                     self.send(Cmd::Line(format!("G{n}.1")));
@@ -3593,6 +3676,9 @@ impl App {
         });
         ui.add_space(4.0);
         match self.mach_sub {
+            MachSub::Parameters if self.caps.settings == crate::core::SettingsStyle::Yaml => {
+                ui.add_enabled_ui(!self.streaming, |ui| self.screen_yaml_params(ui, a));
+            }
             MachSub::Parameters if self.caps.settings == crate::core::SettingsStyle::SmoothieConfig => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_smoothie_params(ui, a));
             }
@@ -6229,6 +6315,145 @@ impl App {
         self.send(Cmd::Cat("/sd/config.txt".into()));
     }
 
+    /// FluidNC config read ($CD): tree, editor (if not being edited) and the kinematics
+    /// as $100-$132 for the analysis, the travel and the calibration.
+    fn on_yaml(&mut self, text: String) {
+        match crate::core::yaml::parse(&text) {
+            Ok(e) => {
+                for (k, v) in crate::core::yaml::as_grbl_settings(&e) {
+                    self.on_event(Event::Setting(k, v));
+                }
+                self.yaml_edit.retain(|p, v| e.iter().any(|x| x.path == *p && x.value != *v));
+                if self.yaml_text.is_empty() || self.yaml_text == self.yaml_raw {
+                    self.yaml_text = text.clone();
+                }
+                self.yaml = e;
+                self.yaml_raw = text;
+            }
+            Err(er) => {
+                let w = t!("Config FluidNC illisible (ligne {}) : {}", "Unreadable FluidNC config (line {}): {}", er.line + 1, er.msg);
+                self.log(format!("[{w}]"));
+                self.hist("SYSTÈME", 0, w);
+            }
+        }
+    }
+
+    /// MACHINE > PARAMETERS on FluidNC: tree of the YAML config (a changed value is sent
+    /// right away with $/path=value), whole-file editor (only the changed values are
+    /// sent), and SAVE TO BOARD ($CD=file).
+    fn screen_yaml_params(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        use crate::core::yaml;
+        let c = self.connected();
+        let can = c && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
+        ui.horizontal(|ui| {
+            tc::section(ui, &format!("FLUIDNC ({})", self.yaml_file));
+            if tc::btn(ui, "READ ($CD)", vec2(130.0, 46.0), CARD_HI, c).clicked() {
+                a.cmds.push(Cmd::YamlRead);
+            }
+            tc::choice(ui, &mut self.yaml_editor, false, &t!("ARBRE", "TREE"), vec2(110.0, 46.0));
+            tc::choice(ui, &mut self.yaml_editor, true, &t!("ÉDITEUR", "EDITOR"), vec2(120.0, 46.0));
+            if tc::btn(ui, "SAVE TO BOARD", vec2(170.0, 46.0), AMBER, can && !self.yaml.is_empty())
+                .on_hover_text(t!("Écrit la configuration en cours dans le fichier de la carte ($CD=fichier)", "Writes the running configuration to the board file ($CD=file)"))
+                .clicked()
+            {
+                a.ui.push(UiAct::AskYamlSave);
+            }
+        });
+        ui.label(RichText::new(t!(
+            "Une valeur changée s'applique tout de suite sur la carte, mais n'est gardée qu'après SAVE TO BOARD. Certains réglages (broches, moteurs) demandent un redémarrage de la carte.",
+            "A changed value applies on the board right away, but is only kept after SAVE TO BOARD. Some settings (pins, motors) need a board restart."
+        ))
+        .color(DIM));
+        if self.yaml.is_empty() {
+            ui.label(RichText::new(t!("Configuration pas encore lue : READ ($CD).", "Configuration not read yet: READ ($CD).")).color(AMBER));
+            return;
+        }
+        if self.yaml_editor {
+            ui.horizontal(|ui| {
+                if tc::btn(ui, &t!("VÉRIFIER", "CHECK"), vec2(120.0, 44.0), tc::ACCENT_BG, true).clicked() {
+                    self.yaml_note = Some(match yaml::parse(&self.yaml_text) {
+                        Err(e) => t!("Ligne {} : {}", "Line {}: {}", e.line + 1, e.msg),
+                        Ok(ed) => {
+                            let d = yaml::diff(&self.yaml, &ed);
+                            t!(
+                                "{} valeur(s) changée(s), {} champ(s) inconnu(s), {} valeur(s) absente(s)",
+                                "{} changed value(s), {} unknown field(s), {} missing value(s)",
+                                d.changed.len(),
+                                d.unknown.len(),
+                                d.missing.len()
+                            )
+                        }
+                    });
+                }
+                if tc::btn(ui, &t!("ENVOYER LES CHANGEMENTS", "SEND CHANGES"), vec2(250.0, 44.0), GREEN, can).clicked() {
+                    a.ui.push(UiAct::AskYamlApply);
+                }
+                if tc::btn(ui, &t!("TEXTE DE LA CARTE", "BOARD TEXT"), vec2(190.0, 44.0), CARD_HI, true)
+                    .on_hover_text(t!("Remet dans l'éditeur la config lue sur la carte (modifications perdues)", "Puts back the config read from the board (changes lost)"))
+                    .clicked()
+                {
+                    self.yaml_text = self.yaml_raw.clone();
+                    self.yaml_note = None;
+                }
+            });
+            if let Some(n) = &self.yaml_note {
+                ui.label(RichText::new(n).color(AMBER));
+            }
+            egui::ScrollArea::vertical().id_salt("yaml-editor").max_height(ui.available_height() - 10.0).show(ui, |ui| {
+                ui.add_enabled(can, egui::TextEdit::multiline(&mut self.yaml_text).code_editor().font(FontId::monospace(16.0)).desired_width(f32::INFINITY).desired_rows(24));
+            });
+            return;
+        }
+        let mut sets: Vec<(String, String)> = Vec::new();
+        let entries = self.yaml.clone();
+        egui::ScrollArea::vertical().id_salt("yaml-tree").max_height(ui.available_height() - 10.0).show(ui, |ui| {
+            let mut groups: Vec<(String, Vec<&yaml::Entry>)> = Vec::new();
+            for e in &entries {
+                let top = e.path.split('/').next().unwrap_or("").to_string();
+                let top = if e.path.contains('/') { top } else { String::new() };
+                match groups.iter_mut().find(|(g, _)| *g == top) {
+                    Some((_, v)) => v.push(e),
+                    None => groups.push((top, vec![e])),
+                }
+            }
+            for (g, list) in groups {
+                let body = |ui: &mut egui::Ui| {
+                    egui::Grid::new(format!("yaml-{g}")).num_columns(3).spacing(vec2(12.0, 6.0)).striped(true).show(ui, |ui| {
+                        for e in list {
+                            let name = e.path.strip_prefix(&format!("{g}/")).unwrap_or(&e.path);
+                            ui.monospace(RichText::new(name).size(16.0));
+                            if e.value.is_empty() {
+                                ui.label(RichText::new(t!("(section vide)", "(empty section)")).color(DIM));
+                                ui.label("");
+                                ui.end_row();
+                                continue;
+                            }
+                            let v = self.yaml_edit.entry(e.path.clone()).or_insert_with(|| e.value.clone());
+                            ui.add_sized(vec2(220.0, 36.0), egui::TextEdit::singleline(v).font(FontId::monospace(16.0)).vertical_align(egui::Align::Center));
+                            let new = v.trim().to_string();
+                            let changed = !new.is_empty() && new != e.value;
+                            if tc::btn(ui, "SET", vec2(80.0, 36.0), if changed { AMBER } else { CARD_HI }, can && changed).clicked() {
+                                sets.push((e.path.clone(), new));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                };
+                if g.is_empty() {
+                    body(ui);
+                } else {
+                    egui::CollapsingHeader::new(RichText::new(&g).size(18.0).strong()).id_salt(format!("yh-{g}")).default_open(g == "axes").show(ui, body);
+                }
+            }
+        });
+        if !sets.is_empty() {
+            for (p, v) in sets {
+                a.cmds.push(Cmd::Line(yaml::set_command(&p, &v)));
+            }
+            a.cmds.push(Cmd::YamlRead);
+        }
+    }
+
     /// MACHINE > PARAMETERS on Smoothieware: config.txt values (config-get / config-set)
     /// and the editor of the whole file.
     fn screen_smoothie_params(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
@@ -6719,6 +6944,7 @@ impl App {
                     }
                     let id = 100 + k as u32;
                     let smoothie = self.caps.settings == crate::core::SettingsStyle::SmoothieConfig;
+                    let yaml_path = (self.caps.settings == crate::core::SettingsStyle::Yaml).then(|| format!("axes/{}/steps_per_mm", ax.to_ascii_lowercase()));
                     let key = format!("{}_steps_per_mm", SMOOTHIE_MOTORS[k.min(5)]);
                     let src = if smoothie { key.clone() } else { format!("${id}") };
                     ui.label(RichText::new(format!("{}  ({src})", axis_name(&self.caps.axis_letters, k))).strong());
@@ -6745,7 +6971,10 @@ impl App {
                     };
                     if tc::btn(ui, &label, vec2(140.0, 40.0), if changed { AMBER } else { CARD_HI }, can_write && changed).on_hover_text(hover).clicked() {
                         if let Some(n) = new {
-                            if smoothie {
+                            if let Some(p) = &yaml_path {
+                                a.cmds.push(Cmd::Line(crate::core::yaml::set_command(p, &format!("{n:.3}"))));
+                                a.cmds.push(Cmd::YamlRead);
+                            } else if smoothie {
                                 a.cmds.push(Cmd::ConfSet(key.clone(), format!("{n:.3}")));
                             } else {
                                 a.cmds.push(Cmd::Line(format!("${id}={n:.3}")));
@@ -7469,6 +7698,39 @@ mod tests {
         assert!(app.op_pause.is_none());
         assert_eq!(app.restart_line, 7);
         let _ = ctx;
+    }
+
+    /// FluidNC editor: only the changed values are sent (after a confirmation),
+    /// an unknown field blocks everything, a broken text is never sent.
+    #[test]
+    fn fluidnc_editeur_yaml() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.on_yaml(crate::sim::FLUID_YAML.to_string());
+        assert_eq!(app.grbl.get(&100), Some(&800.0), "kinematics from the YAML");
+        assert_eq!(app.yaml_text, crate::sim::FLUID_YAML);
+        // one value changed
+        app.yaml_text = crate::sim::FLUID_YAML.replacen("steps_per_mm: 800.000", "steps_per_mm: 812.5", 1);
+        act(&mut app, &ctx, UiAct::AskYamlApply);
+        match app.confirm.take() {
+            Some(Confirm { action: ConfirmAct::YamlApply(l), .. }) => assert_eq!(l, vec!["$/axes/x/steps_per_mm=812.5"]),
+            _ => panic!("confirmation expected: {:?}", app.yaml_note),
+        }
+        // unknown field: nothing
+        app.yaml_text = crate::sim::FLUID_YAML.replace("idle_ms: 255", "idle_ms: 255\n  idel_ms: 3");
+        act(&mut app, &ctx, UiAct::AskYamlApply);
+        assert!(app.confirm.is_none());
+        assert!(app.yaml_note.as_deref().is_some_and(|n| n.contains("stepping/idel_ms")), "{:?}", app.yaml_note);
+        // broken text: nothing, with the line
+        app.yaml_text = "axes:\n  x\n".into();
+        act(&mut app, &ctx, UiAct::AskYamlApply);
+        assert!(app.confirm.is_none());
+        assert!(app.yaml_note.as_deref().is_some_and(|n| n.contains('2')), "{:?}", app.yaml_note);
+        // removed value: sent anyway for the others, warned as not removed
+        app.yaml_text = crate::sim::FLUID_YAML.replacen("    max_travel_mm: 400.000\n", "", 1).replacen("steps_per_mm: 800.000", "steps_per_mm: 801", 1);
+        act(&mut app, &ctx, UiAct::AskYamlApply);
+        let c = app.confirm.take().expect("confirmation");
+        assert!(c.text.contains("axes/x/max_travel_mm") && c.text.contains("NON"), "{}", c.text);
     }
 
     /// SET G28 / SET G30: same rule for both buttons.

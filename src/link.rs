@@ -189,6 +189,8 @@ pub enum Cmd {
     ConfSet(String, String),
     /// Smoothieware: `cat <path>` (read-only copy of a file on the SD card).
     Cat(String),
+    /// FluidNC: `$CD`, the running config as YAML (`Event::Yaml`).
+    YamlRead,
     SoftReset,
     Disconnect,
 }
@@ -215,6 +217,8 @@ pub enum Event {
     Config(String, Option<String>),
     /// Smoothieware file read with `cat`.
     ConfigFile(String),
+    /// FluidNC running config (`$CD`), as printed by the board.
+    Yaml(String),
     Synced(u64),
     /// `at`: position (source line, sub-line) of the last finished line.
     Progress { sent: usize, acked: usize, at: Pos },
@@ -241,6 +245,8 @@ enum Kind {
     Conf,
     /// `cat` of a file (Smoothieware).
     Cat,
+    /// `$CD` (FluidNC): lines collected until "ok".
+    ConfDump,
     /// Smoothieware jog move.
     JogChunk,
     /// `$J` of the handwheel.
@@ -563,6 +569,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     // last line sent or received (status reports excluded): end of replies without "ok"
     let mut quiet = Instant::now();
     let mut cat_buf: Vec<String> = Vec::new();
+    let mut dump_buf: Vec<String> = Vec::new();
     let mut jog: Option<JogEmu> = None;
     let mut wheel = crate::core::wheel::Wheel::new();
     // modal state seen in $G (Smoothieware jog puts it back)
@@ -606,6 +613,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 emit(Event::Caps(caps.clone()));
                 if caps.dollar_settings {
                     manual.push_back((Kind::Hidden, "$$".to_string()));
+                }
+                if caps.settings == crate::core::SettingsStyle::Yaml {
+                    manual.push_back((Kind::ConfDump, "$CD".to_string()));
+                    manual.push_back((Kind::Hidden, "$Config/Filename".to_string()));
                 }
                 if caps.settings == crate::core::SettingsStyle::SmoothieConfig {
                     for k in SMOOTHIE_KEYS {
@@ -703,6 +714,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     manual.push_back((Kind::Conf, format!("config-get sd {k}")));
                 }
                 Ok(Cmd::Cat(p)) => manual.push_back((Kind::Cat, format!("cat {p}"))),
+                Ok(Cmd::YamlRead) => manual.push_back((Kind::ConfDump, "$CD".to_string())),
                 Ok(Cmd::Hidden(l)) => manual.push_back((Kind::Hidden, l)),
                 Ok(Cmd::Sync(id)) => manual.push_back((Kind::Sync(id), SYNC.to_string())),
                 Ok(Cmd::Realtime(b)) => {
@@ -873,12 +885,14 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         while let Some(pos) = rxb.iter().position(|&b| b == b'\n') {
             let raw: Vec<u8> = rxb.drain(..=pos).collect();
             let line = String::from_utf8_lossy(&raw).trim().to_string();
+            // indentation kept for the FluidNC YAML ($CD)
+            let untrimmed = String::from_utf8_lossy(&raw).trim_end().to_string();
             // Smoothieware network shell: replies may follow a "> " prompt
             let line = line.strip_prefix("> ").map(str::to_string).unwrap_or(line);
             if line.is_empty() {
                 continue;
             }
-            let front_hidden = matches!(in_flight.front(), Some(Kind::Hidden | Kind::Caps | Kind::Conf | Kind::JogChunk | Kind::Wheel));
+            let front_hidden = matches!(in_flight.front(), Some(Kind::Hidden | Kind::Caps | Kind::Conf | Kind::JogChunk | Kind::Wheel | Kind::ConfDump));
             let is_ok = line == "ok" || line.starts_with("ok ");
             // Smoothieware answers "!!" instead of "ok" while halted (alarm)
             let is_err = line.starts_with("error:") || line == "!!";
@@ -898,6 +912,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 }
             } else if matches!(in_flight.front(), Some(Kind::Cat)) && !is_ok && !is_err {
                 cat_buf.push(line);
+            } else if matches!(in_flight.front(), Some(Kind::ConfDump)) && !is_ok && !is_err && !line.starts_with('[') {
+                dump_buf.push(untrimmed);
             } else if is_ok || is_err {
                 // "error:Alarm lock" (Smoothieware) has no number: the text is shown as is
                 let code = if line == "!!" {
@@ -915,6 +931,13 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     }
                     Some(Kind::Conf) => {}
                     Some(Kind::Cat) => emit(Event::ConfigFile(std::mem::take(&mut cat_buf).join("\n"))),
+                    Some(Kind::ConfDump) => {
+                        let text = std::mem::take(&mut dump_buf).join("\n");
+                        match code {
+                            None => emit(Event::Yaml(text)),
+                            Some(c) => emit(Event::GrblError { code: c, line: None, cmd: "$CD".into() }),
+                        }
+                    }
                     Some(Kind::Wheel) => {
                         for o in wheel.acked(code.is_some()) {
                             wheel_out!(o);
@@ -1054,7 +1077,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             }
             quiet = Instant::now();
         }
-        let busy = |k: &Kind| matches!(k, Kind::Hidden | Kind::Caps | Kind::CapsVersion | Kind::Conf | Kind::Cat | Kind::JogChunk | Kind::Wheel);
+        let busy = |k: &Kind| matches!(k, Kind::Hidden | Kind::Caps | Kind::CapsVersion | Kind::Conf | Kind::Cat | Kind::JogChunk | Kind::Wheel | Kind::ConfDump);
         let hidden_busy = in_flight.kinds().any(busy) || manual.iter().any(|(k, _)| busy(k)) || jog.is_some() || !wheel.is_quiet();
         if greeted && !hidden_busy && last_gc.elapsed() >= Duration::from_secs(1) {
             manual.push_back((Kind::Hidden, "$G".to_string()));
@@ -1257,6 +1280,23 @@ mod tests {
             assert_eq!(errors, 0, "{}", caps.summary());
             tc.send(Cmd::Disconnect).unwrap();
         }
+    }
+
+    /// FluidNC: the YAML is read on connection (kinematics as $100...), a value
+    /// changed with $/path=value is in the next $CD.
+    #[test]
+    fn fluidnc_reglages_yaml() {
+        let (tc, re) = spawn(Target::SimKind(crate::sim::SimKind::Fluid), egui::Context::default());
+        let caps = wait(&re, 10, |e| if let Event::Caps(c) = e { Some(c.clone()) } else { None }).expect("caps");
+        assert_eq!(caps.settings, crate::core::SettingsStyle::Yaml);
+        let y = wait(&re, 5, |e| if let Event::Yaml(t) = e { Some(t.clone()) } else { None }).expect("$CD on connection");
+        let e = crate::core::yaml::parse(&y).expect("valid YAML");
+        assert!(crate::core::yaml::as_grbl_settings(&e).contains(&(100, 800.0)));
+        tc.send(Cmd::Line("$/axes/x/steps_per_mm=81.5".into())).unwrap();
+        tc.send(Cmd::YamlRead).unwrap();
+        let y = wait(&re, 5, |e| if let Event::Yaml(t) = e { Some(t.clone()) } else { None }).expect("$CD again");
+        assert!(y.contains("steps_per_mm: 81.5"), "{y}");
+        tc.send(Cmd::Disconnect).unwrap();
     }
 
     /// Waits for an event that `f` accepts (and returns its value), at most `secs` seconds.
