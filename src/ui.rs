@@ -673,7 +673,12 @@ struct ReportForm {
     open: bool,
     kind: report::Kind,
     title: String,
+    /// What happens (bug) / what would you like (request).
     text: String,
+    /// Bug: steps to reproduce, expected result. Request: why / in which case.
+    steps: String,
+    expected: String,
+    why: String,
     files: Vec<PathBuf>,
     /// Include the last console lines (bugs).
     console: bool,
@@ -687,7 +692,20 @@ struct ReportForm {
 
 impl Default for ReportForm {
     fn default() -> Self {
-        Self { open: false, kind: report::Kind::Bug, title: String::new(), text: String::new(), files: Vec::new(), console: false, rx: None, step: String::new(), done: None }
+        Self {
+            open: false,
+            kind: report::Kind::Bug,
+            title: String::new(),
+            text: String::new(),
+            steps: String::new(),
+            expected: String::new(),
+            why: String::new(),
+            files: Vec::new(),
+            console: false,
+            rx: None,
+            step: String::new(),
+            done: None,
+        }
     }
 }
 
@@ -8250,6 +8268,9 @@ impl App {
                 self.report.done = Some(Ok((sent.url, sent.missing)));
                 self.report.title.clear();
                 self.report.text.clear();
+                self.report.steps.clear();
+                self.report.expected.clear();
+                self.report.why.clear();
                 self.report.files.clear();
             }
             // GitHub CLI not installed (or web version): the pre-filled form in the browser
@@ -8414,22 +8435,27 @@ impl App {
                             .vertical_align(egui::Align::Center),
                     );
                     ui.add_space(6.0);
-                    ui.label(head("DESCRIPTION"));
-                    let placeholder = match self.report.kind {
-                        report::Kind::Bug => t!(
-                            "Que se passe-t-il ?\n\nÉtapes pour le refaire :\n1. \n2. \n\nRésultat attendu :\n",
-                            "What happens?\n\nSteps to reproduce:\n1. \n2. \n\nExpected result:\n"
-                        ),
-                        report::Kind::Request => t!("Quelle fonction voudrais-tu ?\n\nPourquoi / dans quel cas :\n", "What feature would you like?\n\nWhy / in which case:\n"),
+                    // the fields of the GitHub form of this kind (.github/ISSUE_TEMPLATE), in its order
+                    let fields: Vec<(String, String, f32, &mut String)> = match self.report.kind {
+                        report::Kind::Bug => vec![
+                            (t!("QUE SE PASSE-T-IL ?", "WHAT HAPPENS?"), t!("Ce qui se passe, sur quelle page", "What happens, on which page"), 0.40, &mut self.report.text),
+                            (t!("ÉTAPES POUR REPRODUIRE", "STEPS TO REPRODUCE"), "1. \n2. \n3. ".into(), 0.35, &mut self.report.steps),
+                            (t!("RÉSULTAT ATTENDU", "EXPECTED RESULT"), t!("Ce qui devrait se passer", "What should happen"), 0.25, &mut self.report.expected),
+                        ],
+                        report::Kind::Request => vec![
+                            (t!("QUELLE FONCTION VOUDRAIS-TU ?", "WHAT WOULD YOU LIKE?"), t!("La fonction voulue", "The feature you want"), 0.6, &mut self.report.text),
+                            (t!("POURQUOI, DANS QUEL CAS ?", "WHY / IN WHICH CASE?"), t!("À quoi elle servirait, dans quelle situation", "What it would be used for, in which situation"), 0.4, &mut self.report.why),
+                        ],
                     };
-                    // big text area: about half of the window, scrolls past that
-                    let rows_h = (max_h * 0.42).clamp(220.0, 460.0);
-                    egui::ScrollArea::vertical().id_salt("report-text").max_height(rows_h).show(ui, |ui| {
-                        ui.add_sized(
-                            vec2(ui.available_width(), rows_h),
-                            egui::TextEdit::multiline(&mut self.report.text).hint_text(placeholder).font(FontId::proportional(17.0)).desired_width(f32::INFINITY),
-                        );
-                    });
+                    // the text areas share about half of the window, each scrolls past its share
+                    let total_h = (max_h * 0.42).clamp(240.0, 460.0);
+                    for (k, (label, hint, share, v)) in fields.into_iter().enumerate() {
+                        ui.label(head(&label));
+                        let h = (total_h * share).max(60.0);
+                        egui::ScrollArea::vertical().id_salt(("report-field", k)).max_height(h).show(ui, |ui| {
+                            ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(v).hint_text(hint).font(FontId::proportional(17.0)).desired_width(f32::INFINITY));
+                        });
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(head(&t!("FICHIERS", "FILES")));
@@ -8485,7 +8511,8 @@ impl App {
                 let fw = self.report_firmware();
                 ui.label(RichText::new(t!("Ajouté automatiquement : VANADIUM NC {}, {}, {}", "Added automatically: VANADIUM NC {}, {}, {}", report::VERSION, fw, report::os_name())).size(13.0).color(DIM));
                 ui.horizontal(|ui| {
-                    let empty = self.report.title.trim().is_empty() && self.report.text.trim().is_empty();
+                    let r = &self.report;
+                    let empty = [&r.title, &r.text, &r.steps, &r.expected, &r.why].iter().all(|v| v.trim().is_empty());
                     let label = if sending { t!("ENVOI…", "SENDING…") } else { "SEND".to_string() };
                     if tc::btn(ui, &label, vec2(190.0, 54.0), GREEN, !sending && !empty)
                         .on_hover_text(t!(
@@ -8574,6 +8601,9 @@ impl App {
             kind: Some(self.report.kind),
             title: self.report.title.clone(),
             text: self.report.text.clone(),
+            steps: self.report.steps.clone(),
+            expected: self.report.expected.clone(),
+            why: self.report.why.clone(),
             firmware: self.report_firmware(),
             os: report::os_name(),
             console,

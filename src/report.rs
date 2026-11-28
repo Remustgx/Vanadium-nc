@@ -50,7 +50,14 @@ impl Kind {
 pub struct Report {
     pub kind: Option<Kind>,
     pub title: String,
+    /// Bug: "What happens?"; request: "What would you like?" (form field `description`).
     pub text: String,
+    /// Bug: steps to reproduce (`steps`).
+    pub steps: String,
+    /// Bug: expected result (`expected`).
+    pub expected: String,
+    /// Request: why / in which case (`why`).
+    pub why: String,
     pub firmware: String,
     pub os: String,
     /// Console lines to include (bugs).
@@ -89,11 +96,19 @@ impl Report {
     pub fn body(&self, files: &[(String, String)], missing: &[String]) -> String {
         let text = self.text.trim();
         let text = if text.is_empty() { "_(to be completed / à compléter)_" } else { text };
-        let head = match self.kind() {
-            Kind::Bug => "### What happens? / Que se passe-t-il ?",
-            Kind::Request => "### What would you like? / Quelle fonction voudrais-tu ?",
-        };
-        let mut b = format!("{head}\n\n{text}\n\n");
+        let mut b = String::new();
+        // same headings and order as the GitHub forms (.github/ISSUE_TEMPLATE)
+        for (head, v) in self.sections() {
+            let v = v.trim();
+            let v = if !v.is_empty() {
+                v
+            } else if head.starts_with("What") {
+                text
+            } else {
+                "_No response_"
+            };
+            b += &format!("### {head}\n\n{v}\n\n");
+        }
         if !files.is_empty() || !missing.is_empty() {
             b += "### Attachments / Fichiers joints\n\n";
             for (name, url) in files {
@@ -122,6 +137,26 @@ impl Report {
         b
     }
 
+    /// (heading, text) of the fields of this kind, in the order of the GitHub form.
+    fn sections(&self) -> Vec<(&'static str, &str)> {
+        match self.kind() {
+            Kind::Bug => vec![
+                ("What happens? / Que se passe-t-il ?", &self.text),
+                ("Steps to reproduce / Étapes pour reproduire", &self.steps),
+                ("Expected result / Résultat attendu", &self.expected),
+            ],
+            Kind::Request => vec![("What would you like? / Quelle fonction voudrais-tu ?", &self.text), ("Why / in which case? / Pourquoi, dans quel cas ?", &self.why)],
+        }
+    }
+
+    /// Form fields (`id` of .github/ISSUE_TEMPLATE/*.yml) of this kind, with their text.
+    fn form_fields(&self) -> Vec<(&'static str, &str)> {
+        match self.kind() {
+            Kind::Bug => vec![("description", self.text.trim()), ("steps", self.steps.trim()), ("expected", self.expected.trim())],
+            Kind::Request => vec![("description", self.text.trim()), ("why", self.why.trim())],
+        }
+    }
+
     /// Whole report as text (title + body), copied to the clipboard with the browser form:
     /// nothing is lost if the address is cut or the browser does not open.
     pub fn clipboard_text(&self) -> String {
@@ -133,7 +168,9 @@ impl Report {
     pub fn form_url(&self) -> String {
         let k = self.kind();
         let mut url = format!("{REPO}/issues/new?template={}&labels={}&title={}", k.template(), k.label(), encode(&self.full_title()));
-        for (id, v) in [("version", VERSION), ("firmware", &self.firmware), ("os", &self.os), ("description", self.text.trim())] {
+        let mut fields = vec![("version", VERSION), ("firmware", self.firmware.as_str()), ("os", self.os.as_str())];
+        fields.extend(self.form_fields());
+        for (id, v) in fields {
             if !v.is_empty() {
                 url += &format!("&{id}={}", encode(cut(v)));
             }
@@ -440,6 +477,35 @@ mod tests {
         assert!(b.contains("```text\nok\nerror:5\n```"));
         assert!(rep(Kind::Request, "", "").body(&[], &[]).contains("What would you like?"));
         assert!(!rep(Kind::Bug, "", "x").body(&[], &[]).contains("Attachments"));
+    }
+
+    /// #5: each field goes to the matching field of the GitHub form, by kind.
+    #[test]
+    fn champs_selon_le_type() {
+        let mut b = rep(Kind::Bug, "t", "ça plante");
+        b.steps = "1. ouvrir\n2. cliquer".into();
+        b.expected = "ça marche".into();
+        b.why = "ignoré pour un bogue".into();
+        let body = b.body(&[], &[]);
+        let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s} in {body}"));
+        assert!(at("### What happens?") < at("ça plante") && at("ça plante") < at("### Steps to reproduce"));
+        assert!(at("1. ouvrir\n2. cliquer") < at("### Expected result") && at("### Expected result") < at("ça marche"));
+        assert!(!body.contains("ignoré") && !body.contains("Why / in which case"));
+        let u = b.form_url();
+        assert!(u.contains("&description=%C3%A7a%20plante") && u.contains("&steps=1.%20ouvrir%0A2.%20cliquer") && u.contains("&expected=%C3%A7a%20marche"), "{u}");
+        assert!(!u.contains("&why="));
+
+        let mut r = rep(Kind::Request, "t", "un mode tour");
+        r.why = "pour fileter".into();
+        r.steps = "ignoré".into();
+        let body = r.body(&[], &[]);
+        assert!(body.find("### What would you like?").unwrap() < body.find("un mode tour").unwrap());
+        assert!(body.contains("### Why / in which case? / Pourquoi, dans quel cas ?\n\npour fileter"));
+        assert!(!body.contains("Steps") && !body.contains("ignoré"));
+        let u = r.form_url();
+        assert!(u.contains("template=feature_request.yml") && u.contains("&why=pour%20fileter") && !u.contains("&steps="), "{u}");
+        // empty optional field: like GitHub
+        assert!(rep(Kind::Bug, "t", "x").body(&[], &[]).contains("### Expected result / Résultat attendu\n\n_No response_"));
     }
 
     #[test]
