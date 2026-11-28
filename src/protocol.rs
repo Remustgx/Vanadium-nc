@@ -300,8 +300,12 @@ fn describe_fr(w: &str) -> (&'static str, &'static str) {
     }
 }
 
-pub fn alarm_text(n: u32) -> &'static str {
-    tr(alarm_fr(n))
+/// Text of an alarm; an unknown code is shown with its number.
+pub fn alarm_text(n: u32) -> String {
+    match alarm_fr(n) {
+        "" => crate::t!("Alarme {n} inconnue (code propre à ce contrôleur).", "Unknown alarm {n} (code specific to this controller)."),
+        f => tr(f).to_string(),
+    }
 }
 
 fn alarm_fr(n: u32) -> &'static str {
@@ -316,12 +320,16 @@ fn alarm_fr(n: u32) -> &'static str {
         8 => "Homing : impossible de dégager l'interrupteur (augmenter $27).",
         9 => "Homing : interrupteur introuvable dans la course de recherche.",
         10 => "Homing : second interrupteur introuvable (axe double).",
-        _ => "Alarme inconnue.",
+        _ => "",
     }
 }
 
-pub fn error_text(n: u32) -> &'static str {
-    tr(error_fr(n))
+/// Text of an error; an unknown code is shown with its number.
+pub fn error_text(n: u32) -> String {
+    match error_fr(n) {
+        "" => crate::t!("Code {n} inconnu (erreur propre à ce contrôleur).", "Unknown code {n} (error specific to this controller)."),
+        f => tr(f).to_string(),
+    }
 }
 
 fn error_fr(n: u32) -> &'static str {
@@ -362,7 +370,7 @@ fn error_fr(n: u32) -> &'static str {
         36 => "Mots inutilisés dans le bloc.",
         37 => "G43.1 permis seulement sur l'axe Z.",
         38 => "Numéro d'outil trop grand.",
-        _ => "Erreur inconnue.",
+        _ => "",
     }
 }
 

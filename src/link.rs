@@ -582,7 +582,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     // End of the capability reply: settings, offsets and modal state follow.
     macro_rules! finish_caps {
         () => {{
-            let c = std::mem::take(&mut caps_rx);
+            let mut c = std::mem::take(&mut caps_rx);
+            c.finish();
             if c.firmware == Firmware::Grbl && c.version.is_empty() && !tried_version {
                 tried_version = true;
                 manual.push_front((Kind::CapsVersion, "version".to_string()));
@@ -594,7 +595,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 if caps.dollar_settings {
                     manual.push_back((Kind::Hidden, "$$".to_string()));
                 }
-                if caps.firmware == Firmware::Smoothie {
+                if caps.settings == crate::core::SettingsStyle::SmoothieConfig {
                     for k in SMOOTHIE_KEYS {
                         manual.push_back((Kind::Conf, format!("config-get sd {k}")));
                     }
@@ -877,7 +878,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 if let Some(st) = parser.parse(&line) {
                     last_wpos = Some(st.wpos);
                     wheel.state(&st.state);
-                    if caps.firmware == Firmware::Smoothie {
+                    if !caps.realtime_ov {
+                        // M220 override (Smoothieware): the board reports it in the status
                         feed_ov = st.ov[0];
                     }
                     emit(Event::Status(st));

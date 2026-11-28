@@ -9,7 +9,7 @@
 //! `translate`; the list of problems is generated from the `FEATURES`
 //! registry (codes beyond GRBL 1.1) and the basic GRBL check.
 
-use super::caps::{Capabilities, Firmware};
+use super::caps::Capabilities;
 use super::cycles::{self, Modal};
 use crate::gcode::{self, Level};
 
@@ -134,7 +134,7 @@ pub static FEATURES: &[Feature] = &[
         description: ("spline", "spline"),
         matches: |w| has(w, 'G', 50) || has(w, 'G', 51),
         consumes: |c, v| (c == 'G' && matches!(v, 50 | 51)) || matches!(c, 'I' | 'J' | 'P' | 'Q'),
-        native: |c| c.firmware == Firmware::GrblHal,
+        native: |c| c.splines_scaling,
         requires: ("nécessite grblHAL", "requires grblHAL"),
         emulate: Emu::No,
     },
@@ -143,7 +143,7 @@ pub static FEATURES: &[Feature] = &[
         description: ("mise à l'échelle", "scaling"),
         matches: |w| has(w, 'G', 500) || has(w, 'G', 510),
         consumes: |c, v| (c == 'G' && matches!(v, 500 | 510)) || matches!(c, 'I' | 'J' | 'K' | 'P'),
-        native: |c| c.firmware == Firmware::GrblHal,
+        native: |c| c.splines_scaling,
         requires: ("nécessite grblHAL", "requires grblHAL"),
         emulate: Emu::No,
     },
@@ -296,8 +296,8 @@ impl Translator {
         if cl.is_empty() || cl.starts_with('$') {
             return out;
         }
-        if cl.len() > gcode::GRBL_LINE_MAX && self.caps.firmware == Firmware::Grbl {
-            push("N".into(), t!("ligne trop longue ({} caractères, maximum {})", "line too long ({} characters, maximum {})", cl.len(), gcode::GRBL_LINE_MAX));
+        if let Some(max) = self.caps.line_max.filter(|m| cl.len() > *m) {
+            push("N".into(), t!("ligne trop longue ({} caractères, maximum {})", "line too long ({} characters, maximum {})", cl.len(), max));
         }
         if cl.contains('#') || cl.contains('[') {
             push("#".into(), txt("variables et expressions (#, [ ]) : macros pas encore prises en charge", "variables and expressions (#, [ ]): macros not supported yet").into());

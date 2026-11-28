@@ -2308,11 +2308,15 @@ impl App {
             }
             Event::Caps(c) => {
                 self.log(t!("[Contrôleur : {}]", "[Controller: {}]", c.summary()));
-                if c.firmware == crate::core::Firmware::Smoothie {
+                if c.settings == crate::core::SettingsStyle::SmoothieConfig {
                     self.smoothie_conf.clear();
                     self.smoothie_edit.clear();
                 }
-                if c.firmware == crate::core::Firmware::GrblHal && self.hal_settings.is_empty() {
+                if let Some(w) = &c.warning {
+                    self.log(format!("[⚠ {w}]"));
+                    self.hist("SYSTÈME", 0, w.clone());
+                }
+                if c.setting_descriptions && self.hal_settings.is_empty() {
                     // grblHAL describes its settings: names, units, groups
                     self.send(Cmd::Hidden("$EG".into()));
                     self.send(Cmd::Hidden("$ES".into()));
@@ -3587,7 +3591,7 @@ impl App {
         });
         ui.add_space(4.0);
         match self.mach_sub {
-            MachSub::Parameters if self.caps.firmware == crate::core::Firmware::Smoothie => {
+            MachSub::Parameters if self.caps.settings == crate::core::SettingsStyle::SmoothieConfig => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_smoothie_params(ui, a));
             }
             MachSub::Parameters => {
@@ -6712,7 +6716,7 @@ impl App {
                         continue;
                     }
                     let id = 100 + k as u32;
-                    let smoothie = self.caps.firmware == crate::core::Firmware::Smoothie;
+                    let smoothie = self.caps.settings == crate::core::SettingsStyle::SmoothieConfig;
                     let key = format!("{}_steps_per_mm", SMOOTHIE_MOTORS[k.min(5)]);
                     let src = if smoothie { key.clone() } else { format!("${id}") };
                     ui.label(RichText::new(format!("{}  ({src})", axis_name(&self.caps.axis_letters, k))).strong());

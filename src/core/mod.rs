@@ -8,4 +8,4 @@ pub mod wheel;
 pub mod transport;
 pub mod window;
 
-pub use caps::{Capabilities, Firmware};
+pub use caps::{Capabilities, Firmware, SettingsStyle};
