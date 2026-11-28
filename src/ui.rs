@@ -1139,6 +1139,8 @@ pub struct App {
     h_axis: usize,
     h_acc: f32,
     h_rot: f32,
+    /// Handwheel turned recently: (page, axis) at that time, and when.
+    wheel_live: Option<(Screen, usize, Instant)>,
     h_angle: f32,
     continuous: bool,
     gfx: Gfx,
@@ -1276,6 +1278,7 @@ impl App {
             h_axis: 0,
             h_acc: 0.0,
             h_rot: 0.0,
+            wheel_live: None,
             h_angle: 0.0,
             continuous: false,
             gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
@@ -2792,6 +2795,7 @@ impl eframe::App for App {
         self.poll_events();
         self.tick_routine();
 
+        self.wheel_guard(ctx);
         self.recheck_edit();
         self.refresh_sub_cache();
         self.sync_units();
@@ -3740,6 +3744,18 @@ impl App {
         }
     }
 
+    /// Handwheel: page, axis or focus changed while it turned → jog cancel.
+    fn wheel_guard(&mut self, ctx: &egui::Context) {
+        let Some((screen, axis, t)) = self.wheel_live else { return };
+        let focused = ctx.input(|i| i.focused);
+        if screen != self.screen || axis != self.h_axis || !focused {
+            self.send(Cmd::WheelStop { hard: true });
+            self.wheel_live = None;
+        } else if t.elapsed() > Duration::from_secs(2) {
+            self.wheel_live = None;
+        }
+    }
+
     fn handle_widget(&mut self, ui: &mut egui::Ui, a: &mut Acts, enabled: bool) {
         let side = ui.available_width().clamp(120.0, 230.0);
         let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), side), Sense::click_and_drag());
@@ -3757,6 +3773,11 @@ impl App {
         let knob = c + vec2(self.h_angle.cos(), self.h_angle.sin()) * (r * 0.62);
         painter.circle_filled(knob, 11.0, Color32::from_rgb(205, 205, 215));
         let col = if enabled { AXIS_COL[self.h_axis] } else { Color32::DARK_GRAY };
+        // axis well visible while turning: ring in the axis color
+        if enabled && self.wheel_live.is_some_and(|(_, _, t)| t.elapsed() < Duration::from_millis(400)) {
+            painter.circle_stroke(c, r + 1.0, Stroke::new(5.0_f32, col));
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
         painter.text(c - vec2(0.0, 9.0), Align2::CENTER_CENTER, AXES[self.h_axis], FontId::proportional(24.0), col);
         painter.text(c + vec2(0.0, 13.0), Align2::CENTER_CENTER, step_label(self.step_idx, self.settings.inch), FontId::monospace(13.0), TEXT);
 
@@ -3798,8 +3819,21 @@ impl App {
             self.h_angle += clicks as f32 * TAU / 50.0;
             if enabled {
                 let st = step_mm(self.step_idx, self.settings.inch);
-                a.cmds.push(jog_cmd(self.h_axis, clicks as f64 * st, self.settings.handle_feed));
+                // capped by the handwheel feed and the axis max rate ($110-$112)
+                let vmax = self.kin().map_or(f64::MAX, |k| k.vmax[self.h_axis]);
+                a.cmds.push(Cmd::Wheel {
+                    axis: AXES[self.h_axis].chars().next().unwrap_or('X'),
+                    dist: clicks as f64 * st,
+                    max_feed: self.settings.handle_feed.min(vmax),
+                    // precise mode on the small steps: N clicks = N exact steps
+                    precise: self.step_idx <= 1,
+                    idle_ms: self.settings.handle_stop_ms as u64,
+                });
+                self.wheel_live = Some((self.screen, self.h_axis, Instant::now()));
             }
+        }
+        if resp.drag_stopped() && self.wheel_live.is_some() {
+            a.cmds.push(Cmd::WheelStop { hard: false });
         }
         resp.on_hover_text(tr("Manivelle : tourner du doigt (horaire = +) ou molette"));
     }
@@ -5553,6 +5587,9 @@ impl App {
                 ui.end_row();
                 ui.label(tr("Avance de la manivelle"));
                 feed_edit(ui, tr("Avance de la manivelle"), &mut s.handle_feed, inch);
+                ui.end_row();
+                ui.label(t!("Arrêt de la manivelle sans clic", "Handwheel stop without a click"));
+                tc::num_field(ui, &mut s.handle_stop_ms, &NumSpec::new(&t!("Arrêt de la manivelle (ms)", "Handwheel stop (ms)"), 0).suffix("ms"));
                 ui.end_row();
                 ui.label(t!("Marge des GO TO (page JOG)", "GO TO margin (JOG page)"));
                 len_edit(ui, &t!("Marge des GO TO", "GO TO margin"), &mut s.goto_margin, inch);

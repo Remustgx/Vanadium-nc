@@ -4,6 +4,7 @@
 pub mod caps;
 pub mod cycles;
 pub mod translate;
+pub mod wheel;
 pub mod transport;
 pub mod window;
 

@@ -159,6 +159,10 @@ pub enum Cmd {
     /// Line sent without echo in the console ($G, $#, $$).
     Hidden(String),
     Realtime(u8),
+    /// Handwheel turned by `dist` mm (see `core::wheel`): no stacking, stop when it stops.
+    Wheel { axis: char, dist: f64, max_feed: f64, precise: bool, idle_ms: u64 },
+    /// Handwheel released (`hard` = false) or page / axis / focus changed (`hard` = true).
+    WheelStop { hard: bool },
     /// Synchronization: `Event::Synced(id)` when all moves are finished.
     Sync(u64),
     StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32 },
@@ -224,6 +228,8 @@ enum Kind {
     Cat,
     /// Smoothieware jog move.
     JogChunk,
+    /// `$J` of the handwheel.
+    Wheel,
     File(Pos),
     Preamble,
     Sync(u64),
@@ -526,6 +532,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     let mut quiet = Instant::now();
     let mut cat_buf: Vec<String> = Vec::new();
     let mut jog: Option<JogEmu> = None;
+    let mut wheel = crate::core::wheel::Wheel::new();
     // modal state seen in $G (Smoothieware jog puts it back)
     let mut modal_inch = false;
     let mut modal_f: Option<f64> = None;
@@ -579,22 +586,43 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         }};
     }
 
+    // Smoothieware: no $J=, the jog is sent as small G1 moves
+    macro_rules! manual_jog {
+        ($l:expr) => {{
+            let l: String = $l;
+            if let Some(old) = jog.take() {
+                if let Some(e) = jog_end(&old, modal_inch, modal_f) {
+                    manual.push_back((Kind::Hidden, e));
+                }
+            }
+            if let Some((axis, d, feed)) = parse_jog(&l) {
+                jog = Some(JogEmu { axis, dir: d.signum(), remaining: d.abs(), feed, started: false, last: None });
+            }
+        }};
+    }
+    // What the handwheel asks: a $J line (ahead of the queue) or the jog cancel byte
+    macro_rules! wheel_out {
+        ($o:expr) => {{
+            match $o {
+                crate::core::wheel::Out::Jog(l) => manual.push_back((Kind::Wheel, l)),
+                crate::core::wheel::Out::Cancel => {
+                    if greeted {
+                        out!(&[protocol::rt::JOG_CANCEL]);
+                    }
+                    let before = manual.len();
+                    manual.retain(|(k, _)| *k != Kind::Wheel);
+                    wheel.dropped(before - manual.len());
+                }
+            }
+        }};
+    }
+
     loop {
         pace().await;
         // 1) Commands from the interface
         loop {
             match cmds.try_recv() {
-                Ok(Cmd::Line(l)) if !caps.dollar_jog && l.starts_with("$J=") => {
-                    // Smoothieware: no $J=, the jog is sent as small G1 moves
-                    if let Some(old) = jog.take() {
-                        if let Some(e) = jog_end(&old, modal_inch, modal_f) {
-                            manual.push_back((Kind::Hidden, e));
-                        }
-                    }
-                    if let Some((axis, d, feed)) = parse_jog(&l) {
-                        jog = Some(JogEmu { axis, dir: d.signum(), remaining: d.abs(), feed, started: false, last: None });
-                    }
-                }
+                Ok(Cmd::Line(l)) if !caps.dollar_jog && l.starts_with("$J=") => manual_jog!(l),
                 Ok(Cmd::Line(l)) => {
                     // RAPIDS 5 % also for the moves sent directly (GO TO, console):
                     // only an explicit G0 is converted (the modal motion of the board isn't known here)
@@ -612,6 +640,28 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                         }
                     } else {
                         manual.push_back((Kind::Manual, l));
+                    }
+                }
+                Ok(Cmd::Wheel { axis, dist, max_feed, precise, idle_ms }) => {
+                    wheel.set_idle_ms(idle_ms);
+                    if caps.dollar_jog {
+                        for o in wheel.click(Instant::now(), axis, dist, max_feed, precise) {
+                            wheel_out!(o);
+                        }
+                    } else {
+                        // Smoothieware: the jog emulation replaces the previous move (no queue)
+                        manual_jog!(format!("$J=G91G21{axis}{dist:.4}F{max_feed:.0}"));
+                    }
+                }
+                Ok(Cmd::WheelStop { hard }) => {
+                    if caps.dollar_jog {
+                        for o in wheel.stop(Instant::now(), hard) {
+                            wheel_out!(o);
+                        }
+                    } else if let Some(j) = jog.take() {
+                        if let Some(e) = jog_end(&j, modal_inch, modal_f) {
+                            manual.push_back((Kind::Hidden, e));
+                        }
                     }
                 }
                 Ok(Cmd::ConfGet(k)) => manual.push_back((Kind::Conf, format!("config-get sd {k}"))),
@@ -682,6 +732,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 Ok(Cmd::SoftReset) => {
                     out!(&[protocol::rt::SOFT_RESET]);
                     jog = None;
+                    wheel.reset();
                     manual.clear();
                     in_flight.clear();
                     if stream.take().is_some() {
@@ -694,6 +745,11 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 }
                 Err(TryRecvError::Empty) => break,
             }
+        }
+
+        // Handwheel: next segment, or cancel when it stopped turning
+        for o in wheel.tick(Instant::now()) {
+            wheel_out!(o);
         }
 
         // 2) Prepare the program lines (translated when they are sent)
@@ -782,7 +838,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             if line.is_empty() {
                 continue;
             }
-            let front_hidden = matches!(in_flight.front(), Some(Kind::Hidden | Kind::Caps | Kind::Conf | Kind::JogChunk));
+            let front_hidden = matches!(in_flight.front(), Some(Kind::Hidden | Kind::Caps | Kind::Conf | Kind::JogChunk | Kind::Wheel));
             let is_ok = line == "ok" || line.starts_with("ok ");
             // Smoothieware answers "!!" instead of "ok" while halted (alarm)
             let is_err = line.starts_with("error:") || line == "!!";
@@ -793,6 +849,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             if line.starts_with('<') {
                 if let Some(st) = parser.parse(&line) {
                     last_wpos = Some(st.wpos);
+                    wheel.state(&st.state);
                     if caps.firmware == Firmware::Smoothie {
                         feed_ov = st.ov[0];
                     }
@@ -817,6 +874,14 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     }
                     Some(Kind::Conf) => {}
                     Some(Kind::Cat) => emit(Event::ConfigFile(std::mem::take(&mut cat_buf).join("\n"))),
+                    Some(Kind::Wheel) => {
+                        for o in wheel.acked(code.is_some()) {
+                            wheel_out!(o);
+                        }
+                        if let Some(c) = code {
+                            emit(Event::GrblError { code: c, line: None, cmd: String::new() });
+                        }
+                    }
                     Some(Kind::JogChunk) => {
                         if code.is_some() {
                             jog = None; // alarm, limit...: the jog stops
@@ -948,8 +1013,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             }
             quiet = Instant::now();
         }
-        let busy = |k: &Kind| matches!(k, Kind::Hidden | Kind::Caps | Kind::CapsVersion | Kind::Conf | Kind::Cat | Kind::JogChunk);
-        let hidden_busy = in_flight.kinds().any(busy) || manual.iter().any(|(k, _)| busy(k)) || jog.is_some();
+        let busy = |k: &Kind| matches!(k, Kind::Hidden | Kind::Caps | Kind::CapsVersion | Kind::Conf | Kind::Cat | Kind::JogChunk | Kind::Wheel);
+        let hidden_busy = in_flight.kinds().any(busy) || manual.iter().any(|(k, _)| busy(k)) || jog.is_some() || !wheel.is_quiet();
         if greeted && !hidden_busy && last_gc.elapsed() >= Duration::from_secs(1) {
             manual.push_back((Kind::Hidden, "$G".to_string()));
             last_gc = Instant::now();
@@ -1055,6 +1120,47 @@ mod tests {
         assert_eq!(board_label(0x1234, 0x0001, Some("grblHAL")).as_deref(), Some("grblHAL"));
         assert_eq!(board_label(0x1234, 0x0001, Some("My board")).as_deref(), Some("My board"));
         assert_eq!(board_label(0x1234, 0x0001, None), None);
+    }
+
+    /// Handwheel against the simulator: fast rotation then stop → the position
+    /// stops moving quickly, never more than what was turned, never 2+ $J waiting.
+    #[test]
+    fn manivelle_sans_retard() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(())).expect("caps");
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        let x0 = wait(&re, 5, |e| match e {
+            Event::Status(st) if st.state == "Idle" => Some(st.mpos[0]),
+            _ => None,
+        })
+        .expect("Idle");
+        // 0.1 mm every 5 ms for 400 ms (1200 mm/min turned), capped at 300 mm/min:
+        // stacked jogs would keep moving 1.6 s for the 8 mm turned
+        let turned = 80.0 * 0.1;
+        for _ in 0..80 {
+            tc.send(Cmd::Wheel { axis: 'X', dist: 0.1, max_feed: 300.0, precise: false, idle_ms: 100 }).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            while re.try_recv().is_ok() {}
+        }
+        let stop = Instant::now();
+        let mut last_move = Duration::ZERO;
+        let mut x_prev = f64::NAN;
+        let mut x_end = x0;
+        while stop.elapsed() < Duration::from_millis(800) {
+            if let Ok(Event::Status(st)) = re.recv_timeout(Duration::from_millis(20)) {
+                if (st.mpos[0] - x_prev).abs() > 1e-6 {
+                    last_move = stop.elapsed();
+                }
+                x_prev = st.mpos[0];
+                x_end = st.mpos[0];
+            }
+        }
+        eprintln!("moved {:.3} of {turned:.3} mm, last move {} ms after the stop", x_end - x0, last_move.as_millis());
+        assert!(x_end - x0 > 0.5, "the wheel did not move the machine");
+        assert!(x_end - x0 < turned / 2.0, "the turned clicks were stacked");
+        // 100 ms of timeout + one status period (150 ms, simulated deceleration is immediate)
+        assert!(last_move <= Duration::from_millis(280), "still moving {} ms after the stop", last_move.as_millis());
+        tc.send(Cmd::Disconnect).unwrap();
     }
 
     /// Waits for an event that `f` accepts (and returns its value), at most `secs` seconds.

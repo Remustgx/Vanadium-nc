@@ -44,6 +44,8 @@ pub struct Settings {
     /// GO TO (JOG page): stop this far (mm) inside the machine travel.
     pub goto_margin: f64,
     pub handle_feed: f64,
+    /// Handwheel: delay without a click before the jog cancel (ms).
+    pub handle_stop_ms: f64,
     pub tc_pos: [f64; 3], // tool change position (machine, mm)
     pub safe_z: f64,      // safe machine Z (G53) for restarts
     pub z_ref: Option<f64>, // reference machine Z for TOOL OFFSET MEASURE
@@ -87,6 +89,7 @@ impl Default for Settings {
             jog_feed: 1000.0,
             goto_margin: 2.0,
             handle_feed: 600.0,
+            handle_stop_ms: 100.0,
             tc_pos: [-2.0, -2.0, -2.0],
             safe_z: -2.0,
             z_ref: None,
@@ -167,6 +170,7 @@ impl Settings {
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right);
+        s += &format!("handle_stop_ms={}\n", self.handle_stop_ms);
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         s += &self.keys.to_text();
         s
@@ -183,6 +187,7 @@ impl Settings {
             jog_feed: f("jog_feed", d.jog_feed),
             goto_margin: f("goto_margin", d.goto_margin),
             handle_feed: f("handle_feed", d.handle_feed),
+            handle_stop_ms: f("handle_stop_ms", d.handle_stop_ms).clamp(20.0, 1000.0),
             tc_pos: v3("tc_pos", d.tc_pos),
             safe_z: f("safe_z", d.safe_z),
             z_ref: m.get("z_ref").and_then(|v| v.parse().ok()),
