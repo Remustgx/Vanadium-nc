@@ -3,6 +3,8 @@
 #[macro_use]
 mod i18n;
 mod calib;
+#[cfg(not(target_arch = "wasm32"))]
+mod capture;
 mod config;
 mod core;
 mod gcode;
@@ -24,6 +26,16 @@ use eframe::egui;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
+    // capture mode: every screen x axes x resolution into PNG files, then quit
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--capture") {
+        let dir = args.get(i + 1).cloned().unwrap_or_else(|| "captures".into());
+        match ui::shots::run(std::path::Path::new(&dir)) {
+            Ok(r) => println!("{r}\nImages dans {dir}"),
+            Err(e) => eprintln!("capture : {e}"),
+        }
+        return Ok(());
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1260.0, 740.0])

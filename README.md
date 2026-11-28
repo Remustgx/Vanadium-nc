@@ -89,7 +89,7 @@ At launch, the startup screen shows the logo, the version and the port choice; *
 src/
 ├── main.rs      startup (title, icon, image loaders)
 ├── theme.rs     VANADIUM NC theme: colors, state colors
-├── core/        no egui: caps.rs (capabilities read with $I), transport.rs (serial, TCP),
+├── core/        no egui: caps.rs (capabilities read with $I), axes.rs (X Y Z + A B C), transport.rs (serial, TCP),
 │                translate.rs (translator, extended feature registry, checking),
 │                cycles.rs (modal state, drilling cycle emulation),
 │                window.rs (receive buffer sized from the capabilities)
@@ -101,7 +101,8 @@ src/
 ├── vps.rs       VPS toolpath generators (no egui, tested)
 ├── touch.rs     touch components: numeric keypad, buttons, cards, G-code coloring
 ├── link.rs      serial thread: GRBL buffer, program streaming, SB / M01 / / / M6
-├── sim.rs       GRBL simulator
+├── sim.rs       GRBL simulator (3 to 6 axes)
+├── capture.rs   capture mode: a frame drawn off-screen into a PNG
 ├── gcode.rs     G-code analysis: graphic, extent, time, restart, GRBL checking
 ├── routines.rs  tool change and 2-pass probing
 ├── report.rs    GitHub issues: bug / request, file upload (gh or pre-filled form)
@@ -153,6 +154,20 @@ Each program line is **translated when it is sent**: it goes as is (native) or b
 - **Safety net**: if an impossible line shows up while machining (from MDI for example), FEED HOLD and an alarm before it is sent.
 - **Drilling cycles**: on GRBL 1.1, G73, G81, G82, G83, G85, G86 and G89 (G17 plane) are emulated as G0/G1/G4, one hole = one expansion visible in SUB-PROGRAM. Modal cycle ("X20" lines until G80 or G0/G1/G2/G3), G98 (initial Z) / G99 (R), G91 with L, G73/G83 clearance of 0.25 mm (G21) or 0.010 in (G20). Checked on load: Z below R, Q > 0 (G73/G83), F defined, G17 plane. G84 (tapping), G87 and G88 stay blocked. On grblHAL with native cycles, the lines go as is. Restarting on a hole line rebuilds the cycle and drills the whole hole again.
 - **SUB-PROGRAM** (MEMORY): panel to the right of the program when the current line is emulated (current line highlighted, progress 5/40), extended native ("run by the controller") or during a tool change / probing. SINGLE BLOCK: one CYCLE START = one emulated line. A restart always begins at the start of a program line.
+
+## Rotary axes A, B, C
+Up to 6 axes: X, Y, Z (linear) and A, B, C (rotary around X, Y, Z). The axes come from the capabilities (`[AXS:n:letters]`, `[OPT:…,n,…]`), never hard-coded; a second motor of an axis (grbl-Mega-5X `XYZXY`, MPCNC) is not an axis. A 3-axis machine works exactly as before.
+- **Positions** (JOG, OFFSET): only the axes present; A B C in **degrees**, never converted with G20. At 5-6 axes, two columns (X Y Z | A B C) when one column would not fit; row height and digits follow the room left.
+- **Jog**: handwheel axis buttons in a grid (3 axes = 1 column, 6 axes = 2), jog pad with A in a 5th column (4 axes) or one row [A][B][C] [−][+] (5-6 axes). Rotary steps 0.1 / 1 / 10 / 45 / 90°. Axis and jog buttons are at least **15 mm**, 3 mm apart (screen density in SETTING, 3.87 px/mm by default: rows are added rather than buttons shrunk).
+- **Offsets**: G54 to G59 (and G59.1-3 on grblHAL) with every axis on the same row; an axis selector at the top (X, Y, Z, A, B, C, XYZ, ALL) and one ZERO button per row (G10 L20) instead of a button per axis; ZERO / SET of WORK for each axis, G28 / G30 / G92 with A B C.
+- **SETTING**: per rotary axis, **CONTINUOUS** (shown modulo 360°) or **LIMITED** by software stops (min / max, machine degrees): a jog or handwheel move beyond them is refused, with the reason.
+- **Checking**: a program that uses A, B or C while the axis is absent is **BLOCKED** with the line and the reason (“Axe B absent sur ce contrôleur”); the same check stops the line before it is sent. **G93** (inverse time) is sent as is when supported, blocked with a reason otherwise (Smoothieware).
+- **Restart** at line N rebuilds A B C too (positioned at the safe Z, in G21, before the XY approach); the **pause return** puts A B C back to their angle at the pause.
+- **Preview**: no real 5-axis kinematics yet: the 3D view shows the A B C values of the line and the warning “3D preview without rotation”.
+- **Simulators**: SIMULATION grblHAL 4 axes (XYZA), 5 axes (XYZAC) and 6 axes (XYZABC), with realistic `$I`, reports and `$#`.
+
+## Capture mode
+`vanadium-nc --capture <folder>` draws every screen (JOG, OFFSET, CURRENT COMMANDS, MEMORY) for 3, 4, 5 and 6 axes at 800x480, 1024x600, 1280x800 and 1920x1080 into PNG files, off-screen (no window, no GPU), against the simulators. `rapport.txt` lists, for each image, the layout check (inside the page, no touch button under 15 mm, 3 mm apart, no overlap) and the frame time. Nothing is written to the settings or the shop data. The interface needs at least 1260x740: 800x480 and 1024x600 are reported, not yet laid out (separate ticket).
 
 ## Industrial control features
 | Feature | Here |

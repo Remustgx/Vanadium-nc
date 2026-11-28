@@ -10,5 +10,4 @@ pub mod yaml;
 pub mod transport;
 pub mod window;
 
-pub use axes::AxisMap;
 pub use caps::{Capabilities, Firmware, SettingsStyle};

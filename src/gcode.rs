@@ -120,6 +120,19 @@ pub struct Analysis {
     pub dwells: Vec<(usize, f64)>,
     /// The time accounts for the controller acceleration.
     pub with_accel: bool,
+    /// A, B, C after each line that moves them (line, values in degrees; None =
+    /// not set yet). Empty: the program has no rotary axis.
+    pub rot_at: Vec<(usize, [Option<f64>; 3])>,
+}
+
+impl Analysis {
+    /// A, B, C in effect at line `n` (after it), degrees.
+    pub fn rot_of(&self, n: usize) -> [Option<f64>; 3] {
+        match self.rot_at.partition_point(|(l, _)| *l <= n) {
+            0 => [None; 3],
+            i => self.rot_at[i - 1].1,
+        }
+    }
 }
 
 impl Analysis {
@@ -298,12 +311,14 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
     let mut pos = [0.0f64; 3];
     let (mut inch, mut abs, mut motion, mut feed, mut plane) = (false, true, 0i32, 0.0f64, 17i32);
     let mut t = 0.0f64;
+    let mut rot_now: [Option<f64>; 3] = [None; 3];
 
     for (i, l) in lines.iter().enumerate() {
         let l = l.trim_start_matches('/');
         if !l.is_empty() && !l.starts_with('$') {
             let mut axis: [Option<f64>; 3] = [None; 3];
             let mut ijk: [Option<f64>; 3] = [None; 3];
+            let mut rot_w: [Option<f64>; 3] = [None; 3];
             let (mut r, mut p, mut fw, mut nonmodal, mut g53) = (None, None, None, None, false);
             for (c, v) in words(l) {
                 match c {
@@ -324,6 +339,8 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
                     'X' => axis[0] = Some(v),
                     'Y' => axis[1] = Some(v),
                     'Z' => axis[2] = Some(v),
+                    // rotary axes: degrees, never scaled by G20 (no 3D rotation in the preview)
+                    'A' | 'B' | 'C' => rot_w[(c as u8 - b'A') as usize] = Some(v),
                     'I' => ijk[0] = Some(v),
                     'J' => ijk[1] = Some(v),
                     'K' => ijk[2] = Some(v),
@@ -339,6 +356,15 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
                     'M' if (v - 6.0).abs() < 1e-6 => an.has_m6 = true,
                     _ => {}
                 }
+            }
+            // G10 / G92 / G28...: the A B C words are not a move of the program
+            if nonmodal.is_none() && !g53 && rot_w.iter().any(|r| r.is_some()) {
+                for k in 0..3 {
+                    if let Some(v) = rot_w[k] {
+                        rot_now[k] = Some(if abs { v } else { rot_now[k].unwrap_or(0.0) + v });
+                    }
+                }
+                an.rot_at.push((i, rot_now));
             }
             let u = if inch { 25.4 } else { 1.0 };
             if let Some(f) = fw {
@@ -414,6 +440,8 @@ pub struct Scan {
     pub mist: bool,
     pub tool: u32,
     pub pos_mm: [f64; 3],
+    /// A, B, C (work, degrees: never scaled by G20); None = not set before line n.
+    pub rot: [Option<f64>; 3],
 }
 
 /// Modal state rebuilt from lines 0..n (line n excluded).
@@ -430,6 +458,7 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         mist: false,
         tool: 0,
         pos_mm: [0.0; 3],
+        rot: [None; 3],
     };
     for l in lines.iter().take(n) {
         let l = l.trim_start_matches('/');
@@ -437,6 +466,7 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
             continue;
         }
         let mut axis: [Option<f64>; 3] = [None; 3];
+        let mut rot: [Option<f64>; 3] = [None; 3];
         let mut skip_pos = false;
         for (c, v) in words(l) {
             match c {
@@ -475,6 +505,9 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
                 'X' => axis[0] = Some(v),
                 'Y' => axis[1] = Some(v),
                 'Z' => axis[2] = Some(v),
+                'A' => rot[0] = Some(v),
+                'B' => rot[1] = Some(v),
+                'C' => rot[2] = Some(v),
                 'F' => sc.feed_raw = v,
                 'S' => sc.s = v,
                 'T' => sc.tool = v as u32,
@@ -488,6 +521,9 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         for k in 0..3 {
             if let Some(v) = axis[k] {
                 sc.pos_mm[k] = if sc.abs { v * u } else { sc.pos_mm[k] + v * u };
+            }
+            if let Some(v) = rot[k] {
+                sc.rot[k] = Some(if sc.abs { v } else { sc.rot[k].unwrap_or(0.0) + v });
             }
         }
     }
@@ -507,6 +543,11 @@ pub fn restart_preamble(sc: &Scan, safe_z: f64, h: Option<f64>, clear_mm: f64) -
     }
     v.push(format!("G{}", sc.plane));
     v.push(sc.wcs.clone());
+    // rotary axes at the safe Z, still in G21 (degrees, never scaled by G20)
+    let rot: String = sc.rot.iter().zip(['A', 'B', 'C']).filter_map(|(r, c)| r.map(|v| format!("{c}{v:.3}"))).collect();
+    if !rot.is_empty() {
+        v.push(format!("G90G0{rot}"));
+    }
     v.push(if sc.inch { "G20".into() } else { "G21".into() });
     v.push("G90".into());
     if sc.tool > 0 {
@@ -628,6 +669,7 @@ pub(crate) fn letter_issue(c: char) -> Option<String> {
 }
 
 /// Reports, line by line, what GRBL 1.1 does not support.
+#[cfg(test)]
 pub fn check(raw: &[String]) -> Vec<Issue> {
     check_axes(raw, [false; 3])
 }
@@ -750,6 +792,43 @@ mod tests {
         assert!(pre.contains(&"G55".to_string()));
         assert!(pre.contains(&"S8000M3".to_string()));
         assert!(pre.iter().any(|l| l.starts_with("G1Z-0.1000F20")));
+    }
+
+    /// A, B, C per line for the preview: degrees even in G20, G91 adds up,
+    /// G92 / G10 words are not moves.
+    #[test]
+    fn valeurs_rotatives_par_ligne() {
+        let p: Vec<String> = ["G20G90", "G0X1A30", "G92A0", "G91", "A15B5", "G90", "X2", "C-10", "M30"].iter().map(|s| s.to_string()).collect();
+        let a = analyze(&p, 3000.0);
+        assert_eq!(a.rot_of(0), [None; 3]);
+        assert_eq!(a.rot_of(1), [Some(30.0), None, None]);
+        assert_eq!(a.rot_of(2), [Some(30.0), None, None], "G92 A0 is not a move");
+        assert_eq!(a.rot_of(4), [Some(45.0), Some(5.0), None]);
+        assert_eq!(a.rot_of(6), [Some(45.0), Some(5.0), None]);
+        assert_eq!(a.rot_of(8), [Some(45.0), Some(5.0), Some(-10.0)]);
+        assert!(analyze(&p[..1], 3000.0).rot_at.is_empty());
+    }
+
+    /// Program restart with rotary axes: A and C rebuilt up to line N, in degrees
+    /// even in G20, positioned at the safe Z before the XY approach.
+    #[test]
+    fn reprise_axe_rotatif() {
+        let p: Vec<String> = ["G20G90G54", "G0X1Y1A30", "G1Z-0.1F20", "G91", "A15C-10", "G90", "X2A90", "M30"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let sc = scan_to(&p, 6); // restart at "X2A90": A = 30 + 15, C = -10, B never set
+        assert_eq!(sc.rot, [Some(45.0), None, Some(-10.0)]);
+        let pre = restart_preamble(&sc, -2.0, None, 5.0);
+        let ia = pre.iter().position(|l| l == "G90G0A45.000C-10.000").expect("rotary line");
+        let i20 = pre.iter().position(|l| l == "G20").unwrap();
+        let ixy = pre.iter().position(|l| l.starts_with("G0X")).unwrap();
+        let iz = pre.iter().position(|l| l.starts_with("G53G0Z")).unwrap();
+        assert!(iz < ia && ia < i20 && ia < ixy, "Z safe, then rotary (in G21), then G20 and XY: {pre:?}");
+        // no rotary word in the program: no rotary line
+        let sc = scan_to(&p, 1);
+        assert_eq!(sc.rot, [None; 3]);
+        assert!(!restart_preamble(&sc, -2.0, None, 5.0).iter().any(|l| l.contains('A')), "restart before A30: no rotary move");
     }
 
     fn lines(v: &[&str]) -> Vec<String> {

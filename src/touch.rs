@@ -68,6 +68,13 @@ pub fn dot(ui: &mut egui::Ui, col: Color32) {
 
 /// Exclusive choice (jog step, axis, units...) as a big button.
 pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, val: T, text: &str, size: Vec2) -> bool {
+    let before = *cur;
+    choice_r(ui, cur, val, text, size);
+    *cur != before
+}
+
+/// Same, returns the button (its place, for the layout checks).
+pub fn choice_r<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, val: T, text: &str, size: Vec2) -> egui::Response {
     let on = *cur == val;
     let (fill, col) = if on { (ACCENT_BG, Color32::WHITE) } else { (CARD_HI, TEXT) };
     let r = ui.add(
@@ -79,9 +86,8 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, val: T, text:
     );
     if r.clicked() && !on {
         *cur = val;
-        return true;
     }
-    false
+    r
 }
 
 /// Navigation bar tab, with its shortcut written small underneath.

@@ -27,10 +27,9 @@ pub struct Status {
     pub mpos: [f64; 3],
     pub wpos: [f64; 3],
     pub wco: [f64; 3],
-    /// A, B, C (degrees): machine, work, work offset. 0 when the axis is absent.
+    /// A, B, C (degrees): machine and work position. 0 when the axis is absent.
     pub rm: [f64; 3],
     pub rw: [f64; 3],
-    pub rwco: [f64; 3],
     pub feed: f64,
     pub spindle: f64,
     pub ov: [u32; 3], // feed, rapids, spindle
@@ -48,7 +47,6 @@ impl Default for Status {
             wco: [0.0; 3],
             rm: [0.0; 3],
             rw: [0.0; 3],
-            rwco: [0.0; 3],
             feed: 0.0,
             spindle: 0.0,
             ov: [100, 100, 100],
@@ -162,7 +160,7 @@ impl StatusParser {
             (None, Some(p)) => ((add3(p.0, w), add3(p.1, rw)), p),
             _ => return None,
         };
-        Some(Status { state, sub, mpos: m, wpos: wp, wco: w, rm, rw: rwp, rwco: rw, feed, spindle, ov: self.ov, pins, acc })
+        Some(Status { state, sub, mpos: m, wpos: wp, wco: w, rm, rw: rwp, feed, spindle, ov: self.ov, pins, acc })
     }
 }
 
@@ -197,6 +195,7 @@ pub enum Msg {
 }
 
 /// `[GC:...]`, `[G54:x,y,z]`, `[TLO:z]`, `[PRB:x,y,z:1]`, `[MSG:...]`
+#[cfg(test)]
 pub fn parse_bracket(line: &str) -> Option<Msg> {
     parse_bracket_axes(line, &AxisMap::default())
 }

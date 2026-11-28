@@ -56,6 +56,14 @@ pub struct Settings {
     pub z_ref: Option<f64>, // reference machine Z for TOOL OFFSET MEASURE
     pub env_min: [f64; 3],
     pub env_max: [f64; 3],
+    /// Rotary axes A, B, C: continuous rotation (shown modulo 360°) or limited
+    /// by software stops `rot_min` / `rot_max` (machine, degrees).
+    pub rot_cont: [bool; 3],
+    pub rot_min: [f64; 3],
+    pub rot_max: [f64; 3],
+    /// Screen density, points per mm (touch sizes: buttons >= 15 mm, 3 mm apart).
+    /// 3.87 = the 58-point buttons of the interface are 15 mm.
+    pub px_per_mm: f32,
     pub rapid: f64,
     pub rpm: f64,
     pub restart_clear: f64,
@@ -112,6 +120,10 @@ impl Default for Settings {
             safe_z: -2.0,
             z_ref: None,
             env_min: [-300.0, -300.0, -100.0],
+            rot_cont: [true; 3],
+            rot_min: [-360.0; 3],
+            rot_max: [360.0; 3],
+            px_per_mm: 58.0 / 15.0,
             env_max: [0.0, 0.0, 0.0],
             rapid: 3000.0,
             rpm: 12000.0,
@@ -196,6 +208,8 @@ impl Settings {
         s += &format!("warmup_after_h={}\nwarmup_step_min={}\n", self.warmup_after_h, self.warmup_step_min);
         s += &format!("pause_clear={}\npause_slow={}\npause_dwell={}\n", self.pause_clear, self.pause_slow, self.pause_dwell);
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
+        let b3 = |v: &[bool; 3]| format!("{},{},{}", v[0], v[1], v[2]);
+        s += &format!("rot_cont={}\nrot_min={}\nrot_max={}\npx_per_mm={}\n", b3(&self.rot_cont), f3(&self.rot_min), f3(&self.rot_max), self.px_per_mm);
         s += &self.keys.to_text();
         s
     }
@@ -219,6 +233,14 @@ impl Settings {
             safe_z: f("safe_z", d.safe_z),
             z_ref: m.get("z_ref").and_then(|v| v.parse().ok()),
             env_min: v3("env_min", d.env_min),
+            rot_cont: m
+                .get("rot_cont")
+                .map(|v| v.split(',').map(|x| x.trim() != "false").collect::<Vec<_>>())
+                .filter(|v| v.len() == 3)
+                .map_or(d.rot_cont, |v| [v[0], v[1], v[2]]),
+            rot_min: v3("rot_min", d.rot_min),
+            rot_max: v3("rot_max", d.rot_max),
+            px_per_mm: (f("px_per_mm", d.px_per_mm as f64) as f32).clamp(1.0, 20.0),
             env_max: v3("env_max", d.env_max),
             rapid: f("rapid", d.rapid),
             rpm: f("rpm", d.rpm),

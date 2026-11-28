@@ -756,6 +756,16 @@ impl Sim {
     }
 
     fn push_move(&mut self, to: [f64; 6], rate: f64, jog: bool, rapid: bool) {
+        // rapid with a rotary axis, like GRBL: as fast as the slowest axis allows
+        // ($110-$115: X Y Z 4000 mm/min, A B C 7200°/min); X Y Z alone: unchanged
+        let rot_moves = (3..6).any(|k| (to[k] - self.plan[k]).abs() > 1e-9);
+        let rate = if rapid && rot_moves {
+            let d = dist(self.plan, to);
+            let vmax = [RAPID, RAPID, RAPID, 7200.0, 7200.0, 7200.0];
+            (0..6).filter(|k| (to[*k] - self.plan[*k]).abs() > 1e-9).map(|k| vmax[k] * d / (to[k] - self.plan[k]).abs()).fold(f64::MAX, f64::min).min(1e6)
+        } else {
+            rate
+        };
         self.q.push_back(Blk::Move { to, rate, jog, rapid });
         self.plan = to;
     }

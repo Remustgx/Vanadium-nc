@@ -36,10 +36,18 @@ const GRAY: Color32 = Color32::from_rgb(68, 74, 84);
 const CYAN: Color32 = Color32::from_rgb(120, 220, 255);
 const MAX_CONSOLE: usize = 800;
 const AXES: [&str; 3] = ["X", "Y", "Z"];
+use crate::core::axes::{Axis, LETTERS};
 
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+/// Always the dark VANADIUM theme, even if the system (or the browser) is in light mode.
+pub fn style_ctx(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    theme::appliquer(ctx);
+    ctx.set_style(touch_style((*ctx.style()).clone()));
+}
 
 fn unit_f(inch: bool) -> f64 {
     if inch {
@@ -88,8 +96,65 @@ fn step_label(idx: usize, inch: bool) -> String {
     }
 }
 
+/// Jog of axis `axis` (0..6, X..C): mm, or degrees for A B C (G21: never scaled by G20).
 fn jog_cmd(axis: usize, dist_mm: f64, feed_mm: f64) -> Cmd {
-    Cmd::Line(format!("$J=G91G21{}{:.4}F{:.0}", AXES[axis], dist_mm, feed_mm))
+    Cmd::Line(format!("$J=G91G21{}{:.4}F{:.0}", LETTERS[axis], dist_mm, feed_mm))
+}
+
+/// Rotary jog steps (degrees), same index as the linear steps.
+const ROT_STEPS: [f64; 5] = [0.1, 1.0, 10.0, 45.0, 90.0];
+
+fn rot_step_label(idx: usize) -> String {
+    format!("{}°", fmt_param(ROT_STEPS[idx.min(4)]))
+}
+
+/// Angle shown to the operator: modulo 360° on a continuous axis.
+fn fmt_deg(v: f64, continuous: bool) -> String {
+    let v = if continuous { v.rem_euclid(360.0) } else { v };
+    // -0.000 / 360.000 after the modulo read as 0.000
+    let v = if v.abs() < 5e-4 || (continuous && (360.0 - v) < 5e-4) { 0.0 } else { v };
+    format!("{v:.3}°")
+}
+
+/// How the POSITIONS table is laid out for `n` axes in `w` x `h` points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PosLayout {
+    /// 1, or 2 (X Y Z | A B C).
+    pub cols: usize,
+    pub row_h: f32,
+    /// Size of the values (monospace).
+    pub font: f32,
+}
+
+/// Width of a monospace digit, per point of font size.
+const MONO_W: f32 = 0.62;
+/// Characters of a value: "-0000.000°".
+const VAL_CHARS: f32 = 10.0;
+/// Width of the axis letter cell and space between the cells.
+const LETTER_W: f32 = 40.0;
+const CELL_GAP: f32 = 8.0;
+const GROUP_GAP: f32 = 16.0;
+
+/// One column while the rows fit in `h` (rows 30 to 42 points high); otherwise
+/// two (X Y Z | A B C, 5-6 axes). Font from the row height, reduced to fit the width.
+/// `buttons_w`: width of the ZERO / SET buttons of one row.
+pub fn pos_layout(n: usize, w: f32, h: f32, buttons_w: f32) -> PosLayout {
+    let font_for = |cols: usize, row_h: f32| {
+        let gw = (w - GROUP_GAP * (cols - 1) as f32) / cols as f32;
+        let by_w = (gw - LETTER_W - buttons_w - 4.0 * CELL_GAP) / (3.0 * VAL_CHARS * MONO_W);
+        (row_h * 0.72).min(by_w)
+    };
+    // header row + axis rows (2 points apart), card margins 20
+    let row_for = |rows: usize| ((h - 20.0) / (rows + 1) as f32 - 2.0).clamp(30.0, 42.0);
+    let one = n <= 3 || 20.0 + (n + 1) as f32 * 32.0 <= h;
+    let (cols, row_h) = if one { (1, row_for(n)) } else { (2, row_for(3)) };
+    let font = font_for(cols, row_h);
+    // two columns too narrow: one column (the page scrolls rather than shrinking the digits)
+    if cols == 2 && font < 15.0 {
+        let r = row_for(n);
+        return PosLayout { cols: 1, row_h: r, font: font_for(1, r).clamp(15.0, 26.0) };
+    }
+    PosLayout { cols, row_h, font: font.clamp(15.0, 26.0) }
 }
 
 /// Length field in display units, stored in mm (numeric keypad).
@@ -936,6 +1001,8 @@ struct OpPause {
     next: usize,
     /// Machine position where the program stopped (first Idle report after the pause).
     at: Option<[f64; 3]>,
+    /// A, B, C (machine, degrees) at the same moment.
+    at_rot: [f64; 3],
     /// Controller modal state at the pause ($G).
     gc: Option<Vec<String>>,
     /// The position is no longer reliable (alarm, homing): no automatic return.
@@ -1183,7 +1250,8 @@ struct Acts {
 pub struct App {
     ports: Vec<String>,
     /// OPERATOR position: machine position where it reads 0 (mm), set on the JOG page.
-    op_zero: [f64; 3],
+    /// OPERATOR zero of X Y Z A B C (machine position where OPERATOR reads 0).
+    op_zero: [f64; 6],
     /// Homing done since the connection (machine position known): GO TO allowed.
     homed: bool,
     homing_sent: bool,
@@ -1207,8 +1275,6 @@ pub struct App {
     offsets: HashMap<String, [f64; 3]>,
     /// A, B, C of the same offsets (degrees).
     rot_offsets: HashMap<String, [f64; 3]>,
-    /// OPERATOR zero of A, B, C.
-    op_zero_rot: [f64; 3],
     tlo: f64,
     last_prb: Option<([f64; 3], bool)>,
     grbl: BTreeMap<u32, f64>,
@@ -1247,6 +1313,12 @@ pub struct App {
     powered_up: bool,
     /// GRBL answered (greeting + $I): commands will no longer be lost when the board restarts.
     grbl_ready: bool,
+    /// Capture mode: nothing is written to disk (settings, shop data, history).
+    pub dry: bool,
+    /// Touch targets of this frame (layout checks, capture mode).
+    pub probes: Vec<Probe>,
+    /// Page area of this frame (between the bars).
+    pub page_rect: Rect,
     /// G20 / G21 to send as soon as the machine is idle (MM / INCH button, connection).
     units_pending: bool,
     /// Recompute the estimated time (controller kinematics received or changed).
@@ -1351,6 +1423,12 @@ pub struct App {
     /// MDI program toolpath (analyzed text, analysis)
     mdi_an: Option<(String, Analysis)>,
     jog_held: Option<(usize, f64)>,
+    /// Rotary axis of the jog pad (3 = A) at 5-6 axes.
+    rot_sel: usize,
+    /// Jog refused (rotary software stop), shown on the JOG card for a few seconds.
+    jog_note: Option<(String, Instant)>,
+    /// The rotary axes have their own row under the jog pad (this frame).
+    jog_rot_row: bool,
 
     // Tracking of the block actually running (from the tool position)
     exec_seg: usize,
@@ -1360,6 +1438,9 @@ pub struct App {
 
     wcs_edit: [[f64; 3]; 9],
     wcs_rot_edit: [[f64; 3]; 9],
+    wcs_rot_dirty: [bool; 9],
+    /// Axes of the ZERO buttons of the work offsets: 0..6 one axis, 6 = X Y Z, 7 = all.
+    wcs_zero_sel: usize,
     wcs_dirty: [bool; 9],
 
     tools: Vec<Tool>,
@@ -1383,11 +1464,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // always the dark VANADIUM theme, even if the system (or the browser) is in light mode
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
-        theme::appliquer(&cc.egui_ctx);
-        cc.egui_ctx.set_style(touch_style((*cc.egui_ctx.style()).clone()));
-
+        style_ctx(&cc.egui_ctx);
         let (settings, tools) = config::load();
         Self::build(settings, tools)
     }
@@ -1398,7 +1475,7 @@ impl App {
         let saved = config::snapshot(&settings, &tools);
         let mut app = Self {
             ports: vec![],
-            op_zero: [0.0; 3],
+            op_zero: [0.0; 6],
             homed: false,
             homing_sent: false,
             rapid5: false,
@@ -1415,7 +1492,6 @@ impl App {
             modal: Modal::default(),
             offsets: HashMap::new(),
             rot_offsets: HashMap::new(),
-            op_zero_rot: [0.0; 3],
             tlo: 0.0,
             last_prb: None,
             grbl: BTreeMap::new(),
@@ -1440,6 +1516,9 @@ impl App {
             splash_done: false,
             powered_up: false,
             grbl_ready: false,
+            dry: false,
+            probes: Vec::new(),
+            page_rect: Rect::NOTHING,
             units_pending: false,
             reanalyze: false,
             report: ReportForm::default(),
@@ -1519,12 +1598,17 @@ impl App {
             mdi_graphics: false,
             mdi_an: None,
             jog_held: None,
+            rot_sel: 3,
+            jog_note: None,
+            jog_rot_row: false,
             exec_seg: 0,
             exec_line: None,
             track_prev: [0.0; 3],
             mem_cache: None,
             wcs_edit: [[0.0; 3]; 9],
             wcs_rot_edit: [[0.0; 3]; 9],
+            wcs_rot_dirty: [false; 9],
+            wcs_zero_sel: 6,
             wcs_dirty: [false; 9],
             tools,
             settings,
@@ -2146,7 +2230,14 @@ impl App {
         let (Some(at), Some(gc)) = (p.at, p.gc.clone()) else { return };
         let feed_raw = self.prog.as_ref().map_or(0.0, |pr| gcode::scan_to(&pr.clean, next).feed_raw);
         let r = PauseReturn { clear: self.settings.pause_clear, slow: self.settings.pause_slow, dwell: self.settings.pause_dwell, z_max: self.settings.env_max[2] };
-        let lines = pause_return_lines(at, self.st.mpos, &gc, feed_raw, &r);
+        // rotary axes present: back to their angle at the pause (jogged during the pause or not)
+        let rot: Vec<(char, f64)> = self.axes().iter().filter_map(|x| x.rot().map(|k| (x.letter, p.at_rot[k]))).collect();
+        let mut lines = pause_return_lines(at, self.st.mpos, &gc, feed_raw, &r);
+        if !rot.is_empty() {
+            // right after the Z clearance move (line 1): the part turns with the tool up
+            let words: String = rot.iter().map(|(c, v)| format!("{c}{v:.3}")).collect();
+            lines.insert(2, format!("G53G0{words}"));
+        }
         let mut text = t!(
             "Retour au point de pause, puis reprise à la ligne {} :\n\n",
             "Return to the pause point, then resume at line {}:\n\n",
@@ -2420,14 +2511,24 @@ impl App {
         }
         let feed = self.settings.jog_feed;
         if self.continuous {
-            let m = self.st.mpos[axis];
-            let room = (if dir > 0.0 { self.settings.env_max[axis] - m } else { m - self.settings.env_min[axis] }) - 0.5;
+            let m = self.ax_m(axis);
+            let room = if axis < 3 {
+                (if dir > 0.0 { self.settings.env_max[axis] - m } else { m - self.settings.env_min[axis] }) - 0.5
+            } else if self.ax_cont(axis) {
+                3600.0 // continuous rotation: 10 turns, stopped when the button is released
+            } else {
+                let k = axis - 3;
+                (if dir > 0.0 { self.settings.rot_max[k] - m } else { m - self.settings.rot_min[k] }) - 0.01
+            };
             if room > 0.05 {
                 self.send(jog_cmd(axis, dir * room, feed));
             }
         } else {
-            let st = step_mm(self.step_idx, self.settings.inch);
-            self.send(jog_cmd(axis, dir * st, feed));
+            let dist = dir * self.ax_step(axis);
+            match self.rot_stop(axis, self.ax_m(axis) + dist) {
+                Ok(()) => self.send(jog_cmd(axis, dist, feed)),
+                Err(w) => self.jog_note = Some((w, Instant::now())),
+            }
         }
     }
 
@@ -2462,14 +2563,14 @@ impl App {
                 }
             }
         }
-        if self.hist_dirty && !cfg!(target_arch = "wasm32") && !cfg!(test) {
+        if self.hist_dirty && !cfg!(target_arch = "wasm32") && !cfg!(test) && !self.dry {
             self.hist_dirty = false;
             if let Err(e) = crate::shop::hist_save(&crate::shop::data_dir(&self.settings.data_dir), &self.history) {
                 self.log(t!("[Historique : sauvegarde impossible : {e}]", "[History: save failed: {e}]"));
             }
         }
         let due = self.shop_dirty || self.shop_saved.elapsed() >= Duration::from_secs(60);
-        if due && !cfg!(target_arch = "wasm32") && !cfg!(test) {
+        if due && !cfg!(target_arch = "wasm32") && !cfg!(test) && !self.dry {
             self.shop_saved = Instant::now();
             self.shop_dirty = false;
             if let Err(e) = self.shop.save(&crate::shop::data_dir(&self.settings.data_dir)) {
@@ -2527,8 +2628,8 @@ impl App {
     }
 
     fn autosave(&mut self) {
-        // web version: nothing is saved (no files in the browser)
-        if cfg!(target_arch = "wasm32") || self.last_save.elapsed() < Duration::from_secs(3) {
+        // web version: nothing is saved (no files in the browser); capture mode and tests neither
+        if cfg!(target_arch = "wasm32") || cfg!(test) || self.dry || self.last_save.elapsed() < Duration::from_secs(3) {
             return;
         }
         self.last_save = Instant::now();
@@ -2600,6 +2701,7 @@ impl App {
                 if let Some(p) = self.op_pause.as_mut() {
                     if p.at.is_none() && s.state == "Idle" {
                         p.at = Some(s.mpos);
+                        p.at_rot = s.rm;
                     }
                     if s.state == "Alarm" && p.unreliable.is_none() {
                         p.unreliable = Some(t!("alarme pendant la pause", "alarm during the pause"));
@@ -2644,6 +2746,8 @@ impl App {
                     if let Some(n) = wcs_index(&k) {
                         if !self.wcs_dirty[n] {
                             self.wcs_edit[n] = v;
+                        }
+                        if !self.wcs_rot_dirty[n] {
                             self.wcs_rot_edit[n] = r;
                         }
                     }
@@ -2708,7 +2812,7 @@ impl App {
                 Pause::ToolChange { tool, line } => self.on_m6(tool, line),
                 Pause::Operator { next } => {
                     self.pause_asked = false;
-                    self.op_pause = Some(OpPause { next, at: None, gc: None, unreliable: None, returning: false });
+                    self.op_pause = Some(OpPause { next, at: None, at_rot: [0.0; 3], gc: None, unreliable: None, returning: false });
                     // modal state of the controller now (all lines are parsed)
                     self.send(Cmd::Hidden("$G".into()));
                     let t = t!("Pause en fin de bloc : arrêt avant la ligne {}", "End-of-block pause: stopped before line {}", next + 1);
@@ -3527,7 +3631,15 @@ impl App {
 // Drawing
 // ---------------------------------------------------------------------------
 
-const AXIS_COL: [Color32; 3] = [Color32::from_rgb(240, 95, 95), Color32::from_rgb(95, 215, 115), Color32::from_rgb(95, 155, 255)];
+const AXIS_COL: [Color32; 6] = [
+    Color32::from_rgb(240, 95, 95),
+    Color32::from_rgb(95, 215, 115),
+    Color32::from_rgb(95, 155, 255),
+    // A, B, C
+    Color32::from_rgb(245, 170, 60),
+    Color32::from_rgb(215, 125, 235),
+    Color32::from_rgb(80, 210, 200),
+];
 
 fn head(t: &str) -> RichText {
     RichText::new(t).size(12.5).strong().color(DIM)
@@ -3578,6 +3690,13 @@ fn chip(ui: &mut egui::Ui, text: &str, col: Color32) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame(ctx);
+    }
+}
+
+impl App {
+    /// One frame of the interface (also drawn off-screen by the capture mode).
+    pub fn frame(&mut self, ctx: &egui::Context) {
         crate::i18n::set_english(self.settings.english);
         self.poll_events();
         self.tick_routine();
@@ -3635,7 +3754,9 @@ impl eframe::App for App {
         self.bottom_panel(ctx, &mut a);
         // after the bottom panel: the column of mode keys sits between the top bar and the panel
         self.nav_bar(ctx);
+        self.probes.clear();
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
+            self.page_rect = ui.max_rect();
             self.banner(ui, &mut a);
             // Program running (CYCLE START): nothing can be changed, only viewed.
             let lock = self.streaming;
@@ -4232,99 +4353,226 @@ impl App {
         Some(v)
     }
 
+    /// Axes present on the controller (X Y Z, then A B C).
+    fn axes(&self) -> Vec<Axis> {
+        self.caps.axis_list()
+    }
+
+    /// Machine position of an axis (mm, or degrees for A B C).
+    fn ax_m(&self, id: usize) -> f64 {
+        if id < 3 {
+            self.st.mpos[id]
+        } else {
+            self.st.rm[id - 3]
+        }
+    }
+
+    /// Work position of an axis.
+    fn ax_w(&self, id: usize) -> f64 {
+        if id < 3 {
+            self.st.wpos[id]
+        } else {
+            self.st.rw[id - 3]
+        }
+    }
+
+    /// Continuous rotation (display modulo 360°) for a rotary axis.
+    fn ax_cont(&self, id: usize) -> bool {
+        id >= 3 && self.settings.rot_cont[id - 3]
+    }
+
+    /// Value as shown: mm / inch, or degrees (never converted with G20).
+    fn ax_fmt(&self, id: usize, v: f64) -> String {
+        if id < 3 {
+            fmt_len(v, self.settings.inch)
+        } else {
+            fmt_deg(v, self.ax_cont(id))
+        }
+    }
+
+    /// Unit of an axis on screen.
+    fn ax_unit(&self, id: usize) -> &'static str {
+        if id < 3 {
+            ulabel(self.settings.inch)
+        } else {
+            "°"
+        }
+    }
+
+    /// Display unit → mm or degrees.
+    fn ax_u(&self, id: usize) -> f64 {
+        if id < 3 {
+            unit_f(self.settings.inch)
+        } else {
+            1.0
+        }
+    }
+
+    /// Current jog step of an axis: mm, or degrees for A B C.
+    fn ax_step(&self, id: usize) -> f64 {
+        if id < 3 {
+            step_mm(self.step_idx, self.settings.inch)
+        } else {
+            ROT_STEPS[self.step_idx.min(4)]
+        }
+    }
+
+    fn ax_step_label(&self, id: usize) -> String {
+        if id < 3 {
+            step_label(self.step_idx, self.settings.inch)
+        } else {
+            rot_step_label(self.step_idx)
+        }
+    }
+
+    /// Limited rotary axis: a move to machine angle `to` must stay between its
+    /// software stops. Err = reason shown to the operator.
+    fn rot_stop(&self, id: usize, to: f64) -> Result<(), String> {
+        if id < 3 || self.ax_cont(id) {
+            return Ok(());
+        }
+        let (lo, hi) = (self.settings.rot_min[id - 3], self.settings.rot_max[id - 3]);
+        if to < lo - 1e-6 || to > hi + 1e-6 {
+            return Err(t!(
+                "{} : butée logicielle ({} à {}°), mouvement refusé",
+                "{}: software stop ({} to {}°), move refused",
+                LETTERS[id],
+                fmt_param(lo),
+                fmt_param(hi)
+            ));
+        }
+        Ok(())
+    }
+
     /// POSITIONS table: OPERATOR (display only, ZERO / SET), WORK (active offset;
     /// ZERO / SET with G10 L20 when `edit_work`, on the OFFSET page) and MACHINE (read-only).
-    /// All values in the same size and color.
-    fn positions_table(&mut self, ui: &mut egui::Ui, a: &mut Acts, edit_work: bool) {
-        let inch = self.settings.inch;
-        let u = unit_f(inch);
+    /// Only the axes present; A B C in degrees. One column, or two (X Y Z | A B C)
+    /// at 5-6 axes when `max_h` is too small for one.
+    fn positions_table(&mut self, ui: &mut egui::Ui, a: &mut Acts, edit_work: bool, max_h: f32) {
         let free = self.can_move();
         let c = self.connected();
         let wcs = self.modal.wcs();
-        let dec = if inch { 4 } else { 3 };
-        // same compact format on JOG and OFFSET: large digits, rows just as high as the buttons
-        let (vsize, cell_h, bh) = (26.0, 36.0, 34.0);
+        let axes = self.axes();
+        // ZERO (66) + SET (56) + spacing, on OPERATOR and (OFFSET page) on WORK
+        let btn_w = 66.0 + 56.0 + 2.0 * 4.0;
+        let buttons_w = if edit_work { 2.0 * btn_w } else { btn_w };
+        let lay = pos_layout(axes.len(), ui.available_width() - 24.0, max_h, buttons_w);
+        let (vsize, cell_h) = (lay.font, lay.row_h);
+        let bh = (cell_h - 2.0).max(28.0);
+        let val_w = ui.painter().layout_no_wrap("-0000.000°".into(), FontId::monospace(vsize), CYAN).size().x;
         // value drawn at the height of the buttons, digits centered on them
-        let val = |ui: &mut egui::Ui, v: f64| {
-            let g = ui.painter().layout_no_wrap(format!("{:>9}", fmt_len(v, inch)), FontId::monospace(vsize), CYAN);
-            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, bh), Sense::hover());
-            // the font box keeps room under the digits: move them down a little to look centered
+        let val = |ui: &mut egui::Ui, text: String, probes: &mut Vec<Probe>, name: String| {
+            let g = ui.painter().layout_no_wrap(text, FontId::monospace(vsize), CYAN);
+            let (r, _) = ui.allocate_exact_size(vec2(val_w, bh), Sense::hover());
+            // right-aligned; the font box keeps room under the digits: move them down a little
             let y = r.center().y - g.size().y / 2.0 + vsize * 0.06;
-            ui.painter().galley(pos2(r.min.x, y), g, CYAN);
+            let text_r = Rect::from_min_size(pos2(r.max.x - g.size().x, y), g.size());
+            ui.painter().galley(text_r.min, g, CYAN);
+            probes.push(Probe { name, rect: text_r, touch: false });
         };
+        let groups: Vec<Vec<Axis>> = if lay.cols == 2 { vec![axes[..3].to_vec(), axes[3..].to_vec()] } else { vec![axes.clone()] };
+        let mut probes = std::mem::take(&mut self.probes);
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
-            let col = ((ui.available_width() - 48.0) / 3.0).floor();
-            let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
-                ui.allocate_ui_with_layout(vec2(w, cell_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_min_width(w);
-                    add(ui);
-                });
-            };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                cell(ui, 40.0, &mut |_ui| {});
-                cell(ui, col, &mut |ui| {
-                    ui.label(head("OPERATOR")).on_hover_text(t!(
-                        "Position libre pour mesurer : ZERO ou une valeur tapée, rien n'est changé dans la machine",
-                        "Free position for measuring: ZERO or a typed value, nothing changes in the machine"
-                    ));
-                });
-                cell(ui, col, &mut |ui| {
-                    ui.label(head(&format!("WORK ({wcs})")));
-                    ui.label(RichText::new(ulabel(inch)).color(CYAN));
-                });
-                cell(ui, col, &mut |ui| {
-                    ui.label(head("MACHINE"));
-                });
+            // ZERO / SET as high as the row (40 = the usual touch height, less when the axes need room)
+            ui.spacing_mut().interact_size.y = bh;
+            let total = ui.available_width();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let gw = ((total - 16.0 * (groups.len() - 1) as f32) / groups.len() as f32).floor();
+                for group in &groups {
+                    ui.vertical(|ui| {
+                        ui.set_width(gw);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        // OPERATOR (value + ZERO / SET), WORK (value, + ZERO / SET on OFFSET), MACHINE (value);
+                        // what is left is shared between the three
+                        let need = [val_w + btn_w + 4.0, val_w + if edit_work { btn_w + 4.0 } else { 0.0 }, val_w];
+                        let spare = ((gw - LETTER_W - 4.0 * 4.0 - need.iter().sum::<f32>()) / 3.0).max(0.0).floor();
+                        let cw = need.map(|n| (n + spare).floor());
+                        let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                            ui.allocate_ui_with_layout(vec2(w, cell_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.set_min_width(w);
+                                ui.set_max_width(w);
+                                add(ui);
+                            });
+                        };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            cell(ui, LETTER_W, &mut |_ui| {});
+                            cell(ui, cw[0], &mut |ui| {
+                                ui.label(head("OPERATOR")).on_hover_text(t!(
+                                    "Position libre pour mesurer : ZERO ou une valeur tapée, rien n'est changé dans la machine",
+                                    "Free position for measuring: ZERO or a typed value, nothing changes in the machine"
+                                ));
+                            });
+                            cell(ui, cw[1], &mut |ui| {
+                                ui.label(head(&format!("WORK ({wcs})")));
+                                let units: Vec<&str> = group.iter().map(|x| self.ax_unit(x.id)).collect::<HashSet<_>>().into_iter().collect();
+                                let mut units = units;
+                                units.sort();
+                                ui.label(RichText::new(units.join(" / ")).color(CYAN));
+                            });
+                            cell(ui, cw[2], &mut |ui| {
+                                ui.label(head("MACHINE"));
+                            });
+                        });
+                        for ax in group {
+                            let i = ax.id;
+                            let (u, unit) = (self.ax_u(i), self.ax_unit(i));
+                            let dec = if i >= 3 { 3 } else if self.settings.inch { 4 } else { 3 };
+                            let mpos = self.ax_m(i);
+                            let op = mpos - self.op_zero[i];
+                            let wpos = self.ax_w(i);
+                            let (op_t, w_t, m_t) = (self.ax_fmt(i, op), self.ax_fmt(i, wpos), self.ax_fmt(i, mpos));
+                            let letter = LETTERS[i];
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                cell(ui, LETTER_W, &mut |ui| {
+                                    let r = ui.label(RichText::new(letter.to_string()).size(vsize + 4.0).monospace().strong().color(AXIS_COL[i]));
+                                    probes.push(Probe { name: format!("lettre {letter}"), rect: r.rect, touch: false });
+                                });
+                                // OPERATOR: display only
+                                let spec = NumSpec::new(format!("OPERATOR {letter}"), dec).suffix(unit);
+                                let op_zero = &mut self.op_zero[i];
+                                cell(ui, cw[0], &mut |ui| {
+                                    val(ui, op_t.clone(), &mut probes, format!("OPERATOR {letter}"));
+                                    if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, c).clicked() {
+                                        *op_zero = mpos;
+                                    }
+                                    if let Some(v) = tc::pad_button(ui, "SET", op / u, &spec, vec2(56.0, bh), c) {
+                                        *op_zero = mpos - v * u;
+                                    }
+                                });
+                                // WORK: G10 L20 in the active work offset (OFFSET page only)
+                                cell(ui, cw[1], &mut |ui| {
+                                    val(ui, w_t.clone(), &mut probes, format!("WORK {letter}"));
+                                    if edit_work {
+                                        let spec = NumSpec::new(format!("WORK {letter} ({wcs})"), dec).suffix(unit);
+                                        if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, free)
+                                            .on_hover_text(tr("PART ZERO SET : cet axe devient 0 dans le repère actif"))
+                                            .clicked()
+                                        {
+                                            a.ui.push(UiAct::Mm(format!("G10L20P0{letter}0")));
+                                            a.cmds.push(Cmd::Hidden("$#".into()));
+                                        }
+                                        if let Some(v) = tc::pad_button(ui, "SET", wpos / u, &spec, vec2(56.0, bh), free) {
+                                            a.ui.push(UiAct::Mm(format!("G10L20P0{letter}{:.4}", v * u)));
+                                            a.cmds.push(Cmd::Hidden("$#".into()));
+                                        }
+                                    }
+                                });
+                                // MACHINE: read-only
+                                cell(ui, cw[2], &mut |ui| {
+                                    val(ui, m_t.clone(), &mut probes, format!("MACHINE {letter}"));
+                                });
+                            });
+                        }
+                    });
+                }
             });
-            for i in 0..3 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    cell(ui, 40.0, &mut |ui| {
-                        ui.label(RichText::new(AXES[i]).size(30.0).monospace().strong().color(AXIS_COL[i]));
-                    });
-                    // OPERATOR: display only
-                    let op = self.st.mpos[i] - self.op_zero[i];
-                    let spec = NumSpec::new(format!("OPERATOR {}", AXES[i]), dec).suffix(ulabel(inch));
-                    let mpos = self.st.mpos[i];
-                    let op_zero = &mut self.op_zero[i];
-                    cell(ui, col, &mut |ui| {
-                        val(ui, op);
-                        if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, c).clicked() {
-                            *op_zero = mpos;
-                        }
-                        if let Some(v) = tc::pad_button(ui, "SET", op / u, &spec, vec2(56.0, bh), c) {
-                            *op_zero = mpos - v * u;
-                        }
-                    });
-                    // WORK: G10 L20 in the active work offset (OFFSET page only)
-                    let wpos = self.st.wpos[i];
-                    cell(ui, col, &mut |ui| {
-                        val(ui, wpos);
-                        if edit_work {
-                            let spec = NumSpec::new(format!("WORK {} ({wcs})", AXES[i]), dec).suffix(ulabel(inch));
-                            if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, free)
-                                .on_hover_text(tr("PART ZERO SET : cet axe devient 0 dans le repère actif"))
-                                .clicked()
-                            {
-                                a.ui.push(UiAct::Mm(format!("G10L20P0{}0", AXES[i])));
-                                a.cmds.push(Cmd::Hidden("$#".into()));
-                            }
-                            if let Some(v) = tc::pad_button(ui, "SET", wpos / u, &spec, vec2(56.0, bh), free) {
-                                a.ui.push(UiAct::Mm(format!("G10L20P0{}{:.4}", AXES[i], v * u)));
-                                a.cmds.push(Cmd::Hidden("$#".into()));
-                            }
-                        }
-                    });
-                    // MACHINE: read-only
-                    cell(ui, col, &mut |ui| {
-                        val(ui, mpos);
-                    });
-                });
-            }
         });
+        self.probes = probes;
     }
 
     /// JOG page: positions (OPERATOR, WORK, MACHINE), machine actions, GO TO,
@@ -4334,10 +4582,25 @@ impl App {
         let free = self.can_move();
         let c = self.connected();
         let run = self.streaming;
+        // positions: what is left above the jog area, whose height follows the axes
+        let (min, gap) = (self.touch_mm(15.0), self.touch_mm(3.0));
+        let n_rot = self.caps.rotary().iter().filter(|r| **r).count();
+        // inside of the JOG card: a third of the page (scroll bar included), less its margins
+        let jog_w = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x - 16.0) / 3.0 - 26.0;
+        let rot_row = n_rot >= 2 || (n_rot == 1 && jog_w < 5.0 * min + 4.0 * gap);
+        let grid_h = 3.0 * min + 2.0 * gap;
+        // card margins 20 + title 18 + steps 50 + 8 + axis grid (the wheel is as high)
+        let wheel_h = 20.0 + 18.0 + 8.0 + 50.0 + 8.0 + grid_h;
+        // card margins 20 + header 38 + hint 22 (not with the rotary row) + 4 + pad + rotary row
+        let jog_h = 20.0 + 38.0 + 4.0 + grid_h + if rot_row { min + gap } else { 22.0 };
+        // GO TO column: actions 52 + card (margins, title, homing note, 2 corner rows, axis row)
+        let goto_h = 52.0 + 8.0 + 20.0 + 22.0 + 8.0 + 44.0 + 8.0 + 2.0 * 50.0 + 6.0 + 4.0 + 44.0 + 8.0;
+        let pos_h = (ui.available_height() - wheel_h.max(jog_h).max(goto_h) - 8.0 - 8.0).max(150.0);
+        self.jog_rot_row = rot_row;
         egui::ScrollArea::vertical().id_salt("jog-page").auto_shrink([false; 2]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             // ---------------- positions, full width (WORK is set on the OFFSET page)
-            self.positions_table(ui, a, false);
+            self.positions_table(ui, a, false, pos_h);
             ui.columns(3, |cols| {
                 // ---------------- left: actions, GO TO
                 let ui = &mut cols[0];
@@ -4387,13 +4650,17 @@ impl App {
                         // 4 corners, seen from above: back (Y+) at the top
                         egui::Grid::new("goto-corners").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
                             for (label, x, y) in [("↖ BACK LEFT", false, true), ("BACK RIGHT ↗", true, true)] {
-                                if tc::btn(ui, label, vec2(cw, 50.0), CARD_HI, ok).clicked() {
+                                let r = tc::btn(ui, label, vec2(cw, 50.0), CARD_HI, ok);
+                                self.probes.push(Probe { name: format!("GO TO {label}"), rect: r.rect, touch: false });
+                                if r.clicked() {
                                     go = self.goto_lines(Some(x), Some(y), true, false);
                                 }
                             }
                             ui.end_row();
                             for (label, x, y) in [("↙ FRONT LEFT", false, false), ("FRONT RIGHT ↘", true, false)] {
-                                if tc::btn(ui, label, vec2(cw, 50.0), CARD_HI, ok).clicked() {
+                                let r = tc::btn(ui, label, vec2(cw, 50.0), CARD_HI, ok);
+                                self.probes.push(Probe { name: format!("GO TO {label}"), rect: r.rect, touch: false });
+                                if r.clicked() {
                                     go = self.goto_lines(Some(x), Some(y), true, false);
                                 }
                             }
@@ -4406,6 +4673,7 @@ impl App {
                                 for plus in [false, true] {
                                     let label = format!("{name}{}", if plus { "+" } else { "−" });
                                     let r = tc::btn(ui, &label, vec2(aw, 44.0), if k == 2 { Color32::from_rgb(36, 50, 72) } else { CARD_HI }, ok);
+                                    self.probes.push(Probe { name: format!("GO TO {label}"), rect: r.rect, touch: false });
                                     if r.clicked() {
                                         go = match k {
                                             0 => self.goto_lines(Some(plus), None, true, false),
@@ -4442,24 +4710,18 @@ impl App {
                 tc::card(ui, "", |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.label(head(&t!("MANIVELLE", "HANDWHEEL")));
+                    let rot_wheel = self.h_axis >= 3;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let w = ((ui.available_width() - 16.0) / 5.0).floor().min(100.0);
                         for i in 0..5 {
-                            tc::choice(ui, &mut self.step_idx, i, &step_label(i, inch), vec2(w, 50.0));
+                            let label = if rot_wheel { rot_step_label(i) } else { step_label(i, inch) };
+                            tc::choice(ui, &mut self.step_idx, i, &label, vec2(w, 50.0));
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            let acts = [keys::Action::AxisX, keys::Action::AxisY, keys::Action::AxisZ];
-                            for (i, ax) in AXES.iter().enumerate() {
-                                let k = self.key_label(acts[i]);
-                                let label = if k.is_empty() || k == *ax { ax.to_string() } else { format!("{ax} ({k})") };
-                                tc::choice(ui, &mut self.h_axis, i, &label, vec2(70.0, 46.0));
-                            }
-                        });
-                        self.handle_widget(ui, a, free);
+                    ui.horizontal_top(|ui| {
+                        self.wheel_axes(ui);
+                        self.handle_widget(ui, a, free, grid_h);
                     });
                 });
                 let ui = &mut cols[2];
@@ -4474,76 +4736,182 @@ impl App {
                             }
                         });
                     });
-                    ui.label(
+                    let rot_step = if self.caps.rotary().iter().any(|r| *r) { format!(" / {}", rot_step_label(self.step_idx)) } else { String::new() };
+                    let note = self.jog_note.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(5)).map(|(m, _)| m.clone());
+                    if let Some(m) = &note {
+                        ui.label(RichText::new(m).color(AMBER));
+                    } else if !self.jog_rot_row {
+                        ui.label(
                         RichText::new(t!(
-                            "Pas : {} · avance {} · flèches et Page Haut / Bas au clavier",
-                            "Step: {} · feed {} · arrows and Page Up / Down on the keyboard",
+                            "Pas : {}{} · avance {}",
+                            "Step: {}{} · feed {}",
                             step_label(self.step_idx, inch),
+                            rot_step,
                             if inch { format!("{:.1} {}", self.settings.jog_feed / 25.4, tr("po/min")) } else { format!("{:.0} mm/min", self.settings.jog_feed) }
                         ))
                         .color(DIM),
-                    );
+                    )
+                    .on_hover_text(tr("Flèches et Page Haut / Bas au clavier"));
+                    }
                     self.jog_pad(ui, a, free);
                 });
             });
         });
     }
 
+    /// Axis buttons of the handwheel: a grid of 15 mm buttons, 3 per column
+    /// (3 axes = 1 column, 6 axes = 2), 3 mm apart.
+    fn wheel_axes(&mut self, ui: &mut egui::Ui) {
+        let axes = self.axes();
+        if !axes.iter().any(|x| x.id == self.h_axis) {
+            self.h_axis = 0;
+        }
+        let side = self.touch_mm(15.0);
+        let gap = self.touch_mm(3.0);
+        let acts = [keys::Action::AxisX, keys::Action::AxisY, keys::Action::AxisZ];
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            for col in axes.chunks(3) {
+                ui.vertical(|ui| {
+                    for ax in col {
+                        let i = ax.id;
+                        let r = tc::choice_r(ui, &mut self.h_axis, i, &LETTERS[i].to_string(), vec2(side, side));
+                        if let Some(act) = acts.get(i) {
+                            let k = self.key_label(*act);
+                            if !k.is_empty() && k != LETTERS[i].to_string() {
+                                ui.painter().text(r.rect.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, k, FontId::proportional(10.0), DIM);
+                            }
+                        }
+                        self.probes.push(Probe { name: format!("manivelle {}", LETTERS[i]), rect: r.rect, touch: true });
+                    }
+                });
+            }
+        });
+    }
+
+    /// Size in points of `mm` on this screen (SETTING: screen density).
+    fn touch_mm(&self, mm: f32) -> f32 {
+        (mm * self.settings.px_per_mm).ceil()
+    }
+
+    /// Jog pad: X Y cross, Z, and the rotary axes. 4 axes: A in a 5th column when it fits;
+    /// 5-6 axes: one row [A][B][C] (choice) [−][+]. Buttons >= 15 mm, 3 mm apart:
+    /// rows are added rather than buttons shrunk.
     fn jog_pad(&mut self, ui: &mut egui::Ui, a: &mut Acts, free: bool) {
-        let inch = self.settings.inch;
-        let st = step_mm(self.step_idx, inch);
-        let f = self.settings.jog_feed;
         let cont = self.continuous;
         let mut down: Option<(usize, f64)> = None;
+        let rot: Vec<usize> = self.axes().iter().filter(|x| x.rotary()).map(|x| x.id).collect();
+        if !rot.contains(&self.rot_sel) {
+            self.rot_sel = rot.first().copied().unwrap_or(3);
+        }
+        let (min, gap) = (self.touch_mm(15.0), self.touch_mm(3.0));
+        let avail = ui.available_width();
+        // same decision as the height reserved by the page (screen_jog)
+        let inline = rot.len() == 1 && !self.jog_rot_row;
+        let ncols = if inline { 5.0 } else { 4.0 };
         // fixed size, centered: buttons are not stretched on a wide page
-        let sz = vec2(((ui.available_width() - 24.0) / 4.0).floor().min(96.0), 58.0);
-        let pad_w = sz.x * 4.0 + 24.0;
+        let sz = vec2(((avail - (ncols - 1.0) * gap) / ncols).floor().clamp(min, 96.0), min);
+        let pad_w = sz.x * ncols + (ncols - 1.0) * gap;
         ui.add_space(4.0);
-        let indent = ((ui.available_width() - pad_w) / 2.0).max(0.0);
+        let indent = ((avail - pad_w) / 2.0).max(0.0);
         let hints: Vec<((usize, f64), String)> = keys::actions()
             .into_iter()
             .filter_map(|act| act.jog().map(|j| (j, self.key_label(act))))
             .collect();
         let hint = |ax: usize, d: f64| hints.iter().find(|(j, _)| j.0 == ax && j.1 == d).map(|(_, l)| l.clone()).unwrap_or_default();
-        let layout: [[Option<(&str, usize, f64)>; 4]; 3] = [
-            [None, Some(("Y+", 1, 1.0)), None, Some(("Z+", 2, 1.0))],
-            [Some(("X−", 0, -1.0)), Some(("■", 9, 0.0)), Some(("X+", 0, 1.0)), None],
-            [None, Some(("Y−", 1, -1.0)), None, Some(("Z−", 2, -1.0))],
+        let r1 = if inline { Some(("A+", 3, 1.0)) } else { None };
+        let r3 = if inline { Some(("A−", 3, -1.0)) } else { None };
+        let layout: [[Option<(&str, usize, f64)>; 5]; 3] = [
+            [None, Some(("Y+", 1, 1.0)), None, Some(("Z+", 2, 1.0)), r1],
+            [Some(("X−", 0, -1.0)), Some(("■", 9, 0.0)), Some(("X+", 0, 1.0)), None, None],
+            [None, Some(("Y−", 1, -1.0)), None, Some(("Z−", 2, -1.0)), r3],
         ];
+        let mut probes = std::mem::take(&mut self.probes);
+        let mut clicks: Vec<(usize, f64)> = vec![];
+        // one pad button; `ax` 9 = jog cancel
+        let mut button = |ui: &mut egui::Ui, t: &str, ax: usize, d: f64, size: Vec2, probes: &mut Vec<Probe>| {
+            let fill = if ax == 9 {
+                Color32::from_rgb(90, 40, 40)
+            } else if ax == 2 {
+                Color32::from_rgb(36, 50, 72)
+            } else if ax >= 3 {
+                Color32::from_rgb(64, 50, 30)
+            } else {
+                CARD_HI
+            };
+            let r = ui.add_enabled(
+                free || ax == 9,
+                egui::Button::new(RichText::new(t).strong().size(19.0).color(TEXT)).fill(fill).rounding(8.0).min_size(size).sense(Sense::click_and_drag()),
+            );
+            probes.push(Probe { name: format!("jog {t}"), rect: r.rect, touch: true });
+            let k = if ax == 9 { String::new() } else { hint(ax, d) };
+            if !k.is_empty() {
+                ui.painter().text(r.rect.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, k, FontId::proportional(10.0), DIM);
+            }
+            if ax == 9 {
+                if r.clicked() {
+                    a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
+                }
+            } else if cont {
+                if r.is_pointer_button_down_on() {
+                    down = Some((ax, d));
+                }
+            } else if r.clicked() {
+                clicks.push((ax, d));
+            }
+        };
         ui.horizontal(|ui| {
-        ui.add_space(indent);
-        egui::Grid::new("jogpad").spacing(vec2(8.0, 6.0)).show(ui, |ui| {
-            for row in layout {
-                for cell in row {
-                    let Some((t, ax, d)) = cell else {
-                        ui.allocate_exact_size(sz, Sense::hover());
-                        continue;
-                    };
-                    let fill = if ax == 9 { Color32::from_rgb(90, 40, 40) } else if ax == 2 { Color32::from_rgb(36, 50, 72) } else { CARD_HI };
-                    let r = ui.add_enabled(
-                        free || ax == 9,
-                        egui::Button::new(RichText::new(t).strong().size(19.0).color(TEXT)).fill(fill).rounding(8.0).min_size(sz).sense(Sense::click_and_drag()),
-                    );
-                    let k = if ax == 9 { String::new() } else { hint(ax, d) };
-                    if !k.is_empty() {
-                        ui.painter().text(r.rect.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, k, FontId::proportional(10.0), DIM);
+            ui.add_space(indent);
+            egui::Grid::new("jogpad").spacing(vec2(gap, gap)).show(ui, |ui| {
+                for row in layout {
+                    for cell in row.into_iter().take(ncols as usize) {
+                        match cell {
+                            Some((t, ax, d)) => button(ui, t, ax, d, sz, &mut probes),
+                            None => {
+                                ui.allocate_exact_size(sz, Sense::hover());
+                            }
+                        }
                     }
-                    if ax == 9 {
-                        if r.clicked() {
-                            a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
+                    ui.end_row();
+                }
+            });
+        });
+        // rotary axes below the pad, one row: [A][B][C] (which one) [−][+];
+        // too narrow for the choices: one button that goes to the next axis
+        if !rot.is_empty() && !inline {
+            ui.add_space(gap - ui.spacing().item_spacing.y);
+            let sel = self.rot_sel;
+            let letter = LETTERS[sel];
+            let k = if rot.len() > 1 { rot.len() } else { 0 };
+            let full = (k + 2) as f32 * min + (k + 1) as f32 * gap <= avail;
+            let n = if full { k + 2 } else { 3 };
+            let row_w = n as f32 * min + (n - 1) as f32 * gap;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(gap, gap);
+                ui.add_space(((avail - row_w) / 2.0).max(0.0));
+                if full {
+                    for id in &rot {
+                        if rot.len() > 1 {
+                            let r = tc::choice_r(ui, &mut self.rot_sel, *id, &LETTERS[*id].to_string(), vec2(min, min));
+                            probes.push(Probe { name: format!("jog choix {}", LETTERS[*id]), rect: r.rect, touch: true });
                         }
-                    } else if cont {
-                        if r.is_pointer_button_down_on() {
-                            down = Some((ax, d));
-                        }
-                    } else if r.clicked() {
-                        a.cmds.push(jog_cmd(ax, d * st, f));
+                    }
+                } else {
+                    let r = tc::btn(ui, &format!("{letter} ▸"), vec2(min, min), tc::ACCENT_BG, true).on_hover_text(tr("Axe rotatif suivant"));
+                    probes.push(Probe { name: "jog axe suivant".into(), rect: r.rect, touch: true });
+                    if r.clicked() {
+                        let at = rot.iter().position(|x| *x == sel).unwrap_or(0);
+                        self.rot_sel = rot[(at + 1) % rot.len()];
                     }
                 }
-                ui.end_row();
-            }
-        });
-        });
+                button(ui, &format!("{letter}−"), sel, -1.0, vec2(min, min), &mut probes);
+                button(ui, &format!("{letter}+"), sel, 1.0, vec2(min, min), &mut probes);
+            });
+        }
+        self.probes = probes;
+        for (ax, d) in clicks {
+            self.jog_step(a, ax, d);
+        }
         // "Dead man" continuous jog: it stops as soon as the button is released.
         match (self.jog_held, down) {
             (None, Some(j)) if free => {
@@ -4555,6 +4923,15 @@ impl App {
                 self.jog_held = None;
             }
             _ => {}
+        }
+    }
+
+    /// One jog step of axis `ax` in direction `d`, refused beyond a rotary software stop.
+    fn jog_step(&mut self, a: &mut Acts, ax: usize, d: f64) {
+        let dist = d * self.ax_step(ax);
+        match self.rot_stop(ax, self.ax_m(ax) + dist) {
+            Ok(()) => a.cmds.push(jog_cmd(ax, dist, self.settings.jog_feed)),
+            Err(w) => self.jog_note = Some((w, Instant::now())),
         }
     }
 
@@ -4570,8 +4947,8 @@ impl App {
         }
     }
 
-    fn handle_widget(&mut self, ui: &mut egui::Ui, a: &mut Acts, enabled: bool) {
-        let side = ui.available_width().clamp(120.0, 230.0);
+    fn handle_widget(&mut self, ui: &mut egui::Ui, a: &mut Acts, enabled: bool, max_side: f32) {
+        let side = ui.available_width().clamp(120.0, 230.0).min(max_side);
         let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), side), Sense::click_and_drag());
         let c = resp.rect.center();
         let r = (resp.rect.width().min(resp.rect.height()) / 2.0 - 4.0).min(115.0);
@@ -4592,8 +4969,8 @@ impl App {
             painter.circle_stroke(c, r + 1.0, Stroke::new(5.0_f32, col));
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        painter.text(c - vec2(0.0, 9.0), Align2::CENTER_CENTER, AXES[self.h_axis], FontId::proportional(24.0), col);
-        painter.text(c + vec2(0.0, 13.0), Align2::CENTER_CENTER, step_label(self.step_idx, self.settings.inch), FontId::monospace(13.0), TEXT);
+        painter.text(c - vec2(0.0, 9.0), Align2::CENTER_CENTER, LETTERS[self.h_axis], FontId::proportional(24.0), col);
+        painter.text(c + vec2(0.0, 13.0), Align2::CENTER_CENTER, self.ax_step_label(self.h_axis), FontId::monospace(13.0), TEXT);
 
         let mut clicks = 0i32;
         if resp.hovered() {
@@ -4631,13 +5008,18 @@ impl App {
         }
         if clicks != 0 {
             self.h_angle += clicks as f32 * TAU / 50.0;
-            if enabled {
-                let st = step_mm(self.step_idx, self.settings.inch);
-                // capped by the handwheel feed and the axis max rate ($110-$112)
-                let vmax = self.kin().map_or(f64::MAX, |k| k.vmax[self.h_axis]);
+            let ax = self.h_axis;
+            let dist = clicks as f64 * self.ax_step(ax);
+            let stop = self.rot_stop(ax, self.ax_m(ax) + dist);
+            if let Err(w) = &stop {
+                self.jog_note = Some((w.clone(), Instant::now()));
+            }
+            if enabled && stop.is_ok() {
+                // capped by the handwheel feed and the axis max rate ($110-$115)
+                let vmax = if ax < 3 { self.kin().map_or(f64::MAX, |k| k.vmax[ax]) } else { self.grbl.get(&(110 + ax as u32)).copied().filter(|v| *v > 0.0).unwrap_or(f64::MAX) };
                 a.cmds.push(Cmd::Wheel {
-                    axis: AXES[self.h_axis].chars().next().unwrap_or('X'),
-                    dist: clicks as f64 * st,
+                    axis: LETTERS[ax],
+                    dist,
                     max_feed: self.settings.handle_feed.min(vmax),
                     // precise mode on the small steps: N clicks = N exact steps
                     precise: self.step_idx <= 1,
@@ -5162,12 +5544,15 @@ impl App {
         let pos = self.st.wpos;
         let mv = if run { self.active_move() } else { None };
         let wcs = self.modal.wcs();
+        let axes = self.axes();
+        // more axes: smaller rows so that the card keeps its place
+        let (fs, rh) = if axes.len() > 3 { (22.0, 32.0) } else { (28.0, 40.0) };
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
             // the 3 columns share the whole width of the card (no empty space on the right)
             let cw = ((ui.available_width() - 48.0) / 3.0).floor();
             let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
-                ui.allocate_ui_with_layout(vec2(w, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(vec2(w, rh), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.set_min_width(w);
                     add(ui);
                 });
@@ -5185,25 +5570,27 @@ impl App {
                     ui.label(head("MACHINE"));
                 });
             });
-            for k in 0..3 {
+            for ax in &axes {
+                let k = ax.id;
                 let (txt, col, frac) = match mv {
-                    Some((s, e)) => {
+                    // the distance to go is known for X Y Z (A B C: the position only)
+                    Some((s, e)) if k < 3 => {
                         let d = e[k] - pos[k];
                         let len = (e[k] - s[k]).abs();
                         let frac = if len > 1e-6 { 1.0 - (d.abs() / len).min(1.0) } else { 1.0 };
                         (fmt_len(d, inch), if d.abs() > 0.0005 { tc::LAMP } else { TEXT }, Some(frac as f32))
                     }
-                    None => ("—".to_string(), DIM, None),
+                    _ => ("—".to_string(), DIM, None),
                 };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     cell(ui, 40.0, &mut |ui| {
-                        ui.label(RichText::new(AXES[k]).size(28.0).strong().color(AXIS_COL[k]));
+                        ui.label(RichText::new(LETTERS[k].to_string()).size(fs).strong().color(AXIS_COL[k]));
                     });
                     cell(ui, cw, &mut |ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(RichText::new(format!("{txt:>10}")).monospace().size(28.0).color(col));
+                            ui.label(RichText::new(format!("{txt:>10}")).monospace().size(fs).color(col));
                             let (r, _) = ui.allocate_exact_size(vec2((cw - 10.0).min(200.0), 4.0), Sense::hover());
                             if let Some(f) = frac {
                                 tc::paint_bar(ui.painter(), r, f, AXIS_COL[k].gamma_multiply(0.8));
@@ -5211,10 +5598,11 @@ impl App {
                         });
                     });
                     cell(ui, cw, &mut |ui| {
-                        ui.label(RichText::new(format!("{:>9}", fmt_len(pos[k], inch))).monospace().size(28.0).color(CYAN));
+                        let w = if k < 3 { fmt_len(pos[k], inch) } else { self.ax_fmt(k, self.ax_w(k)) };
+                        ui.label(RichText::new(format!("{w:>9}")).monospace().size(fs).color(CYAN));
                     });
                     cell(ui, cw, &mut |ui| {
-                        ui.label(RichText::new(format!("{:>9}", fmt_len(self.st.mpos[k], inch))).monospace().size(28.0).color(CYAN));
+                        ui.label(RichText::new(format!("{:>9}", self.ax_fmt(k, self.ax_m(k)))).monospace().size(fs).color(CYAN));
                     });
                 });
             }
@@ -5507,6 +5895,24 @@ impl App {
                 Color32::LIGHT_GRAY,
             );
         }
+        // rotary axes: no real 5-axis kinematics yet; the values of the line, and a warning
+        if !an.rot_at.is_empty() {
+            let line = if progress { done as usize } else if mdi { usize::MAX } else { self.restart_line };
+            let r = an.rot_of(line);
+            let vals: Vec<String> = (0..3)
+                .filter(|k| an.rot_at.iter().any(|(_, v)| v[*k].is_some()))
+                .map(|k| format!("{} {}", LETTERS[3 + k], r[k].map_or("—".to_string(), |v| format!("{v:.3}°"))))
+                .collect();
+            let line_txt = if line == usize::MAX { String::new() } else { t!("ligne {} : ", "line {}: ", line + 1) };
+            painter.text(rect.left_bottom() + vec2(12.0, -30.0), Align2::LEFT_BOTTOM, format!("{line_txt}{}", vals.join("   ")), FontId::monospace(14.0), AXIS_COL[3]);
+            painter.text(
+                rect.left_bottom() + vec2(12.0, -10.0),
+                Align2::LEFT_BOTTOM,
+                t!("⚠ aperçu 3D sans rotation : A B C ne sont pas dessinés", "⚠ 3D preview without rotation: A B C are not drawn"),
+                FontId::proportional(13.0),
+                AMBER,
+            );
+        }
     }
 
     // ---- Screens ---------------------------------------------------------------------------
@@ -5685,26 +6091,65 @@ impl App {
         let active = self.modal.wcs();
         // vertical scrolling only as a last resort on a very small window
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            self.positions_table(ui, a, true);
+            let pos_h = ui.available_height() * 0.45;
+            self.positions_table(ui, a, true, pos_h);
             ui.add_space(6.0);
             let total = ui.available_width();
-            let lw = (total * 0.64).floor().clamp(620.0, 820.0).min(total - 260.0);
-            ui.horizontal_top(|ui| {
+            let axes: Vec<usize> = self.axes().iter().map(|x| x.id).collect();
+            let rot = axes.len() > 3;
+            // one row per offset: every axis present, WRITE, and one ZERO HERE for the axes
+            // chosen at the top (rather than a zero button per axis)
+            let field_w = |w: f32| ((w - 64.0 - 76.0 - 96.0 - (axes.len() as f32 + 3.0) * 6.0) / axes.len() as f32).floor();
+            let want = 64.0 + 76.0 + 96.0 + (axes.len() as f32 + 3.0) * 6.0 + axes.len() as f32 * 100.0;
+            // AUTRES POSITIONS beside the grid when there is room for it (380), otherwise under it
+            let beside = total - want.max((total * 0.64).floor().clamp(620.0, 820.0)) >= 380.0;
+            let lw = if beside { want.max((total * 0.64).floor().clamp(620.0, 820.0)).min(total - 380.0) } else { want.min(total) };
+            let fw = field_w(lw).clamp(84.0, 130.0);
+            if !(axes.contains(&self.wcs_zero_sel) || self.wcs_zero_sel >= 6) || (self.wcs_zero_sel == 7 && !rot) {
+                self.wcs_zero_sel = 6;
+            }
+            let sel = self.wcs_zero_sel;
+            let zero_axes: Vec<usize> = match sel {
+                6 => vec![0, 1, 2],
+                7 => axes.clone(),
+                k => vec![k],
+            };
+            let zero_label = match sel {
+                6 => "XYZ".to_string(),
+                7 => tr("TOUS").to_string(),
+                k => LETTERS[k].to_string(),
+            };
+            let layout = if beside { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
+            ui.with_layout(layout, |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 // ---------------- work offsets
                 ui.vertical(|ui| {
                     ui.set_width(lw);
                     ui.horizontal(|ui| {
                         tc::section(ui, tr("DÉCALAGES DE TRAVAIL (WORK OFFSETS)"));
-                        ui.label(RichText::new("X · Y · Z").color(DIM));
+                        let names: Vec<String> = axes.iter().map(|i| LETTERS[*i].to_string()).collect();
+                        ui.label(RichText::new(names.join(" · ")).color(DIM));
                         ui.label(RichText::new("(?)").color(DIM)).on_hover_text(t!(
-                            "Coordonnées machine. Toucher une valeur puis WRITE (G10 L2), ou X0…XYZ0 : zéro à la position actuelle (G10 L20).",
-                            "Machine coordinates. Tap a value then WRITE (G10 L2), or X0…XYZ0: zero at the current position (G10 L20)."
+                            "Coordonnées machine (A B C en degrés). Toucher une valeur puis WRITE (G10 L2), ou choisir les axes en haut puis ZERO sur la ligne : zéro à la position actuelle (G10 L20).",
+                            "Machine coordinates (A B C in degrees). Tap a value then WRITE (G10 L2), or choose the axes at the top then ZERO on the row: zero at the current position (G10 L20)."
                         ));
                     });
-                    // field width from the column: everything on one line, no horizontal bar
-                    let fw = ((lw - 64.0 - 76.0 - 3.0 * 38.0 - 52.0 - 9.0 * 6.0) / 3.0).floor().clamp(84.0, 130.0);
-                    egui::Grid::new("wcs").striped(true).num_columns(6).spacing([6.0, 2.0]).show(ui, |ui| {
+                    // axis selector of the ZERO buttons
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(t!("Zéro ici sur :", "Zero here on:")).color(DIM));
+                        let mut s = self.wcs_zero_sel;
+                        for id in &axes {
+                            tc::choice(ui, &mut s, *id, &LETTERS[*id].to_string(), vec2(52.0, 40.0));
+                        }
+                        tc::choice(ui, &mut s, 6, "XYZ", vec2(64.0, 40.0));
+                        if rot {
+                            tc::choice(ui, &mut s, 7, tr("TOUS"), vec2(76.0, 40.0));
+                        }
+                        self.wcs_zero_sel = s;
+                    });
+                    ui.add_space(4.0);
+                    egui::Grid::new("wcs").striped(true).spacing([6.0, 2.0]).show(ui, |ui| {
                         // G59.1 to G59.3: only if the controller has them (grblHAL)
                         let n_wcs = if self.caps.extra_wcs { 9 } else { 6 };
                         for n in 0..n_wcs {
@@ -5714,34 +6159,46 @@ impl App {
                             if tc::btn(ui, &name, vec2(64.0, 30.0), fill, free || on).on_hover_text(tr("Activer ce repère")).clicked() && free && !on {
                                 a.cmds.push(Cmd::Line(name.clone()));
                             }
-                            for k in 0..3 {
-                                let mut d = self.wcs_edit[n][k] / u;
-                                let spec = NumSpec::new(format!("{name} {}", AXES[k]), if inch { 4 } else { 3 }).width(fw).height(30.0);
-                                if tc::num_field(ui, &mut d, &spec) {
-                                    self.wcs_edit[n][k] = d * u;
-                                    self.wcs_dirty[n] = true;
-                                }
-                            }
-                            let wf = if self.wcs_dirty[n] { tc::LAMP.gamma_multiply(0.6) } else { CARD_HI };
-                            if tc::btn(ui, "WRITE", vec2(76.0, 30.0), wf, free && self.wcs_dirty[n]).clicked() {
-                                let v = self.wcs_edit[n];
-                                a.ui.push(UiAct::Mm(format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", n + 1, v[0], v[1], v[2])));
-                                a.cmds.push(Cmd::Hidden("$#".into()));
-                                self.wcs_dirty[n] = false;
-                            }
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                for ax in ["X", "Y", "Z", "XYZ"] {
-                                    if tc::btn(ui, &format!("{ax}0"), vec2(if ax == "XYZ" { 52.0 } else { 38.0 }, 30.0), CARD_HI, free)
-                                        .on_hover_text(tr("Zéro ici"))
-                                        .clicked()
-                                    {
-                                        let axes: String = if ax == "XYZ" { "X0Y0Z0".into() } else { format!("{ax}0") };
-                                        a.ui.push(UiAct::Mm(format!("G10L20P{}{axes}", n + 1)));
-                                        a.cmds.push(Cmd::Hidden("$#".into()));
+                            for id in &axes {
+                                let id = *id;
+                                if id < 3 {
+                                    let mut d = self.wcs_edit[n][id] / u;
+                                    let spec = NumSpec::new(format!("{name} {}", LETTERS[id]), if inch { 4 } else { 3 }).width(fw).height(30.0);
+                                    if tc::num_field(ui, &mut d, &spec) {
+                                        self.wcs_edit[n][id] = d * u;
+                                        self.wcs_dirty[n] = true;
+                                    }
+                                } else {
+                                    // degrees, never scaled by G20
+                                    let mut d = self.wcs_rot_edit[n][id - 3];
+                                    let spec = NumSpec::new(format!("{name} {}", LETTERS[id]), 3).suffix("°").width(fw).height(30.0);
+                                    if tc::num_field(ui, &mut d, &spec) {
+                                        self.wcs_rot_edit[n][id - 3] = d;
+                                        self.wcs_rot_dirty[n] = true;
                                     }
                                 }
-                            });
+                            }
+                            let dirty = self.wcs_dirty[n] || self.wcs_rot_dirty[n];
+                            let wf = if dirty { tc::LAMP.gamma_multiply(0.6) } else { CARD_HI };
+                            if tc::btn(ui, "WRITE", vec2(76.0, 30.0), wf, free && dirty).clicked() {
+                                let (v, r) = (self.wcs_edit[n], self.wcs_rot_edit[n]);
+                                let mut l = format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", n + 1, v[0], v[1], v[2]);
+                                for id in axes.iter().filter(|i| **i >= 3) {
+                                    l += &format!("{}{:.4}", LETTERS[*id], r[id - 3]);
+                                }
+                                a.ui.push(UiAct::Mm(l));
+                                a.cmds.push(Cmd::Hidden("$#".into()));
+                                self.wcs_dirty[n] = false;
+                                self.wcs_rot_dirty[n] = false;
+                            }
+                            if tc::btn(ui, &format!("{zero_label} 0"), vec2(96.0, 30.0), CARD_HI, free)
+                                .on_hover_text(t!("Zéro ici : {} devient 0 dans {name} (G10 L20)", "Zero here: {} becomes 0 in {name} (G10 L20)", zero_label))
+                                .clicked()
+                            {
+                                let words: String = zero_axes.iter().map(|i| format!("{}0", LETTERS[*i])).collect();
+                                a.ui.push(UiAct::Mm(format!("G10L20P{}{words}", n + 1)));
+                                a.cmds.push(Cmd::Hidden("$#".into()));
+                            }
                             ui.end_row();
                         }
                     });
@@ -5753,7 +6210,19 @@ impl App {
                         for k in ["G28", "G30", "G92"] {
                             ui.label(RichText::new(k).strong());
                             let v = self.offsets.get(k).copied().unwrap_or([0.0; 3]);
-                            ui.monospace(format!("X {}  Y {}  Z {}", fmt_len(v[0], inch), fmt_len(v[1], inch), fmt_len(v[2], inch)));
+                            let r = self.rot_offsets.get(k).copied().unwrap_or([0.0; 3]);
+                            let rot: Vec<String> = self.axes().iter().filter_map(|x| x.rot().map(|i| format!("{} {:.3}°", x.letter, r[i]))).collect();
+                            let xyz = format!("X {}  Y {}  Z {}", fmt_len(v[0], inch), fmt_len(v[1], inch), fmt_len(v[2], inch));
+                            // A B C on a second line: the column stays narrow
+                            if rot.is_empty() {
+                                ui.monospace(xyz);
+                            } else {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.monospace(xyz);
+                                    ui.monospace(rot.join("  "));
+                                });
+                            }
                             ui.end_row();
                         }
                         ui.label(RichText::new("TLO").strong());
@@ -6644,6 +7113,7 @@ impl App {
 
     fn screen_setting(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let inch = self.settings.inch;
+        let rot: Vec<usize> = self.axes().iter().filter_map(|x| x.rot()).collect();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             tc::section(ui, tr("SETTING LOGICIEL"));
             ui.label(RichText::new(tr("Réglages de ce programme, enregistrés sur l'ordinateur (~/.config/grbl-sender/). Les réglages de la carte GRBL sont dans PARAMÈTRES.")).color(DIM));
@@ -6699,6 +7169,31 @@ impl App {
                 if ui.button("READ TRAVEL ($130-$132)").clicked() {
                     a.ui.push(UiAct::ReadEnvelope);
                 }
+                ui.end_row();
+                // rotary axes present: continuous (modulo 360°) or limited by software stops
+                for k in rot.iter().copied() {
+                    let l = LETTERS[3 + k];
+                    ui.label(t!("Axe rotatif {l}", "Rotary axis {l}"));
+                    ui.horizontal(|ui| {
+                        tc::choice(ui, &mut s.rot_cont[k], true, "CONTINUOUS", vec2(140.0, 40.0));
+                        tc::choice(ui, &mut s.rot_cont[k], false, "LIMITED", vec2(110.0, 40.0));
+                        if !s.rot_cont[k] {
+                            tc::num_field(ui, &mut s.rot_min[k], &NumSpec::new(t!("Butée {l} minimum", "{l} stop minimum"), 3).suffix("°").range(-100000.0, 100000.0).width(120.0));
+                            tc::num_field(ui, &mut s.rot_max[k], &NumSpec::new(t!("Butée {l} maximum", "{l} stop maximum"), 3).suffix("°").range(-100000.0, 100000.0).width(120.0));
+                        } else {
+                            ui.label(RichText::new(t!("affichage modulo 360°", "shown modulo 360°")).color(DIM));
+                        }
+                    });
+                    ui.end_row();
+                }
+                ui.label(t!("Densité de l'écran (taille des boutons tactiles)", "Screen density (touch button size)"));
+                ui.horizontal(|ui| {
+                    let mut d = s.px_per_mm as f64;
+                    if tc::num_field(ui, &mut d, &NumSpec::new(t!("Densité de l'écran", "Screen density"), 2).suffix("px/mm").range(1.0, 20.0).width(120.0)) {
+                        s.px_per_mm = d as f32;
+                    }
+                    ui.label(RichText::new(t!("boutons d'axe et de jog : 15 mm minimum, 3 mm entre eux", "axis and jog buttons: 15 mm minimum, 3 mm apart")).color(DIM));
+                });
                 ui.end_row();
                 ui.label(tr("Dossier des programmes (LIST PROG)"));
                 ui.add(egui::TextEdit::singleline(&mut s.prog_dir).font(FontId::monospace(15.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(420.0));
@@ -8349,7 +8844,7 @@ mod tests {
         app.tx = Some(tx);
         app.streaming = true;
         app.st.state = "Idle".into();
-        app.op_pause = Some(OpPause { next: 7, at: Some([0.0; 3]), gc: Some(gc("G1 G54 G21 G90")), unreliable: None, returning: false });
+        app.op_pause = Some(OpPause { next: 7, at: Some([0.0; 3]), at_rot: [0.0; 3], gc: Some(gc("G1 G54 G21 G90")), unreliable: None, returning: false });
         app.on_event(Event::Alarm(1));
         app.st.state = "Idle".into();
         app.cycle_start();
@@ -8734,4 +9229,360 @@ mod tests {
         e.replace_all();
         assert_eq!(e.text, "G2");
     }
+
+    // ---- Axes A, B, C (#9) ------------------------------------------------------
+
+    fn caps4() -> Capabilities {
+        Capabilities::from_lines(["[OPT:VNMSL,35,1024,4,0]", "[AXS:4:XYZA]", "[FIRMWARE:grblHAL]"])
+    }
+
+    /// A rotary axis stays in degrees in G20; continuous = modulo 360°, limited = the real angle.
+    #[test]
+    fn rotatif_en_degres_et_modulo() {
+        let mut app = test_app();
+        app.caps = caps4();
+        app.settings.inch = true;
+        app.st.mpos = [25.4, 0.0, 0.0];
+        app.st.rm = [450.0, 0.0, 0.0];
+        assert_eq!(app.ax_fmt(0, app.ax_m(0)), "1.0000", "X in inches");
+        assert_eq!(app.ax_fmt(3, app.ax_m(3)), "90.000°", "A: degrees, modulo 360");
+        assert_eq!(app.ax_unit(3), "°");
+        assert_eq!(fmt_deg(-30.0, true), "330.000°");
+        assert_eq!(fmt_deg(720.0, true), "0.000°");
+        assert_eq!(fmt_deg(359.99999, true), "0.000°");
+        app.settings.rot_cont[0] = false;
+        assert_eq!(app.ax_fmt(3, app.ax_m(3)), "450.000°", "limited: the real angle");
+        // jog step: 10° even in G20 (not 10 x 25.4), sent in G21
+        app.step_idx = 2;
+        assert_eq!(app.ax_step(3), 10.0);
+        assert!((app.ax_step(0) - 0.254).abs() < 1e-9, "X: 0.01 in");
+        match jog_cmd(3, app.ax_step(3), 1000.0) {
+            Cmd::Line(l) => assert_eq!(l, "$J=G91G21A10.0000F1000"),
+            _ => panic!(),
+        }
+    }
+
+    /// Limited rotary axis: a jog beyond its software stop is refused, with the reason.
+    #[test]
+    fn butees_logicielles_rotatif() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.caps = caps4();
+        app.settings.rot_cont[0] = false;
+        app.settings.rot_min[0] = -90.0;
+        app.settings.rot_max[0] = 90.0;
+        app.st.rm = [85.0, 0.0, 0.0];
+        app.step_idx = 2; // 10°
+        let mut a = Acts::default();
+        app.jog_step(&mut a, 3, 1.0);
+        assert!(a.cmds.is_empty(), "85 + 10 > 90: refused");
+        assert!(app.jog_note.as_ref().is_some_and(|(m, _)| m.contains("butée")), "{:?}", app.jog_note);
+        app.jog_step(&mut a, 3, -1.0);
+        assert_eq!(a.cmds.len(), 1, "towards the inside: allowed");
+        app.step_idx = 1; // 1°
+        app.jog_step(&mut a, 3, 1.0);
+        assert_eq!(a.cmds.len(), 2, "85 + 1: allowed");
+        // continuous rotation: no stop
+        app.settings.rot_cont[0] = true;
+        app.step_idx = 4;
+        app.jog_step(&mut a, 3, 1.0);
+        assert_eq!(a.cmds.len(), 3);
+        let _ = ctx;
+    }
+
+    /// Program with A: blocked on 3 axes (line and reason), allowed on 4 axes.
+    #[test]
+    fn programme_avec_a_selon_la_machine() {
+        let prog = "G21 G90\nG0 X0 Y0\nG1 A90 F500\nM30";
+        let mut app = test_app();
+        app.load_text("a.nc".into(), None, prog);
+        assert!(app.blocked().is_some());
+        assert_eq!(app.problems.len(), 1);
+        assert_eq!((app.problems[0].line, app.problems[0].reason.as_str()), (2, "Axe A absent sur ce contrôleur"));
+        app.caps = caps4();
+        app.recheck_mem();
+        assert!(app.blocked().is_none(), "{:?}", app.problems);
+    }
+
+    /// Pause with a rotary axis: the return puts A back to its angle, tool up.
+    #[test]
+    fn retour_de_pause_avec_a() {
+        let mut app = test_app();
+        app.caps = caps4();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.load_text("p.nc".into(), None, "G21 G90\nG1 X10 A30 F500\nX20\nM30");
+        app.op_pause = Some(OpPause { next: 2, at: Some([-50.0, -40.0, -30.0]), at_rot: [30.0, 0.0, 0.0], gc: Some(gc("G1 G54 G17 G21 G90 G94 M5 M9")), unreliable: None, returning: false });
+        app.st.mpos = [-50.0, -40.0, -20.0];
+        app.st.rm = [75.0, 0.0, 0.0]; // turned during the pause
+        app.st.state = "Idle".into();
+        app.pause_cycle_start();
+        let Some(Confirm { action: ConfirmAct::PauseReturn(lines), .. }) = &app.confirm else { panic!("no return asked: {:?}", app.console.back()) };
+        let z = lines.iter().position(|l| l.starts_with("G53G0Z")).expect("Z up");
+        let a = lines.iter().position(|l| l == "G53G0A30.000").expect("A back to 30°");
+        let xy = lines.iter().position(|l| l.starts_with("G53G0X")).unwrap();
+        assert!(z < a && a < xy, "{lines:?}");
+    }
+
+    /// Jog of A through the simulator: the position follows, the display is modulo 360°.
+    #[test]
+    fn jog_a_simulateur() {
+        let ctx = egui::Context::default();
+        let mut app = shots::sim_app(4, &ctx);
+        assert_eq!(app.caps.axis_list().iter().map(|a| a.letter).collect::<String>(), "XYZA");
+        let a0 = app.ax_m(3);
+        assert!((a0 - 370.0).abs() < 1e-3, "{a0}");
+        assert_eq!(app.ax_fmt(3, a0), "10.000°");
+        app.step_idx = 3; // 45°
+        app.key_jog(3, 1.0);
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle" && (a.ax_m(3) - 415.0).abs() < 1e-3), "A {}", app.ax_m(3));
+        assert_eq!(app.ax_fmt(3, app.ax_m(3)), "55.000°");
+        // G10 L20 on A (ZERO of WORK A): work A becomes 0
+        app.send(Cmd::Line("G10L20P0A0".into()));
+        assert!(pump(&mut app, &ctx, 5, |a| a.ax_w(3).abs() < 1e-3), "work A {}", app.ax_w(3));
+        app.send(Cmd::Disconnect);
+    }
+
+    /// 3, 4, 5 and 6 axes at 800x480, 1024x600, 1280x800 and 1920x1080: the axes
+    /// shown are those of the controller; no touch button under 15 mm, 3 mm apart,
+    /// no overlap; nothing outside the page from 1280x800 (the interface needs
+    /// 1260x740: the small screens have their own ticket).
+    #[test]
+    fn mise_en_page_3_a_6_axes() {
+        for n in [3u8, 4, 5, 6] {
+            let ctx = egui::Context::default();
+            style_ctx(&ctx);
+            let mut app = shots::sim_app(n, &ctx);
+            let want: Vec<char> = app.caps.axis_list().iter().map(|a| a.letter).collect();
+            assert_eq!(want.len(), n as usize, "{n} axes detected");
+            for (w, h) in shots::RES {
+                for (name, screen, sub) in shots::SCREENS {
+                    app.screen = screen;
+                    app.mach_sub = sub;
+                    // a few frames: egui grids take their column widths from the frame before
+                    let mut last: Vec<Rect> = vec![];
+                    for i in 0..6 {
+                        let _ = ctx.run(crate::capture::input(w, h, i as f64 * 0.1), |c| app.frame(c));
+                        let now: Vec<Rect> = app.probes.iter().map(|p| p.rect).collect();
+                        if i == 5 {
+                            assert_eq!(now, last, "{name} {n} axes {w}x{h}: the layout must be stable (no jitter)");
+                        }
+                        last = now;
+                    }
+                    let shown: Vec<char> = app.probes.iter().filter_map(|p| p.name.strip_prefix("lettre ")).filter_map(|l| l.chars().next()).collect();
+                    if matches!(screen, Screen::Jog | Screen::Offset) {
+                        assert_eq!(shown, want, "{name} {n} axes {w}x{h}");
+                    }
+                    let pb = layout_problems(&app.probes, app.page_rect, app.settings.px_per_mm);
+                    // under 1280x800 the whole interface is too big (separate ticket): only the
+                    // axis zones are checked there, not GO TO nor what leaves the page
+                    let bad: Vec<&String> = pb.iter().filter(|p| w >= 1280.0 || !(p.ends_with("dépasse") || p.starts_with("GO TO"))).collect();
+                    assert!(bad.is_empty(), "{name} {n} axes {w}x{h}: {bad:?}\n{:?}", app.probes.iter().filter(|p| p.touch).map(|p| (p.name.clone(), p.rect)).collect::<Vec<_>>());
+                }
+            }
+            app.send(Cmd::Disconnect);
+        }
+    }
+
+    /// Capture mode: one PNG of the interface, frame time measured.
+    #[test]
+    fn mode_capture_image() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        style_ctx(&ctx);
+        let mut app = shots::sim_app(6, &ctx);
+        let mut raster = crate::capture::Raster::default();
+        let s = shots::shot(&mut app, &ctx, &mut raster, 1280.0, 800.0, Screen::Jog, MachSub::Current);
+        assert_eq!(s.img.dimensions(), (1280, 800));
+        // not an empty image: the cyan digits of the positions are there
+        assert!(s.img.pixels().filter(|p| p.0[2] > 200 && p.0[1] > 180 && p.0[0] < 160).count() > 500);
+        assert!(s.frame < Duration::from_millis(50), "frame {:?}", s.frame);
+        let dir = std::env::temp_dir().join(format!("vanadium-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("jog.png");
+        s.img.save(&f).unwrap();
+        assert!(std::fs::metadata(&f).unwrap().len() > 10_000);
+        let _ = std::fs::remove_dir_all(&dir);
+        app.send(Cmd::Disconnect);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Capture mode: every screen x axes x resolution drawn off-screen into PNG files
+// ---------------------------------------------------------------------------
+
+/// Touch target drawn this frame (axis buttons of JOG, positions), checked by the layout tests.
+#[derive(Clone, Debug)]
+pub struct Probe {
+    pub name: String,
+    pub rect: Rect,
+    /// Touch button (minimum size and spacing apply).
+    pub touch: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod shots {
+    use super::*;
+    use crate::capture::{input, Raster};
+
+    /// Resolutions of the review: Pi 4 touch 7", tablet 7", tablet 10", PC.
+    pub const RES: [(f32, f32); 4] = [(800.0, 480.0), (1024.0, 600.0), (1280.0, 800.0), (1920.0, 1080.0)];
+
+    pub struct Shot {
+        pub img: image::RgbaImage,
+        /// Mean time of one frame (interface + tessellation), CPU.
+        pub frame: Duration,
+        pub probes: Vec<Probe>,
+        /// Area of the page (between the bars), in points.
+        pub page: Rect,
+    }
+
+    /// The application connected to the simulator with `n` axes, unlocked,
+    /// rotary axes at a few angles (A beyond 360° to show the modulo).
+    pub fn sim_app(n: u8, ctx: &egui::Context) -> App {
+        let mut app = App::build(config::Settings { english: false, warmup_after_h: 0.0, power_up: false, ..Default::default() }, vec![]);
+        // never touch the operator's settings, counters and history
+        app.dry = true;
+        app.splash_done = true;
+        app.port = match n {
+            3 => SIM_PORT.to_string(),
+            n => link::SIM_FAMILY.iter().find(|(_, k)| *k == crate::sim::SimKind::HalAxes(n)).map(|(p, _)| p.to_string()).unwrap_or_default(),
+        };
+        app.connect(ctx);
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && !(app.grbl_ready && app.st.state != "Déconnecté") {
+            app.poll_events();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app.send(Cmd::Line("$X".into()));
+        let moves: String = app.caps.axis_list().iter().filter(|a| a.rotary()).zip([370.0, -30.0, 90.0]).map(|(a, v)| format!("{}{v}", a.letter)).collect();
+        app.send(Cmd::Line(format!("G90G0X-60Y-40Z-15{moves}")));
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end && !(app.st.state == "Idle" && (app.st.wpos[2] + 15.0).abs() < 1e-3) {
+            app.poll_events();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // a program on the rotary axes present (none on 3 axes)
+        let rot: Vec<char> = app.caps.axis_list().iter().filter(|a| a.rotary()).map(|a| a.letter).collect();
+        let mut prog = String::from("G21 G90 G54\nG0 X0 Y0 Z5\nG1 Z-1 F300\n");
+        for (i, c) in rot.iter().enumerate() {
+            prog += &format!("G1 X{} {c}{} F600\n", 10 * (i + 1), 45 * (i + 1));
+        }
+        prog += "G1 X40 Y20\nG0 Z5\nM30\n";
+        app.load_text("rotatif.nc".into(), None, &prog);
+        app.restart_line = 3.min(2 + rot.len());
+        app.send(Cmd::Hidden("$#".into()));
+        let end = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < end {
+            app.poll_events();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        app
+    }
+
+    /// One screen of the application, `w` x `h` points.
+    pub(super) fn shot(app: &mut App, ctx: &egui::Context, raster: &mut Raster, w: f32, h: f32, screen: Screen, sub: MachSub) -> Shot {
+        app.screen = screen;
+        app.mach_sub = sub;
+        app.mem_view = MemView::Graphics;
+        let mut total = Duration::ZERO;
+        let mut out = None;
+        const N: u32 = 6;
+        for i in 0..N {
+            app.poll_events();
+            let t0 = Instant::now();
+            let o = ctx.run(input(w, h, i as f64 * 0.1), |c| app.frame(c));
+            let prims = ctx.tessellate(o.shapes.clone(), o.pixels_per_point);
+            if i >= 2 {
+                total += t0.elapsed(); // the first frames load fonts and images
+            }
+            raster.update(&o.textures_delta);
+            out = Some((o, prims));
+        }
+        let (o, prims) = out.expect("frame");
+        let img = raster.draw(&prims, w as usize, h as usize, o.pixels_per_point, tc::BG);
+        Shot { img, frame: total / (N - 2), probes: app.probes.clone(), page: app.page_rect }
+    }
+
+    /// Screens of the review.
+    pub(super) const SCREENS: [(&str, Screen, MachSub); 4] = [
+        ("jog", Screen::Jog, MachSub::Current),
+        ("offset", Screen::Offset, MachSub::Current),
+        ("current", Screen::Machine, MachSub::Current),
+        ("memory", Screen::Memory, MachSub::Current),
+    ];
+
+    /// Writes one PNG per (screen, axes, resolution) into `dir`, and `rapport.txt`
+    /// (frame times, layout checks). Returns the report.
+    pub fn run(dir: &std::path::Path) -> std::io::Result<String> {
+        std::fs::create_dir_all(dir)?;
+        let mut report = String::from("VANADIUM NC : captures (écran x axes x résolution)\n\n");
+        let mut times: Vec<(u8, Duration)> = vec![];
+        for n in [3u8, 4, 5, 6] {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            style_ctx(&ctx);
+            let mut app = sim_app(n, &ctx);
+            let mut raster = Raster::default();
+            let mut sum = Duration::ZERO;
+            for (name, screen, sub) in SCREENS {
+                for (w, h) in RES {
+                    let s = shot(&mut app, &ctx, &mut raster, w, h, screen, sub);
+                    let file = dir.join(format!("{name}_{n}axes_{}x{}.png", w as u32, h as u32));
+                    s.img.save(&file).map_err(std::io::Error::other)?;
+                    let problems = layout_problems(&s.probes, s.page, app.settings.px_per_mm);
+                    report += &format!(
+                        "{:<8} {n} axes {:>4}x{:<4}  image {:>5.1} ms  {}\n",
+                        name,
+                        w as u32,
+                        h as u32,
+                        s.frame.as_secs_f64() * 1000.0,
+                        match (problems.is_empty(), w < 1260.0 || h < 740.0) {
+                            (true, _) => "mise en page OK".to_string(),
+                            (false, true) => format!("[sous le minimum de l'interface 1260x740 : ticket séparé] {}", problems.join(" ; ")),
+                            (false, false) => problems.join(" ; "),
+                        }
+                    );
+                    sum += s.frame;
+                }
+            }
+            times.push((n, sum / (SCREENS.len() * RES.len()) as u32));
+            app.send(Cmd::Disconnect);
+        }
+        report += "\nTemps moyen d'une image (interface + tessellation, CPU) :\n";
+        for (n, t) in &times {
+            report += &format!("  {n} axes : {:.2} ms\n", t.as_secs_f64() * 1000.0);
+        }
+        std::fs::write(dir.join("rapport.txt"), &report)?;
+        Ok(report)
+    }
+}
+
+/// Layout rules for the touch targets: inside the page, at least 15 mm,
+/// 3 mm between buttons, no overlap. Empty = OK.
+pub fn layout_problems(probes: &[Probe], page: Rect, px_per_mm: f32) -> Vec<String> {
+    let mut v = vec![];
+    let min = 15.0 * px_per_mm - 0.5;
+    let gap = 3.0 * px_per_mm - 0.5;
+    for (i, p) in probes.iter().enumerate() {
+        if !page.expand(0.5).contains_rect(p.rect) {
+            v.push(format!("{} dépasse", p.name));
+        }
+        if p.touch && (p.rect.width() < min || p.rect.height() < min) {
+            v.push(format!("{} < 15 mm ({:.0}x{:.0})", p.name, p.rect.width(), p.rect.height()));
+        }
+        for q in &probes[i + 1..] {
+            let inter = p.rect.intersect(q.rect);
+            if inter.width() > 0.5 && inter.height() > 0.5 {
+                v.push(format!("{} chevauche {}", p.name, q.name));
+            } else if p.touch && q.touch {
+                let dx = (p.rect.left() - q.rect.right()).max(q.rect.left() - p.rect.right());
+                let dy = (p.rect.top() - q.rect.bottom()).max(q.rect.top() - p.rect.bottom());
+                if dx.max(dy) < gap {
+                    v.push(format!("{} / {} : moins de 3 mm", p.name, q.name));
+                }
+            }
+        }
+    }
+    v
 }
