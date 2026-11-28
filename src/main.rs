@@ -12,6 +12,7 @@ mod protocol;
 mod report;
 mod update;
 mod routines;
+mod shop;
 mod sim;
 mod theme;
 mod touch;

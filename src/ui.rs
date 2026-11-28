@@ -920,6 +920,7 @@ enum ConfirmAct {
     SetHomePos(u32),
     /// Return from an operator pause (these lines), then resume the program.
     PauseReturn(Vec<String>),
+    ResetCounter(Counter),
     /// FluidNC: these $/path=value lines, then the config is read again.
     YamlApply(Vec<String>),
     /// FluidNC: $CD=file.
@@ -1066,6 +1067,13 @@ struct Confirm {
     action: ConfirmAct,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Counter {
+    Batch,
+    Prog,
+    Total,
+}
+
 enum UiAct {
     Connect,
     Disconnect,
@@ -1129,7 +1137,8 @@ enum UiAct {
     TakeTc,
     Jog(usize, f64),
     ResetZref,
-    ResetParts,
+    /// RESET of a counter (after a confirmation): batch, this program, or total.
+    ResetParts(Counter),
     ClearHistory,
     WriteGrbl,
     RevertGrbl,
@@ -1333,6 +1342,11 @@ pub struct App {
     settings: Settings,
     saved: String,
     last_save: Instant,
+    /// Shop data (counters, timers...), time of the last timer tick, unsaved change, last save.
+    shop: crate::shop::Shop,
+    shop_t: Instant,
+    shop_dirty: bool,
+    shop_saved: Instant,
 
     routine: Option<Routine>,
     sync_id: u64,
@@ -1483,6 +1497,10 @@ impl App {
             settings,
             saved,
             last_save: Instant::now(),
+            shop: Default::default(),
+            shop_t: Instant::now(),
+            shop_dirty: false,
+            shop_saved: Instant::now(),
             routine: None,
             sync_id: 0,
             need_tlo: false,
@@ -1515,6 +1533,14 @@ impl App {
                 "[Version web : essai avec les simulateurs seulement (pas de port série, rien n'est enregistré)]",
                 "[Web version: try-out with the simulators only (no serial port, nothing is saved)]"
             ));
+        }
+        // shop data (not in the tests: they never touch the real files)
+        if !cfg!(test) && !cfg!(target_arch = "wasm32") {
+            let dir = crate::shop::data_dir(&app.settings.data_dir);
+            app.shop = crate::shop::Shop::load(&dir).unwrap_or_else(|| {
+                // first start: the old part counter of settings.txt is kept
+                crate::shop::Shop { parts: app.settings.parts, ..Default::default() }
+            });
         }
         app.refresh_ports();
         app.log(tr("Bienvenue. Branche la carte : elle apparaît dans la liste. CONNECT pour te connecter (MORE… : réseau et simulateurs)."));
@@ -1960,6 +1986,10 @@ impl App {
             self.log(format!("[{b}]"));
             return;
         }
+        if let Some(w) = self.goal_block() {
+            self.log(format!("[{w}]"));
+            return;
+        }
         if let Some(w) = self.stream_block().filter(|_| !self.mdi_running) {
             self.log(format!("[{w}]"));
             self.hist("PROGRAMME", 0, w);
@@ -2313,6 +2343,45 @@ impl App {
         }
     }
 
+    /// Shop timers (spindle, powered, machining, tool cutting time) and saving:
+    /// right away after a change, every minute for the timers.
+    fn shop_tick(&mut self) {
+        let dt = self.shop_t.elapsed().as_secs_f64().min(1.0);
+        self.shop_t = Instant::now();
+        let st = &self.st;
+        let spindle = self.connected() && (st.acc.contains('S') || st.acc.contains('C') || st.spindle > 0.0);
+        if self.connected() {
+            self.shop.power_s += dt;
+        }
+        if spindle {
+            self.shop.spindle_s += dt;
+            self.shop.last_spindle = crate::shop::unix_now();
+        }
+        if self.streaming && !self.mdi_running && st.state == "Run" {
+            self.shop.cut_s += dt;
+        }
+        let due = self.shop_dirty || self.shop_saved.elapsed() >= Duration::from_secs(60);
+        if due && !cfg!(target_arch = "wasm32") && !cfg!(test) {
+            self.shop_saved = Instant::now();
+            self.shop_dirty = false;
+            if let Err(e) = self.shop.save(&crate::shop::data_dir(&self.settings.data_dir)) {
+                self.log(t!("[Données d'atelier : sauvegarde impossible : {e}]", "[Shop data: save failed: {e}]"));
+            }
+        }
+    }
+
+    /// Batch goal reached: CYCLE START (MEMORY) blocked until RESET BATCH.
+    fn goal_block(&self) -> Option<String> {
+        self.shop.goal_reached().then(|| {
+            t!(
+                "Objectif atteint ({} / {} pièces) : RESET LOT pour continuer",
+                "Goal reached ({} / {} parts): RESET BATCH to go on",
+                self.shop.batch,
+                self.shop.goal
+            )
+        })
+    }
+
     fn autosave(&mut self) {
         // web version: nothing is saved (no files in the browser)
         if cfg!(target_arch = "wasm32") || self.last_save.elapsed() < Duration::from_secs(3) {
@@ -2514,7 +2583,18 @@ impl App {
                 self.pause_asked = false;
                 self.log(format!("[{msg}]"));
                 if ok {
-                    self.settings.parts += 1;
+                    // one part only if the program really ends on M30 / M2
+                    if let Some(p) = self.prog.as_ref().filter(|p| p.clean.iter().any(|l| gcode::has_m(l, 30.0) || gcode::has_m(l, 2.0))) {
+                        let name = p.name.clone();
+                        self.shop.part_done(&name);
+                        self.settings.parts = self.shop.parts;
+                        self.shop_dirty = true;
+                        if self.shop.goal_reached() {
+                            let w = t!("Objectif atteint : {} pièces", "Goal reached: {} parts", self.shop.batch);
+                            self.log(format!("[{w}]"));
+                            self.hist("COMPTEUR", 0, w);
+                        }
+                    }
                     if let Some(t) = self.cycle_t {
                         self.last_cycle = Some(t.elapsed());
                     }
@@ -3045,6 +3125,22 @@ impl App {
                                         self.start_routine(tr("RETOUR DE PAUSE").into(), steps, false);
                                     }
                                 }
+                                ConfirmAct::ResetCounter(c) => {
+                                    match c {
+                                        Counter::Batch => self.shop.batch = 0,
+                                        Counter::Prog => {
+                                            if let Some(p) = &self.prog {
+                                                self.shop.by_prog.remove(&p.name);
+                                            }
+                                        }
+                                        Counter::Total => {
+                                            self.shop.parts = 0;
+                                            self.settings.parts = 0;
+                                        }
+                                    }
+                                    self.shop_dirty = true;
+                                    self.hist("COMPTEUR", 0, t!("Remise à zéro : {c:?}", "Reset: {c:?}"));
+                                }
                                 ConfirmAct::YamlApply(lines) => {
                                     for l in lines {
                                         self.send(Cmd::Line(l));
@@ -3142,7 +3238,14 @@ impl App {
                 UiAct::TakeTc => self.settings.tc_pos = self.st.mpos,
                 UiAct::Jog(ax, d) => self.key_jog(ax, d),
                 UiAct::ResetZref => self.settings.z_ref = None,
-                UiAct::ResetParts => self.settings.parts = 0,
+                UiAct::ResetParts(c) => {
+                    let what = match c {
+                        Counter::Batch => t!("le lot ({} pièces)", "the batch ({} parts)", self.shop.batch),
+                        Counter::Prog => t!("le compteur du programme « {} »", "the counter of “{}”", self.prog.as_ref().map_or(String::new(), |p| p.name.clone())),
+                        Counter::Total => t!("le compteur total ({} pièces)", "the total counter ({} parts)", self.shop.parts),
+                    };
+                    self.confirm = Some(Confirm { title: t!("Remise à zéro", "Reset"), text: t!("Remettre à zéro {what} ?", "Reset {what}?"), action: ConfirmAct::ResetCounter(c) });
+                }
                 UiAct::ClearHistory => self.history.clear(),
                 UiAct::WriteGrbl => {
                     let changes: Vec<(u32, f64)> = self
@@ -3342,6 +3445,7 @@ impl eframe::App for App {
             self.last_offsets_req = Instant::now();
         }
         self.autosave();
+        self.shop_tick();
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 }
@@ -3744,7 +3848,7 @@ impl App {
                 let bh = 78.0;
                 // Program blocked: CYCLE START can only resume / continue, not start MEMORY
                 let starts_mem = !self.streaming && !self.paused && self.routine.is_none() && self.screen != Screen::Mdi && self.st.state != "Hold";
-                let why = self.blocked().or_else(|| self.stream_block()).filter(|_| starts_mem);
+                let why = self.blocked().or_else(|| self.stream_block()).or_else(|| self.goal_block()).filter(|_| starts_mem);
                 let r = tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c && why.is_none());
                 let r = match why {
                     Some(w) => r.on_disabled_hover_text(t!("{w} : corrige ou commente ces lignes dans EDIT", "{w}: fix or comment out these lines in EDIT")),
@@ -4460,7 +4564,7 @@ impl App {
                     self.restart_line = line1.max(1) as usize - 1;
                 }
             });
-            let why = self.blocked().or_else(|| self.stream_block());
+            let why = self.blocked().or_else(|| self.stream_block()).or_else(|| self.goal_block());
             let r = tc::btn(ui, "RESTART…", vec2(110.0, 44.0), CARD_HI, !run && conn && why.is_none()).on_hover_text(tr("Démarrer à la ligne N : dégagement, modes, outil, broche, approche"));
             let r = match why {
                 Some(w) => r.on_disabled_hover_text(w),
@@ -4763,7 +4867,8 @@ impl App {
                 stat(ui, if run { tr("LIGNE") } else { tr("DÉPART") }, format!("{shown} / {total}"), TEXT);
                 stat(ui, tr("ÉCOULÉ"), fmt_secs(elapsed), TEXT);
                 stat(ui, tr("RESTANT ≈"), fmt_secs(remain), tc::LAMP);
-                stat(ui, tr("PIÈCES"), self.settings.parts.to_string(), TEXT);
+                let pieces = if self.shop.goal > 0 { format!("{} / {}", self.shop.batch, self.shop.goal) } else { self.shop.parts.to_string() };
+                stat(ui, tr("PIÈCES"), pieces, if self.shop.goal_reached() { tc::LAMP } else { TEXT });
             });
             tc::bar(ui, frac, 10.0, if run { ACCENT } else { Color32::from_rgb(60, 170, 90) });
         });
@@ -5197,15 +5302,54 @@ impl App {
                     ui.monospace(fmt_secs(total));
                     ui.end_row();
                     ui.label(tr("Temps restant (estimé)"));
-                    ui.monospace(fmt_secs(remain));
+                    let ov = self.st.ov[0].max(1);
+                    if ov == 100 {
+                        ui.monospace(fmt_secs(remain));
+                    } else {
+                        ui.monospace(t!("{}  (avance {ov} %)", "{}  (feed {ov} %)", fmt_secs(remain * 100.0 / ov as f64)));
+                    }
                     ui.end_row();
-                    ui.label(tr("Compteur de pièces (M30)"));
-                    ui.horizontal(|ui| {
-                        ui.monospace(self.settings.parts.to_string());
-                        if ui.button("RESET").clicked() {
-                            a.ui.push(UiAct::ResetParts);
+                    let sh = &mut self.shop;
+                    let prog = self.prog.as_ref().map(|p| p.name.clone());
+                    let rb = |ui: &mut egui::Ui, c: Counter, a: &mut Acts| {
+                        if tc::btn(ui, "RESET", vec2(90.0, 40.0), CARD_HI, true).clicked() {
+                            a.ui.push(UiAct::ResetParts(c));
                         }
+                    };
+                    ui.label(t!("Pièces : lot / objectif", "Parts: batch / goal"));
+                    ui.horizontal(|ui| {
+                        let col = if sh.goal_reached() { AMBER } else { TEXT };
+                        ui.monospace(RichText::new(if sh.goal > 0 { format!("{} / {}", sh.batch, sh.goal) } else { sh.batch.to_string() }).color(col));
+                        let mut g = sh.goal as f64;
+                        if tc::num_field(ui, &mut g, &NumSpec::new(&t!("Objectif du lot (0 = aucun)", "Batch goal (0 = none)"), 0).range(0.0, 100000.0).width(90.0)) {
+                            sh.goal = g.max(0.0) as u64;
+                            self.shop_dirty = true;
+                        }
+                        rb(ui, Counter::Batch, a);
                     });
+                    ui.end_row();
+                    if let Some(n) = &prog {
+                        ui.label(t!("Pièces de ce programme (M30)", "Parts of this program (M30)"));
+                        ui.horizontal(|ui| {
+                            ui.monospace(sh.by_prog.get(n).copied().unwrap_or(0).to_string());
+                            rb(ui, Counter::Prog, a);
+                        });
+                        ui.end_row();
+                    }
+                    ui.label(t!("Pièces au total", "Total parts"));
+                    ui.horizontal(|ui| {
+                        ui.monospace(sh.parts.to_string());
+                        rb(ui, Counter::Total, a);
+                    });
+                    ui.end_row();
+                    ui.label(t!("Broche (total)", "Spindle (total)"));
+                    ui.monospace(crate::shop::fmt_hours(sh.spindle_s));
+                    ui.end_row();
+                    ui.label(t!("Sous tension (connecté)", "Powered (connected)"));
+                    ui.monospace(crate::shop::fmt_hours(sh.power_s));
+                    ui.end_row();
+                    ui.label(t!("Usinage (total)", "Machining (total)"));
+                    ui.monospace(crate::shop::fmt_hours(sh.cut_s));
                     ui.end_row();
                 });
             });
@@ -6096,6 +6240,26 @@ impl App {
                 ui.end_row();
                 ui.label(tr("Dossier des programmes (LIST PROG)"));
                 ui.add(egui::TextEdit::singleline(&mut s.prog_dir).font(FontId::monospace(15.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(420.0));
+                ui.end_row();
+                ui.label(t!("Dossier des données d'atelier", "Shop data folder"));
+                ui.vertical(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut s.data_dir)
+                            .hint_text(config::dir().display().to_string())
+                            .font(FontId::monospace(15.0))
+                            .min_size(vec2(0.0, 40.0))
+                            .vertical_align(egui::Align::Center)
+                            .desired_width(420.0),
+                    );
+                    let forced = std::env::var_os(crate::shop::DATA_ENV).is_some();
+                    let used = crate::shop::data_dir(&s.data_dir);
+                    let note = if forced {
+                        t!("Forcé par {} : {}", "Forced by {}: {}", crate::shop::DATA_ENV, used.display())
+                    } else {
+                        t!("Compteurs, usure, entretien, historique : {} (Pi en lecture seule : une partition inscriptible)", "Counters, wear, maintenance, history: {} (read-only Pi: a writable partition)", used.display())
+                    };
+                    ui.label(RichText::new(note).color(DIM));
+                });
                 ui.end_row();
                 ui.label(tr("Vitesse des rapides (temps estimé)"));
                 feed_edit(ui, tr("Vitesse des rapides"), &mut s.rapid, inch);
@@ -7777,6 +7941,56 @@ mod tests {
         app.caps = Capabilities::from_lines(["[VER:1.1f.20240101:]", "[NEWOPT:ENUMS,ETH]", "[FIRMWARE:grblHAL]"]);
         app.start_file(0, vec![], 0);
         assert!(app.streaming);
+    }
+
+    /// Connected to the simulator, unlocked, with this program in MEMORY.
+    fn sim_app(ctx: &egui::Context, prog: &str) -> App {
+        let mut app = test_app();
+        app.port = SIM_PORT.to_string();
+        app.connect(ctx);
+        assert!(pump(&mut app, ctx, 10, |a| a.caps.rx_buffer > 0 && a.st.state != "Déconnecté"), "sim");
+        app.send(Cmd::Line("$X".into()));
+        assert!(pump(&mut app, ctx, 5, |a| a.st.state == "Idle"));
+        app.load_text("piece.nc".into(), None, prog);
+        app
+    }
+
+    /// M30 reached = one part (program and total); RESET while running = no part;
+    /// batch goal reached = CYCLE START blocked until RESET BATCH.
+    #[test]
+    fn compteur_de_pieces_et_objectif() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21 G91\nG1 X1 F3000\nG1 X-1\nM30");
+        app.shop.goal = 2;
+        app.cycle_start();
+        assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "end");
+        assert_eq!((app.shop.parts, app.shop.batch), (1, 1));
+        assert_eq!(app.shop.by_prog.get("piece.nc"), Some(&1));
+        // RESET in the middle: no part
+        app.load_text("piece.nc".into(), None, "G21 G91\nG1 X20 F300\nG1 X-20\nM30");
+        app.cycle_start();
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Run"));
+        act(&mut app, &ctx, UiAct::Reset);
+        assert!(pump(&mut app, &ctx, 5, |a| !a.streaming));
+        pump(&mut app, &ctx, 1, |_| false);
+        assert_eq!(app.shop.parts, 1, "RESET: no part");
+        // second part reaches the goal
+        app.load_text("piece.nc".into(), None, "G21 G91\nG1 X1 F3000\nG1 X-1\nM30");
+        app.send(Cmd::Line("$X".into()));
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+        app.cycle_start();
+        assert!(pump(&mut app, &ctx, 10, |a| !a.streaming && a.shop.parts == 2), "second part");
+        assert!(app.shop.goal_reached());
+        app.cycle_start();
+        assert!(!app.streaming, "goal reached: CYCLE START blocked");
+        assert!(app.goal_block().is_some());
+        // RESET BATCH (confirmed): CYCLE START works again
+        act(&mut app, &ctx, UiAct::ResetParts(Counter::Batch));
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert_eq!(app.shop.batch, 0);
+        app.cycle_start();
+        assert!(app.streaming);
+        app.send(Cmd::Disconnect);
     }
 
     /// SET G28 / SET G30: same rule for both buttons.
