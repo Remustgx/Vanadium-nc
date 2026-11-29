@@ -516,6 +516,8 @@ const TABLE: &[(&str, &str)] = &[
     ("toucher une ligne = départ (ligne N)", "tap a line = start (line N)"),
     ("variables et expressions (#, [ ]) non supportées par GRBL", "variables and expressions (#, [ ]) not supported by GRBL"),
     ("zigzag : les passes alternent avalant et opposition", "zigzag: passes alternate climb and conventional"),
+    ("Passe à vide : le programme tourne normalement, remonté en Z au-dessus du zéro pièce", "Dry run: the program runs normally, raised in Z above the work zero"),
+    ("Le programme tourne normalement (broche, avances), tous les Z remontés de :", "The program runs normally (spindle, feeds), every Z raised by:"),
     ("Cocher plusieurs programmes (pour les supprimer ensemble)", "Tick several programs (to delete them together)"),
     ("Toucher un programme pour le cocher ou le décocher.", "Tap a program to tick or untick it."),
     ("Supprimer les programmes cochés du dossier de la machine", "Delete the ticked programs from the machine folder"),

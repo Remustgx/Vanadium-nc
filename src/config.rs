@@ -51,6 +51,8 @@ pub struct Settings {
     pub pause_clear: f64,
     pub pause_slow: f64,
     pub pause_dwell: f64,
+    /// DRY RUN: last Z offset above the work zero (mm) (#31).
+    pub dry_z: f64,
     pub tc_pos: [f64; 3], // tool change position (machine, mm)
     pub safe_z: f64,      // safe machine Z (G53) for restarts
     pub z_ref: Option<f64>, // reference machine Z for TOOL OFFSET MEASURE
@@ -116,6 +118,7 @@ impl Default for Settings {
             pause_clear: 5.0,
             pause_slow: 100.0,
             pause_dwell: 3.0,
+            dry_z: 10.0,
             tc_pos: [-2.0, -2.0, -2.0],
             safe_z: -2.0,
             z_ref: None,
@@ -206,7 +209,7 @@ impl Settings {
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right);
         s += &format!("handle_stop_ms={}\nm6_native={}\ndata_dir={}\n", self.handle_stop_ms, self.m6_native, self.data_dir);
         s += &format!("warmup_after_h={}\nwarmup_step_min={}\n", self.warmup_after_h, self.warmup_step_min);
-        s += &format!("pause_clear={}\npause_slow={}\npause_dwell={}\n", self.pause_clear, self.pause_slow, self.pause_dwell);
+        s += &format!("pause_clear={}\npause_slow={}\npause_dwell={}\ndry_z={}\n", self.pause_clear, self.pause_slow, self.pause_dwell, self.dry_z);
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         let b3 = |v: &[bool; 3]| format!("{},{},{}", v[0], v[1], v[2]);
         s += &format!("rot_cont={}\nrot_min={}\nrot_max={}\npx_per_mm={}\n", b3(&self.rot_cont), f3(&self.rot_min), f3(&self.rot_max), self.px_per_mm);
@@ -229,6 +232,7 @@ impl Settings {
             pause_clear: f("pause_clear", d.pause_clear).max(0.0),
             pause_slow: f("pause_slow", d.pause_slow).max(1.0),
             pause_dwell: f("pause_dwell", d.pause_dwell).max(0.0),
+            dry_z: Some(f("dry_z", d.dry_z)).filter(|v| *v > 0.0).unwrap_or(d.dry_z),
             tc_pos: v3("tc_pos", d.tc_pos),
             safe_z: f("safe_z", d.safe_z),
             z_ref: m.get("z_ref").and_then(|v| v.parse().ok()),
@@ -356,6 +360,7 @@ mod tests {
         s.english = false;
         s.show_keys = false;
         s.nav_right = true;
+        s.dry_z = 12.5;
         s.keys.set(crate::keys::Action::CycleStart, 0, crate::keys::Combo::parse("Ctrl+Enter"));
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();

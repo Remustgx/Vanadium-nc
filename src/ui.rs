@@ -1206,6 +1206,8 @@ enum UiAct {
     /// SET G28 / G30 HERE: confirmation with the machine position.
     AskSetHome(u32),
     /// VPS toolpath into the program: where (None = EDIT cursor line).
+    /// DRY RUN with this Z offset (mm) (#31).
+    DryRun(f64),
     VpsInsert(String, Vec<String>, Option<vps::Insert>),
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
@@ -1455,6 +1457,8 @@ pub struct App {
     dry_run: Option<f64>,
     /// DRY RUN asked, waiting for the start checks (travel confirmation...).
     pending_dry: Option<f64>,
+    /// DRY RUN window open: offset being typed (display unit).
+    dry_ask: Option<f64>,
     /// The rotary axes have their own row under the jog pad (this frame).
     jog_rot_row: bool,
 
@@ -1633,6 +1637,7 @@ impl App {
             report_note: None,
             dry_run: None,
             pending_dry: None,
+            dry_ask: None,
             jog_rot_row: false,
             exec_seg: 0,
             exec_line: None,
@@ -3187,6 +3192,10 @@ impl App {
                 UiAct::Connect => self.connect(ctx),
                 UiAct::Disconnect => self.send(Cmd::Disconnect),
                 UiAct::CycleStart => self.cycle_start(),
+                UiAct::DryRun(mm) => {
+                    self.settings.dry_z = mm;
+                    self.start_dry(mm);
+                }
                 UiAct::Reset => {
                     if self.streaming {
                         let what = if self.mdi_running { "MDI" } else { "MEMORY" };
@@ -4335,6 +4344,7 @@ impl App {
                 // Program blocked: CYCLE START can only resume / continue, not start MEMORY
                 let starts_mem = !self.streaming && !self.paused && self.routine.is_none() && self.screen != Screen::Mdi && self.st.state != "Hold";
                 let why = self.blocked().or_else(|| self.stream_block()).or_else(|| self.goal_block()).filter(|_| starts_mem);
+                let blocked = why.is_some();
                 let r = tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c && why.is_none());
                 let r = match why {
                     Some(w) => r.on_disabled_hover_text(t!("{w} : corrige ou commente ces lignes dans EDIT", "{w}: fix or comment out these lines in EDIT")),
@@ -4343,6 +4353,16 @@ impl App {
                 self.key_hint(ui, &r, keys::Action::CycleStart);
                 if r.clicked() {
                     a.ui.push(UiAct::CycleStart);
+                }
+                // DRY RUN (#31): MEMORY program raised in Z, offset asked first
+                let dry_ok = c && !blocked && starts_mem && self.screen == Screen::Memory && self.prog.is_some();
+                let r = tc::big(ui, "DRY\nRUN", vec2(100.0, bh), CARD_HI, dry_ok && self.dry_block().is_none());
+                let r = match self.dry_block().filter(|_| dry_ok) {
+                    Some(w) => r.on_disabled_hover_text(w),
+                    None => r.on_hover_text(tr("Passe à vide : le programme tourne normalement, remonté en Z au-dessus du zéro pièce")),
+                };
+                if r.clicked() {
+                    self.dry_ask = Some(self.settings.dry_z / if self.settings.inch { 25.4 } else { 1.0 });
                 }
                 let r = tc::big(ui, "⏸ FEED\nHOLD", vec2(120.0, bh), AMBER, c);
                 self.key_hint(ui, &r, keys::Action::FeedHold);
@@ -5174,6 +5194,13 @@ impl App {
                         }
                     }
                 });
+            });
+        }
+        // DRY RUN running (#31): stays as long as the program runs shifted
+        if let Some(dz) = self.dry_run {
+            let inch = self.settings.inch;
+            banner_frame(ui, Color32::from_rgb(110, 75, 10), |ui| {
+                ui.label(white(t!("DRY RUN : Z +{} {} au-dessus du zéro pièce", "DRY RUN: Z +{} {} above the work zero", fmt_len(dz, inch), ulabel(inch)), 17.0));
             });
         }
         // CYCLE START refused outside MEMORY / MDI (#20): 5 s, with a shortcut to MEMORY
@@ -8838,6 +8865,33 @@ impl App {
             self.browser = None;
         }
 
+        // DRY RUN offset (#31): display unit, > 0
+        if let Some(mut v) = self.dry_ask {
+            let inch = self.settings.inch;
+            let (mut go, mut cancel) = (false, false);
+            egui::Window::new(RichText::new("DRY RUN").size(18.0).strong())
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(tr("Le programme tourne normalement (broche, avances), tous les Z remontés de :"));
+                    let spec = NumSpec::new(t!("Décalage Z au-dessus du zéro pièce", "Z offset above the work zero"), if inch { 3 } else { 1 })
+                        .suffix(ulabel(inch))
+                        .range(if inch { 0.001 } else { 0.1 }, if inch { 40.0 } else { 1000.0 })
+                        .width(140.0);
+                    tc::num_field(ui, &mut v, &spec);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        go = tc::btn(ui, "▶ START", vec2(170.0, 54.0), GREEN, v > 0.0).clicked();
+                        cancel = tc::btn(ui, "CANCEL", vec2(150.0, 54.0), CARD_HI, true).clicked();
+                    });
+                });
+            self.dry_ask = (!go && !cancel).then_some(v);
+            if go {
+                a.ui.push(UiAct::DryRun(v * if inch { 25.4 } else { 1.0 }));
+            }
+        }
+
         if let Some(cf) = &self.confirm {
             let mut res: Option<bool> = None;
             egui::Window::new(RichText::new(cf.title.clone()).size(18.0).strong())
@@ -9211,6 +9265,16 @@ mod tests {
 
     fn sent_shift(rx: &std::sync::mpsc::Receiver<Cmd>) -> Option<f64> {
         rx.try_iter().find_map(|c| if let Cmd::StartFile { z_shift, .. } = c { Some(z_shift) } else { None })
+    }
+
+    /// The DRY RUN window's START: offset remembered, program sent shifted.
+    #[test]
+    fn dry_run_depuis_la_fenetre() {
+        let ctx = egui::Context::default();
+        let (mut app, rx) = dry_app("G21 G90\nG0 Z5\nM30");
+        act(&mut app, &ctx, UiAct::DryRun(7.0));
+        assert_eq!(app.settings.dry_z, 7.0);
+        assert_eq!(sent_shift(&rx), Some(7.0));
     }
 
     #[test]
