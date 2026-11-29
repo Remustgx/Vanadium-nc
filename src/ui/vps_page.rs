@@ -81,8 +81,15 @@ fn row_anchor(ui: &mut egui::Ui, v: &mut Anchor) {
         for row in Anchor::ALL.chunks(3) {
             ui.horizontal(|ui| {
                 for a in row {
-                    let i = Anchor::ALL.iter().position(|x| x == a).unwrap_or(0);
-                    tc::choice(ui, v, *a, ["↖", "↑", "↗", "←", "●", "→", "↙", "↓", "↘"][i], vec2(50.0, 40.0));
+                    // drawn, not a font glyph: a small rectangle with a dot at that point
+                    let on = *v == *a;
+                    let r = tc::choice_r(ui, v, *a, "", vec2(50.0, 40.0)).rect;
+                    let col = if on { Color32::WHITE } else { DIMC };
+                    let box_ = Rect::from_center_size(r.center(), vec2(30.0, 20.0));
+                    ui.painter().rect_stroke(box_, 2.0, Stroke::new(1.2_f32, col));
+                    let (fx, fy) = a.frac();
+                    let dot = pos2(box_.left() + fx as f32 * box_.width(), box_.bottom() - fy as f32 * box_.height());
+                    ui.painter().circle_filled(dot, 4.0, col);
                 }
             });
         }
@@ -332,7 +339,9 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             if helix {
                 label(&p, rect.right_top() + vec2(-12.0, 48.0), Align2::RIGHT_TOP, &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)));
             }
-            cross(&p, m.p(x, y), &t!("1er trou X{} Y{}", "1st hole X{} Y{}", n(x), n(y)));
+            // label outside the first hole (drawn at its real size in HELIX)
+            cross(&p, m.p(x, y), "");
+            label(&p, m.p(x, y) + vec2(-(hr + 4.0), hr + 2.0), Align2::RIGHT_TOP, &t!("1er trou X{} Y{}", "1st hole X{} Y{}", n(x), n(y)));
         }
         Template::BoltCircle { x, y, dia, n: nh, start_deg, mode, hole_dia } => {
             let helix = mode == Drill::Helix;
@@ -357,7 +366,10 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             let a0 = start_deg.to_radians();
             let h0 = m.p(x + rad * a0.cos(), y + rad * a0.sin());
             p.line_segment([cc, h0], Stroke::new(1.0_f32, VAL));
-            label(&p, h0 + (h0 - cc).normalized() * 10.0, Align2::CENTER_CENTER, &t!("1er trou {}°", "1st hole {}°", vnum(start_deg, false)));
+            // outside the first hole (drawn at its real size in HELIX), aligned away from the center
+            let d = (h0 - cc).normalized();
+            let side = if d.x >= 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
+            label(&p, h0 + d * (hr + 6.0), side, &t!("1er trou {}°", "1st hole {}°", vnum(start_deg, false)));
             dim(&p, m.p(x - rad, y), m.p(x + rad, y), vec2(0.0, m.len(ext) + 8.0), &t!("Ø {} · {nh} trous", "Ø {} · {nh} holes", n(dia)));
             if helix {
                 label(&p, rect.right_top() + vec2(-12.0, 28.0), Align2::RIGHT_TOP, &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)));
