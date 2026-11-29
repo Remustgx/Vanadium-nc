@@ -583,12 +583,29 @@ enum ProbeKind {
     Boss,
 }
 
+/// Lines that would store a wrong origin during a DRY RUN: G38.x, G10, G92.
+fn dry_block_of(clean: &[String]) -> Option<String> {
+    let (i, code) = clean.iter().enumerate().find_map(|(i, l)| {
+        gcode::words(l).iter().find_map(|(c, v)| {
+            let g = (v * 10.0).round() as i32;
+            (*c == 'G' && (matches!(g, 382..=385 | 100 | 920 | 921 | 922 | 923))).then(|| (i, format!("G{}", gcode_num(*v))))
+        })
+    })?;
+    Some(t!(
+        "DRY RUN impossible : {code} à la ligne {} (origine calculée à partir de la position, elle serait fausse du décalage)",
+        "DRY RUN not possible: {code} at line {} (origin computed from the position, it would be off by the offset)",
+        i + 1
+    ))
+}
+
 struct Prog {
     name: String,
     path: Option<PathBuf>,
     raw: Vec<String>,
     clean: Vec<String>,
     an: Analysis,
+    /// Why a DRY RUN is refused (G38 / G10 / G92), computed once at load (#31).
+    dry_no: Option<String>,
 }
 
 
@@ -1914,7 +1931,8 @@ impl App {
         self.log(t!("[MEMORY : {name}, {} lignes, durée estimée {}{how}]", "[MEMORY: {name}, {} lines, estimated time {}{how}]", raw.len(), fmt_secs(an.total)));
         self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
         self.mem_rev = self.edit.rev;
-        self.prog = Some(Prog { name, path, raw, clean, an });
+        let dry_no = dry_block_of(&clean);
+        self.prog = Some(Prog { name, path, raw, clean, an, dry_no });
         self.recheck_mem();
         self.restart_line = 0;
         self.mem_cache = None;
@@ -1953,7 +1971,8 @@ impl App {
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
         let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
         let n = raw.len();
-        self.prog = Some(Prog { name: e.name.clone(), path: e.path.clone(), raw, clean, an });
+        let dry_no = dry_block_of(&clean);
+        self.prog = Some(Prog { name: e.name.clone(), path: e.path.clone(), raw, clean, an, dry_no });
         self.recheck_mem();
         // the start line stays if it still exists (RESTART after a correction)
         if self.restart_line >= n {
@@ -2177,7 +2196,7 @@ impl App {
         let first_seg = p.an.segs.iter().position(|sg| sg.line as usize >= start).unwrap_or(p.an.segs.len());
         self.send_opts();
         // DRY RUN asked (#31): only for a start of the MEMORY program
-        let dz = self.pending_dry.take().filter(|_| start == 0).unwrap_or(0.0);
+        let dz = self.pending_dry.take().filter(|_| start == 0 && preamble.is_empty()).unwrap_or(0.0);
         self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: dz });
         self.dry_run = (dz > 0.0).then_some(dz);
         if dz > 0.0 {
@@ -2286,20 +2305,9 @@ impl App {
         self.start_memory();
     }
 
-    /// Lines that would store a wrong origin during a DRY RUN: G38.x, G10, G92.
+    /// Why the MEMORY program can't be DRY RUN (cached at load).
     fn dry_block(&self) -> Option<String> {
-        let p = self.prog.as_ref()?;
-        let (i, code) = p.clean.iter().enumerate().find_map(|(i, l)| {
-            gcode::words(l).iter().find_map(|(c, v)| {
-                let g = (v * 10.0).round() as i32;
-                (*c == 'G' && (matches!(g, 382..=385 | 100 | 920 | 921 | 922 | 923))).then(|| (i, format!("G{}", gcode_num(*v))))
-            })
-        })?;
-        Some(t!(
-            "DRY RUN impossible : {code} à la ligne {} (origine calculée à partir de la position, elle serait fausse du décalage)",
-            "DRY RUN not possible: {code} at line {} (origin computed from the position, it would be off by the offset)",
-            i + 1
-        ))
+        self.prog.as_ref()?.dry_no.clone()
     }
 
     /// CYCLE START during an operator pause: return to the pause point (after a
@@ -3470,6 +3478,9 @@ impl App {
                     }
                 }
                 UiAct::Confirm(ok) => {
+                    if !ok {
+                        self.pending_dry = None; // a cancelled start forgets the DRY RUN
+                    }
                     if let Some(cf) = self.confirm.take() {
                         if ok {
                             match cf.action {
@@ -9275,6 +9286,19 @@ mod tests {
         act(&mut app, &ctx, UiAct::DryRun(7.0));
         assert_eq!(app.settings.dry_z, 7.0);
         assert_eq!(sent_shift(&rx), Some(7.0));
+    }
+
+    /// DRY RUN → travel warning → CANCEL → RESTART at line 1: the restart is a normal run.
+    #[test]
+    fn dry_run_annule_pas_de_fuite() {
+        let ctx = egui::Context::default();
+        let (mut app, rx) = dry_app("G21 G90\nG0 Z-1\nM30");
+        app.settings.env_max[2] = 0.0;
+        app.start_dry(5.0);
+        assert!(app.confirm.is_some(), "travel warning");
+        act(&mut app, &ctx, UiAct::Confirm(false));
+        app.start_file(0, vec!["G21".into(), "G90".into()], 0);
+        assert_eq!(sent_shift(&rx), Some(0.0), "the cancelled DRY RUN must not leak into the restart");
     }
 
     #[test]

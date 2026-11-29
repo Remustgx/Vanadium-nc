@@ -314,7 +314,8 @@ fn z_shift_line(l: String, dz_mm: f64, st: &mut ZShift) -> String {
                 910 => st.abs = false,
                 200 => st.inch = true,
                 210 => st.inch = false,
-                530 => g53 = true,
+                // G43.1: its Z is a tool length offset, not a position
+                530 | 431 => g53 = true,
                 m @ (0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 730 | 800 | 810..=890) => st.motion = m,
                 _ => {}
             }
@@ -1169,6 +1170,9 @@ mod tests {
     fn z_shift_g53() {
         assert_eq!(shift(&["G53 G0 Z-1"], 10.0), vec!["G53 G0 Z-1"]);
         assert_eq!(shift(&["G53G0Z-1"], 10.0), vec!["G53G0Z-1"]);
+        // the Z of G43.1 is a tool length offset, not a position: shifting it would leave
+        // a wrong offset in the board after the dry run
+        assert_eq!(shift(&["G43.1 Z-2"], 10.0), vec!["G43.1 Z-2"]);
     }
 
     /// #31 DRY RUN against the simulator: Z0 of the program = 10 mm above the work zero.
