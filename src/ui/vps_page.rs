@@ -490,6 +490,14 @@ impl App {
     }
 
     /// Changes the template units (all dimensions and feeds are converted).
+    /// MM / INCH changed (top bar, SETTING, imported settings): the VPS page follows (#22).
+    pub(super) fn follow_units(&mut self) {
+        if self.units_seen != self.settings.inch {
+            self.units_seen = self.settings.inch;
+            self.vps_set_inch(self.settings.inch);
+        }
+    }
+
     pub(super) fn vps_set_inch(&mut self, inch: bool) {
         if self.vps_c.inch == inch {
             return;

@@ -1330,6 +1330,8 @@ pub struct App {
     pub page_rect: Rect,
     /// G20 / G21 to send as soon as the machine is idle (MM / INCH button, connection).
     units_pending: bool,
+    /// Display unit last applied to the pages that keep their own (VPS) (#22).
+    units_seen: bool,
     /// Recompute the estimated time (controller kinematics received or changed).
     reanalyze: bool,
     /// REPORT window (GitHub issues, no local list).
@@ -1531,6 +1533,7 @@ impl App {
             probes: Vec::new(),
             page_rect: Rect::NOTHING,
             units_pending: false,
+            units_seen: false,
             reanalyze: false,
             report: ReportForm::default(),
             upd: UpdateState::default(),
@@ -1649,6 +1652,7 @@ impl App {
         if app.settings.inch {
             app.vps_set_inch(true);
         }
+        app.units_seen = app.settings.inch;
         if !app.settings.port.is_empty() {
             app.port = app.settings.port.clone();
         }
@@ -3739,6 +3743,7 @@ impl App {
         self.tick_routine();
 
         self.wheel_guard(ctx);
+        self.follow_units();
         if self.routine.is_none() {
             self.warmup = None;
         }
@@ -8999,6 +9004,28 @@ mod tests {
         assert_eq!(app.vps_z_top(), Some(-2.0), "X and Y inverted only");
         app.grbl.insert(22, 0.0);
         assert_eq!(app.vps_z_top(), None, "no homing");
+    }
+
+    /// #22: switching MM / INCH (top bar or SETTING) also switches the VPS page,
+    /// with its feeds, depths and safe Z converted.
+    #[test]
+    fn vps_suit_mm_pouce() {
+        let mut app = test_app();
+        app.vps_c.feed = 800.0;
+        app.vps_c.safe_z = 5.0;
+        app.follow_units();
+        assert!(!app.vps_c.inch);
+        app.settings.inch = true;
+        app.follow_units();
+        assert!(app.vps_c.inch, "VPS in inches too");
+        assert!((app.vps_c.feed - 800.0 / 25.4).abs() < 1e-9 && (app.vps_c.safe_z - 5.0 / 25.4).abs() < 1e-9, "{:?}", app.vps_c);
+        // nothing changes while the unit stays: the VPS page's own MM / INCH choice is kept
+        app.vps_set_inch(false);
+        app.follow_units();
+        assert!(!app.vps_c.inch);
+        app.settings.inch = false;
+        app.follow_units();
+        assert!(!app.vps_c.inch && (app.vps_c.feed - 800.0).abs() < 1e-9);
     }
 
     /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
