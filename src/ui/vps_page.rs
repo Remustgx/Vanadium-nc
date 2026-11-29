@@ -73,6 +73,23 @@ fn row_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, v: &mut T, op
     ui.end_row();
 }
 
+/// X Y reference of a rectangle (#27): 9 buttons laid out like the rectangle.
+fn row_anchor(ui: &mut egui::Ui, v: &mut Anchor) {
+    ui.label(tr("Référence X Y"));
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for row in Anchor::ALL.chunks(3) {
+            ui.horizontal(|ui| {
+                for a in row {
+                    let i = Anchor::ALL.iter().position(|x| x == a).unwrap_or(0);
+                    tc::choice(ui, v, *a, ["↖", "↑", "↗", "←", "●", "→", "↙", "↓", "↘"][i], vec2(50.0, 40.0));
+                }
+            });
+        }
+    });
+    ui.end_row();
+}
+
 // ---------------------------------------------------------------------------
 // Dimensioned sketch
 // ---------------------------------------------------------------------------
@@ -207,17 +224,15 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             cross(&p, m.p(x, y), &t!("départ X{} Y{}", "start X{} Y{}", n(x), n(y)));
         }
         Template::RectPocket { anchor, x, y, len, wid, corner_r, .. } | Template::RectContour { anchor, x, y, len, wid, corner_r, .. } => {
-            let (x0, y0) = match anchor {
-                Anchor::Corner => (x, y),
-                Anchor::Center => (x - len / 2.0, y - wid / 2.0),
-            };
+            let (x0, y0) = vps::rect_origin(anchor, x, y, len, wid);
             let contour = matches!(t, Template::RectContour { .. });
-            let outside = matches!(t, Template::RectContour { side: Side::Outside, .. });
+            let inside = matches!(t, Template::RectContour { side: Side::Inside, .. });
+            let on_line = matches!(t, Template::RectContour { side: Side::OnLine, .. });
             let m = Map::fit(rect, [x0 - r * 2.0, y0 - r * 2.0], [x0 + len + r * 2.0, y0 + wid + r * 2.0], pad);
             let rr = rrect(&m, x0, y0, x0 + len, y0 + wid);
             let rad = m.len(corner_r).min(rr.width() / 2.0).min(rr.height() / 2.0);
             if contour {
-                if outside {
+                if !inside {
                     p.rect_filled(rr, rad, PART);
                 } else {
                     p.rect_filled(rr.expand(m.len(r * 2.0)), 4.0, PART);
@@ -225,7 +240,7 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
                 }
                 p.rect_stroke(rr, rad, Stroke::new(2.0_f32, EDGE));
                 // tool on the right side, in the middle of the bottom
-                let off = if outside { -r } else { r };
+                let off = if on_line { 0.0 } else if inside { r } else { -r };
                 tool_mark(&p, m.p(x0 + len / 2.0, y0 + off), m.len(r));
             } else {
                 p.rect_filled(rr, rad, CUT.gamma_multiply(0.75));
@@ -240,30 +255,29 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
                 arrow(&p, cc + d, d, DIMC);
                 label(&p, cc + d + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, &format!("R {}", n(corner_r)));
             }
-            let at = match anchor {
-                Anchor::Corner => m.p(x0, y0),
-                Anchor::Center => m.p(x0 + len / 2.0, y0 + wid / 2.0),
-            };
+            let (fx, fy) = anchor.frac();
+            let at = m.p(x0 + fx * len, y0 + fy * wid);
             cross(&p, at, &format!("X{} Y{}", n(x), n(y)));
         }
         Template::CircPocket { x, y, dia, .. } | Template::CircContour { x, y, dia, .. } => {
             let helix = matches!(t, Template::CircPocket { helix: true, .. });
             let contour = matches!(t, Template::CircContour { .. });
-            let outside = matches!(t, Template::CircContour { side: Side::Outside, .. });
+            let inside = matches!(t, Template::CircContour { side: Side::Inside, .. });
+            let on_line = matches!(t, Template::CircContour { side: Side::OnLine, .. });
             let rad = dia / 2.0;
             let ext = rad + r * 2.5;
             let m = Map::fit(rect, [x - ext, y - ext], [x + ext, y + ext], pad);
             let cc = m.p(x, y);
             let rs = m.len(rad);
             if contour {
-                if outside {
+                if !inside {
                     p.circle_filled(cc, rs, PART);
                 } else {
                     p.rect_filled(Rect::from_center_size(cc, Vec2::splat(m.len(2.0 * ext - r))), 4.0, PART);
                     p.circle_filled(cc, rs, Color32::from_rgb(9, 12, 17));
                 }
                 p.circle_stroke(cc, rs, Stroke::new(2.0_f32, EDGE));
-                let off = if outside { rad + r } else { rad - r };
+                let off = if on_line { rad } else if inside { rad - r } else { rad + r };
                 tool_mark(&p, m.p(x + off, y), m.len(r));
             } else {
                 p.circle_filled(cc, rs, CUT.gamma_multiply(0.75));
@@ -343,6 +357,7 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
     let note = match t {
         Template::RectContour { side: Side::Outside, .. } | Template::CircContour { side: Side::Outside, .. } => tr("outil à l'extérieur (rouge)"),
         Template::RectContour { side: Side::Inside, .. } | Template::CircContour { side: Side::Inside, .. } => tr("outil à l'intérieur (rouge)"),
+        Template::RectContour { side: Side::OnLine, .. } | Template::CircContour { side: Side::OnLine, .. } => tr("outil sur la ligne (rouge)"),
         _ => "",
     };
     if !note.is_empty() {
@@ -550,7 +565,7 @@ impl App {
                         row_pct(ui, tr("Recouvrement"), overlap);
                     }
                     Template::RectPocket { anchor, x, y, len, wid, corner_r, overlap } => {
-                        row_choice(ui, tr("Référence X Y"), anchor, &[(Anchor::Corner, "LOWER LEFT"), (Anchor::Center, "CENTER")]);
+                        row_anchor(ui, anchor);
                         row_len(ui, "X", x, inch);
                         row_len(ui, "Y", y, inch);
                         row_pos(ui, tr("Longueur (X)"), len, inch);
@@ -566,19 +581,19 @@ impl App {
                         row_pct(ui, tr("Recouvrement"), overlap);
                     }
                     Template::RectContour { anchor, x, y, len, wid, corner_r, side } => {
-                        row_choice(ui, tr("Référence X Y"), anchor, &[(Anchor::Corner, "LOWER LEFT"), (Anchor::Center, "CENTER")]);
+                        row_anchor(ui, anchor);
                         row_len(ui, "X", x, inch);
                         row_len(ui, "Y", y, inch);
                         row_pos(ui, tr("Longueur (X)"), len, inch);
                         row_pos(ui, tr("Largeur (Y)"), wid, inch);
                         row_pos(ui, tr("Rayon de coin"), corner_r, inch);
-                        row_choice(ui, tr("Outil"), side, &[(Side::Outside, "OUTSIDE"), (Side::Inside, "INSIDE")]);
+                        row_choice(ui, tr("Outil"), side, &[(Side::Outside, "OUTSIDE"), (Side::Inside, "INSIDE"), (Side::OnLine, "ON LINE")]);
                     }
                     Template::CircContour { x, y, dia, side } => {
                         row_len(ui, tr("X du centre"), x, inch);
                         row_len(ui, tr("Y du centre"), y, inch);
                         row_pos(ui, tr("Diamètre"), dia, inch);
-                        row_choice(ui, tr("Outil"), side, &[(Side::Outside, "OUTSIDE"), (Side::Inside, "INSIDE")]);
+                        row_choice(ui, tr("Outil"), side, &[(Side::Outside, "OUTSIDE"), (Side::Inside, "INSIDE"), (Side::OnLine, "ON LINE")]);
                     }
                     Template::Slot { ax, ay, bx, by } => {
                         row_len(ui, tr("Point A : X"), ax, inch);

@@ -64,11 +64,29 @@ impl Default for Common {
     }
 }
 
-/// Reference point of a rectangle: lower-left corner (X min, Y min) or center.
+/// Reference point of a rectangle (#27): one of its 4 corners, 4 side middles or its center.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Anchor {
-    Corner,
+    UpperLeft,
+    Top,
+    UpperRight,
+    Left,
     Center,
+    Right,
+    LowerLeft,
+    Bottom,
+    LowerRight,
+}
+
+impl Anchor {
+    /// In the order of a 3 × 3 grid, top row first.
+    pub const ALL: [Anchor; 9] = [Anchor::UpperLeft, Anchor::Top, Anchor::UpperRight, Anchor::Left, Anchor::Center, Anchor::Right, Anchor::LowerLeft, Anchor::Bottom, Anchor::LowerRight];
+
+    /// Where the point is along X and Y (0, 0.5 or 1 of the length / width).
+    pub fn frac(self) -> (f64, f64) {
+        let i = Anchor::ALL.iter().position(|a| *a == self).unwrap_or(6);
+        ((i % 3) as f64 / 2.0, 1.0 - (i / 3) as f64 / 2.0)
+    }
 }
 
 /// Material side for a contour.
@@ -76,6 +94,8 @@ pub enum Anchor {
 pub enum Side {
     Inside,
     Outside,
+    /// Tool center on the drawn line, no radius offset (#23).
+    OnLine,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,9 +154,9 @@ impl Template {
     pub fn defaults() -> Vec<Template> {
         vec![
             Template::Face { x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0 },
-            Template::RectPocket { anchor: Anchor::Corner, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 },
+            Template::RectPocket { anchor: Anchor::LowerLeft, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 },
             Template::CircPocket { x: 0.0, y: 0.0, dia: 30.0, helix: true, overlap: 50.0 },
-            Template::RectContour { anchor: Anchor::Corner, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::Outside },
+            Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::Outside },
             Template::CircContour { x: 0.0, y: 0.0, dia: 40.0, side: Side::Outside },
             Template::Slot { ax: 0.0, ay: 0.0, bx: 50.0, by: 0.0 },
             Template::DrillGrid { x: 10.0, y: 10.0, nx: 4, ny: 3, dx: 15.0, dy: 15.0, peck: false },
@@ -487,11 +507,10 @@ fn full_circle(o: &mut Out, cx: f64, cy: f64, r: f64, ccw: bool, z: Option<f64>,
     o.arc(ccw, cx + r, cy, z, -r, 0.0, f);
 }
 
-fn rect_origin(anchor: Anchor, x: f64, y: f64, len: f64, wid: f64) -> (f64, f64) {
-    match anchor {
-        Anchor::Corner => (x, y),
-        Anchor::Center => (x - len / 2.0, y - wid / 2.0),
-    }
+/// Lower-left corner of a len × wid rectangle whose `anchor` point is at (x, y).
+pub fn rect_origin(anchor: Anchor, x: f64, y: f64, len: f64, wid: f64) -> (f64, f64) {
+    let (fx, fy) = anchor.frac();
+    (x - fx * len, y - fy * wid)
 }
 
 fn step_from_overlap(dia: f64, overlap: f64) -> Result<f64, String> {
@@ -682,6 +701,8 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             let (x0, y0) = rect_origin(anchor, x, y, len, wid);
             let (ax, ay, bx, by, rc, lead, ccw) = match side {
                 Side::Outside => (x0 - r, y0 - r, x0 + len + r, y0 + wid + r, corner_r + r, -r, !c.climb),
+                // on the line: plunge on the line itself, no lead (it would cut across)
+                Side::OnLine => (x0, y0, x0 + len, y0 + wid, corner_r, 0.0, !c.climb),
                 Side::Inside => {
                     if r > half + 1e-9 {
                         return Err(t!("outil trop gros pour l'intérieur : Ø {} > {}", "tool too big for the inside: Ø {} > {}", o.num(c.tool_dia), o.num(2.0 * half)));
@@ -709,12 +730,14 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
             let rp = match side {
                 Side::Outside => dia / 2.0 + r,
                 Side::Inside => dia / 2.0 - r,
+                Side::OnLine => dia / 2.0,
             };
             if rp <= 1e-6 {
                 return Err(t!("outil trop gros pour l'intérieur : Ø {} ≥ Ø {}", "tool too big for the inside: Ø {} ≥ Ø {}", o.num(c.tool_dia), o.num(dia)));
             }
             let (lead, ccw) = match side {
                 Side::Outside => (r, !c.climb),
+                Side::OnLine => (0.0, !c.climb),
                 Side::Inside => (-r.min(rp), c.climb),
             };
             let entry = (x + rp + lead, y);
@@ -949,7 +972,7 @@ mod tests {
 
     #[test]
     fn poche_rectangulaire_compensee() {
-        let t = Template::RectPocket { anchor: Anchor::Corner, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
+        let t = Template::RectPocket { anchor: Anchor::LowerLeft, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
         let g = generate(&t, &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
         assert!(close(mn[0], 13.0) && close(mx[0], 57.0), "{mn:?} {mx:?}");
@@ -967,9 +990,9 @@ mod tests {
 
     #[test]
     fn poche_trop_petite_ou_coin_trop_petit() {
-        let t = Template::RectPocket { anchor: Anchor::Corner, x: 0.0, y: 0.0, len: 5.0, wid: 20.0, corner_r: 0.0, overlap: 50.0 };
+        let t = Template::RectPocket { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 5.0, wid: 20.0, corner_r: 0.0, overlap: 50.0 };
         assert!(generate(&t, &common()).unwrap_err().contains("outil trop gros"));
-        let t = Template::RectPocket { anchor: Anchor::Corner, x: 0.0, y: 0.0, len: 40.0, wid: 20.0, corner_r: 1.0, overlap: 50.0 };
+        let t = Template::RectPocket { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 40.0, wid: 20.0, corner_r: 1.0, overlap: 50.0 };
         let g = generate(&t, &common()).unwrap();
         assert!(g.warnings.iter().any(|w| w.contains("rayon de coin")));
         let t = Template::CircPocket { x: 0.0, y: 0.0, dia: 6.0, helix: true, overlap: 50.0 };
@@ -980,7 +1003,7 @@ mod tests {
 
     #[test]
     fn contours_rectangle() {
-        let t = |side| Template::RectContour { anchor: Anchor::Corner, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side };
+        let t = |side| Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side };
         let g = generate(&t(Side::Outside), &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
         assert!(close(mn[0], -3.0) && close(mx[0], 83.0) && close(mx[1], 53.0), "{mn:?} {mx:?}");
@@ -1019,6 +1042,39 @@ mod tests {
         // the helix slope does not exceed the Z step-down
         let an = gcode::analyze(&clean(&g), 3000.0);
         assert!(an.segs.iter().filter(|s| !s.rapid).all(|s| (s.a[2] - s.b[2]).abs() <= 1.0 + 1e-4));
+    }
+
+    /// #27: the X Y entered is any of the 9 points of the rectangle.
+    #[test]
+    fn neuf_origines() {
+        use Anchor::*;
+        let o = |a| rect_origin(a, 100.0, 200.0, 80.0, 50.0);
+        assert_eq!(o(LowerLeft), (100.0, 200.0));
+        assert_eq!(o(Bottom), (60.0, 200.0));
+        assert_eq!(o(LowerRight), (20.0, 200.0));
+        assert_eq!(o(Left), (100.0, 175.0));
+        assert_eq!(o(Center), (60.0, 175.0));
+        assert_eq!(o(Right), (20.0, 175.0));
+        assert_eq!(o(UpperLeft), (100.0, 150.0));
+        assert_eq!(o(Top), (60.0, 150.0));
+        assert_eq!(o(UpperRight), (20.0, 150.0));
+        assert_eq!(Anchor::ALL.len(), 9);
+        // the pocket really moves: upper right corner at (80, 50)
+        let t = Template::RectPocket { anchor: UpperRight, x: 80.0, y: 50.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
+        let (mn, mx) = feed_box(&generate(&t, &common()).unwrap(), -3.0);
+        assert!(close(mn[0], 33.0) && close(mx[0], 77.0) && close(mn[1], 23.0) && close(mx[1], 47.0), "{mn:?} {mx:?}");
+    }
+
+    /// #23: ON LINE, the tool center follows the drawn line (no radius offset).
+    #[test]
+    fn contour_sur_la_ligne() {
+        let t = Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::OnLine };
+        let (mn, mx) = feed_box(&generate(&t, &common()).unwrap(), -3.0);
+        assert!(close(mn[0], 0.0) && close(mx[0], 80.0) && close(mn[1], 0.0) && close(mx[1], 50.0), "{mn:?} {mx:?}");
+        let c = Template::CircContour { x: 0.0, y: 0.0, dia: 40.0, side: Side::OnLine };
+        let (mn, mx) = feed_box(&generate(&c, &common()).unwrap(), -3.0);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        assert!(near(mx[0], 20.0) && near(mn[0], -20.0) && near(mx[1], 20.0), "{mn:?} {mx:?}");
     }
 
     #[test]
