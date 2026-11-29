@@ -70,7 +70,7 @@
 All versions: [Releases](https://github.com/Remustgx/Vanadium-nc/releases). Once installed, the app updates itself (**UPDATE** button).
 
 ### 🧪 Test your board and tell us if it works!
-VANADIUM NC talks to many boards (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32, FluidNC, Smoothieware), but only one real machine has tried it so far. **Your test helps everyone**: even a plain "it works" is valuable.
+VANADIUM NC talks to many boards (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32, FluidNC), but only one real machine has tried it so far. **Your test helps everyone**: even a plain "it works" is valuable.
 
 1. Plug in your board, CONNECT then POWER UP (homing), try the jog and a small program **dry** (tool up, no part).
 2. Tell us the result: **[✍️ send a board report](https://github.com/Remustgx/Vanadium-nc/issues/new?title=%5BBoard%5D%20&body=%2A%2ABoard%2A%2A%20%28e.g.%20Arduino%20Mega%202560%2C%20BTT%20SKR%2C%20ESP32%E2%80%A6%29%3A%0A%0A%2A%2AFirmware%20and%20version%2A%2A%20%28the%20%22%5BController%3A%20%E2%80%A6%5D%22%20line%20of%20the%20console%20on%20connection%29%3A%0A%0A%2A%2AMachine%2A%2A%20%28e.g.%20MPCNC%2C%203018%2C%20home-made%20mill%29%20and%20number%20of%20axes%3A%0A%0A%2A%2ASystem%2A%2A%20%28Windows%2C%20Ubuntu%2C%20Raspberry%20Pi%2C%20macOS%29%3A%0A%0A%2A%2AWhat%20was%20tried%2A%2A%20%28tick%29%3A%0A-%20%5B%20%5D%20Connection%20and%20POWER%20UP%20%28homing%29%0A-%20%5B%20%5D%20Jog%20%28pad%2C%20handwheel%29%0A-%20%5B%20%5D%20Program%20in%20MEMORY%20up%20to%20M30%0A-%20%5B%20%5D%20Probing%0A-%20%5B%20%5D%20Tool%20change%20%28M6%29%0A-%20%5B%20%5D%20A%20/%20B%20/%20C%20axes%0A%0A%2A%2AResult%2A%2A%3A%20%E2%9C%85%20everything%20works%20/%20%E2%9A%A0%EF%B8%8F%20works%20with%20remarks%20/%20%E2%9D%8C%20does%20not%20work%0A%0A%2A%2ARemarks%2A%2A%3A%0A)** (pre-filled form), or in the app **🐞 REPORT → REQUEST** (version, firmware and system are added automatically).
@@ -82,19 +82,18 @@ VANADIUM NC talks to many boards (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32, F
 | Arduino Uno / Nano · GRBL 1.1 | — | 🧪 for you to test, waiting for your feedback |
 | grblHAL (Teensy, STM32, ESP32…), 3 to 6 axes | — | 🧪 for you to test, waiting for your feedback |
 | Grbl_ESP32 · FluidNC | — | 🧪 for you to test, waiting for your feedback |
-| Smoothieboard · Smoothieware CNC | — | 🧪 for you to test, waiting for your feedback |
 
 Each "it works" report adds a row to this table.
 
 **Highlights**
-- GRBL 1.1, grblHAL and Smoothieware (USB, network, built-in simulators), boards detected and named automatically.
+- GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32 and FluidNC (USB, network, built-in simulators), boards detected and named automatically.
 - Program check against what the controller can run; drilling cycles G73/G81–G89 emulated on GRBL 1.1.
 - POWER UP homing window, JOG page with OPERATOR / WORK / MACHINE positions, handwheel and GO TO corners.
 - VPS: probing cycles and toolpath templates (pockets, contours, facing, drilling) with sketch and 3D preview.
 - Tool table, M6 and probing macros, steps/mm and squaring calibration, editable shortcuts.
 - REPORT window: bugs and feature requests sent straight to GitHub with screenshots.
 
-Software to drive a GRBL 1.1 / grblHAL / Smoothieware CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
+Software to drive a GRBL 1.1 / grblHAL CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
 
 ## Download
 Installers on the [Releases](https://github.com/Remustgx/Vanadium-nc/releases) page, with a menu shortcut and uninstall:
@@ -117,7 +116,7 @@ sudo usermod -aG dialout $USER               # serial port access (log in again 
 cargo run --release
 ./install-desktop.sh                         # "VANADIUM NC" icon and name in the Ubuntu menu and dock
 ```
-At launch, the startup screen shows the logo, the version and the port choice; **CONTINUE OFFLINE** opens the interface without a machine. After CONNECT, the **POWER UP — ZERO RETURN** window (over the darkened interface, which can't be touched until it closes) asks for machine homing (**HOME ALL**, `$H`) before any motion; without limit switches (`$22=0`), **UNLOCK ($X)** lets you continue. The port list shows only the boards plugged in over USB, with their name ("Arduino Mega – GRBL · ttyACM0", "Smoothieboard · ttyACM0"…), refreshed every 2 s; a single board is selected automatically (CONNECT stays a manual step). **MORE…** also shows the network and the simulators (always shown when no board is plugged in). To try it without a machine, pick **SIMULATION** under MORE…, then **CONNECT**. Networked grblHAL board: **NETWORK (TCP)** port and its address (e.g. `192.168.5.1:23`). The simulator starts in alarm like a real GRBL: do ZERO RETURN ($H) or $X.
+At launch, the startup screen shows the logo, the version and the port choice; **CONTINUE OFFLINE** opens the interface without a machine. After CONNECT, the **POWER UP — ZERO RETURN** window (over the darkened interface, which can't be touched until it closes) asks for machine homing (**HOME ALL**, `$H`) before any motion; without limit switches (`$22=0`), **UNLOCK ($X)** lets you continue. The port list shows only the boards plugged in over USB, with their name ("Arduino Mega – GRBL · ttyACM0", "CH340 – GRBL ? · ttyUSB0"…), refreshed every 2 s; a single board is selected automatically (CONNECT stays a manual step). **MORE…** also shows the network and the simulators (always shown when no board is plugged in). To try it without a machine, pick **SIMULATION** under MORE…, then **CONNECT**. Networked grblHAL board: **NETWORK (TCP)** port and its address (e.g. `192.168.5.1:23`). The simulator starts in alarm like a real GRBL: do ZERO RETURN ($H) or $X.
 
 ## Structure
 ```
@@ -171,14 +170,7 @@ Templates: facing (zigzag), rectangular pocket (corner or center, corner radius)
 - Each template shows a dimensioned sketch and a toolpath preview; "GENERATE TO MDI" (small program ready for CYCLE START in MDI) or "GENERATE + LOAD MEMORY".
 
 ## Smoothieware
-A Smoothieboard (Smoothieware **CNC build**) connects over **USB** (recognized by its USB identifier 1d50:6015: no 6 s wait) or **Ethernet** (**NETWORK (TCP)** port, address `IP:23`; recognized by its reply to `version`). The **SIMULATION Smoothie** port simulates one.
-
-- Lines are sent one at a time (`ok` before the next), the status is read in both formats (`<Idle|MPos:…|WPos:…|F:…>` and the old `<Idle,MPos:…,WPos:…>`), `!!` (halted) stops the program like an alarm; `$X` / `$H` / `$G` / `$#` / `G38.2` as on GRBL.
-- **FEED override** is sent as `M220 S…` (not instantaneous); SPINDLE and RAPIDS overrides are grayed out (no realtime overrides on Smoothieware).
-- **Jog**: Smoothieware has no `$J=`; the jog is sent as small `G1` moves (0.12 s of motion each), so the "dead man" CONTINUOUS jog stops within a few millimeters when released; G90, units and F are restored afterwards.
-- **MACHINE > PARAMETERS**: config.txt values (`config-get`): steps/mm, max speeds, acceleration, junction deviation, travel (min / max), spindle, probe… each editable with **SET** (`config-set`, written to config.txt, applies at the next **RESET BOARD**); **Other key** reads any key. These values also feed the estimated time, the AUTO machine travel and spindle range, and CALIBRATION (APPLY writes `alpha_steps_per_mm`…).
-- **config.txt FILE**: the whole file in an editor, on the Smoothieboard SD card mounted by the computer over USB (SAVE keeps the old file in `config.txt.bak`); if the card isn't mounted, a read-only copy is read through the port (`cat`).
-- To check on a real board: tool length (`G43.1`) and drilling cycles are sent as on GRBL 1.1 (cycles emulated).
+Smoothieware is **not supported**. A Smoothieboard is recognized (USB identifier 1d50:6015, or its reply to `version`, or its `Smoothie` greeting): a clear message is shown and the connection is closed, nothing else is sent to the board.
 
 ## GRBL 1.1 and grblHAL
 On connection, `$I` fills in the controller **capabilities**: firmware, number of axes, receive buffer size (128 on GRBL 1.1, often 1024 on grblHAL), native M6, tool table, drilling cycles, spindle sync. Decisions are made on these capabilities, never on the version. The **SIMULATION grblHAL** port simulates a grblHAL (1024 buffer, native M6).
@@ -197,7 +189,7 @@ Up to 6 axes: X, Y, Z (linear) and A, B, C (rotary around X, Y, Z). The axes com
 - **Jog**: handwheel axis buttons in a grid (3 axes = 1 column, 6 axes = 2), jog pad with A in a 5th column (4 axes) or one row [A][B][C] [−][+] (5-6 axes). Rotary steps 0.1 / 1 / 10 / 45 / 90°. Axis and jog buttons are at least **15 mm**, 3 mm apart (screen density in SETTING, 3.87 px/mm by default: rows are added rather than buttons shrunk).
 - **Offsets**: G54 to G59 (and G59.1-3 on grblHAL) with every axis on the same row; an axis selector at the top (X, Y, Z, A, B, C, XYZ, ALL) and one ZERO button per row (G10 L20) instead of a button per axis; ZERO / SET of WORK for each axis, G28 / G30 / G92 with A B C.
 - **SETTING**: per rotary axis, **CONTINUOUS** (shown modulo 360°) or **LIMITED** by software stops (min / max, machine degrees): a jog or handwheel move beyond them is refused, with the reason.
-- **Checking**: a program that uses A, B or C while the axis is absent is **BLOCKED** with the line and the reason (“Axe B absent sur ce contrôleur”); the same check stops the line before it is sent. **G93** (inverse time) is sent as is when supported, blocked with a reason otherwise (Smoothieware).
+- **Checking**: a program that uses A, B or C while the axis is absent is **BLOCKED** with the line and the reason (“Axe B absent sur ce contrôleur”); the same check stops the line before it is sent. **G93** (inverse time) is sent as is.
 - **Restart** at line N rebuilds A B C too (positioned at the safe Z, in G21, before the XY approach); the **pause return** puts A B C back to their angle at the pause.
 - **Preview**: no real 5-axis kinematics yet: the 3D view shows the A B C values of the line and the warning “3D preview without rotation”.
 - **Simulators**: SIMULATION grblHAL 4 axes (XYZA), 5 axes (XYZAC) and 6 axes (XYZABC), with realistic `$I`, reports and `$#`.

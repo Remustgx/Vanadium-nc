@@ -531,10 +531,9 @@ mod tests {
         let g93 = prog(&["G93G1X10A90F2", "G94"]);
         let six = Capabilities::from_lines(["[OPT:VNMSL,35,1024,6,0]", "[AXS:6:XYZABC]", "[FIRMWARE:grblHAL]"]);
         assert!(Translator::new(six).check(&g93).is_empty());
-        let mut sm = Capabilities::from_lines(["Build version: edge-1, Build date: x", "  CNC Build ", "  4 axis"]);
-        assert!(sm.has_axis('A'));
-        sm.finish();
-        let pb = Translator::new(sm).check(&g93);
+        let no_g93 = Capabilities { axes: 4, axis_letters: "XYZA".into(), inverse_time: false, ..Capabilities::default() };
+        assert!(no_g93.has_axis('A'));
+        let pb = Translator::new(no_g93).check(&g93);
         assert!(pb.iter().any(|p| p.reason.contains("G93")), "{pb:?}");
     }
 }

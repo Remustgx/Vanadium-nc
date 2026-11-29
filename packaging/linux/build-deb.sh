@@ -36,7 +36,7 @@ Recommends: libxkbcommon0, libwayland-client0 | libx11-6
 Section: electronics
 Priority: optional
 Homepage: https://github.com/Remustgx/Vanadium-nc
-Description: industrial-style CNC control for GRBL, grblHAL and Smoothieware
+Description: industrial-style CNC control for GRBL, grblHAL and the GRBL family
  Touch-screen milling machine control inspired by industrial machining
  centers: MEMORY, MDI, JOG with handwheel, work offsets, tool table,
  probing, program restart, simulators. Up to 6 axes (X Y Z A B C).

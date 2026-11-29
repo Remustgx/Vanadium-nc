@@ -2,7 +2,7 @@
 name = "vanadium-nc"
 version = "0.1.4"
 edition = "2021"
-description = "VANADIUM NC — industrial-style CNC control for GRBL 1.1, grblHAL and Smoothieware (Linux)"
+description = "VANADIUM NC — industrial-style CNC control for GRBL 1.1, grblHAL and the GRBL family (Linux)"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Remustgx/Vanadium-nc"
 

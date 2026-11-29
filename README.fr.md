@@ -70,7 +70,7 @@
 Toutes les versions : [Releases](https://github.com/Remustgx/Vanadium-nc/releases). Une fois installée, l'appli se met à jour toute seule (bouton **UPDATE**).
 
 ### 🧪 Teste ta carte et dis-nous si ça fonctionne !
-VANADIUM NC parle à beaucoup de cartes (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32, FluidNC, Smoothieware), mais une seule machine réelle l'a essayé pour l'instant. **Ton essai aide tout le monde** : même un simple « ça marche » est précieux.
+VANADIUM NC parle à beaucoup de cartes (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32, FluidNC), mais une seule machine réelle l'a essayé pour l'instant. **Ton essai aide tout le monde** : même un simple « ça marche » est précieux.
 
 1. Branche ta carte, fais CONNECT puis POWER UP (homing), essaie le jog et un petit programme **à vide** (outil levé, sans pièce).
 2. Dis-nous le résultat : **[✍️ envoyer un rapport de carte](https://github.com/Remustgx/Vanadium-nc/issues/new?title=%5BCarte%5D%20&body=%2A%2ACarte%2A%2A%20%28ex.%20Arduino%20Mega%202560%2C%20BTT%20SKR%2C%20ESP32%E2%80%A6%29%20%3A%0A%0A%2A%2AFirmware%20et%20version%2A%2A%20%28ligne%20%C2%AB%20%5BContr%C3%B4leur%20%3A%20%E2%80%A6%5D%20%C2%BB%20de%20la%20console%20au%20branchement%29%20%3A%0A%0A%2A%2AMachine%2A%2A%20%28ex.%20MPCNC%2C%203018%2C%20fraiseuse%20maison%29%20et%20nombre%20d%27axes%20%3A%0A%0A%2A%2ASyst%C3%A8me%2A%2A%20%28Windows%2C%20Ubuntu%2C%20Raspberry%20Pi%2C%20macOS%29%20%3A%0A%0A%2A%2ACe%20qui%20a%20%C3%A9t%C3%A9%20essay%C3%A9%2A%2A%20%28cocher%29%20%3A%0A-%20%5B%20%5D%20Connexion%20et%20POWER%20UP%20%28homing%29%0A-%20%5B%20%5D%20Jog%20%28pav%C3%A9%2C%20manivelle%29%0A-%20%5B%20%5D%20Programme%20dans%20MEMORY%20jusqu%27au%20M30%0A-%20%5B%20%5D%20Palpage%0A-%20%5B%20%5D%20Changement%20d%27outil%20%28M6%29%0A-%20%5B%20%5D%20Axes%20A%20/%20B%20/%20C%0A%0A%2A%2AR%C3%A9sultat%2A%2A%20%3A%20%E2%9C%85%20tout%20fonctionne%20/%20%E2%9A%A0%EF%B8%8F%20fonctionne%20avec%20des%20remarques%20/%20%E2%9D%8C%20ne%20fonctionne%20pas%0A%0A%2A%2ARemarques%2A%2A%20%3A%0A)** (formulaire prérempli), ou dans l'appli **🐞 REPORT → REQUEST** (la version, le firmware et le système sont ajoutés tout seuls).
@@ -82,19 +82,18 @@ VANADIUM NC parle à beaucoup de cartes (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_E
 | Arduino Uno / Nano · GRBL 1.1 | — | 🧪 à tester par vous, j'attends votre retour |
 | grblHAL (Teensy, STM32, ESP32…), 3 à 6 axes | — | 🧪 à tester par vous, j'attends votre retour |
 | Grbl_ESP32 · FluidNC | — | 🧪 à tester par vous, j'attends votre retour |
-| Smoothieboard · Smoothieware CNC | — | 🧪 à tester par vous, j'attends votre retour |
 
 Chaque rapport « ça fonctionne » ajoute une ligne à ce tableau.
 
 **En bref**
-- GRBL 1.1, grblHAL et Smoothieware (USB, réseau, simulateurs intégrés), cartes détectées et nommées automatiquement.
+- GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32 et FluidNC (USB, réseau, simulateurs intégrés), cartes détectées et nommées automatiquement.
 - Vérification du programme selon ce que le contrôleur sait faire ; cycles de perçage G73/G81–G89 émulés sur GRBL 1.1.
 - Fenêtre POWER UP (homing), page JOG avec positions OPERATOR / WORK / MACHINE, manivelle et GO TO aux coins.
 - VPS : cycles de palpage et gabarits de parcours (poches, contours, surfaçage, perçage) avec schéma et aperçu 3D.
 - Table d'outils, macros M6 et palpage, calibration pas/mm et équerrage, raccourcis modifiables.
 - Fenêtre REPORT : bugs et demandes de fonction envoyés directement sur GitHub avec captures.
 
-Programme pour piloter une fraiseuse CNC sous GRBL 1.1, grblHAL ou Smoothieware depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
+Programme pour piloter une fraiseuse CNC sous GRBL 1.1 ou grblHAL depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
 
 ## Téléchargement
 Installeurs dans les [Releases](https://github.com/Remustgx/Vanadium-nc/releases), avec raccourci dans le menu et désinstallation :
@@ -117,7 +116,7 @@ sudo usermod -aG dialout $USER               # accès au port série (se reconne
 cargo run --release
 ./install-desktop.sh                         # icône et nom « VANADIUM NC » dans le menu et le dock d'Ubuntu
 ```
-Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, la fenêtre **POWER UP — ZERO RETURN** (par-dessus l'interface assombrie, impossible à toucher tant qu'elle est ouverte) demande le retour machine (**HOME ALL**, `$H`) avant tout mouvement ; sans fins de course (`$22=0`), **UNLOCK ($X)** permet de continuer. La liste des ports ne montre que les cartes branchées en USB, avec leur nom (« Arduino Mega – GRBL · ttyACM0 », « Smoothieboard · ttyACM0 »…), mise à jour toutes les 2 s ; une carte seule est choisie d'office (CONNECT reste à faire à la main). **MORE…** montre aussi le réseau et les simulateurs (toujours montrés s'il n'y a aucune carte). Pour essayer sans machine, choisis **SIMULATION** dans MORE…, puis **CONNECT**. Carte grblHAL réseau : port **NETWORK (TCP)** et son adresse (ex. `192.168.5.1:23`). Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
+Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, la fenêtre **POWER UP — ZERO RETURN** (par-dessus l'interface assombrie, impossible à toucher tant qu'elle est ouverte) demande le retour machine (**HOME ALL**, `$H`) avant tout mouvement ; sans fins de course (`$22=0`), **UNLOCK ($X)** permet de continuer. La liste des ports ne montre que les cartes branchées en USB, avec leur nom (« Arduino Mega – GRBL · ttyACM0 », « CH340 – GRBL ? · ttyUSB0 »…), mise à jour toutes les 2 s ; une carte seule est choisie d'office (CONNECT reste à faire à la main). **MORE…** montre aussi le réseau et les simulateurs (toujours montrés s'il n'y a aucune carte). Pour essayer sans machine, choisis **SIMULATION** dans MORE…, puis **CONNECT**. Carte grblHAL réseau : port **NETWORK (TCP)** et son adresse (ex. `192.168.5.1:23`). Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
 
 ## Structure
 ```
@@ -171,14 +170,7 @@ Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de co
 - Chaque gabarit montre un schéma coté et un aperçu du parcours ; « GENERATE TO MDI » (petit programme prêt pour CYCLE START dans MDI) ou « GENERATE + LOAD MEMORY ».
 
 ## Smoothieware
-Une Smoothieboard (Smoothieware **version CNC**) se branche en **USB** (reconnue à son identifiant USB 1d50:6015 : pas d'attente de 6 s) ou en **Ethernet** (port **NETWORK (TCP)**, adresse `IP:23` ; reconnue à sa réponse à `version`). Le port **SIMULATION Smoothie** en simule une.
-
-- Envoi ligne par ligne (`ok` avant la suivante), statut lu dans les deux formats (`<Idle|MPos:…|WPos:…|F:…>` et l'ancien `<Idle,MPos:…,WPos:…>`), `!!` (carte arrêtée) arrête le programme comme une alarme ; `$X` / `$H` / `$G` / `$#` / `G38.2` comme sur GRBL.
-- **Correction d'avance (FEED)** envoyée en `M220 S…` (pas instantanée) ; corrections BROCHE et RAPIDES grisées (pas de corrections en temps réel sur Smoothieware).
-- **Jog** : Smoothieware n'a pas de `$J=` ; le jog part en petits `G1` (0,12 s de mouvement chacun), le jog CONTINU « homme mort » s'arrête donc à quelques millimètres près au relâchement ; G90, unités et F sont remis ensuite.
-- **MACHINE > PARAMETERS** : valeurs de config.txt (`config-get`) : pas/mm, vitesses max, accélération, déviation de jonction, course (min / max), broche, palpeur… chacune modifiable avec **SET** (`config-set`, écrit dans config.txt, appliqué au prochain **RESET BOARD**) ; **Autre clé** lit n'importe quelle clé. Ces valeurs servent aussi au temps estimé, à la course machine et à la plage de broche en AUTO, et à CALIBRATION (APPLY écrit `alpha_steps_per_mm`…).
-- **Fichier config.txt** : tout le fichier dans un éditeur, sur la carte SD de la Smoothieboard montée par l'ordinateur en USB (SAVE garde l'ancien fichier dans `config.txt.bak`) ; si la carte n'est pas montée, copie en lecture seule lue par le port (`cat`).
-- À vérifier sur une vraie carte : longueur d'outil (`G43.1`) et cycles de perçage envoyés comme pour GRBL 1.1 (cycles émulés).
+Smoothieware **n'est pas supporté**. Une Smoothieboard est reconnue (identifiant USB 1d50:6015, sa réponse à `version` ou son message `Smoothie`) : un message clair s'affiche et la connexion est fermée, rien d'autre n'est envoyé à la carte.
 
 ## GRBL 1.1 et grblHAL
 Au branchement, `$I` remplit les **capacités** du contrôleur : firmware, nombre d'axes, taille du tampon de réception (128 sur GRBL 1.1, souvent 1024 sur grblHAL), M6 natif, table d'outils, cycles de perçage, synchro broche. Les décisions se prennent sur ces capacités, jamais sur la version. Le port **SIMULATION grblHAL** simule un grblHAL (tampon de 1024, M6 natif).
@@ -197,7 +189,7 @@ Jusqu'à 6 axes : X, Y, Z (linéaires) et A, B, C (rotatifs autour de X, Y, Z). 
 - **Jog** : boutons d'axe de la manivelle en grille (3 axes = 1 colonne, 6 axes = 2), pavé de jog avec A en 5e colonne (4 axes) ou une rangée [A][B][C] [−][+] (5-6 axes). Pas des rotatifs 0,1 / 1 / 10 / 45 / 90°. Boutons d'axe et de jog d'au moins **15 mm**, espacés de 3 mm (densité de l'écran dans SETTING, 3,87 px/mm par défaut : on ajoute des rangées plutôt que de rapetisser).
 - **Décalages** : G54 à G59 (et G59.1-3 sur grblHAL) avec tous les axes sur la même ligne ; un sélecteur d'axe en haut (X, Y, Z, A, B, C, XYZ, TOUS) et un seul bouton ZÉRO par ligne (G10 L20) au lieu d'un bouton par axe ; ZERO / SET de WORK pour chaque axe, G28 / G30 / G92 avec A B C.
 - **SETTING** : par axe rotatif, **CONTINUOUS** (affichage modulo 360°) ou **LIMITED** par butées logicielles (min / max, degrés machine) : un jog ou un tour de manivelle au-delà est refusé, avec la raison.
-- **Vérification** : un programme qui utilise A, B ou C alors que l'axe n'existe pas est **BLOQUÉ** avec la ligne et la raison (« Axe B absent sur ce contrôleur ») ; la même vérification arrête la ligne avant l'envoi. **G93** (temps inverse) part tel quel si le contrôleur le supporte, sinon bloqué avec la raison (Smoothieware).
+- **Vérification** : un programme qui utilise A, B ou C alors que l'axe n'existe pas est **BLOQUÉ** avec la ligne et la raison (« Axe B absent sur ce contrôleur ») ; la même vérification arrête la ligne avant l'envoi. **G93** (temps inverse) part tel quel.
 - **Reprise** à la ligne N : A B C sont reconstruits aussi (positionnés au Z sûr, en G21, avant l'approche XY) ; le **retour de pause** remet A B C à leur angle de la pause.
 - **Aperçu** : pas encore de vraie cinématique 5 axes : la vue 3D montre les valeurs A B C de la ligne et l'avertissement « aperçu 3D sans rotation ».
 - **Simulateurs** : SIMULATION grblHAL 4 axes (XYZA), 5 axes (XYZAC) et 6 axes (XYZABC), avec `$I`, rapports d'état et `$#` réalistes.

@@ -7,7 +7,7 @@ pub enum Firmware {
     /// GRBL 1.1 (or a board that doesn't identify itself): safe defaults.
     Grbl,
     GrblHal,
-    /// Smoothieware (CNC build, `grbl_mode`): GRBL-like, settings in config.txt.
+    /// Smoothieware: recognized only to tell the operator it isn't supported.
     Smoothie,
     /// Grbl_ESP32 (ancestor of FluidNC): numbered `$` settings, WiFi, SD card.
     GrblEsp32,
@@ -22,8 +22,6 @@ pub enum SettingsStyle {
     Numbered,
     /// YAML tree (`$CD` to read, `$/path=value` to change, `$CD=file` to save): FluidNC.
     Yaml,
-    /// Smoothieware config.txt (`config-get` / `config-set`).
-    SmoothieConfig,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,14 +48,8 @@ pub struct Capabilities {
     pub optional_stop: bool,
     /// Work offsets G59.1, G59.2, G59.3 (in addition to G54 to G59).
     pub extra_wcs: bool,
-    /// One line at a time ("ok" before the next one) instead of character counting.
-    pub ping_pong: bool,
-    /// Realtime override bytes (0x90 and up) and jog cancel (0x85).
-    pub realtime_ov: bool,
     /// `$$` / `$n=` settings.
     pub dollar_settings: bool,
-    /// `$J=` jogging.
-    pub dollar_jog: bool,
     /// Variant shown to the operator (grbl-Mega-5X, FluidNC...): never used for decisions.
     pub variant: String,
     pub settings: SettingsStyle,
@@ -95,10 +87,7 @@ impl Default for Capabilities {
             single_block: false,
             optional_stop: false,
             extra_wcs: false,
-            ping_pong: false,
-            realtime_ov: true,
             dollar_settings: true,
-            dollar_jog: true,
             variant: "GRBL".into(),
             settings: SettingsStyle::Numbered,
             setting_descriptions: false,
@@ -119,23 +108,16 @@ impl Capabilities {
     /// grblHAL: additionally `[OPT:VNMSL,35,1024,3,0]` (axes, tool table size),
     /// `[NEWOPT:ENUMS,RT+,TC,SS,...]`, `[FIRMWARE:grblHAL]`, `[AXS:3:XYZ]`.
     pub fn feed(&mut self, line: &str) {
-        // Smoothieware reply to `version`:
+        // Smoothieware reply to `version` (not supported, only recognized):
         // "Build version: edge-3332442, Build date: Jan 1 2020, MCU: LPC1769, System Clock: 120MHz"
-        // then "  CNC Build " and "  5 axis".
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("Build version:") {
-            let v = rest.split(',').next().unwrap_or("").trim();
-            self.set_smoothie();
-            self.version = v.to_string();
+            self.firmware = Firmware::Smoothie;
+            self.variant = "Smoothieware".into();
+            self.version = rest.split(',').next().unwrap_or("").trim().to_string();
             return;
         }
         if self.firmware == Firmware::Smoothie {
-            if let Some(n) = t.strip_suffix("axis").map(str::trim).and_then(|n| n.parse::<u8>().ok()) {
-                if (3..=6).contains(&n) {
-                    self.axes = n;
-                    self.axis_letters = "XYZABC"[..n as usize].to_string();
-                }
-            }
             return;
         }
         let Some(inner) = line.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')) else { return };
@@ -263,22 +245,6 @@ impl Capabilities {
         }
     }
 
-    /// Smoothieware: one line at a time, no realtime overrides, no `$$`, no `$J=`.
-    /// Drilling cycles stay emulated (its drillingcycles module is optional).
-    fn set_smoothie(&mut self) {
-        *self = Self {
-            firmware: Firmware::Smoothie,
-            variant: "Smoothieware".into(),
-            settings: SettingsStyle::SmoothieConfig,
-            ping_pong: true,
-            realtime_ov: false,
-            dollar_settings: false,
-            dollar_jog: false,
-            inverse_time: false,
-            ..Self::default()
-        };
-    }
-
     #[cfg(test)]
     pub fn from_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
         let mut c = Self::default();
@@ -348,12 +314,9 @@ mod tests {
             "  5 axis",
             "ok",
         ]);
+        // recognized, to be refused (Smoothieware isn't supported)
         assert_eq!(c.firmware, Firmware::Smoothie);
-        assert_eq!(c.version, "edge-3332442");
-        assert_eq!((c.axes, c.axis_letters.as_str()), (5, "XYZAB"));
-        assert!(c.ping_pong && !c.realtime_ov && !c.dollar_settings && !c.dollar_jog && !c.drill_cycles);
         assert!(c.summary().starts_with("Smoothieware edge-3332442"));
-        assert!(Capabilities::default().realtime_ov && !Capabilities::default().ping_pong);
     }
 
     #[test]
@@ -361,7 +324,7 @@ mod tests {
         let c = Capabilities::from_lines(["[VER:1.3a.20210424:]", "[OPT:VNMHSL,15,128,0]", "[MSG: Machine: Test Drive]", "ok"]);
         assert_eq!(c.firmware, Firmware::GrblEsp32);
         assert_eq!((c.settings, c.rx_buffer), (SettingsStyle::Numbered, 128));
-        assert!(c.wifi && c.sd_card && c.dollar_settings && c.dollar_jog && c.realtime_ov);
+        assert!(c.wifi && c.sd_card && c.dollar_settings);
         assert!(c.warning.is_none());
         // identified by its message too
         let m = Capabilities::from_lines(["[VER:1.1f.20200101:]", "[MSG:Grbl_ESP32 Ver 1.1f]"]);
@@ -375,7 +338,7 @@ mod tests {
         assert_eq!(c.version, "3.7");
         assert_eq!(c.variant, "FluidNC v3.7.8");
         assert_eq!(c.settings, SettingsStyle::Yaml);
-        assert!(!c.dollar_settings && c.dollar_jog && c.realtime_ov && c.wifi && c.sd_card);
+        assert!(!c.dollar_settings && c.wifi && c.sd_card);
         assert_eq!(c.rx_buffer, 128, "no RX size in [OPT]: the safe value stays");
         assert!(!c.native_m6 && !c.drill_cycles);
         // FluidNC over USB only (no wifi in the build)

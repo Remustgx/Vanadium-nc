@@ -72,7 +72,7 @@ impl StatusParser {
     }
 
     /// `<Idle|MPos:0.000,0.000,0.000|FS:0,0|WCO:...|Ov:...|A:SF|Pn:P>`
-    /// Smoothieware: `<Idle|MPos:...|WPos:...|F:1000.0,100.0|S:0.0,100.0>`
+    /// (`F:feed` without variable spindle, `WPos:` with $10 set so)
     /// or the old format `<Idle,MPos:0.0000,0.0000,0.0000,WPos:0.0000,0.0000,0.0000>`.
     pub fn parse(&mut self, line: &str) -> Option<Status> {
         let inner = line.strip_prefix('<')?.strip_suffix('>')?;
@@ -111,22 +111,7 @@ impl StatusParser {
                     feed = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
                     spindle = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 }
-                "F" => {
-                    // Smoothieware: "F:feed,override%"
-                    let mut it = v.split(',');
-                    feed = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-                    if let Some(o) = it.next().and_then(|s| s.trim().parse::<f64>().ok()) {
-                        self.ov[0] = o.round() as u32;
-                    }
-                }
-                "S" => {
-                    // Smoothieware: "S:spindle,override%"
-                    let mut it = v.split(',');
-                    spindle = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-                    if let Some(o) = it.next().and_then(|s| s.trim().parse::<f64>().ok()) {
-                        self.ov[2] = o.round() as u32;
-                    }
-                }
+                "F" => feed = v.parse().unwrap_or(0.0),
                 "Ov" => {
                     saw_ov = true;
                     let vals: Vec<u32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
@@ -149,7 +134,7 @@ impl StatusParser {
         let acc = self.acc.clone();
         let sub3 = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
         let add3 = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-        // both positions (Smoothieware): the work offset is their difference
+        // both positions ($10 = 3): the work offset is their difference
         if let (Some(m), Some(p)) = (mpos, wpos) {
             self.wco = sub3(m.0, p.0);
             self.rwco = sub3(m.1, p.1);
@@ -164,7 +149,7 @@ impl StatusParser {
     }
 }
 
-/// Old comma format (GRBL 0.9, older Smoothieware) → `|` format:
+/// Old comma format (GRBL 0.9) → `|` format:
 /// "Idle,MPos:1,2,3,WPos:4,5,6" → "Idle|MPos:1,2,3|WPos:4,5,6".
 fn old_format(inner: &str) -> String {
     let mut out = String::with_capacity(inner.len());
@@ -395,48 +380,24 @@ fn error_fr(n: u32) -> &'static str {
     }
 }
 
-/// Smoothieware reply to `config-get` / `config-set`:
-/// "sd: alpha_steps_per_mm is set to 80" → ("alpha_steps_per_mm", Some("80")),
-/// "sd: alpha_steps_per_mm has been set to 80" (after config-set),
-/// "sd: foo is not in config" → ("foo", None).
-pub fn parse_smoothie_config(line: &str) -> Option<(String, Option<String>)> {
-    let t = line.trim();
-    let rest = t.split_once(": ").map(|(_, r)| r).unwrap_or(t);
-    for sep in [" has been set to ", " is set to "] {
-        if let Some((k, v)) = rest.split_once(sep) {
-            let k = k.trim();
-            if !k.is_empty() && !k.contains(' ') {
-                return Some((k.to_string(), Some(v.trim().to_string())));
-            }
-        }
-    }
-    let k = rest.strip_suffix(" is not in config")?.trim();
-    (!k.is_empty() && !k.contains(' ')).then(|| (k.to_string(), None))
-}
-
 #[cfg(test)]
-mod smoothie_tests {
+mod format_tests {
     use super::*;
 
     #[test]
-    fn statut_et_config_smoothie() {
+    fn statut_wpos_et_ancien_format() {
+        // both positions ($10 = 3): the work offset is their difference
         let mut p = StatusParser::new();
-        let s = p.parse("<Idle|MPos:10.0000,20.0000,-5.0000|WPos:0.0000,5.0000,1.0000|F:1200.0,80.0|S:9000.0,100.0>").unwrap();
+        let s = p.parse("<Idle|MPos:10.000,20.000,-5.000|WPos:0.000,5.000,1.000|F:1200>").unwrap();
         assert_eq!((s.state.as_str(), s.mpos, s.wpos), ("Idle", [10.0, 20.0, -5.0], [0.0, 5.0, 1.0]));
         assert_eq!(s.wco, [10.0, 15.0, -6.0]);
-        assert_eq!((s.feed, s.spindle, s.ov[0], s.ov[2]), (1200.0, 9000.0, 80, 100));
+        assert_eq!(s.feed, 1200.0);
         // old comma format
         let o = p.parse("<Run,MPos:1.0000,2.0000,3.0000,WPos:0.5000,1.5000,2.5000>").unwrap();
         assert_eq!((o.state.as_str(), o.mpos, o.wpos), ("Run", [1.0, 2.0, 3.0], [0.5, 1.5, 2.5]));
         // GRBL format unchanged
         let g = StatusParser::new().parse("<Jog|MPos:1.000,2.000,3.000|FS:500,0|WCO:1.000,1.000,1.000>").unwrap();
         assert_eq!((g.state.as_str(), g.wpos, g.feed), ("Jog", [0.0, 1.0, 2.0], 500.0));
-
-        assert_eq!(parse_smoothie_config("sd: alpha_steps_per_mm is set to 80"), Some(("alpha_steps_per_mm".into(), Some("80".into()))));
-        assert_eq!(parse_smoothie_config("sd: acceleration has been set to 500"), Some(("acceleration".into(), Some("500".into()))));
-        assert_eq!(parse_smoothie_config("sd: foo is not in config"), Some(("foo".into(), None)));
-        assert_eq!(parse_smoothie_config("ok"), None);
-        assert_eq!(parse_smoothie_config("Build version: edge"), None);
     }
 }
 

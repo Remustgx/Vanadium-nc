@@ -3,9 +3,8 @@
 //! [FIRMWARE:grblHAL], 1024 buffer, native M6.
 //! It answers like GRBL: ok/error, status reports, $G, $#, $$, jog,
 //! G10, G43.1, G92, G28/G30, G38.2 probing (contact at 60 % of the travel), M0.
-//! "Smoothie" mode ("SIMULATION Smoothie" port): no greeting when the port opens,
-//! `version`, `config-get` / `config-set` / `cat` (answered without "ok"), M220,
-//! `!!` while halted, status `<Idle|MPos:..|WPos:..|F:feed,ov|S:spindle,ov>`.
+//! "Smoothie" identity (tests only): answers `version` like Smoothieware, so that
+//! VANADIUM can be checked to refuse it (Smoothieware isn't supported).
 
 use crate::gcode::{arc, words};
 use crate::link::Transport;
@@ -77,10 +76,8 @@ pub struct Sim {
     check: bool,
     /// Presents itself as grblHAL.
     hal: bool,
-    /// Presents itself as Smoothieware.
+    /// Presents itself as Smoothieware (tests: it must be refused).
     smoothie: bool,
-    /// Smoothieware config.txt (key, value).
-    conf: Vec<(String, String)>,
     kind: Option<SimKind>,
     /// FluidNC: running config, and the file written by `$CD=file`.
     yaml: Vec<crate::core::yaml::Entry>,
@@ -183,7 +180,6 @@ impl Sim {
             check: false,
             hal: false,
             smoothie: false,
-            conf: Vec::new(),
             kind: None,
             yaml: Vec::new(),
             saved: None,
@@ -230,86 +226,31 @@ impl Sim {
         s
     }
 
-    /// Fake Smoothieboard (CNC build): silent when the port opens, not in alarm.
+    /// Fake Smoothieboard (tests: VANADIUM must refuse it): silent when the port
+    /// opens, `$I` unknown, `version` answered like the real board (no "ok").
+    #[cfg(test)]
     pub fn new_smoothie() -> Self {
         let mut s = Self::new();
         s.smoothie = true;
         s.alarm = false;
         s.out.clear();
-        s.conf = [
-            ("alpha_steps_per_mm", "80"),
-            ("beta_steps_per_mm", "80"),
-            ("gamma_steps_per_mm", "1600"),
-            ("x_axis_max_speed", "6000"),
-            ("y_axis_max_speed", "6000"),
-            ("z_axis_max_speed", "1200"),
-            ("acceleration", "500"),
-            ("z_acceleration", "100"),
-            ("junction_deviation", "0.05"),
-            ("alpha_min", "0"),
-            ("alpha_max", "600"),
-            ("beta_min", "0"),
-            ("beta_max", "400"),
-            ("gamma_min", "0"),
-            ("gamma_max", "100"),
-            ("spindle.enable", "true"),
-            ("spindle.max_rpm", "24000"),
-        ]
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
         s
     }
 
-    /// Smoothieware console commands; None = not one of them.
+    /// Smoothieware identity; None = not one of its commands.
     fn smoothie_console(&mut self, line: &str) -> Option<Result<bool, u32>> {
-        let t = line.trim();
-        let mut w = t.split_whitespace();
-        match w.next()? {
+        match line.trim() {
             "version" => {
                 self.say("Build version: edge-SIMULATION, Build date: Jan  1 2026 12:00:00, MCU: LPC1769, System Clock: 120MHz");
                 self.say("  CNC Build ");
                 self.say("  3 axis");
-                Some(Ok(false)) // no "ok", like the console commands of the real board
-            }
-            "config-get" => {
-                let k = w.last().unwrap_or("").to_string();
-                match self.conf.iter().find(|(c, _)| *c == k) {
-                    Some((_, v)) => self.say(&format!("sd: {k} is set to {v}")),
-                    None => self.say(&format!("sd: {k} is not in config")),
-                }
                 Some(Ok(false))
             }
-            "config-set" => {
-                let a: Vec<&str> = w.collect();
-                if let [_, k, v] = a[..] {
-                    match self.conf.iter_mut().find(|(c, _)| c == k) {
-                        Some(e) => e.1 = v.to_string(),
-                        None => self.conf.push((k.to_string(), v.to_string())),
-                    }
-                    self.say(&format!("sd: {k} has been set to {v}"));
-                }
+            l if l.to_uppercase().starts_with("$I") => {
+                self.say("error:Unsupported command");
                 Some(Ok(false))
             }
-            "cat" => {
-                self.say("# Smoothieboard configuration file (SIMULATION)");
-                for (k, v) in self.conf.clone() {
-                    self.say(&format!("{k:<32} {v}"));
-                }
-                Some(Ok(false))
-            }
-            _ => {
-                let u = t.to_uppercase();
-                if let Some(v) = u.strip_prefix("M220").map(str::trim).and_then(|r| r.strip_prefix('S')).and_then(|v| v.trim().parse::<f64>().ok()) {
-                    self.ov[0] = v.clamp(10.0, 200.0) as u32;
-                    return Some(Ok(true));
-                }
-                if u.starts_with("$I") || u.starts_with("$J=") || u == "$$" {
-                    self.say("error:Unsupported command");
-                    return Some(Ok(false));
-                }
-                None
-            }
+            _ => None,
         }
     }
 
@@ -346,9 +287,6 @@ impl Sim {
     }
 
     fn byte(&mut self, b: u8) {
-        if self.smoothie && b >= 0x80 {
-            return; // no realtime overrides on Smoothieware
-        }
         let bump = |v: &mut u32, d: i32, lo: u32, hi: u32| *v = ((*v as i32 + d).max(lo as i32) as u32).min(hi);
         match b {
             b'?' => self.report(),
@@ -454,21 +392,6 @@ impl Sim {
         };
         let spin = if self.spin == 5 { 0.0 } else { self.s * self.ov[2] as f64 / 100.0 };
         let m = self.mpos;
-        if self.smoothie {
-            let st = match state {
-                "Jog" => "Run",
-                "Hold:0" => "Hold",
-                s => s,
-            };
-            let w = [m[0] - self.off(0), m[1] - self.off(1), m[2] - self.off(2)];
-            let s = format!(
-                "<{st}|MPos:{:.4},{:.4},{:.4}|WPos:{:.4},{:.4},{:.4}|F:{:.1},{:.1}|S:{:.1},{:.1}>",
-                m[0], m[1], m[2], w[0], w[1], w[2], feed, self.ov[0] as f64, spin, self.ov[2] as f64
-            );
-            self.reports += 1;
-            self.say(&s);
-            return;
-        }
         let mut s = format!("<{state}|MPos:{}|FS:{:.0},{:.0}", self.axes_text(m), feed, spin);
         if self.kind == Some(SimKind::Fluid) {
             s = s.replace("|FS:", "|Bf:15,128|FS:"); // FluidNC reports its buffers
@@ -573,11 +496,6 @@ impl Sim {
         if self.smoothie {
             if let Some(r) = self.smoothie_console(line) {
                 return r;
-            }
-            let u = line.trim().to_uppercase();
-            if self.alarm && !u.starts_with('$') && !u.is_empty() {
-                self.say("!!"); // halted: every G-code line gets "!!"
-                return Ok(false);
             }
         }
         if self.kind == Some(SimKind::Fluid) {
