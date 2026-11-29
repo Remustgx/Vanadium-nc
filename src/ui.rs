@@ -383,6 +383,7 @@ enum MacroSel {
 }
 
 /// Editable text macros: (id = file name, title, default text).
+#[allow(clippy::type_complexity)] // a plain table: a type alias would only hide it
 const EDIT_MACROS: [(&str, &str, fn() -> String); 3] = [
     ("m6", "M6  TOOL CHANGE", routines::m6_default),
     ("probe_start", "PROBE START", routines::probe_start_default),
@@ -426,6 +427,7 @@ enum PK {
 }
 
 /// GRBL 1.1 settings ($$), grouped like the PARAMETERS pages of an industrial control.
+#[allow(clippy::type_complexity)] // a plain table: a type alias would only hide it
 const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
     (
         "Moteurs et signaux",
@@ -2452,7 +2454,7 @@ impl App {
         let inch = if self.mdi_running {
             gcode::scan_to(&self.mdi_lines, line).inch
         } else {
-            self.prog.as_ref().map_or(false, |p| gcode::scan_to(&p.clean, line).inch)
+            self.prog.as_ref().is_some_and(|p| gcode::scan_to(&p.clean, line).inch)
         };
         self.tool_change(tool, true, Some(inch));
     }
@@ -2892,7 +2894,7 @@ impl App {
                 // Don't overwrite a value the user is currently editing.
                 let old = self.grbl.insert(k, v);
                 let e = self.grbl_edit.entry(k).or_insert(v);
-                if old.map_or(true, |o| (*e - o).abs() < 1e-9) {
+                if old.is_none_or(|o| (*e - o).abs() < 1e-9) {
                     *e = v;
                 }
             }
@@ -3191,7 +3193,7 @@ impl App {
 
     fn mem_info(&mut self, line: usize) -> Option<&MemInfo> {
         let p = self.prog.as_ref()?;
-        if self.mem_cache.as_ref().map_or(true, |(l, _)| *l != line) {
+        if self.mem_cache.as_ref().is_none_or(|(l, _)| *l != line) {
             let n = (line + 1).min(p.clean.len());
             let sc = gcode::scan_to(&p.clean, n);
             let next_tool = p.clean.iter().skip(n).take(200_000).find_map(|l| gcode::t_word(l).filter(|t| *t != sc.tool));
@@ -3224,7 +3226,7 @@ impl App {
                     self.paused = false;
                     // RESET during a pause or its return: stop and cancel, no resume
                     if self.op_pause.take().is_some() {
-                        self.hist("PAUSE", 0, t!("RESET : pause annulée, pas de reprise", "RESET: pause cancelled, no resume").into());
+                        self.hist("PAUSE", 0, t!("RESET : pause annulée, pas de reprise", "RESET: pause cancelled, no resume"));
                     }
                     self.pause_asked = false;
                 }
@@ -3711,7 +3713,7 @@ impl App {
                     let changes: Vec<(u32, f64)> = self
                         .grbl_edit
                         .iter()
-                        .filter(|(k, v)| self.grbl.get(*k).map_or(false, |g| (*g - **v).abs() > 1e-9))
+                        .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
                         .map(|(k, v)| (*k, *v))
                         .collect();
                     for (k, v) in &changes {
@@ -4976,6 +4978,7 @@ impl App {
         let hint = |ax: usize, d: f64| hints.iter().find(|(j, _)| j.0 == ax && j.1 == d).map(|(_, l)| l.clone()).unwrap_or_default();
         let r1 = if inline { Some(("A+", 3, 1.0)) } else { None };
         let r3 = if inline { Some(("A−", 3, -1.0)) } else { None };
+        #[allow(clippy::type_complexity)] // the jog pad, laid out as it looks
         let layout: [[Option<(&str, usize, f64)>; 5]; 3] = [
             [None, Some(("Y+", 1, 1.0)), None, Some(("Z+", 2, 1.0)), r1],
             [Some(("X−", 0, -1.0)), Some(("■", 9, 0.0)), Some(("X+", 0, 1.0)), None, None],
@@ -5563,8 +5566,8 @@ impl App {
             Some((next, g, t)) if g == self.caps_gen && next <= line => (next, t),
             _ => (0, Translator::new(self.caps.clone())),
         };
-        for i in st.0..line.min(p.clean.len()) {
-            let _ = st.1.translate(i, &p.clean[i]);
+        for (i, l) in p.clean.iter().enumerate().take(line).skip(st.0) {
+            let _ = st.1.translate(i, l);
         }
         let x = p.clean.get(line).and_then(|l| st.1.clone().translate(line, l).ok());
         self.sub_tr = Some((line, self.caps_gen, st.1));
@@ -5954,7 +5957,7 @@ impl App {
             if resp.dragged_by(egui::PointerButton::Primary) {
                 let d = resp.drag_delta();
                 g.yaw += d.x * 0.01;
-                g.pitch = (g.pitch + d.y * 0.01).clamp(-1.5708, 1.5708);
+                g.pitch = (g.pitch + d.y * 0.01).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
             }
             if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
                 g.pan += resp.drag_delta();
@@ -7201,7 +7204,7 @@ impl App {
             ui.label(RichText::new(tr("SINGLE BLOCK, OPTION STOP, BLOCK DELETE et M6 s'appliquent aussi en MDI.")).color(DIM));
             if self.mdi_graphics {
                 // MDI program toolpath (recomputed when the text changes)
-                if self.mdi_an.as_ref().map_or(true, |(t, _)| *t != self.mdi) {
+                if self.mdi_an.as_ref().is_none_or(|(t, _)| *t != self.mdi) {
                     let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
                     let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
                     self.mdi_an = Some((self.mdi.clone(), an));
@@ -7560,9 +7563,9 @@ impl App {
             for act in keys::actions() {
                 ui.label(action_name(act));
                 let b = self.settings.keys.get(act);
-                for slot in 0..2 {
+                for (slot, key) in b.iter().enumerate() {
                     let capturing = self.key_capture == Some((act, slot));
-                    let text = if capturing { "…".to_string() } else { b[slot].map(|c| c.text()).unwrap_or_else(|| "—".into()) };
+                    let text = if capturing { "…".to_string() } else { key.map(|c| c.text()).unwrap_or_else(|| "—".into()) };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let fill = if capturing { tc::LAMP.gamma_multiply(0.6) } else { FIELD };
@@ -7573,7 +7576,7 @@ impl App {
                         {
                             set = Some((act, slot, None));
                         }
-                        if b[slot].is_some() && tc::btn(ui, "✕", vec2(38.0, 38.0), CARD_HI, true).on_hover_text(tr("Retirer ce raccourci")).clicked() {
+                        if key.is_some() && tc::btn(ui, "✕", vec2(38.0, 38.0), CARD_HI, true).on_hover_text(tr("Retirer ce raccourci")).clicked() {
                             set = Some((act, slot, Some(None)));
                         }
                     });
@@ -7750,7 +7753,7 @@ impl App {
         let changed: usize = self
             .grbl_edit
             .iter()
-            .filter(|(k, v)| self.grbl.get(*k).map_or(false, |g| (*g - **v).abs() > 1e-9))
+            .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
             .count();
         ui.horizontal(|ui| {
             tc::section(ui, tr("PARAMÈTRES MACHINE (GRBL $$)"));
@@ -7779,6 +7782,7 @@ impl App {
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             let others: Vec<u32> = self.grbl.keys().copied().filter(|k| !known_param(*k)).collect();
+            #[allow(clippy::type_complexity)] // GRBL_PARAMS with owned texts
             let mut groups: Vec<(String, Vec<(u32, String, PK, String)>)> = GRBL_PARAMS
                 .iter()
                 .map(|(g, l)| (g.to_string(), l.iter().map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string())).collect()))
@@ -8581,7 +8585,7 @@ impl App {
                         self.report.done = None;
                         self.report.step = t!("Envoi…", "Sending…");
                     }
-                    if tc::btn(ui, &"BROWSER FORM".to_string(), vec2(200.0, 54.0), CARD_HI, !sending && !empty)
+                    if tc::btn(ui, "BROWSER FORM", vec2(200.0, 54.0), CARD_HI, !sending && !empty)
                         .on_hover_text(t!(
                             "Ouvre le formulaire GitHub pré-rempli dans le navigateur (sans gh) ; les fichiers s'y glissent à la main.",
                             "Opens the pre-filled GitHub form in the browser (no gh needed); files are dropped there by hand."

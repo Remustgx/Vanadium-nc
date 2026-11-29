@@ -156,7 +156,7 @@ fn old_format(inner: &str) -> String {
     let parts: Vec<&str> = inner.split(',').collect();
     for (i, p) in parts.iter().enumerate() {
         if i > 0 {
-            let starts_key = p.split_once(':').map_or(false, |(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic()));
+            let starts_key = p.split_once(':').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic()));
             out.push(if starts_key { '|' } else { ',' });
         }
         out.push_str(p);

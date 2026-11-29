@@ -207,7 +207,7 @@ impl KeyMap {
         let mut best: Option<(Action, bool)> = None;
         for (a, b) in &self.binds {
             for c in b.iter().flatten() {
-                if c.matches(key, m) && best.map_or(true, |(_, s)| c.shift && !s) {
+                if c.matches(key, m) && best.is_none_or(|(_, s)| c.shift && !s) {
                     best = Some((*a, c.shift));
                 }
             }

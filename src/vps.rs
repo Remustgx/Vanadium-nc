@@ -407,7 +407,7 @@ impl Out {
         let mut l = if self.motion == Some(g) { words.trim_start().to_string() } else { format!("G{g}{words}") };
         if g != 0 {
             if let Some(f) = f {
-                if self.feed.map_or(true, |o| (o - f).abs() > 1e-9) {
+                if self.feed.is_none_or(|o| (o - f).abs() > 1e-9) {
                     l += &format!(" F{}", self.feed_num(f));
                     self.feed = Some(f);
                 }
@@ -431,6 +431,7 @@ impl Out {
     }
 
     /// Arc in the XY plane (G17), center given as relative (I, J), optional Z (helix).
+    #[allow(clippy::too_many_arguments)] // the words of a G2/G3 line
     fn arc(&mut self, ccw: bool, x: f64, y: f64, z: Option<f64>, i: f64, j: f64, f: f64) {
         let g = if ccw { 3 } else { 2 };
         let mut l = format!("G{g} X{} Y{}", self.num(x), self.num(y));
@@ -440,7 +441,7 @@ impl Out {
             }
         }
         l += &format!(" I{} J{}", self.num(i), self.num(j));
-        if self.feed.map_or(true, |o| (o - f).abs() > 1e-9) {
+        if self.feed.is_none_or(|o| (o - f).abs() > 1e-9) {
             l += &format!(" F{}", self.feed_num(f));
             self.feed = Some(f);
         }
@@ -469,6 +470,7 @@ fn plunge_to(o: &mut Out, c: &Common, from: f64, z: f64) {
 }
 
 /// Rectangle with rounded corners (radius rc), starting and ending in the middle of the bottom side (Y = ay).
+#[allow(clippy::too_many_arguments)] // corners, radius, direction, feed of one rectangle
 fn rounded_rect(o: &mut Out, ax: f64, ay: f64, bx: f64, by: f64, rc: f64, ccw: bool, f: f64) {
     let xm = (ax + bx) / 2.0;
     let rc = rc.max(0.0).min((bx - ax) / 2.0).min((by - ay) / 2.0);
@@ -1210,7 +1212,7 @@ mod tests {
         let (t, n) = insert_block(prog, &block, "poche", Insert::AtLine(1));
         assert_eq!(n, 1);
         assert_eq!(t.split('\n').nth(1), Some("(--- VPS : poche ---)"));
-        assert_eq!(t.split('\n').last(), Some("M30"));
+        assert_eq!(t.split('\n').next_back(), Some("M30"));
         // empty program: the block alone
         let (t, _) = insert_block("", &block, "p", Insert::BeforeEnd);
         assert!(t.starts_with("(--- VPS : p ---)"));

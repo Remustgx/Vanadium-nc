@@ -124,7 +124,7 @@ pub static FEATURES: &[Feature] = &[
         code: "G59.1/G59.2/G59.3",
         description: ("repères pièce supplémentaires", "extra work offsets"),
         matches: |w| has(w, 'G', 591) || has(w, 'G', 592) || has(w, 'G', 593),
-        consumes: |c, v| c == 'G' && matches!(v, 591 | 592 | 593),
+        consumes: |c, v| c == 'G' && matches!(v, 591..=593),
         native: |c| c.extra_wcs,
         requires: ("nécessite grblHAL (9 repères)", "requires grblHAL (9 work offsets)"),
         emulate: Emu::No,

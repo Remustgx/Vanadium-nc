@@ -257,7 +257,7 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             dim(&p, m.p(x0, y0), m.p(x0, y0 + wid), vec2(-30.0, 0.0), &t!("Largeur {}", "Width {}", n(wid)));
             if corner_r > 0.0 {
                 let cc = m.p(x0 + len - corner_r, y0 + wid - corner_r);
-                let d = vec2(0.7071, -0.7071) * m.len(corner_r);
+                let d = vec2(std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2) * m.len(corner_r);
                 p.line_segment([cc, cc + d], Stroke::new(1.2_f32, DIMC));
                 arrow(&p, cc + d, d, DIMC);
                 label(&p, cc + d + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, &format!("R {}", n(corner_r)));
@@ -402,7 +402,7 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
     if resp.dragged_by(egui::PointerButton::Primary) {
         let d = resp.drag_delta();
         g.yaw += d.x * 0.01;
-        g.pitch = (g.pitch + d.y * 0.01).clamp(-1.5708, 1.5708);
+        g.pitch = (g.pitch + d.y * 0.01).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
     }
     if resp.dragged_by(egui::PointerButton::Secondary) {
         g.pan += resp.drag_delta();
@@ -712,7 +712,7 @@ impl App {
         self.vps_c.z_top = self.vps_z_top();
         let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
         let key = format!("{:?}|{:?}", self.vps_tpls[kind], self.vps_c);
-        if self.vps_cache.as_ref().map_or(true, |(k, _, _)| *k != key) {
+        if self.vps_cache.as_ref().is_none_or(|(k, _, _)| *k != key) {
             let res = vps::generate(&self.vps_tpls[kind], &self.vps_c);
             let an = res.as_ref().ok().map(|g| {
                 let clean: Vec<String> = g.lines.iter().map(|l| gcode::clean_line(l)).collect();
@@ -815,7 +815,7 @@ impl App {
                 }
             });
             // operations of the program (tool changes, head comments, VPS blocks)
-            if self.vps_ops.as_ref().map_or(true, |(rev, _)| *rev != self.edit.rev) {
+            if self.vps_ops.as_ref().is_none_or(|(rev, _)| *rev != self.edit.rev) {
                 self.vps_ops = Some((self.edit.rev, vps::operations(&self.edit.text)));
             }
             let ops = self.vps_ops.as_ref().map(|(_, o)| o.clone()).unwrap_or_default();

@@ -112,11 +112,11 @@ pub fn is_smoothie_usb(_port: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn is_smoothie_usb(port: &str) -> bool {
-    serialport::available_ports().map_or(false, |ps| {
+    serialport::available_ports().is_ok_and(|ps| {
         ps.iter().any(|p| {
             p.port_name == port
                 && matches!(&p.port_type, serialport::SerialPortType::UsbPort(u)
-                    if (u.vid == 0x1d50 && u.pid == 0x6015) || u.product.as_deref().map_or(false, |n| n.to_lowercase().contains("smoothie")))
+                    if (u.vid == 0x1d50 && u.pid == 0x6015) || u.product.as_deref().is_some_and(|n| n.to_lowercase().contains("smoothie")))
         })
     })
 }
@@ -930,8 +930,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 if !front_hidden {
                     emit(Event::Rx(line));
                 }
-            } else if line.starts_with("ALARM:") {
-                let n = line[6..].trim().parse().unwrap_or(0);
+            } else if let Some(code) = line.strip_prefix("ALARM:") {
+                let n = code.trim().parse().unwrap_or(0);
                 emit(Event::Alarm(n));
                 emit(Event::Rx(line.clone()));
                 if stream.take().is_some() {
@@ -980,11 +980,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             Some(Kind::Caps) => Some(Duration::from_millis(2000)),
             _ => None,
         };
-        if limit.map_or(false, |l| quiet.elapsed() > l) {
-            match in_flight.pop() {
-                Some(Kind::Caps | Kind::CapsVersion) => finish_caps!(),
-                _ => {}
-            }
+        if limit.is_some_and(|l| quiet.elapsed() > l) {
+            if let Some(Kind::Caps | Kind::CapsVersion) = in_flight.pop() { finish_caps!() }
             quiet = Instant::now();
         }
         let busy = |k: &Kind| matches!(k, Kind::Hidden | Kind::Caps | Kind::CapsVersion | Kind::Wheel | Kind::ConfDump);

@@ -276,7 +276,7 @@ impl App {
     }
 
     pub(super) fn screen_listprog(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        if self.lp.scanned.map_or(true, |t| t.elapsed() > Duration::from_secs(2)) {
+        if self.lp.scanned.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             self.lp_scan();
         }
         let run = self.streaming;
@@ -420,7 +420,7 @@ impl App {
         let sel_path = self.lp_path();
         if let Some(path) = &sel_path {
             let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
-            let stale = self.lp.preview.as_ref().map_or(true, |p| &p.path != path || p.modified != modified);
+            let stale = self.lp.preview.as_ref().is_none_or(|p| &p.path != path || p.modified != modified);
             if stale {
                 if let Ok(bytes) = std::fs::read(path) {
                     let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");

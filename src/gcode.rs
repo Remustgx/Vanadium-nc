@@ -651,7 +651,7 @@ pub(crate) fn m_issue(code: i32) -> Option<(Level, String)> {
             Level::Info,
             tr("M6 : changement d'outil géré par le logiciel (arrêt de la broche, position de changement, CYCLE START, longueur H)").into(),
         )),
-        97 | 98 | 99 => Some((Level::Error, t!("M{code} : sous-programmes non supportés par GRBL", "M{code}: subprograms not supported by GRBL"))),
+        97..=99 => Some((Level::Error, t!("M{code} : sous-programmes non supportés par GRBL", "M{code}: subprograms not supported by GRBL"))),
         c => Some((Level::Error, t!("M{c} non supporté par GRBL", "M{c} not supported by GRBL"))),
     }
 }

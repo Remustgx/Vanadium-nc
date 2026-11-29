@@ -153,7 +153,7 @@ impl Wheel {
             self.dir = 0.0;
         }
         // timeout: the wheel stopped turning
-        let idle = self.last_click.map_or(true, |t| now.duration_since(t) >= self.idle);
+        let idle = self.last_click.is_none_or(|t| now.duration_since(t) >= self.idle);
         if !self.precise && idle && (self.moving(now) || self.acc != 0.0) {
             self.cancel(now, &mut out);
             return out;
@@ -170,7 +170,7 @@ impl Wheel {
             // no queue: the previous step is finished
             !self.moving(now)
         } else {
-            self.in_flight < MAX_IN_FLIGHT && self.busy_until.map_or(true, |t| t <= now + LOOKAHEAD)
+            self.in_flight < MAX_IN_FLIGHT && self.busy_until.is_none_or(|t| t <= now + LOOKAHEAD)
         };
         if !ready {
             return out;

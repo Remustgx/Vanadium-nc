@@ -272,6 +272,8 @@ impl Modal {
     /// One program line. `emulate`: generate the cycles (otherwise the controller
     /// runs them and we only track the state).
     /// Ok(Some(lines)): generated lines; Ok(None): line sent as is.
+    // self.u() is read before the cycle is borrowed mutably (hence is_some + unwrap)
+    #[allow(clippy::unnecessary_unwrap)]
     pub fn line(&mut self, w: &[(char, f64)], text: &str, emulate: bool) -> Result<Option<Vec<String>>, String> {
         self.modal_words(w);
         let g = gs(w);
@@ -505,7 +507,7 @@ mod tests {
             out.extend_from_slice(&buf[..n]);
             s.send(b"?").unwrap();
             let o = String::from_utf8_lossy(&out);
-            let done = o.matches("ok").count() >= ex.iter().map(|e| e.lines.len()).sum::<usize>() + 1;
+            let done = o.matches("ok").count() > ex.iter().map(|e| e.lines.len()).sum::<usize>();
             let idle = o.rsplit('<').next().is_some_and(|l| l.starts_with("Idle"));
             if (done && idle) || o.contains("error") || Instant::now() > end {
                 break;
