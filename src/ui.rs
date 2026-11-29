@@ -4020,6 +4020,16 @@ impl App {
                     {
                         self.report.open = !self.report.open;
                     }
+                    // version of the software, left of REPORT (#35), only if it stays clear
+                    // of the page title drawn at the center of the bar
+                    let ver = format!("v{}", update::VERSION);
+                    let (title_w, ver_w) = ui.fonts(|f| {
+                        (f.layout_no_wrap(self.page_title().to_string(), FontId::proportional(24.0), TEXT).size().x, f.layout_no_wrap(ver.clone(), FontId::proportional(14.0), DIM).size().x)
+                    });
+                    let title_right = ui.ctx().screen_rect().center().x + title_w / 2.0;
+                    if ui.available_rect_before_wrap().right() - ver_w - 12.0 > title_right {
+                        ui.label(RichText::new(ver).size(14.0).color(DIM));
+                    }
                 });
             });
             let r = row.response.rect;
