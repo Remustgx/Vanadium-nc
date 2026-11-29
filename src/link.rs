@@ -144,7 +144,8 @@ pub enum Cmd {
     WheelStop { hard: bool },
     /// Synchronization: `Event::Synced(id)` when all moves are finished.
     Sync(u64),
-    StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32 },
+    /// `z_shift`: DRY RUN, absolute Z raised by this (mm, 0 = normal run) (#31).
+    StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, z_shift: f64 },
     ResumeFile,
     /// Pause at the end of the current block: no more lines sent, the controller
     /// buffer empties, then `Event::Paused(Pause::Operator)`. An arc or an emulated
@@ -239,6 +240,9 @@ struct Stream {
     sent_motion: i32,
     sent_inch: bool,
     sent_f: f64,
+    /// DRY RUN (#31): absolute Z of the program lines raised by this (mm, 0 = normal).
+    z_shift: f64,
+    z_state: ZShift,
 }
 
 /// RAPIDS 5 %: a rapid move (modal G0 with axis words) becomes `G1 … F<slow>`, followed by
@@ -280,6 +284,60 @@ fn slow_rapid_line(l: String, slow: Option<f64>, motion: &mut i32, inch: &mut bo
     vec![format!("G1{rest}F{}", trim_num(feed)), back]
 }
 
+/// Modal state followed by the DRY RUN Z shift (#31).
+#[derive(Clone, Copy, Debug)]
+struct ZShift {
+    abs: bool,
+    inch: bool,
+    /// Modal motion ×10 (0, 10, 20, 30, 730, 810...).
+    motion: i32,
+}
+
+impl Default for ZShift {
+    fn default() -> Self {
+        Self { abs: true, inch: false, motion: 0 }
+    }
+}
+
+/// DRY RUN (#31): the absolute Z of the line (and the R of a drilling cycle) raised by
+/// `dz_mm`, converted to the unit of the line. Unchanged: G53 lines, G91, `$` lines.
+fn z_shift_line(l: String, dz_mm: f64, st: &mut ZShift) -> String {
+    if l.starts_with('$') {
+        return l;
+    }
+    let toks = gcode::tokens(&l);
+    let mut g53 = false;
+    for (c, v, _, _) in &toks {
+        if *c == 'G' {
+            match (v * 10.0).round() as i32 {
+                900 => st.abs = true,
+                910 => st.abs = false,
+                200 => st.inch = true,
+                210 => st.inch = false,
+                530 => g53 = true,
+                m @ (0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 730 | 800 | 810..=890) => st.motion = m,
+                _ => {}
+            }
+        }
+    }
+    if dz_mm == 0.0 || g53 || !st.abs {
+        return l;
+    }
+    let dz = if st.inch { dz_mm / 25.4 } else { dz_mm };
+    let cycle = st.motion == 730 || (810..=890).contains(&st.motion);
+    let mut out = String::with_capacity(l.len() + 8);
+    let mut last = 0;
+    for (c, v, a, b) in &toks {
+        if *c == 'Z' || (*c == 'R' && cycle) {
+            out += &l[last..*a + 1];
+            out += &trim_num(v + dz);
+            last = *b;
+        }
+    }
+    out += &l[last..];
+    out
+}
+
 fn trim_num(v: f64) -> String {
     let s = format!("{v:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -314,6 +372,8 @@ impl Stream {
             sent_motion: 0,
             sent_inch: false,
             sent_f: 0.0,
+            z_shift: 0.0,
+            z_state: ZShift::default(),
         }
     }
 
@@ -340,6 +400,7 @@ impl Stream {
         while self.pending.is_empty() {
             // a) lines of the current expansion
             if let Some((pos, l)) = self.tr.next_line() {
+                let l = z_shift_line(l, self.z_shift, &mut self.z_state);
                 for x in slow_rapid_line(l, self.slow_rapid, &mut self.sent_motion, &mut self.sent_inch, &mut self.sent_f) {
                     self.pending.push_back((Kind::File(pos), x));
                 }
@@ -624,8 +685,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     bd = c;
                     m6_native = m;
                 }
-                Ok(Cmd::StartFile { lines, start, preamble, tool }) => {
+                Ok(Cmd::StartFile { lines, start, preamble, tool, z_shift }) => {
                     let mut s = Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()), last_wpos);
+                    s.z_shift = z_shift;
+                    s.z_state.inch = modal_inch;
                     s.slow_rapid = slow_rapid;
                     // native M6 only if the controller has it (Capabilities) and the operator wants it
                     s.native_m6 = m6_native && caps.native_m6;
@@ -956,7 +1019,7 @@ mod tests {
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
         tc.send(Cmd::Line("$X".into())).unwrap();
         tc.send(Cmd::SlowRapid(Some(120.0))).unwrap();
-        tc.send(Cmd::StartFile { lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()], start: 0, preamble: vec![], tool: 0 }).unwrap();
+        tc.send(Cmd::StartFile { lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()], start: 0, preamble: vec![], tool: 0, z_shift: 0.0 }).unwrap();
         let f = wait(&re, 10, |e| match e {
             Event::Status(st) if st.state == "Run" && st.feed > 0.0 => Some(st.feed),
             _ => None,
@@ -991,7 +1054,7 @@ mod tests {
             lines.push("G0X-5".into());
         }
         lines.push("G90".into());
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0 }).unwrap();
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0 }).unwrap();
         wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Run").then_some(()));
         tc.send(Cmd::SlowRapid(Some(300.0))).unwrap();
         let f = wait(&re, 20, |e| match e {
@@ -1070,6 +1133,79 @@ mod tests {
         assert!(x_end - x0 < turned / 2.0, "the turned clicks were stacked");
         // 100 ms of timeout + one status period (150 ms, simulated deceleration is immediate)
         assert!(last_move <= Duration::from_millis(280), "still moving {} ms after the stop", last_move.as_millis());
+        tc.send(Cmd::Disconnect).unwrap();
+    }
+
+    /// #31 DRY RUN: absolute Z (and R of the cycles) raised by the offset.
+    fn shift(lines: &[&str], dz: f64) -> Vec<String> {
+        let mut st = ZShift::default();
+        lines.iter().map(|l| z_shift_line(l.to_string(), dz, &mut st)).collect()
+    }
+
+    #[test]
+    fn z_shift_absolu() {
+        assert_eq!(shift(&["G1 Z-1 F100"], 10.0), vec!["G1 Z9 F100"]);
+        assert_eq!(shift(&["G0 X1 Y2"], 10.0), vec!["G0 X1 Y2"]);
+        assert_eq!(shift(&["G81 X5 Y5 Z-3 R1 F100"], 10.0), vec!["G81 X5 Y5 Z7 R11 F100"]);
+        assert_eq!(shift(&["G1 Z-1 F100"], 0.0), vec!["G1 Z-1 F100"]);
+        // R of an arc is a radius: never shifted; R of a modal cycle is
+        assert_eq!(shift(&["G2 X10 Y0 Z-1 R5 F200"], 10.0), vec!["G2 X10 Y0 Z9 R5 F200"]);
+        assert_eq!(shift(&["G81 X0 Y0 Z-3 R1 F100", "X5 R2"], 10.0), vec!["G81 X0 Y0 Z7 R11 F100", "X5 R12"]);
+    }
+
+    #[test]
+    fn z_shift_relatif() {
+        assert_eq!(shift(&["G91", "G0 Z-1", "G90", "G0 Z-1"], 10.0), vec!["G91", "G0 Z-1", "G90", "G0 Z9"]);
+        assert_eq!(shift(&["G91 G0 Z-1"], 10.0), vec!["G91 G0 Z-1"]);
+    }
+
+    #[test]
+    fn z_shift_pouces() {
+        assert_eq!(shift(&["G20", "G1 Z0"], 12.7), vec!["G20", "G1 Z0.5"]);
+        assert_eq!(shift(&["G20 G1 Z0", "G21 G1 Z0"], 12.7), vec!["G20 G1 Z0.5", "G21 G1 Z12.7"]);
+    }
+
+    #[test]
+    fn z_shift_g53() {
+        assert_eq!(shift(&["G53 G0 Z-1"], 10.0), vec!["G53 G0 Z-1"]);
+        assert_eq!(shift(&["G53G0Z-1"], 10.0), vec!["G53G0Z-1"]);
+    }
+
+    /// #31 DRY RUN against the simulator: Z0 of the program = 10 mm above the work zero.
+    #[test]
+    fn dry_run_simulateur() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(())).expect("caps");
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Idle").then_some(())).expect("Idle");
+        let lines = ["G21 G90", "G0 Z5", "G1 Z0 F600", "M30"].map(String::from).to_vec();
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 10.0 }).unwrap();
+        let (mut up, mut low, mut end_z) = (false, f64::MAX, f64::NAN);
+        let done = wait(&re, 15, |e| match e {
+            Event::Status(st) => {
+                if st.wpos[2] > 9.99 {
+                    up = true;
+                }
+                if up {
+                    low = low.min(st.wpos[2]);
+                }
+                end_z = st.wpos[2];
+                None
+            }
+            Event::FileEnd { ok, .. } => Some(*ok),
+            _ => None,
+        });
+        assert_eq!(done, Some(true), "program finished");
+        wait(&re, 3, |e| match e {
+            Event::Status(st) if st.state == "Idle" => {
+                end_z = st.wpos[2];
+                Some(())
+            }
+            _ => None,
+        });
+        assert!(up, "the tool went up to the shifted Z");
+        assert!((end_z - 10.0).abs() < 1e-3, "Z0 of the program = work Z 10: {end_z}");
+        assert!(low > 9.99, "never below the shifted zero: {low}");
         tc.send(Cmd::Disconnect).unwrap();
     }
 
@@ -1170,7 +1306,7 @@ mod tests {
             let caps = wait(&re, 10, |e| if let Event::Caps(c) = e { Some(c.clone()) } else { None }).expect("caps");
             assert_eq!(caps.rx_buffer, rx, "{}", caps.summary());
             tc.send(Cmd::Line("$X".into())).unwrap();
-            tc.send(Cmd::StartFile { lines: prog.clone(), start: 0, preamble: vec![], tool: 0 }).unwrap();
+            tc.send(Cmd::StartFile { lines: prog.clone(), start: 0, preamble: vec![], tool: 0, z_shift: 0.0 }).unwrap();
             let mut errors = 0;
             let end = wait(&re, 30, |e| match e {
                 Event::GrblError { .. } => {

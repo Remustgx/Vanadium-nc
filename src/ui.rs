@@ -2159,7 +2159,7 @@ impl App {
         let lines = p.clean.clone();
         let first_seg = p.an.segs.iter().position(|sg| sg.line as usize >= start).unwrap_or(p.an.segs.len());
         self.send_opts();
-        self.send(Cmd::StartFile { lines, start, preamble, tool });
+        self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: 0.0 });
         self.streaming = true;
         self.paused = false;
         self.sent = start;
@@ -2536,7 +2536,7 @@ impl App {
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
-        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool });
+        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0 });
         self.streaming = true;
         self.paused = false;
         self.mdi_running = true;
