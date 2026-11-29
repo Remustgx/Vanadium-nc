@@ -1,0 +1,79 @@
+# Plan d'essais sur la machine — VANADIUM NC 0.1.6
+*Machine test plan — VANADIUM NC 0.1.6*
+
+Ces fonctions ont été testées automatiquement et sur le simulateur, **pas encore sur une vraie machine**. Coche chaque case quand l'essai est fait. Un problème ? Bouton **REPORT** dans VANADIUM (le rapport part avec la version, le firmware et le système).
+*These features were tested automatically and on the simulator, not yet on a real machine. Tick each box when done. A problem? REPORT button in VANADIUM.*
+
+## 0. Sécurité d'abord / Safety first
+
+- [ ] **Sans outil, ou outil bien au-dessus de la pièce**, pour tous les essais de mouvement. *No tool, or tool well above the part.*
+- [ ] La main près de **FEED HOLD** (espace) et du **RESET** (Échap) ; l'arrêt d'urgence de la machine accessible. *Hand near FEED HOLD and RESET; machine E-stop reachable.*
+- [ ] Noter la carte et la version affichées à la connexion (console : `[Contrôleur : …]`). *Note the board and version shown at connection.*
+
+## 1. Roulette de jog (#21) — surtout grbl-Mega-5X / *Handwheel, mainly grbl-Mega-5X*
+
+1. Page **JOG**, pas moyen (0.1 mm). Tourner vite, s'arrêter net, recommencer 20 fois.
+2. Tourner, **inverser le sens** en pleine rotation, s'arrêter. Recommencer 20 fois.
+3. Changer d'axe pendant que ça tourne.
+
+- [ ] La machine s'arrête **tout de suite** quand la roulette s'arrête (moins d'1/4 s). *Stops right away.*
+- [ ] La roulette **ne fige jamais** : après chaque arrêt, un nouveau tour fait bouger la machine. *Never freezes.*
+- [ ] Le jog par boutons marche toujours après. *Button jog still works.*
+
+## 2. CYCLE START seulement en MEMORY ou MDI (#20)
+
+- [ ] Programme chargé, page **EDIT** ou **JOG** : CYCLE START → rien ne bouge, bandeau orange « passe en MEMORY ou MDI ». *Nothing moves, amber banner.*
+- [ ] Bouton **MEMORY** du bandeau → page MEMORY. CYCLE START → le programme démarre. *Program starts.*
+- [ ] Pendant un programme : FEED HOLD, changer de page, CYCLE START → **reprise** normale. *Resume works from any page.*
+
+## 3. Programmes VPS : haut de la machine avant X Y (#24)
+
+Avec homing (`$22=1`), après **HOME ALL** :
+- [ ] Générer un surfaçage VPS → MEMORY → CYCLE START **à vide**. Ordre : la broche démarre, **Z monte tout en haut**, puis X Y, puis descente au Z sécuritaire. *Z to the top first, then X Y.*
+- [ ] À la fin : Z sécuritaire, puis **tout en haut**, puis arrêt broche. *Back to the top at the end.*
+- [ ] Le haut ne touche pas le fin de course Z (pas d'alarme). *No limit alarm at the top.*
+
+Sans homing (`$22=0`) :
+- [ ] Le programme contient la note « pas de homing… attention aux brides » et **aucun G53**. *No G53, warning in the program.*
+
+## 4. VPS : 9 références, outil sur la ligne, hélice (#27, #23, #25)
+
+- [ ] Poche rectangulaire, référence **haut-droit** (bouton ↗ de la grille), X Y saisis : à vide, la poche est bien sous le coin haut-droit. *Pocket placed from its upper right corner.*
+- [ ] Contour rectangle **ON LINE** : l'outil suit le tracé (pas de décalage), et descend **sur** la ligne (pas d'entaille d'entrée). *Tool on the line, plunges on it.*
+- [ ] Perçage en grille **HELIX**, Ø du trou plus grand que l'outil : à vide puis dans une chute, le trou a le bon diamètre (mesurer). *Hole diameter right (measure).*
+- [ ] HELIX avec un trou ≤ Ø outil → message rouge, pas de programme. *Refused with a message.*
+
+## 5. DRY RUN : passe à vide décalée en Z (#31)
+
+Zéro pièce Z fait sur la pièce, programme connu en MEMORY :
+- [ ] **DRY RUN** → décalage 10 mm (ou 0.5 po) → START : la broche tourne, tout se passe comme d'habitude mais **10 mm plus haut**. Bandeau orange pendant le cycle. *Runs normally, 10 mm higher.*
+- [ ] À la fin : **pas de pièce comptée**, ligne « DRY RUN terminé » dans l'historique. *No part counted.*
+- [ ] Ensuite **CYCLE START normal** (sans couper : chute ou bien au-dessus) : le programme repart **sans décalage**. *Next normal run has no offset.*
+- [ ] RESET pendant une passe à vide, puis CYCLE START : **sans décalage**. *No offset after RESET.*
+- [ ] Programme avec palpage (G38) → DRY RUN refusé avec la raison. *Refused with the reason.*
+- [ ] L'origine G54 Z n'a **pas** changé après la passe à vide (page OFFSET). *G54 Z unchanged.*
+
+## 6. MM / INCH partout (#22)
+
+- [ ] Bouton **INCH** en haut → page VPS : les champs (avance, profondeur, Z sécuritaire…) sont en pouces et convertis. Retour **MM** → reconvertis. *VPS follows the unit.*
+
+## 7. LIST PROG : suppression multiple (#29)
+
+- [ ] **SELECT** → cocher 2 programmes → **DELETE (2)** → une confirmation qui les liste → ils disparaissent, les autres restent. *Ticked programs deleted, others kept.*
+
+## 8. Fenêtre REPORT (#28)
+
+- [ ] Envoyer un rapport (ou BROWSER FORM) → la fenêtre **se ferme**, bandeau vert avec le lien. *Window closes, green banner.*
+
+## 9. Pause + jog + retour (#14)
+
+- [ ] Programme lancé → **PAUSE + JOG** → jog ailleurs → CYCLE START → confirmation des mouvements → retour au point de pause (Z en haut d'abord, puis X Y, puis descente lente) → le programme continue. *Return to the pause point, program goes on.*
+
+## 10. Mise à jour (à faire quand la 0.1.7 sortira)
+
+- [ ] Depuis la 0.1.6 : **UPDATE** → barre de progression (Mo téléchargés), installation, redémarrage → « ✅ Mise à jour réussie : 0.1.6 → 0.1.7 ». *Progress bar, then success message.*
+- [ ] Sans internet : UPDATE → fenêtre « ❌ Échec » avec l'explication et le lien pour installer à la main. *Failure explained.*
+
+---
+Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
+*Thanks! Any result helps: REPORT button or a GitHub issue.*
