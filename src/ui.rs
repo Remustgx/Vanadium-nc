@@ -640,6 +640,14 @@ impl UpdateState {
     }
 }
 
+/// Result of a report shown after the REPORT window closed (#28).
+struct ReportNote {
+    text: String,
+    /// Issue address (empty: browser form).
+    url: String,
+    at: Instant,
+}
+
 /// State of the REPORT window.
 struct ReportForm {
     open: bool,
@@ -1440,6 +1448,7 @@ pub struct App {
     jog_note: Option<(String, Instant)>,
     /// CYCLE START refused (page other than MEMORY / MDI): message and when (#20).
     start_note: Option<(String, Instant)>,
+    report_note: Option<ReportNote>,
     /// The rotary axes have their own row under the jog pad (this frame).
     jog_rot_row: bool,
 
@@ -1615,6 +1624,7 @@ impl App {
             rot_sel: 3,
             jog_note: None,
             start_note: None,
+            report_note: None,
             jog_rot_row: false,
             exec_seg: 0,
             exec_line: None,
@@ -5118,6 +5128,28 @@ impl App {
                 self.start_note = None;
             }
         }
+        // report sent (#28): the REPORT window closed, the result stays 10 s
+        if let Some(n) = &self.report_note {
+            if n.at.elapsed() < Duration::from_secs(10) {
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+                let (text, url) = (n.text.clone(), n.url.clone());
+                banner_frame(ui, Color32::from_rgb(20, 90, 45), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(white(text, 16.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if tc::btn(ui, "OK", vec2(80.0, 40.0), Color32::from_rgb(12, 60, 30), true).clicked() {
+                                self.report_note = None;
+                            }
+                            if !url.is_empty() && tc::btn(ui, "OPEN", vec2(100.0, 40.0), Color32::from_rgb(12, 60, 30), true).clicked() {
+                                let _ = report::open_in_browser(&url);
+                            }
+                        });
+                    });
+                });
+            } else {
+                self.report_note = None;
+            }
+        }
         if let Some(n) = self.alarm {
             banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
                 ui.horizontal(|ui| {
@@ -8091,6 +8123,13 @@ impl App {
                     self.log(t!("[Fichiers à glisser dans le ticket : {}]", "[Files to drop into the issue: {}]", names.join(", ")));
                     let _ = report::open_in_browser(&sent.url);
                 }
+                let text = if sent.missing.is_empty() {
+                    t!("✅ Rapport envoyé : {}", "✅ Report sent: {}", sent.url)
+                } else {
+                    t!("✅ Rapport envoyé : {} — glisse les fichiers joints dans le ticket ouvert", "✅ Report sent: {} — drop the attached files into the opened issue", sent.url)
+                };
+                self.report_note = Some(ReportNote { text, url: sent.url.clone(), at: Instant::now() });
+                self.report.open = false;
                 self.report.done = Some(Ok((sent.url, sent.missing)));
                 self.report.title.clear();
                 self.report.text.clear();
@@ -8121,6 +8160,13 @@ impl App {
         match report::open_in_browser(&url) {
             Ok(()) => {
                 // empty address = form opened in the browser (no issue created yet)
+                let text = if r.files.is_empty() {
+                    t!("Formulaire GitHub ouvert dans le navigateur : vérifie et clique « Create » (rapport aussi copié, Ctrl+V)", "GitHub form opened in the browser: check it and click “Create” (report also copied, Ctrl+V)")
+                } else {
+                    t!("Formulaire GitHub ouvert dans le navigateur : glisse les fichiers joints, puis « Create »", "GitHub form opened in the browser: drop the attached files, then “Create”")
+                };
+                self.report_note = Some(ReportNote { text, url: String::new(), at: Instant::now() });
+                self.report.open = false;
                 self.report.done = Some(Ok((String::new(), r.files.clone())));
             }
             Err(e) => {
@@ -9026,6 +9072,23 @@ mod tests {
         app.settings.inch = false;
         app.follow_units();
         assert!(!app.vps_c.inch && (app.vps_c.feed - 800.0).abs() < 1e-9);
+    }
+
+    /// #28: once the report is sent, the REPORT window closes and the result stays
+    /// visible in a banner.
+    #[test]
+    fn rapport_envoye_ferme_la_fenetre() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.report.open = true;
+        app.report.title = "roulette".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.report.rx = Some(rx);
+        tx.send(report::Progress::Done(Ok(report::Sent { url: "https://github.com/x/y/issues/31".into(), missing: vec![] }))).unwrap();
+        app.poll_report(&ctx);
+        assert!(!app.report.open, "window closed after the send");
+        assert!(app.report_note.as_ref().is_some_and(|n| n.url == "https://github.com/x/y/issues/31"), "link kept in the banner");
+        // (a failed send falls back to the browser form: not tested here, it would open a browser)
     }
 
     /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
