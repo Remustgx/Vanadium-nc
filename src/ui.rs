@@ -1451,6 +1451,10 @@ pub struct App {
     /// CYCLE START refused (page other than MEMORY / MDI): message and when (#20).
     start_note: Option<(String, Instant)>,
     report_note: Option<ReportNote>,
+    /// DRY RUN running: Z offset above the work zero (mm) (#31).
+    dry_run: Option<f64>,
+    /// DRY RUN asked, waiting for the start checks (travel confirmation...).
+    pending_dry: Option<f64>,
     /// The rotary axes have their own row under the jog pad (this frame).
     jog_rot_row: bool,
 
@@ -1627,6 +1631,8 @@ impl App {
             jog_note: None,
             start_note: None,
             report_note: None,
+            dry_run: None,
+            pending_dry: None,
             jog_rot_row: false,
             exec_seg: 0,
             exec_line: None,
@@ -2012,6 +2018,11 @@ impl App {
     }
 
     fn limit_check(&self) -> Option<String> {
+        self.limit_check_dz(0.0)
+    }
+
+    /// Travel check with the program raised by `dz_mm` in Z (DRY RUN).
+    fn limit_check_dz(&self, dz_mm: f64) -> Option<String> {
         let p = self.prog.as_ref()?;
         if !p.an.has_motion {
             return None;
@@ -2019,8 +2030,9 @@ impl App {
         let inch = self.settings.inch;
         let mut v = Vec::new();
         for k in 0..3 {
-            let lo = p.an.min[k] + self.st.wco[k];
-            let hi = p.an.max[k] + self.st.wco[k];
+            let dz = if k == 2 { dz_mm } else { 0.0 };
+            let lo = p.an.min[k] + self.st.wco[k] + dz;
+            let hi = p.an.max[k] + self.st.wco[k] + dz;
             if lo < self.settings.env_min[k] - 0.001 || hi > self.settings.env_max[k] + 0.001 {
                 v.push(t!(
                     "{} : programme de {} à {} (machine), course de {} à {}", "{}: program from {} to {} (machine), travel from {} to {}",
@@ -2159,7 +2171,15 @@ impl App {
         let lines = p.clean.clone();
         let first_seg = p.an.segs.iter().position(|sg| sg.line as usize >= start).unwrap_or(p.an.segs.len());
         self.send_opts();
-        self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: 0.0 });
+        // DRY RUN asked (#31): only for a start of the MEMORY program
+        let dz = self.pending_dry.take().filter(|_| start == 0).unwrap_or(0.0);
+        self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: dz });
+        self.dry_run = (dz > 0.0).then_some(dz);
+        if dz > 0.0 {
+            let m = t!("DRY RUN : Z +{} {} au-dessus du zéro pièce", "DRY RUN: Z +{} {} above the work zero", fmt_len(dz, self.settings.inch), ulabel(self.settings.inch));
+            self.log(format!("[{m}]"));
+            self.hist("PROGRAMME", 0, m);
+        }
         self.streaming = true;
         self.paused = false;
         self.sent = start;
@@ -2210,6 +2230,13 @@ impl App {
             }
             return;
         }
+        self.pending_dry = None;
+        self.start_memory();
+    }
+
+    /// Start of the MEMORY program (CYCLE START or DRY RUN): warm-up proposal, travel
+    /// check, then the program. A DRY RUN asked (`pending_dry`) goes with it.
+    fn start_memory(&mut self) {
         if !self.streaming && self.routine.is_none() && self.prog.is_some() && self.st.state == "Idle" {
             if self.warmup_needed() {
                 let h = self.settings.warmup_after_h;
@@ -2228,7 +2255,7 @@ impl App {
                 self.confirm = Some(Confirm { title: t!("Réchauffement de la broche", "Spindle warm-up"), text, action: ConfirmAct::Warmup });
                 return;
             }
-            if let Some(w) = self.limit_check() {
+            if let Some(w) = self.limit_check_dz(self.pending_dry.unwrap_or(0.0)) {
                 self.confirm = Some(Confirm {
                     title: tr("Attention : course machine").into(),
                     text: t!("{w}\n\nLe programme dépasse la course définie dans SETTING\n(calcul fait avec l'origine pièce active).\n\nDémarrer quand même ?", "{w}\n\nThe program exceeds the travel set in SETTING\n(computed with the active work offset).\n\nStart anyway?"),
@@ -2239,6 +2266,35 @@ impl App {
                 self.start_file(0, vec![], t);
             }
         }
+    }
+
+    /// DRY RUN (#31): the MEMORY program with every absolute Z raised by `dz_mm` above
+    /// the work zero. Refused when the program sets an origin from the position.
+    fn start_dry(&mut self, dz_mm: f64) {
+        if let Some(w) = self.dry_block() {
+            self.log(format!("[{w}]"));
+            self.hist("PROGRAMME", 0, w.clone());
+            self.start_note = Some((w, Instant::now()));
+            return;
+        }
+        self.pending_dry = Some(dz_mm);
+        self.start_memory();
+    }
+
+    /// Lines that would store a wrong origin during a DRY RUN: G38.x, G10, G92.
+    fn dry_block(&self) -> Option<String> {
+        let p = self.prog.as_ref()?;
+        let (i, code) = p.clean.iter().enumerate().find_map(|(i, l)| {
+            gcode::words(l).iter().find_map(|(c, v)| {
+                let g = (v * 10.0).round() as i32;
+                (*c == 'G' && (matches!(g, 382..=385 | 100 | 920 | 921 | 922 | 923))).then(|| (i, format!("G{}", gcode_num(*v))))
+            })
+        })?;
+        Some(t!(
+            "DRY RUN impossible : {code} à la ligne {} (origine calculée à partir de la position, elle serait fausse du décalage)",
+            "DRY RUN not possible: {code} at line {} (origin computed from the position, it would be off by the offset)",
+            i + 1
+        ))
     }
 
     /// CYCLE START during an operator pause: return to the pause point (after a
@@ -2858,9 +2914,14 @@ impl App {
                 self.op_pause = None;
                 self.pause_asked = false;
                 self.log(format!("[{msg}]"));
+                // a DRY RUN is not a part (#31)
+                let dry = self.dry_run.take().is_some();
+                if dry && ok {
+                    self.hist("PROGRAMME", 0, t!("DRY RUN terminé (pas compté comme pièce)", "DRY RUN finished (not counted as a part)"));
+                }
                 if ok {
                     // one part only if the program really ends on M30 / M2
-                    if let Some(p) = self.prog.as_ref().filter(|p| p.clean.iter().any(|l| gcode::has_m(l, 30.0) || gcode::has_m(l, 2.0))) {
+                    if let Some(p) = self.prog.as_ref().filter(|p| !dry && p.clean.iter().any(|l| gcode::has_m(l, 30.0) || gcode::has_m(l, 2.0))) {
                         let name = p.name.clone();
                         self.shop.part_done(&name);
                         self.settings.parts = self.shop.parts;
@@ -2906,6 +2967,8 @@ impl App {
                 self.hist("ERREUR", code, t);
             }
             Event::Reset => {
+                self.dry_run = None;
+                self.pending_dry = None;
                 self.op_pause = None;
                 self.pause_asked = false;
                 self.exec_line = None;
@@ -2943,6 +3006,8 @@ impl App {
                 self.routine = None;
                 self.st = Status::default();
                 self.conn_name.clear();
+                self.dry_run = None;
+                self.pending_dry = None;
                 // the error that caused it (just before), not an old one of the session
                 self.conn_error = self.last_error.take().filter(|(_, t)| t.elapsed() < Duration::from_secs(2)).map(|(e, _)| e);
                 self.log(tr("[Déconnecté]"));
@@ -3423,6 +3488,8 @@ impl App {
                                     }
                                 }
                                 ConfirmAct::Warmup => {
+                                    // the DRY RUN is asked again after the warm-up
+                                    self.pending_dry = None;
                                     let steps = self.warmup_steps();
                                     self.hist("BROCHE", 0, t!("Réchauffement lancé", "Warm-up started"));
                                     self.start_routine(t!("RÉCHAUFFEMENT BROCHE", "SPINDLE WARM-UP"), Self::warmup_routine(&steps), false);
@@ -3586,7 +3653,7 @@ impl App {
                     self.confirm = None;
                     self.warmup_skipped = true;
                     self.hist("BROCHE", 0, t!("Réchauffement ignoré par l'opérateur", "Warm-up skipped by the operator"));
-                    self.cycle_start();
+                    self.start_memory();
                 }
                 UiAct::MaintDone(i) => {
                     if let Some(name) = self.shop.maint.get(i).map(|m| m.name.clone()) {
@@ -9127,6 +9194,66 @@ mod tests {
         app.lp_scan();
         assert!(app.lp.marked.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #31 DRY RUN: connected app with this program in MEMORY, wide travel.
+    fn dry_app(prog: &str) -> (App, std::sync::mpsc::Receiver<Cmd>) {
+        let mut app = test_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.st.state = "Idle".into();
+        app.settings.env_min = [-1000.0; 3];
+        app.settings.env_max = [1000.0; 3];
+        app.screen = Screen::Memory;
+        app.load_text("p.nc".into(), None, prog);
+        (app, rx)
+    }
+
+    fn sent_shift(rx: &std::sync::mpsc::Receiver<Cmd>) -> Option<f64> {
+        rx.try_iter().find_map(|c| if let Cmd::StartFile { z_shift, .. } = c { Some(z_shift) } else { None })
+    }
+
+    #[test]
+    fn dry_run_refuse_palpage() {
+        let (mut app, rx) = dry_app("G21 G90\nG38.2 Z-10 F50\nG10 L20 P1 Z0\nM30");
+        app.start_dry(5.0);
+        assert!(!app.streaming && sent_shift(&rx).is_none(), "refused");
+        assert!(app.history.iter().any(|h| h.text.contains("G38")), "reason given");
+    }
+
+    #[test]
+    fn dry_run_course() {
+        let (mut app, _rx) = dry_app("G21 G90\nG0 Z-1\nM30");
+        app.settings.env_max[2] = 0.0;
+        assert!(app.limit_check_dz(0.0).is_none());
+        assert!(app.limit_check_dz(5.0).is_some_and(|w| w.contains('Z')), "Z max + 5 above the travel");
+    }
+
+    #[test]
+    fn dry_run_reset_normal() {
+        let (mut app, rx) = dry_app("G21 G90\nG0 Z5\nM30");
+        app.start_dry(5.0);
+        assert_eq!(sent_shift(&rx), Some(5.0));
+        assert_eq!(app.dry_run, Some(5.0));
+        assert!(app.history.iter().any(|h| h.text.contains("DRY RUN")));
+        app.on_event(Event::Reset);
+        app.streaming = false;
+        assert_eq!(app.dry_run, None);
+        app.cycle_start();
+        assert_eq!(sent_shift(&rx), Some(0.0), "normal CYCLE START after the RESET");
+    }
+
+    #[test]
+    fn dry_run_pas_de_piece() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21 G91\nG1 X1 F3000\nG1 X-1\nM30");
+        app.settings.env_min = [-1000.0; 3];
+        app.settings.env_max = [1000.0; 3];
+        let parts = app.shop.parts;
+        app.start_dry(5.0);
+        assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "end");
+        assert_eq!(app.shop.parts, parts, "a dry run is not a part");
+        assert_eq!(app.dry_run, None);
     }
 
     /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
