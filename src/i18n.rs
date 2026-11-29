@@ -516,6 +516,7 @@ const TABLE: &[(&str, &str)] = &[
     ("toucher une ligne = départ (ligne N)", "tap a line = start (line N)"),
     ("variables et expressions (#, [ ]) non supportées par GRBL", "variables and expressions (#, [ ]) not supported by GRBL"),
     ("zigzag : les passes alternent avalant et opposition", "zigzag: passes alternate climb and conventional"),
+    ("pas de homing : départ et fin au Z sécuritaire seulement, pas en haut de la machine (attention aux brides)", "no homing: start and end at the safe Z only, not at the top of the machine (watch the clamps)"),
     ("· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer", "· drag: rotate · 2 fingers: zoom · double tap: fit"),
     ("ÉCOULÉ", "ELAPSED"),
     ("Échap", "Esc"),

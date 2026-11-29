@@ -474,6 +474,21 @@ const KINDS: [&str; 8] = [
 ];
 
 impl App {
+    /// Top of the machine Z for the VPS programs (#24), in program units: the homed
+    /// position (-$27). None without homing ($22 = 0) or with Z homing downwards ($23):
+    /// machine coordinates don't say where the top is then. Settings not read yet
+    /// (offline): homing assumed, with the usual 1 mm pull-off.
+    pub(super) fn vps_z_top(&self) -> Option<f64> {
+        if self.grbl.get(&22).is_some_and(|v| *v == 0.0) {
+            return None;
+        }
+        if self.grbl.get(&23).is_some_and(|v| (*v as u32) & 4 != 0) {
+            return None;
+        }
+        let pull = self.grbl.get(&27).copied().filter(|v| *v >= 0.0).unwrap_or(1.0);
+        Some(-pull / if self.vps_c.inch { 25.4 } else { 1.0 })
+    }
+
     /// Changes the template units (all dimensions and feeds are converted).
     pub(super) fn vps_set_inch(&mut self, inch: bool) {
         if self.vps_c.inch == inch {
@@ -642,6 +657,7 @@ impl App {
         }
 
         // --- Generation (cached as long as nothing changes)
+        self.vps_c.z_top = self.vps_z_top();
         let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
         let key = format!("{:?}|{:?}", self.vps_tpls[kind], self.vps_c);
         if self.vps_cache.as_ref().map_or(true, |(k, _, _)| *k != key) {

@@ -8982,6 +8982,25 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Cmd::Realtime(b)) if b == rt::CYCLE_START), "HOLD resumed");
     }
 
+    /// #24: top of the machine for the VPS programs, from the board settings.
+    #[test]
+    fn vps_z_haut_selon_reglages() {
+        let mut app = test_app();
+        assert_eq!(app.vps_z_top(), Some(-1.0), "offline: homing assumed, 1 mm pull-off");
+        app.grbl.insert(22, 1.0);
+        app.grbl.insert(27, 2.0);
+        assert_eq!(app.vps_z_top(), Some(-2.0), "homed position = -$27");
+        app.vps_c.inch = true;
+        assert!((app.vps_z_top().unwrap() + 2.0 / 25.4).abs() < 1e-12, "inch program");
+        app.vps_c.inch = false;
+        app.grbl.insert(23, 4.0);
+        assert_eq!(app.vps_z_top(), None, "Z homes downwards: top unknown");
+        app.grbl.insert(23, 3.0);
+        assert_eq!(app.vps_z_top(), Some(-2.0), "X and Y inverted only");
+        app.grbl.insert(22, 0.0);
+        assert_eq!(app.vps_z_top(), None, "no homing");
+    }
+
     /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
     #[test]
     fn pas_de_streaming_en_wifi() {

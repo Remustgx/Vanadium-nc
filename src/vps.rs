@@ -39,6 +39,9 @@ pub struct Common {
     pub climb: bool,
     /// Program in inches (G20) rather than mm (G21).
     pub inch: bool,
+    /// Top of the machine Z (G53, program units, homed position = -$27): the tool goes
+    /// up there before the first X Y move and at the end (#24). None: no homing.
+    pub z_top: Option<f64>,
 }
 
 impl Default for Common {
@@ -56,6 +59,7 @@ impl Default for Common {
             wcs: 1,
             climb: true,
             inch: false,
+            z_top: Some(-1.0),
         }
     }
 }
@@ -167,6 +171,7 @@ impl Common {
             depth: self.depth * k,
             step_z: self.step_z * k,
             safe_z: self.safe_z * k,
+            z_top: self.z_top.map(|z| z * k),
             ..self.clone()
         }
     }
@@ -790,6 +795,13 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
         ));
     }
     o.raw("(Genere pour GRBL : G0 G1 G2 G3 seulement, compensation calculee)");
+    // top of the machine (#24): G53 only means something after a homing
+    let top = c.z_top.map(|z| format!("G53 G0 Z{}", o.num(z)));
+    if top.is_none() {
+        warn.push(tr("pas de homing : départ et fin au Z sécuritaire seulement, pas en haut de la machine (attention aux brides)").into());
+    } else {
+        o.raw("(Depart et fin en haut de la machine : G53, exige le homing)");
+    }
     for w in &warn {
         o.raw(format!("(Note : {})", w.replace(['(', ')'], "")));
     }
@@ -797,9 +809,21 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
     o.raw(format!("G{}", 53 + c.wcs));
     o.raw(format!("T{} M6", c.tool));
     o.raw(format!("S{} M3", c.rpm.round()));
-    o.raw(format!("G0 Z{}", o.num(c.safe_z)));
-    o.lines.extend(body.lines);
-    o.raw(format!("G0 Z{}", o.num(c.safe_z)));
+    let safe = format!("G0 Z{}", o.num(c.safe_z));
+    let mut body = body.lines.into_iter().peekable();
+    if let Some(t) = &top {
+        // up first, then X Y at the top, then down to the safe Z
+        o.raw(t.clone());
+        if let Some(xy) = body.next_if(|l| l.starts_with("G0") && !l.contains('Z')) {
+            o.raw(xy);
+        }
+    }
+    o.raw(safe.clone());
+    o.lines.extend(body);
+    o.raw(safe);
+    if let Some(t) = top {
+        o.raw(t);
+    }
     o.raw("M5");
     o.raw("M30");
     Ok(Generated { lines: o.lines, warnings: warn })
@@ -887,6 +911,40 @@ mod tests {
             assert!(close(an.min[2], -3.0), "{} : Z min {}", t.name(), an.min[2]);
             assert!(close(an.max[2], 5.0), "{} : Z max {}", t.name(), an.max[2]);
         }
+    }
+
+    /// #24: Z up to the top of the machine (G53) first, then X Y at that height, then
+    /// down to the safe Z; at the end back to the top before M5 / M30.
+    #[test]
+    fn z_haut_machine_avant_xy() {
+        let c = Common { z_top: Some(-1.0), ..common() };
+        for t in Template::defaults() {
+            let g = generate(&t, &c).unwrap();
+            let l = &g.lines;
+            let n = t.name();
+            let top = l.iter().position(|x| x == "G53 G0 Z-1").unwrap_or_else(|| panic!("{n} : pas de G53 G0 Z-1 au début {l:?}"));
+            let spindle = l.iter().position(|x| x == "S12000 M3").unwrap();
+            assert!(spindle < top, "{n} : broche puis Z haut");
+            let first = &l[top + 1];
+            assert!(first.starts_with("G0") && (first.contains('X') || first.contains('Y')) && !first.contains('Z'), "{n} : X Y d'abord, en haut : {first}");
+            assert_eq!(l[top + 2], "G0 Z5", "{n} : puis descente au Z sécuritaire");
+            assert_eq!(l[l.len() - 4..], ["G0 Z5", "G53 G0 Z-1", "M5", "M30"].map(String::from), "{n} : fin en haut");
+            // nothing moves in X Y before the tool is at the top
+            assert!(!l[..top].iter().any(|x| gcode::clean_line(x).contains(['X', 'Y'])), "{n}");
+        }
+    }
+
+    /// No homing ($22 = 0): machine coordinates mean nothing, the safe Z stays,
+    /// with a warning.
+    #[test]
+    fn sans_homing_pas_de_g53() {
+        let c = Common { z_top: None, ..common() };
+        let t = Template::defaults().remove(0);
+        let g = generate(&t, &c).unwrap();
+        assert!(!g.lines.iter().any(|x| x.contains("G53")), "{:?}", g.lines);
+        assert!(g.warnings.iter().any(|w| w.contains("homing")), "{:?}", g.warnings);
+        let spindle = g.lines.iter().position(|x| x == "S12000 M3").unwrap();
+        assert_eq!(g.lines[spindle + 1], "G0 Z5");
     }
 
     #[test]
