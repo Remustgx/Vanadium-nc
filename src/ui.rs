@@ -644,10 +644,14 @@ enum BrowseFor {
 struct UpdateState {
     started: bool,
     checking: Option<std::sync::mpsc::Receiver<Result<update::Latest, String>>>,
-    installing: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+    installing: Option<std::sync::mpsc::Receiver<update::Progress>>,
     /// Latest release seen on GitHub.
     latest: Option<update::Latest>,
     status: String,
+    /// Step of the install being done (text, download part 0-1).
+    step: Option<(String, Option<f32>)>,
+    /// Failed install: the error and what to do, shown until OK.
+    failed: Option<String>,
 }
 
 impl UpdateState {
@@ -1693,6 +1697,12 @@ impl App {
             app.vps_set_inch(true);
         }
         app.units_seen = app.settings.inch;
+        // started by an update: say it worked (console line shown on the startup screen too)
+        if let Some(m) = update::updated_note(std::env::var(update::UPDATED_FROM).ok().as_deref()) {
+            app.log(m.clone());
+            app.hist("SYSTÈME", 0, m.clone());
+            app.report_note = Some(ReportNote { text: m, url: String::new(), at: Instant::now() });
+        }
         if !app.settings.port.is_empty() {
             app.port = app.settings.port.clone();
         }
@@ -8320,9 +8330,12 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let job = l.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(update::install(&job));
+            let r = update::install(&job, &tx);
+            let _ = tx.send(update::Progress::Done(r));
         });
         self.upd.installing = Some(rx);
+        self.upd.failed = None;
+        self.upd.step = Some((t!("Préparation…", "Preparing…"), None));
         self.upd.status = t!("Téléchargement et installation de {}…", "Downloading and installing {}…", l.version);
         self.log(format!("[{}]", self.upd.status));
     }
@@ -8355,25 +8368,80 @@ impl App {
                 Err(_) => self.upd.checking = None,
             }
         }
+        let mut done = None;
         if let Some(rx) = &self.upd.installing {
-            match rx.try_recv() {
-                Ok(Ok(exe)) => {
-                    self.upd.installing = None;
-                    // settings saved, new program started, this one quits
-                    let _ = config::save(&self.settings, &self.tools);
-                    match update::restart(&exe) {
-                        Ok(()) => std::process::exit(0),
-                        Err(e) => self.upd.status = t!("Installé, mais redémarrage impossible ({e}) : relance le programme.", "Installed, but restart failed ({e}): start the program again."),
+            loop {
+                match rx.try_recv() {
+                    Ok(update::Progress::Step { text, frac }) => self.upd.step = Some((text, frac)),
+                    Ok(update::Progress::Done(r)) => {
+                        done = Some(r);
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        ctx.request_repaint_after(Duration::from_millis(250));
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        done = Some(Err("update thread stopped".into()));
+                        break;
                     }
                 }
-                Ok(Err(e)) => {
-                    self.upd.installing = None;
-                    self.upd.status = t!("Mise à jour impossible : {e}", "Update failed: {e}");
-                    self.log(format!("[{}]", self.upd.status));
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(300)),
-                Err(_) => self.upd.installing = None,
             }
+        }
+        match done {
+            Some(Ok(exe)) => {
+                self.upd.step = Some((t!("✅ Installé : redémarrage…", "✅ Installed: restarting…"), Some(1.0)));
+                // settings saved, new program started, this one quits
+                let _ = config::save(&self.settings, &self.tools);
+                match update::restart(&exe) {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => {
+                        self.upd.installing = None;
+                        self.upd.step = None;
+                        let e = t!("Installé, mais redémarrage impossible ({e}) : relance le programme.", "Installed, but restart failed ({e}): start the program again.");
+                        self.upd.status = e.clone();
+                        self.upd.failed = Some(e);
+                    }
+                }
+            }
+            Some(Err(e)) => {
+                self.upd.installing = None;
+                self.upd.step = None;
+                self.upd.status = t!("Mise à jour impossible : {e}", "Update failed: {e}");
+                self.log(format!("[{}]", self.upd.status));
+                self.upd.failed = Some(format!("{e}\n\n{}", update::failure_help(&e)));
+            }
+            None => {}
+        }
+    }
+
+    /// UPDATE window: steps and progress bar, then the failure with what to do.
+    fn update_window(&mut self, ctx: &egui::Context) {
+        if self.upd.installing.is_none() && self.upd.failed.is_none() {
+            return;
+        }
+        let mut ok = false;
+        egui::Window::new(RichText::new(t!("MISE À JOUR", "UPDATE")).size(18.0).strong())
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                if let Some(f) = &self.upd.failed {
+                    ui.label(RichText::new(t!("❌ Échec de la mise à jour", "❌ Update failed")).size(18.0).strong().color(theme::ETAT_ALARME));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(f).color(TEXT));
+                    ui.add_space(10.0);
+                    ok = tc::btn(ui, "OK", vec2(120.0, 50.0), CARD_HI, true).clicked();
+                } else if let Some((text, frac)) = &self.upd.step {
+                    ui.label(RichText::new(text).size(16.0).color(TEXT));
+                    ui.add_space(6.0);
+                    let bar = egui::ProgressBar::new(frac.unwrap_or(0.0)).desired_width(500.0);
+                    ui.add(if frac.is_some() { bar.show_percentage() } else { bar.animate(true) });
+                }
+            });
+        if ok {
+            self.upd.failed = None;
         }
     }
 
@@ -8764,6 +8832,7 @@ impl App {
 
     fn windows(&mut self, ctx: &egui::Context, a: &mut Acts) {
         self.report_window(ctx, a);
+        self.update_window(ctx);
         self.import_window(ctx, a);
         let mut close_browser = false;
         if let Some(b) = &mut self.browser {
@@ -9342,6 +9411,25 @@ mod tests {
         assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "end");
         assert_eq!(app.shop.parts, parts, "a dry run is not a part");
         assert_eq!(app.dry_run, None);
+    }
+
+    /// Update: the steps and the download progress are shown; a failure stays on screen
+    /// with what to do.
+    #[test]
+    fn mise_a_jour_progression_et_echec() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.upd.started = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.upd.installing = Some(rx);
+        tx.send(update::Progress::Step { text: "Téléchargement".into(), frac: Some(0.5) }).unwrap();
+        app.poll_update(&ctx);
+        assert_eq!(app.upd.step.as_ref().map(|(t, f)| (t.as_str(), *f)), Some(("Téléchargement", Some(0.5))));
+        tx.send(update::Progress::Done(Err("curl: (6) Could not resolve host: github.com".into()))).unwrap();
+        app.poll_update(&ctx);
+        assert!(app.upd.installing.is_none());
+        let f = app.upd.failed.as_deref().expect("failure kept on screen");
+        assert!(f.contains("Could not resolve") && f.contains("internet"), "{f}");
     }
 
     /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
