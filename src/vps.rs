@@ -98,6 +98,19 @@ pub enum Side {
     OnLine,
 }
 
+/// Toolpath of the facing (#33).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FacePattern {
+    /// Back and forth along X.
+    ZigzagX,
+    /// Back and forth along Y.
+    ZigzagY,
+    /// Every pass towards +X, rapid back above the material.
+    OneWayX,
+    /// Rectangles closing in from the outside, the middle finished in zigzag.
+    Spiral,
+}
+
 /// How the holes of a drilling template are made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Drill {
@@ -111,7 +124,7 @@ pub enum Drill {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
     /// Zigzag facing along X, from (x, y) over len × wid; stepover in %.
-    Face { x: f64, y: f64, len: f64, wid: f64, overlap: f64 },
+    Face { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, overlap: f64, pattern: FacePattern },
     /// Rectangular pocket len (X) × wid (Y), corner radius, stepover in %.
     RectPocket { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, corner_r: f64, overlap: f64 },
     /// Circular pocket centered on (x, y), helical or plunge entry.
@@ -163,7 +176,7 @@ impl Template {
     /// Default templates (in mm).
     pub fn defaults() -> Vec<Template> {
         vec![
-            Template::Face { x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0 },
+            Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::ZigzagX },
             Template::RectPocket { anchor: Anchor::LowerLeft, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 },
             Template::CircPocket { x: 0.0, y: 0.0, dia: 30.0, helix: true, overlap: 50.0 },
             Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::Outside },
@@ -455,6 +468,57 @@ impl Out {
     }
 }
 
+/// Rows from `lo` to `hi` (both included) at most `step` apart; one row in the middle
+/// when the range is empty (part narrower than the tool).
+fn rows(lo: f64, hi: f64, step: f64) -> Vec<f64> {
+    if hi <= lo {
+        return vec![(lo + hi) / 2.0];
+    }
+    let n = ((hi - lo) / step - 1e-9).ceil().max(1.0) as usize;
+    (0..=n).map(|k| lo + (hi - lo) * k as f64 / n as f64).collect()
+}
+
+/// Point (along, across) of a pass in X (along_x) or in Y.
+fn pt(along_x: bool, a: f64, b: f64) -> (f64, f64) {
+    if along_x {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// Facing passes from `a0` to `a1` on each row, entering from outside the part:
+/// zigzag, or every pass in the same direction with a rapid back above the material.
+#[allow(clippy::too_many_arguments)] // the shape of the passes and the two Z levels
+fn passes(o: &mut Out, c: &Common, along_x: bool, a0: f64, a1: f64, rows: &[f64], one_way: bool, prev: f64, z: f64) {
+    for (k, &row) in rows.iter().enumerate() {
+        let (from, to) = if one_way || k % 2 == 0 { (a0, a1) } else { (a1, a0) };
+        let (fx, fy) = pt(along_x, from, row);
+        if k == 0 || one_way {
+            if k > 0 {
+                o.g0(None, None, Some(prev + clearance(c)));
+            }
+            o.g0(Some(fx), Some(fy), None);
+            plunge_to(o, c, prev, z);
+        } else {
+            o.g1(Some(fx), Some(fy), None, c.feed);
+        }
+        let (tx, ty) = pt(along_x, to, row);
+        o.g1(Some(tx), Some(ty), None, c.feed);
+    }
+}
+
+/// Zigzag at the current depth (already down), from `a0` to `a1` on each row.
+fn fill(o: &mut Out, c: &Common, along_x: bool, a0: f64, a1: f64, rows: &[f64]) {
+    for (k, &row) in rows.iter().enumerate() {
+        let (from, to) = if k % 2 == 0 { (a0, a1) } else { (a1, a0) };
+        let (fx, fy) = pt(along_x, from, row);
+        o.g1(Some(fx), Some(fy), None, c.feed);
+        let (tx, ty) = pt(along_x, to, row);
+        o.g1(Some(tx), Some(ty), None, c.feed);
+    }
+}
+
 /// Small clearance above an already machined floor (1 mm or 0.04 in), never more than the safe Z.
 fn clearance(c: &Common) -> f64 {
     (if c.inch { 0.04f64 } else { 1.0 }).min(c.safe_z)
@@ -577,30 +641,56 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
     let mut body = Out::new(c.inch);
     body.pos = [f64::NAN, f64::NAN, c.safe_z];
     match *t {
-        Template::Face { x, y, len, wid, overlap } => {
+        Template::Face { anchor, x, y, len, wid, overlap, pattern } => {
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
             let over = 0.1 * c.tool_dia;
-            let (lo, hi) = (y + r - over, y + wid - r + over);
-            let rows: Vec<f64> = if hi <= lo {
-                vec![y + wid / 2.0]
-            } else {
-                let n = ((hi - lo) / step - 1e-9).ceil().max(1.0) as usize;
-                (0..=n).map(|k| lo + (hi - lo) * k as f64 / n as f64).collect()
-            };
-            let x0 = x - r - over;
-            let x1 = x + len + r + over;
-            warn.push(tr("zigzag : les passes alternent avalant et opposition").into());
+            let (fx, fy) = rect_origin(anchor, x, y, len, wid);
+            // tool center: passes from outside to outside, rows from edge to edge
+            let (xa, xb) = (fx - r - over, fx + len + r + over);
+            let (ya, yb) = (fy - r - over, fy + wid + r + over);
+            let rows_y = rows(fy + r - over, fy + wid - r + over, step);
+            let rows_x = rows(fx + r - over, fx + len - r + over, step);
+            if matches!(pattern, FacePattern::ZigzagX | FacePattern::ZigzagY) {
+                warn.push(tr("zigzag : les passes alternent avalant et opposition").into());
+            }
             let mut prev = 0.0;
             for &z in &levels {
                 body.g0(None, None, Some(c.safe_z));
-                body.g0(Some(x0), Some(rows[0]), None);
-                plunge_to(&mut body, c, prev, z);
-                for (k, &ry) in rows.iter().enumerate() {
-                    let (from, to) = if k % 2 == 0 { (x0, x1) } else { (x1, x0) };
-                    body.g1(Some(from), Some(ry), None, c.feed);
-                    body.g1(Some(to), None, None, c.feed);
+                match pattern {
+                    FacePattern::ZigzagX => passes(&mut body, c, true, xa, xb, &rows_y, false, prev, z),
+                    FacePattern::ZigzagY => passes(&mut body, c, false, ya, yb, &rows_x, false, prev, z),
+                    FacePattern::OneWayX => passes(&mut body, c, true, xa, xb, &rows_y, true, prev, z),
+                    FacePattern::Spiral => {
+                        // outer ring close enough to the edges for the tool to reach the
+                        // corners too (√2 × inset ≤ r)
+                        let inset = (r - over).min(0.65 * r);
+                        let (mut lx, mut ly) = (fx + inset, fy + inset);
+                        let (mut hx, mut hy) = ((fx + len - inset).max(lx), (fy + wid - inset).max(ly));
+                        // enter from outside the part, then rings closing in
+                        body.g0(Some(xa), Some(ly), None);
+                        plunge_to(&mut body, c, prev, z);
+                        body.g1(Some(lx), Some(ly), None, c.feed);
+                        loop {
+                            let corners = if c.climb { [(hx, ly), (hx, hy), (lx, hy), (lx, ly)] } else { [(lx, hy), (hx, hy), (hx, ly), (lx, ly)] };
+                            for (px, py) in corners {
+                                body.g1(Some(px), Some(py), None, c.feed);
+                            }
+                            let (nlx, nly, nhx, nhy) = (lx + step, ly + step, hx - step, hy - step);
+                            if nhx - nlx < 1e-9 || nhy - nly < 1e-9 {
+                                break;
+                            }
+                            body.g1(Some(nlx), Some(nly), None, c.feed);
+                            (lx, ly, hx, hy) = (nlx, nly, nhx, nhy);
+                        }
+                        // the middle left inside the last ring: zigzag along its longer side
+                        if hx - lx >= hy - ly {
+                            fill(&mut body, c, true, lx, hx, &rows(ly, hy, step));
+                        } else {
+                            fill(&mut body, c, false, ly, hy, &rows(lx, hx, step));
+                        }
+                    }
                 }
                 prev = z;
             }
@@ -1125,7 +1215,7 @@ mod tests {
 
     #[test]
     fn surfacage_couvre_la_zone() {
-        let t = Template::Face { x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0 };
+        let t = Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::ZigzagX };
         let c = Common { depth: 0.5, step_z: 0.5, ..common() };
         let g = generate(&t, &c).unwrap();
         let (mn, mx) = feed_box(&g, -0.5);
@@ -1137,6 +1227,51 @@ mod tests {
         ys.sort_by(f64::total_cmp);
         ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         assert!(ys.windows(2).all(|w| w[1] - w[0] <= 4.2 + 1e-6), "{ys:?}");
+    }
+
+    /// Every point of the face is under the tool (radius r) at the final depth.
+    fn face_covered(g: &Generated, z: f64, x0: f64, y0: f64, len: f64, wid: f64, r: f64) -> Result<(), String> {
+        let an = gcode::analyze(&clean(g), 3000.0);
+        let segs: Vec<_> = an.segs.iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4).collect();
+        let dist = |px: f64, py: f64, a: [f64; 2], b: [f64; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 < 1e-12 { 0.0 } else { (((px - a[0]) * dx + (py - a[1]) * dy) / l2).clamp(0.0, 1.0) };
+            ((px - a[0] - t * dx).powi(2) + (py - a[1] - t * dy).powi(2)).sqrt()
+        };
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let (px, py) = (x0 + len * i as f64 / 40.0, y0 + wid * j as f64 / 40.0);
+                let near = segs.iter().any(|s| dist(px, py, [s.a[0] as f64, s.a[1] as f64], [s.b[0] as f64, s.b[1] as f64]) <= r + 1e-6);
+                if !near {
+                    return Err(format!("({px:.2}, {py:.2}) not machined"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// #33: 4 facing toolpaths, all covering the whole face; 9 X Y references.
+    #[test]
+    fn surfacage_parcours() {
+        let c = Common { depth: 0.5, step_z: 0.5, ..common() };
+        for pat in [FacePattern::ZigzagX, FacePattern::ZigzagY, FacePattern::OneWayX, FacePattern::Spiral] {
+            for (len, wid, ovl) in [(100.0, 60.0, 30.0), (37.0, 23.0, 10.0), (8.0, 50.0, 50.0)] {
+                let t = Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len, wid, overlap: ovl, pattern: pat };
+                let g = generate(&t, &c).unwrap();
+                face_covered(&g, -0.5, 0.0, 0.0, len, wid, 3.0).unwrap_or_else(|e| panic!("{pat:?} {len}x{wid} {ovl}%: {e}"));
+            }
+        }
+        let an = |t: &Template| gcode::analyze(&clean(&generate(t, &c).unwrap()), 3000.0);
+        // one way: every feed move along X goes towards +X
+        let ow = Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::OneWayX };
+        assert!(an(&ow).segs.iter().filter(|s| !s.rapid && s.a[1] == s.b[1] && s.a[0] != s.b[0]).all(|s| s.b[0] > s.a[0]));
+        // zigzag Y: passes along Y
+        let zy = Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::ZigzagY };
+        assert!(an(&zy).segs.iter().filter(|s| !s.rapid && s.a[0] == s.b[0] && s.a[1] != s.b[1]).count() > 10);
+        // reference: the face centered on (0, 0)
+        let ce = Template::Face { anchor: Anchor::Center, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::Spiral };
+        face_covered(&generate(&ce, &c).unwrap(), -0.5, -50.0, -30.0, 100.0, 60.0, 3.0).unwrap();
     }
 
     #[test]

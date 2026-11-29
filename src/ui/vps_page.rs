@@ -66,8 +66,10 @@ fn row_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, v: &mut T, op
     ui.label(label);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
+        // 4 choices and more: narrower, they must fit in the form column
+        let w = if opts.len() > 3 { 98.0 } else { 120.0 };
         for (val, t) in opts {
-            tc::choice(ui, v, *val, t, vec2(120.0, 40.0));
+            tc::choice(ui, v, *val, t, vec2(w, 40.0));
         }
     });
     ui.end_row();
@@ -211,24 +213,46 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
     // room for the dimension texts, smaller when the sketch is small
     let pad = (rect.width().min(rect.height()) * 0.28).clamp(30.0, 70.0);
     match *t {
-        Template::Face { x, y, len, wid, .. } => {
-            let m = Map::fit(rect, [x, y], [x + len, y + wid], pad);
-            let rr = rrect(&m, x, y, x + len, y + wid);
+        Template::Face { anchor, x, y, len, wid, pattern, .. } => {
+            let (x0, y0) = vps::rect_origin(anchor, x, y, len, wid);
+            let m = Map::fit(rect, [x0, y0], [x0 + len, y0 + wid], pad);
+            let rr = rrect(&m, x0, y0, x0 + len, y0 + wid);
             p.rect_filled(rr, 2.0, CUT.gamma_multiply(0.7));
             p.rect_stroke(rr, 2.0, Stroke::new(1.5_f32, EDGE));
-            // indicative zigzag
-            let rows = 6;
-            let mut pts = vec![];
-            for k in 0..=rows {
-                let yy = y + wid * k as f64 / rows as f64;
-                let (a, b) = if k % 2 == 0 { (x, x + len) } else { (x + len, x) };
-                pts.push(m.p(a, yy));
-                pts.push(m.p(b, yy));
+            // indicative toolpath of the chosen pattern
+            let line = Stroke::new(1.0_f32, Color32::WHITE.gamma_multiply(0.35));
+            let nr = 6;
+            let f = |k: usize| k as f64 / nr as f64;
+            match pattern {
+                FacePattern::Spiral => {
+                    for k in 0..3 {
+                        let d = f(k) * 0.5;
+                        p.rect_stroke(rrect(&m, x0 + len * d * 0.9, y0 + wid * d * 0.9, x0 + len * (1.0 - d * 0.9), y0 + wid * (1.0 - d * 0.9)), 0.0, line);
+                    }
+                }
+                FacePattern::OneWayX => {
+                    for k in 0..=nr {
+                        let yy = y0 + wid * f(k);
+                        p.line_segment([m.p(x0, yy), m.p(x0 + len, yy)], line);
+                        arrow(&p, m.p(x0 + len, yy), vec2(1.0, 0.0), line.color);
+                    }
+                }
+                FacePattern::ZigzagX | FacePattern::ZigzagY => {
+                    let along_x = pattern == FacePattern::ZigzagX;
+                    let mut pts = vec![];
+                    for k in 0..=nr {
+                        let (a, b) = if k % 2 == 0 { (0.0, 1.0) } else { (1.0, 0.0) };
+                        for t in [a, b] {
+                            pts.push(if along_x { m.p(x0 + len * t, y0 + wid * f(k)) } else { m.p(x0 + len * f(k), y0 + wid * t) });
+                        }
+                    }
+                    p.add(egui::Shape::line(pts, line));
+                }
             }
-            p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, Color32::WHITE.gamma_multiply(0.35))));
-            dim(&p, m.p(x, y), m.p(x + len, y), vec2(0.0, 26.0), &t!("Longueur {}", "Length {}", n(len)));
-            dim(&p, m.p(x, y), m.p(x, y + wid), vec2(-26.0, 0.0), &t!("Largeur {}", "Width {}", n(wid)));
-            cross(&p, m.p(x, y), &t!("départ X{} Y{}", "start X{} Y{}", n(x), n(y)));
+            dim(&p, m.p(x0, y0), m.p(x0 + len, y0), vec2(0.0, 26.0), &t!("Longueur {}", "Length {}", n(len)));
+            dim(&p, m.p(x0, y0), m.p(x0, y0 + wid), vec2(-26.0, 0.0), &t!("Largeur {}", "Width {}", n(wid)));
+            let (fx, fy) = anchor.frac();
+            cross(&p, m.p(x0 + fx * len, y0 + fy * wid), &format!("X{} Y{}", n(x), n(y)));
         }
         Template::RectPocket { anchor, x, y, len, wid, corner_r, .. } | Template::RectContour { anchor, x, y, len, wid, corner_r, .. } => {
             let (x0, y0) = vps::rect_origin(anchor, x, y, len, wid);
@@ -580,12 +604,14 @@ impl App {
                 let c = &mut self.vps_c;
                 tc::section(ui, &t!("COTES · {}", "DIMENSIONS · {}", tr(t.name()).to_uppercase()));
                 egui::Grid::new(("vps-cotes", kind)).num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| match t {
-                    Template::Face { x, y, len, wid, overlap } => {
-                        row_len(ui, tr("X de départ"), x, inch);
-                        row_len(ui, tr("Y de départ"), y, inch);
+                    Template::Face { anchor, x, y, len, wid, overlap, pattern } => {
+                        row_anchor(ui, anchor);
+                        row_len(ui, "X", x, inch);
+                        row_len(ui, "Y", y, inch);
                         row_pos(ui, tr("Longueur (X)"), len, inch);
                         row_pos(ui, tr("Largeur (Y)"), wid, inch);
                         row_pct(ui, tr("Recouvrement"), overlap);
+                        row_choice(ui, tr("Parcours"), pattern, &[(FacePattern::ZigzagX, "ZIGZAG X"), (FacePattern::ZigzagY, "ZIGZAG Y"), (FacePattern::OneWayX, "ONE WAY"), (FacePattern::Spiral, "SPIRAL")]);
                     }
                     Template::RectPocket { anchor, x, y, len, wid, corner_r, overlap } => {
                         row_anchor(ui, anchor);

@@ -17,7 +17,7 @@ use crate::core::Capabilities;
 use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT, TCP_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::routines::{self, PCtx, Routine, Step, Wait};
-use crate::vps::{self, Anchor, Drill, Side, Template};
+use crate::vps::{self, Anchor, Drill, FacePattern, Side, Template};
 use crate::touch::{self as tc, NumSpec, ACCENT, CARD, CARD_HI, DIM, FIELD, LINE, TEXT};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
