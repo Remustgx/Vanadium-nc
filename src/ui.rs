@@ -306,7 +306,7 @@ fn wcs_index(k: &str) -> Option<usize> {
 // ---------------------------------------------------------------------------
 
 /// Pages: mode keys of an industrial control + LIST PROG + MACHINE.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Screen {
     Edit,
     Memory,
@@ -1473,6 +1473,8 @@ pub struct App {
     rot_sel: usize,
     /// Jog refused (rotary software stop), shown on the JOG card for a few seconds.
     jog_note: Option<(String, Instant)>,
+    /// CYCLE START refused (page other than MEMORY / MDI): message and when (#20).
+    start_note: Option<(String, Instant)>,
     /// The rotary axes have their own row under the jog pad (this frame).
     jog_rot_row: bool,
 
@@ -1648,6 +1650,7 @@ impl App {
             jog_held: None,
             rot_sel: 3,
             jog_note: None,
+            start_note: None,
             jog_rot_row: false,
             exec_seg: 0,
             exec_line: None,
@@ -2218,6 +2221,16 @@ impl App {
         if self.screen == Screen::Mdi {
             if !self.streaming && self.routine.is_none() {
                 self.run_mdi();
+            }
+            return;
+        }
+        // like on a Haas: a program only starts from MEMORY (or MDI above) (#20)
+        if self.screen != Screen::Memory {
+            if !self.streaming && self.routine.is_none() {
+                let m = t!("CYCLE START : passe en MEMORY ou MDI pour lancer un programme", "CYCLE START: go to MEMORY or MDI to start a program");
+                self.log(format!("[{m}]"));
+                self.hist("PROGRAMME", 0, m.clone());
+                self.start_note = Some((m, Instant::now()));
             }
             return;
         }
@@ -5138,6 +5151,28 @@ impl App {
                     }
                 });
             });
+        }
+        // CYCLE START refused outside MEMORY / MDI (#20): 5 s, with a shortcut to MEMORY
+        if let Some((m, t)) = self.start_note.clone() {
+            if t.elapsed() < Duration::from_secs(5) {
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+                banner_frame(ui, Color32::from_rgb(110, 75, 10), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(white(m, 17.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if tc::btn(ui, "OK", vec2(80.0, 40.0), Color32::from_rgb(70, 48, 8), true).clicked() {
+                                self.start_note = None;
+                            }
+                            if tc::btn(ui, "MEMORY", vec2(120.0, 40.0), Color32::from_rgb(70, 48, 8), true).clicked() {
+                                self.screen = Screen::Memory;
+                                self.start_note = None;
+                            }
+                        });
+                    });
+                });
+            } else {
+                self.start_note = None;
+            }
         }
         if let Some(n) = self.alarm {
             banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
@@ -9202,6 +9237,38 @@ mod tests {
         act(&mut app, &ctx, UiAct::AskYamlApply);
         let c = app.confirm.take().expect("confirmation");
         assert!(c.text.contains("axes/x/max_travel_mm") && c.text.contains("NON"), "{}", c.text);
+    }
+
+    /// #20: CYCLE START only starts a program from MEMORY or MDI, like on a Haas;
+    /// anywhere else nothing moves and a message says why.
+    #[test]
+    fn cycle_start_seulement_memory_et_mdi() {
+        let mut app = test_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.st.state = "Idle".into();
+        app.load_text("p.nc".into(), None, "G0 X1\nM30");
+        for s in [Screen::Edit, Screen::Jog, Screen::Offset, Screen::Tool, Screen::Vps, Screen::ListProg, Screen::Machine] {
+            app.screen = s;
+            app.start_note = None;
+            app.cycle_start();
+            assert!(!app.streaming && app.confirm.is_none(), "{s:?}: the program must not start");
+            assert!(rx.try_recv().is_err(), "{s:?}: nothing sent");
+            assert!(app.start_note.as_ref().is_some_and(|(m, _)| m.contains("MEMORY") && m.contains("MDI")), "{s:?}: {:?}", app.start_note);
+        }
+        assert!(app.history.iter().any(|h| h.text.contains("MEMORY") && h.text.contains("MDI")));
+        // MEMORY: it starts
+        app.screen = Screen::Memory;
+        app.cycle_start();
+        assert!(app.streaming || app.confirm.is_some(), "MEMORY: the program starts (or asks to)");
+        // a feed hold is still resumed from any page
+        app.streaming = false;
+        app.confirm = None;
+        app.screen = Screen::Jog;
+        app.st.state = "Hold".into();
+        while rx.try_recv().is_ok() {}
+        app.cycle_start();
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Realtime(b)) if b == rt::CYCLE_START), "HOLD resumed");
     }
 
     /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
