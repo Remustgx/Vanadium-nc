@@ -98,6 +98,16 @@ pub enum Side {
     OnLine,
 }
 
+/// How the holes of a drilling template are made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drill {
+    Simple,
+    /// Peck drilling with full retract.
+    Peck,
+    /// Each hole milled with a helix, Ø hole_dia larger than the tool (#25).
+    Helix,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
     /// Zigzag facing along X, from (x, y) over len × wid; stepover in %.
@@ -113,9 +123,9 @@ pub enum Template {
     /// Slot from point A to point B, width = tool diameter.
     Slot { ax: f64, ay: f64, bx: f64, by: f64 },
     /// Grid drilling: nx × ny holes spaced dx, dy from (x, y).
-    DrillGrid { x: f64, y: f64, nx: u32, ny: u32, dx: f64, dy: f64, peck: bool },
+    DrillGrid { x: f64, y: f64, nx: u32, ny: u32, dx: f64, dy: f64, mode: Drill, hole_dia: f64 },
     /// Bolt circle: n holes on diameter dia, 1st hole at start_deg.
-    BoltCircle { x: f64, y: f64, dia: f64, n: u32, start_deg: f64, peck: bool },
+    BoltCircle { x: f64, y: f64, dia: f64, n: u32, start_deg: f64, mode: Drill, hole_dia: f64 },
 }
 
 impl Template {
@@ -159,8 +169,8 @@ impl Template {
             Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::Outside },
             Template::CircContour { x: 0.0, y: 0.0, dia: 40.0, side: Side::Outside },
             Template::Slot { ax: 0.0, ay: 0.0, bx: 50.0, by: 0.0 },
-            Template::DrillGrid { x: 10.0, y: 10.0, nx: 4, ny: 3, dx: 15.0, dy: 15.0, peck: false },
-            Template::BoltCircle { x: 0.0, y: 0.0, dia: 60.0, n: 6, start_deg: 0.0, peck: true },
+            Template::DrillGrid { x: 10.0, y: 10.0, nx: 4, ny: 3, dx: 15.0, dy: 15.0, mode: Drill::Simple, hole_dia: 10.0 },
+            Template::BoltCircle { x: 0.0, y: 0.0, dia: 60.0, n: 6, start_deg: 0.0, mode: Drill::Peck, hole_dia: 10.0 },
         ]
     }
 
@@ -174,8 +184,8 @@ impl Template {
             }
             Template::CircPocket { x, y, dia, .. } | Template::CircContour { x, y, dia, .. } => [x, y, dia].into_iter().for_each(|v| *v *= k),
             Template::Slot { ax, ay, bx, by } => [ax, ay, bx, by].into_iter().for_each(|v| *v *= k),
-            Template::DrillGrid { x, y, dx, dy, .. } => [x, y, dx, dy].into_iter().for_each(|v| *v *= k),
-            Template::BoltCircle { x, y, dia, .. } => [x, y, dia].into_iter().for_each(|v| *v *= k),
+            Template::DrillGrid { x, y, dx, dy, hole_dia, .. } => [x, y, dx, dy, hole_dia].into_iter().for_each(|v| *v *= k),
+            Template::BoltCircle { x, y, dia, hole_dia, .. } => [x, y, dia, hole_dia].into_iter().for_each(|v| *v *= k),
         }
         t
     }
@@ -765,7 +775,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
                 prev = z;
             }
         }
-        Template::DrillGrid { x, y, nx, ny, dx, dy, peck } => {
+        Template::DrillGrid { x, y, nx, ny, dx, dy, mode, hole_dia } => {
             if nx == 0 || ny == 0 {
                 return Err(tr("il faut au moins 1 trou en X et en Y").into());
             }
@@ -780,9 +790,9 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
                     pts.push((x + ii as f64 * dx, y + j as f64 * dy));
                 }
             }
-            drill(&mut body, c, &pts, peck);
+            holes(&mut body, c, &pts, mode, hole_dia)?;
         }
-        Template::BoltCircle { x, y, dia, n, start_deg, peck } => {
+        Template::BoltCircle { x, y, dia, n, start_deg, mode, hole_dia } => {
             pos(dia, tr("le diamètre du cercle"))?;
             if n == 0 {
                 return Err(tr("il faut au moins 1 trou").into());
@@ -793,7 +803,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
                     (x + dia / 2.0 * a.cos(), y + dia / 2.0 * a.sin())
                 })
                 .collect();
-            drill(&mut body, c, &pts, peck);
+            holes(&mut body, c, &pts, mode, hole_dia)?;
         }
     }
 
@@ -850,6 +860,40 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
     o.raw("M5");
     o.raw("M30");
     Ok(Generated { lines: o.lines, warnings: warn })
+}
+
+/// The holes of a drilling template, drilled or milled with a helix.
+fn holes(o: &mut Out, c: &Common, pts: &[(f64, f64)], mode: Drill, hole_dia: f64) -> Result<(), String> {
+    if mode != Drill::Helix {
+        drill(o, c, pts, mode == Drill::Peck);
+        return Ok(());
+    }
+    // helix: the tool center turns on rh around each hole
+    let rh = hole_dia / 2.0 - c.tool_dia / 2.0;
+    if rh <= 1e-6 {
+        return Err(t!(
+            "hélice : le Ø du trou ({}) doit être plus grand que l'outil (Ø {})",
+            "helix: the hole Ø ({}) must be larger than the tool (Ø {})",
+            o.num(hole_dia),
+            o.num(c.tool_dia)
+        ));
+    }
+    // same pitch as the circular pocket: at most the Z step-down and a 3° slope
+    let pitch = c.step_z.min(TAU * rh * 3f64.to_radians().tan());
+    let turns = ((c.depth / pitch) - 1e-9).ceil().max(1.0) as usize;
+    for &(x, y) in pts {
+        o.g0(None, None, Some(c.safe_z));
+        o.g0(Some(x + rh), Some(y), None);
+        o.g0(None, None, Some(clearance(c)));
+        o.g1(None, None, Some(0.0), c.plunge);
+        for k in 1..=turns {
+            full_circle(o, x, y, rh, c.climb, Some(-c.depth * k as f64 / turns as f64), c.plunge);
+        }
+        // one full turn at the bottom finishes the hole, then back to its center
+        full_circle(o, x, y, rh, c.climb, None, c.feed);
+        o.g1(Some(x), Some(y), None, c.feed);
+    }
+    Ok(())
 }
 
 /// Drilling expanded into G0/G1 (no G81/G83); peck with full retract.
@@ -1105,20 +1149,40 @@ mod tests {
     #[test]
     fn percages() {
         let plunges = |g: &Generated| g.lines.iter().filter(|l| l.starts_with("G1 Z-") || (l.starts_with("Z-") && l.contains('F'))).count();
-        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 3, ny: 2, dx: 10.0, dy: 20.0, peck: false };
+        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 3, ny: 2, dx: 10.0, dy: 20.0, mode: Drill::Simple, hole_dia: 10.0 };
         let g = generate(&t, &common()).unwrap();
         assert_eq!(g.lines.iter().filter(|l| l.contains("Z-3")).count(), 6);
         let an = gcode::analyze(&clean(&g), 3000.0);
         assert!(close(an.max[0], 20.0) && close(an.max[1], 20.0));
-        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 3, ny: 2, dx: 10.0, dy: 20.0, peck: true };
+        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 3, ny: 2, dx: 10.0, dy: 20.0, mode: Drill::Peck, hole_dia: 10.0 };
         let g = generate(&t, &common()).unwrap();
         assert_eq!(plunges(&g), 18, "{}", g.text());
         assert_eq!(g.lines.iter().filter(|l| l.contains("Z-3")).count(), 6);
-        let t = Template::BoltCircle { x: 0.0, y: 0.0, dia: 20.0, n: 4, start_deg: 0.0, peck: false };
+        let t = Template::BoltCircle { x: 0.0, y: 0.0, dia: 20.0, n: 4, start_deg: 0.0, mode: Drill::Simple, hole_dia: 10.0 };
         let g = generate(&t, &common()).unwrap();
         for p in ["X10 Y0", "X0 Y10", "X-10 Y0", "X0 Y-10"] {
             assert!(g.lines.iter().any(|l| l.contains(p)), "manque {p}\n{}", g.text());
         }
+    }
+
+    /// #25: HELIX mills each hole of Ø hole_dia (larger than the tool) with a helix.
+    #[test]
+    fn percage_en_helice() {
+        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 2, ny: 1, dx: 30.0, dy: 0.0, mode: Drill::Helix, hole_dia: 12.0 };
+        let g = generate(&t, &common()).unwrap();
+        // tool Ø6 in a Ø12 hole: the tool center turns on a radius 3 around each hole
+        // (the preview splits arcs into chords: tolerance for the small radius)
+        let (mn, mx) = feed_box(&g, -3.0);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+        assert!(near(mn[0], -3.0) && near(mx[0], 33.0) && near(mn[1], -3.0) && near(mx[1], 3.0), "{mn:?} {mx:?}");
+        assert!(g.lines.iter().any(|l| l.starts_with("G2") || l.starts_with("G3")), "milled with arcs");
+        // the helix never goes down more than the Z step-down at once
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        assert!(an.segs.iter().filter(|s| !s.rapid).all(|s| (s.a[2] - s.b[2]).abs() <= 1.0 + 1e-4));
+        assert!(close(an.min[2], -3.0));
+        // hole not larger than the tool: refused with the reason
+        let small = Template::BoltCircle { x: 0.0, y: 0.0, dia: 40.0, n: 3, start_deg: 0.0, mode: Drill::Helix, hole_dia: 6.0 };
+        assert!(generate(&small, &common()).is_err_and(|e| e.contains("6")));
     }
 
     #[test]

@@ -307,16 +307,19 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             dim(&p, mid - nrm * w, mid + nrm * w, Vec2::ZERO, "");
             label(&p, mid + nrm * (w + 6.0), Align2::CENTER_BOTTOM, &t!("largeur = Ø outil {}", "width = tool Ø {}", n(c.tool_dia)));
         }
-        Template::DrillGrid { x, y, nx, ny, dx, dy, .. } => {
+        Template::DrillGrid { x, y, nx, ny, dx, dy, mode, hole_dia } => {
+            let helix = mode == Drill::Helix;
             let (x1, y1) = (x + dx * (nx.max(1) - 1) as f64, y + dy * (ny.max(1) - 1) as f64);
             let mg = dx.abs().max(dy.abs()).max(1.0) * 0.5;
             let m = Map::fit(rect, [x.min(x1) - mg, y.min(y1) - mg], [x.max(x1) + mg, y.max(y1) + mg], pad);
+            // HELIX: the holes at their real size (#25)
+            let hr = if helix { m.len(hole_dia / 2.0).max(3.0) } else { 6.0 };
             p.rect_filled(Rect::from_two_pos(m.p(x.min(x1) - mg, y.min(y1) - mg), m.p(x.max(x1) + mg, y.max(y1) + mg)), 4.0, PART);
             for j in 0..ny.min(60) {
                 for i in 0..nx.min(60) {
                     let c = m.p(x + i as f64 * dx, y + j as f64 * dy);
-                    p.circle_filled(c, 6.0, Color32::from_rgb(9, 12, 17));
-                    p.circle_stroke(c, 6.0, Stroke::new(1.5_f32, EDGE));
+                    p.circle_filled(c, hr, Color32::from_rgb(9, 12, 17));
+                    p.circle_stroke(c, hr, Stroke::new(1.5_f32, EDGE));
                 }
             }
             if nx > 1 {
@@ -326,13 +329,18 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
                 dim(&p, m.p(x, y), m.p(x, y + dy), vec2(-24.0, 0.0), &format!("Pas Y {}", n(dy)));
             }
             label(&p, rect.right_top() + vec2(-12.0, 28.0), Align2::RIGHT_TOP, &t!("{nx} × {ny} trous", "{nx} × {ny} holes"));
+            if helix {
+                label(&p, rect.right_top() + vec2(-12.0, 48.0), Align2::RIGHT_TOP, &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)));
+            }
             cross(&p, m.p(x, y), &t!("1er trou X{} Y{}", "1st hole X{} Y{}", n(x), n(y)));
         }
-        Template::BoltCircle { x, y, dia, n: nh, start_deg, .. } => {
+        Template::BoltCircle { x, y, dia, n: nh, start_deg, mode, hole_dia } => {
+            let helix = mode == Drill::Helix;
             let rad = dia / 2.0;
             let ext = rad * 1.35;
             let m = Map::fit(rect, [x - ext, y - ext], [x + ext, y + ext], pad);
             let cc = m.p(x, y);
+            let hr = if helix { m.len(hole_dia / 2.0).max(3.0) } else { 6.0 };
             p.circle_filled(cc, m.len(ext), PART);
             p.add(egui::Shape::dashed_line(
                 &(0..=96).map(|k| cc + Vec2::angled(k as f32 / 96.0 * TAU) * m.len(rad)).collect::<Vec<_>>(),
@@ -343,14 +351,17 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             for k in 0..nh.min(360) {
                 let a = (start_deg + 360.0 * k as f64 / nh.max(1) as f64).to_radians();
                 let h = m.p(x + rad * a.cos(), y + rad * a.sin());
-                p.circle_filled(h, 6.0, Color32::from_rgb(9, 12, 17));
-                p.circle_stroke(h, 6.0, Stroke::new(1.5_f32, if k == 0 { VAL } else { EDGE }));
+                p.circle_filled(h, hr, Color32::from_rgb(9, 12, 17));
+                p.circle_stroke(h, hr, Stroke::new(1.5_f32, if k == 0 { VAL } else { EDGE }));
             }
             let a0 = start_deg.to_radians();
             let h0 = m.p(x + rad * a0.cos(), y + rad * a0.sin());
             p.line_segment([cc, h0], Stroke::new(1.0_f32, VAL));
             label(&p, h0 + (h0 - cc).normalized() * 10.0, Align2::CENTER_CENTER, &t!("1er trou {}°", "1st hole {}°", vnum(start_deg, false)));
             dim(&p, m.p(x - rad, y), m.p(x + rad, y), vec2(0.0, m.len(ext) + 8.0), &t!("Ø {} · {nh} trous", "Ø {} · {nh} holes", n(dia)));
+            if helix {
+                label(&p, rect.right_top() + vec2(-12.0, 28.0), Align2::RIGHT_TOP, &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)));
+            }
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
         }
     }
@@ -604,16 +615,19 @@ impl App {
                         ui.label(RichText::new(t!("= Ø de l'outil ({} {})", "= tool Ø ({} {})", vnum(c.tool_dia, inch), ulabel(inch))).color(DIM));
                         ui.end_row();
                     }
-                    Template::DrillGrid { x, y, nx, ny, dx, dy, peck } => {
+                    Template::DrillGrid { x, y, nx, ny, dx, dy, mode, hole_dia } => {
                         row_len(ui, tr("X du 1er trou"), x, inch);
                         row_len(ui, tr("Y du 1er trou"), y, inch);
                         row_count(ui, tr("Trous en X"), nx, 200.0);
                         row_count(ui, tr("Trous en Y"), ny, 200.0);
                         row_len(ui, "Pas en X", dx, inch);
                         row_len(ui, "Pas en Y", dy, inch);
-                        row_choice(ui, tr("Perçage"), peck, &[(false, "SIMPLE"), (true, "PECK")]);
+                        row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
+                        if *mode == Drill::Helix {
+                            row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+                        }
                     }
-                    Template::BoltCircle { x, y, dia, n, start_deg, peck } => {
+                    Template::BoltCircle { x, y, dia, n, start_deg, mode, hole_dia } => {
                         row_len(ui, tr("X du centre"), x, inch);
                         row_len(ui, tr("Y du centre"), y, inch);
                         row_pos(ui, tr("Diamètre du cercle"), dia, inch);
@@ -621,7 +635,10 @@ impl App {
                         ui.label(tr("Angle du 1er trou"));
                         tc::num_field(ui, start_deg, &NumSpec::new(tr("Angle du 1er trou"), 2).suffix("°").range(-360.0, 360.0).width(150.0));
                         ui.end_row();
-                        row_choice(ui, tr("Perçage"), peck, &[(false, "SIMPLE"), (true, "PECK")]);
+                        row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
+                        if *mode == Drill::Helix {
+                            row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+                        }
                     }
                 });
                 let drill = t.is_drill();
