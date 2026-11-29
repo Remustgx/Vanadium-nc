@@ -22,6 +22,10 @@ pub(super) struct LpPreview {
 pub(super) struct ListProg {
     pub entries: Vec<LpEntry>,
     pub sel: Option<String>,
+    /// SELECT mode (#29): a tap ticks / unticks the program instead of opening it.
+    pub multi: bool,
+    /// Programs ticked in SELECT mode.
+    pub marked: std::collections::BTreeSet<String>,
     pub rename: String,
     pub scanned: Option<Instant>,
     pub preview: Option<LpPreview>,
@@ -34,6 +38,8 @@ impl ListProg {
         Self {
             entries: vec![],
             sel: None,
+            multi: false,
+            marked: std::collections::BTreeSet::new(),
             rename: String::new(),
             scanned: None,
             preview: None,
@@ -104,6 +110,7 @@ impl App {
                 self.lp.preview = None;
             }
         }
+        self.lp.marked.retain(|m| v.iter().any(|e| &e.name == m));
         self.lp.entries = v;
         self.lp.scanned = Some(Instant::now());
     }
@@ -196,17 +203,69 @@ impl App {
         }
     }
 
+    /// SELECT mode: ticks or unticks a program.
+    pub(super) fn lp_toggle_mark(&mut self, name: &str) {
+        if !self.lp.marked.remove(name) {
+            self.lp.marked.insert(name.to_string());
+        }
+    }
+
+    /// DELETE (n): one confirmation listing the ticked programs.
+    pub(super) fn lp_ask_delete_marked(&mut self) {
+        if self.lp.marked.is_empty() {
+            return;
+        }
+        let dir = self.prog_dir();
+        let paths: Vec<PathBuf> = self.lp.marked.iter().map(|n| dir.join(n)).collect();
+        let list: Vec<String> = self.lp.marked.iter().map(|n| format!("  {n}")).collect();
+        self.confirm = Some(Confirm {
+            title: t!("Supprimer {} programmes ?", "Delete {} programs?", paths.len()),
+            text: t!("{}\n\n{}\n\nCes fichiers seront effacés du disque.", "{}\n\n{}\n\nThese files will be erased from the disk.", dir.display(), list.join("\n")),
+            action: ConfirmAct::DeleteMany(paths),
+        });
+    }
+
+    /// A deleted file: MEMORY and EDIT keep their text but are no longer linked to it.
+    fn lp_unlink(&mut self, path: &Path) {
+        if let Some(p) = self.prog.as_mut().filter(|p| p.path.as_deref() == Some(path)) {
+            p.path = None;
+        }
+        if self.edit.path.as_deref() == Some(path) {
+            self.edit.path = None;
+            self.edit.dirty = true;
+        }
+    }
+
+    /// Deletes (after confirmation) several programs from the machine folder.
+    pub(super) fn lp_delete_many(&mut self, paths: &[PathBuf]) {
+        let mut done = 0;
+        let mut failed: Vec<String> = Vec::new();
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            match std::fs::remove_file(path) {
+                Ok(()) => {
+                    self.lp_unlink(path);
+                    done += 1;
+                }
+                Err(e) => failed.push(format!("{name} ({e})")),
+            }
+        }
+        self.lp.msg = if failed.is_empty() {
+            t!("Supprimés : {} programmes", "Deleted: {} programs", done)
+        } else {
+            t!("Supprimés : {} · impossible : {}", "Deleted: {} · failed: {}", done, failed.join(", "))
+        };
+        self.lp.marked.clear();
+        self.lp.sel = None;
+        self.lp.preview = None;
+        self.lp_scan();
+    }
+
     /// Deletes (after confirmation) a program from the machine folder.
     pub(super) fn lp_delete(&mut self, path: &Path) {
         match std::fs::remove_file(path) {
             Ok(()) => {
-                if let Some(p) = self.prog.as_mut().filter(|p| p.path.as_deref() == Some(path)) {
-                    p.path = None;
-                }
-                if self.edit.path.as_deref() == Some(path) {
-                    self.edit.path = None;
-                    self.edit.dirty = true;
-                }
+                self.lp_unlink(path);
                 self.lp.msg = t!("Supprimé : {}", "Deleted: {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
                 self.lp.sel = None;
                 self.lp.preview = None;
@@ -231,6 +290,11 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if tc::btn(ui, "REFRESH", vec2(110.0, 44.0), CARD_HI, true).clicked() {
                     self.lp_scan();
+                }
+                // SELECT (#29): tick several programs to delete them together
+                if tc::lamp(ui, "SELECT", self.lp.multi, vec2(110.0, 44.0)).on_hover_text(tr("Cocher plusieurs programmes (pour les supprimer ensemble)")).clicked() {
+                    self.lp.multi = !self.lp.multi;
+                    self.lp.marked.clear();
                 }
                 if tc::btn(ui, "NEW", vec2(90.0, 44.0), CARD_HI, !run).on_hover_text(tr("Nouveau programme dans EDIT")).clicked() {
                     a.ui.push(UiAct::EditNew);
@@ -272,7 +336,7 @@ impl App {
                     for i in range {
                         let e = &self.lp.entries[i];
                         let path = dir.join(&e.name);
-                        let sel = self.lp.sel.as_ref() == Some(&e.name);
+                        let sel = if self.lp.multi { self.lp.marked.contains(&e.name) } else { self.lp.sel.as_ref() == Some(&e.name) };
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
                         let p = ui.painter();
                         if sel {
@@ -287,7 +351,13 @@ impl App {
                         if edit_path.as_ref() == Some(&path) {
                             tags += "  [EDIT]";
                         }
-                        p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, &e.name, FontId::monospace(16.0), TEXT);
+                        let name_x = if self.lp.multi {
+                            p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, if sel { "☑" } else { "☐" }, FontId::proportional(20.0), if sel { ACCENT } else { DIM });
+                            40.0
+                        } else {
+                            10.0
+                        };
+                        p.text(rect.left_center() + vec2(name_x, 0.0), Align2::LEFT_CENTER, &e.name, FontId::monospace(16.0), TEXT);
                         let w = rect.width();
                         p.text(rect.left_center() + vec2(w * 0.58, 0.0), Align2::RIGHT_CENTER, fmt_size(e.size), FontId::proportional(14.0), DIM);
                         p.text(rect.left_center() + vec2(w * 0.62, 0.0), Align2::LEFT_CENTER, fmt_age(e.modified), FontId::proportional(14.0), DIM);
@@ -297,14 +367,16 @@ impl App {
                         if resp.clicked() {
                             pick = Some(e.name.clone());
                         }
-                        if resp.double_clicked() {
+                        if resp.double_clicked() && !self.lp.multi {
                             load = Some(path);
                         }
                     }
                 });
             });
         });
-        if let Some(n) = pick {
+        if let Some(n) = pick.as_ref().filter(|_| self.lp.multi) {
+            self.lp_toggle_mark(n);
+        } else if let Some(n) = pick {
             if self.lp.sel.as_ref() != Some(&n) {
                 self.lp_select(n);
             }
@@ -312,6 +384,36 @@ impl App {
         if let Some(p) = load.filter(|_| !run) {
             a.ui.push(UiAct::OpenFile(p));
             self.screen = Screen::Memory;
+        }
+
+        // --- SELECT mode: the ticked programs and what can be done with them
+        if self.lp.multi {
+            ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+                let n = self.lp.marked.len();
+                ui.label(RichText::new(t!("{n} programme(s) coché(s)", "{n} program(s) ticked")).size(20.0).strong());
+                ui.label(RichText::new(tr("Toucher un programme pour le cocher ou le décocher.")).color(DIM));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if tc::btn(ui, "ALL", vec2(90.0, 50.0), CARD_HI, !self.lp.entries.is_empty()).clicked() {
+                        self.lp.marked = self.lp.entries.iter().map(|e| e.name.clone()).collect();
+                    }
+                    if tc::btn(ui, "NONE", vec2(90.0, 50.0), CARD_HI, n > 0).clicked() {
+                        self.lp.marked.clear();
+                    }
+                    if tc::btn(ui, &format!("DELETE ({n})"), vec2(150.0, 50.0), Color32::from_rgb(120, 35, 35), n > 0 && !run).on_hover_text(tr("Supprimer les programmes cochés du dossier de la machine")).clicked() {
+                        self.lp_ask_delete_marked();
+                    }
+                });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().id_salt("lp-marked").show(ui, |ui| {
+                    for m in &self.lp.marked {
+                        ui.label(RichText::new(m).monospace().color(TEXT));
+                    }
+                });
+            });
+            ui.allocate_rect(rest, Sense::hover());
+            return;
         }
 
         // --- Chosen program: preview and actions

@@ -990,6 +990,8 @@ enum ConfirmAct {
     Import(PathBuf),
     /// Delete this program from LIST PROG
     Delete(PathBuf),
+    /// Delete the programs ticked in LIST PROG (#29)
+    DeleteMany(Vec<PathBuf>),
     Restart { start: usize, pre: Vec<String>, tool: u32 },
     /// GO TO lines (G53, mm) that need a confirmation (Z down).
     Goto(Vec<String>),
@@ -3407,6 +3409,7 @@ impl App {
                                 ConfirmAct::Overwrite(p) => self.edit_write(&p),
                                 ConfirmAct::Import(p) => self.lp_import(&p, true),
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
+                                ConfirmAct::DeleteMany(v) => self.lp_delete_many(&v),
                                 ConfirmAct::Update => self.start_update_install(),
                                 ConfirmAct::PauseReturn(lines) => {
                                     if let Some(p) = self.op_pause.as_mut() {
@@ -9089,6 +9092,41 @@ mod tests {
         assert!(!app.report.open, "window closed after the send");
         assert!(app.report_note.as_ref().is_some_and(|n| n.url == "https://github.com/x/y/issues/31"), "link kept in the banner");
         // (a failed send falls back to the browser form: not tested here, it would open a browser)
+    }
+
+    /// #29: LIST PROG, several programs ticked then deleted at once (after one confirmation).
+    #[test]
+    fn liste_prog_suppression_multiple() {
+        let dir = std::env::temp_dir().join(format!("vanadium-lp-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a.nc", "b.nc", "c.nc"] {
+            std::fs::write(dir.join(n), "G0 X1\nM30\n").unwrap();
+        }
+        let mut app = test_app();
+        app.settings.prog_dir = dir.display().to_string();
+        app.lp_scan();
+        app.load_text("a.nc".into(), Some(dir.join("a.nc")), "G0 X1\nM30");
+        app.lp_toggle_mark("a.nc");
+        app.lp_toggle_mark("c.nc");
+        app.lp_toggle_mark("b.nc");
+        app.lp_toggle_mark("b.nc"); // untick
+        assert_eq!(app.lp.marked.iter().cloned().collect::<Vec<_>>(), vec!["a.nc".to_string(), "c.nc".to_string()]);
+        app.lp_ask_delete_marked();
+        let c = app.confirm.take().expect("one confirmation");
+        assert!(c.text.contains("a.nc") && c.text.contains("c.nc") && !c.text.contains("b.nc"), "{}", c.text);
+        let ConfirmAct::DeleteMany(paths) = c.action else { panic!("DeleteMany") };
+        app.lp_delete_many(&paths);
+        assert!(!dir.join("a.nc").exists() && !dir.join("c.nc").exists() && dir.join("b.nc").exists());
+        assert!(app.lp.marked.is_empty());
+        assert_eq!(app.lp.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["b.nc"]);
+        assert!(app.prog.as_ref().is_some_and(|p| p.path.is_none()), "MEMORY no longer linked to the deleted file");
+        // a ticked file removed from the folder by something else: no longer ticked
+        app.lp_toggle_mark("b.nc");
+        std::fs::remove_file(dir.join("b.nc")).unwrap();
+        app.lp_scan();
+        assert!(app.lp.marked.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
