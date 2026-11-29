@@ -43,6 +43,10 @@ pub struct Sim {
     out: VecDeque<u8>,
     inb: Vec<u8>,
     lines: VecDeque<String>,
+    /// When each line of `lines` arrived (serial / USB latency, see `rx_lag`).
+    lines_at: VecDeque<Instant>,
+    /// A line is only read this long after it arrived (real link: a few ms).
+    rx_lag: Duration,
     last: Instant,
     mpos: [f64; 6],
     plan: [f64; 6],
@@ -147,6 +151,8 @@ impl Sim {
             out: VecDeque::new(),
             inb: Vec::new(),
             lines: VecDeque::new(),
+            lines_at: VecDeque::new(),
+            rx_lag: Duration::ZERO,
             last: Instant::now(),
             mpos: p6([-120.0, -80.0, -20.0]),
             plan: p6([-120.0, -80.0, -20.0]),
@@ -202,6 +208,10 @@ impl Sim {
     pub fn new_kind(k: SimKind) -> Self {
         let mut s = Self::new();
         s.kind = Some(k);
+        if k == SimKind::Mega5x {
+            // real board over USB: the lines arrive a few ms after being sent
+            s.rx_lag = Duration::from_millis(12);
+        }
         if let SimKind::HalAxes(n) = k {
             s.hal = true;
             s.rot_axes = match n {
@@ -349,6 +359,14 @@ impl Sim {
             }
             0x18 => self.reset(),
             0x85 => {
+                // grbl-Mega-5X empties its serial buffer on a jog cancel (serial.c:
+                // serial_reset_read_buffer): the lines not read yet are lost, no "ok"
+                if self.kind == Some(SimKind::Mega5x) && self.q.iter().any(|b| matches!(b, Blk::Move { jog: true, .. })) {
+                    self.lines.clear();
+        self.lines_at.clear();
+                    self.lines_at.clear();
+                    self.inb.clear();
+                }
                 self.q.retain(|b| !matches!(b, Blk::Move { jog: true, .. }));
                 if self.q.is_empty() {
                     self.plan = self.mpos;
@@ -371,6 +389,7 @@ impl Sim {
                 let l = String::from_utf8_lossy(&self.inb).to_string();
                 self.inb.clear();
                 self.lines.push_back(l);
+                self.lines_at.push_back(Instant::now());
             }
             b'\r' => {}
             b if b >= 0x80 => {}
@@ -529,12 +548,17 @@ impl Sim {
 
     fn process_lines(&mut self) {
         while !self.blocked && self.q.len() < 15 {
+            if self.lines_at.front().is_some_and(|t| t.elapsed() < self.rx_lag) {
+                break;
+            }
             let Some(l) = self.lines.pop_front() else { break };
+            self.lines_at.pop_front();
             // like GRBL: a spindle / coolant change waits for the moves before it
             let u = l.to_uppercase();
             let syncs = !u.trim_start().starts_with('$') && words(&u.chars().filter(|c| !c.is_whitespace()).collect::<String>()).iter().any(|(c, v)| *c == 'M' && matches!(*v as i32, 3 | 4 | 5 | 7 | 8 | 9));
             if syncs && !self.q.is_empty() {
                 self.lines.push_front(l);
+                self.lines_at.push_front(Instant::now() - self.rx_lag);
                 break;
             }
             match self.exec(&l) {

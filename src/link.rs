@@ -579,6 +579,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     let mut dump_buf: Vec<String> = Vec::new();
     let mut jog: Option<JogEmu> = None;
     let mut wheel = crate::core::wheel::Wheel::new();
+    // Jog cancel of the handwheel waiting for the "ok" of the lines sent (#21):
+    // grbl-Mega-5X empties its serial buffer on 0x85, a line not read yet would be
+    // lost with its "ok" and the handwheel would wait for it forever.
+    let mut cancel_wait: Option<Instant> = None;
     let mut m6_native = false;
     // modal state seen in $G (Smoothieware jog puts it back)
     let mut modal_inch = false;
@@ -660,7 +664,12 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 crate::core::wheel::Out::Jog(l) => manual.push_back((Kind::Wheel, l)),
                 crate::core::wheel::Out::Cancel => {
                     if greeted {
-                        out!(&[protocol::rt::JOG_CANCEL]);
+                        if in_flight.is_empty() {
+                            out!(&[protocol::rt::JOG_CANCEL]);
+                        } else {
+                            // sent once the controller has read everything (see below)
+                            cancel_wait.get_or_insert_with(Instant::now);
+                        }
                     }
                     let before = manual.len();
                     manual.retain(|(k, _)| *k != Kind::Wheel);
@@ -797,6 +806,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     out!(&[protocol::rt::SOFT_RESET]);
                     jog = None;
                     wheel.reset();
+                    cancel_wait = None;
                     manual.clear();
                     in_flight.clear();
                     if stream.take().is_some() {
@@ -846,8 +856,17 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             }
         }
 
-        // 3) Fill the GRBL buffer (not while the board is starting)
-        while greeted {
+        // Deferred handwheel cancel: everything acknowledged (a few ms), or 300 ms at most
+        if let Some(t) = cancel_wait {
+            if in_flight.is_empty() || t.elapsed() > Duration::from_millis(300) {
+                cancel_wait = None;
+                out!(&[protocol::rt::JOG_CANCEL]);
+            }
+        }
+
+        // 3) Fill the GRBL buffer (not while the board is starting, nor before a
+        // deferred jog cancel: a line sent now could be lost by the cancel)
+        while greeted && cancel_wait.is_none() {
             let from_manual = !manual.is_empty();
             let front = if from_manual {
                 manual.front().cloned()
@@ -1050,6 +1069,9 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 in_flight.clear();
                 manual.clear();
                 jog = None;
+                // the handwheel's lines are gone with the buffer: it doesn't wait for them
+                wheel.reset();
+                cancel_wait = None;
                 caps_rx = Capabilities::default();
                 tried_version = smoothie;
                 greeted = true;
@@ -1236,6 +1258,65 @@ mod tests {
         assert!(x_end - x0 < turned / 2.0, "the turned clicks were stacked");
         // 100 ms of timeout + one status period (150 ms, simulated deceleration is immediate)
         assert!(last_move <= Duration::from_millis(280), "still moving {} ms after the stop", last_move.as_millis());
+        tc.send(Cmd::Disconnect).unwrap();
+    }
+
+    /// #21: handwheel on grbl-Mega-5X, turned, reversed, stopped many times:
+    /// after each pause a new turn still moves the machine (never frozen).
+    #[test]
+    fn manivelle_ne_fige_pas_mega5x() {
+        manivelle_stress(Target::SimKind(crate::sim::SimKind::Mega5x));
+    }
+
+    /// Same handwheel test on the other $J boards: the deferred jog cancel changes nothing for them.
+    /// (Smoothieware has no $J: its jog emulation doesn't use this path.)
+    #[test]
+    fn manivelle_ne_fige_pas_autres_cartes() {
+        use crate::sim::SimKind;
+        for t in [Target::Sim, Target::SimHal, Target::SimKind(SimKind::Esp32), Target::SimKind(SimKind::Fluid), Target::SimKind(SimKind::HalAxes(5))] {
+            manivelle_stress(t);
+        }
+    }
+
+    fn manivelle_stress(target: Target) {
+        let (tc, re) = spawn(target, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(())).expect("caps");
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Idle").then_some(())).expect("Idle");
+        let mut x = f64::NAN;
+        for round in 0..30 {
+            let sign = if round % 2 == 0 { 1.0 } else { -1.0 };
+            let n = 5 + (round * 7) % 40;
+            for k in 0..n {
+                // a reversal in the middle of some turns
+                let s = if round % 3 == 0 && k == n / 2 { -sign } else { sign };
+                tc.send(Cmd::Wheel { axis: 'X', dist: s * 0.1, max_feed: 2000.0, precise: false, idle_ms: 100 }).unwrap();
+                std::thread::sleep(Duration::from_millis(3 + (round as u64 % 4) * 4));
+            }
+            if round % 4 == 1 {
+                tc.send(Cmd::WheelStop { hard: false }).unwrap();
+            }
+            // pause of the operator, then a check: one more turn must move the machine
+            let pause = 40 + (round as u64 * 37) % 300;
+            std::thread::sleep(Duration::from_millis(pause));
+            while let Ok(e) = re.try_recv() {
+                if let Event::Status(st) = e {
+                    x = st.mpos[0];
+                }
+            }
+            let before = x;
+            for _ in 0..10 {
+                tc.send(Cmd::Wheel { axis: 'X', dist: 0.2, max_feed: 2000.0, precise: false, idle_ms: 100 }).unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let moved = wait(&re, 2, |e| match e {
+                Event::Status(st) if (st.mpos[0] - before).abs() > 0.05 || before.is_nan() => Some(st.mpos[0]),
+                _ => None,
+            });
+            assert!(moved.is_some(), "round {round}: the handwheel is frozen at X {before}");
+            x = moved.unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        }
         tc.send(Cmd::Disconnect).unwrap();
     }
 
