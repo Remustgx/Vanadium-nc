@@ -13,7 +13,7 @@ pièce découpée, c'est trop lourd.
 
 ## Buts
 - Nouveau gabarit VPS **IMPORT DXF/SVG** à côté des 8 existants, même page, mêmes boutons
-  (GENERATE TO MDI, TO LIST PROG, INSERT AT L…, avant M30 / avant-après une opération).
+  (ADD TO PROGRAM et ADD TO MDI avec placement au curseur et ENTRÉE pour accepter — #34, branche `messages-insertion` —, et TO LIST PROG).
 - Lire DXF et SVG avec leurs unités, placer le dessin avec les 9 points de référence (#27).
 - Reconnaissance automatique des contours, modifiable contour par contour.
 - Parcours EXTÉRIEUR / INTÉRIEUR / SUR LA LIGNE / POCHE, passes en Z, attaches.
