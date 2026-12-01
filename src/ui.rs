@@ -672,6 +672,22 @@ impl UpdateState {
     }
 }
 
+/// Where a VPS toolpath is being placed (#34).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PlaceIn {
+    Edit,
+    Mdi,
+}
+
+/// VPS toolpath shown in EDIT / MDI until ENTER (accept) or RESET (cancel) (#34).
+struct Placing {
+    target: PlaceIn,
+    title: String,
+    lines: Vec<String>,
+    /// The block goes before this line (0 ..= number of lines).
+    at: usize,
+}
+
 /// Result of a report shown after the REPORT window closed (#28).
 struct ReportNote {
     text: String,
@@ -1253,7 +1269,6 @@ enum UiAct {
     EditSave,
     SaveAsPath(PathBuf),
     /// VPS program: text to MDI, or (name, text) to MEMORY
-    VpsToMdi(String),
     /// Clears alarms and rewinds the program to line 1 (no motor reset)
     Rewind,
     /// VPS program saved in the machine folder (name, text), then shown in LIST PROG.
@@ -1272,7 +1287,14 @@ enum UiAct {
     /// VPS toolpath into the program: where (None = EDIT cursor line).
     /// DRY RUN with this Z offset (mm) (#31).
     DryRun(f64),
-    VpsInsert(String, Vec<String>, Option<vps::Insert>),
+    /// VPS toolpath to place in EDIT or MDI (title, lines): ENTER accepts (#34).
+    VpsPlace(PlaceIn, String, Vec<String>),
+    /// Move the block being placed by n lines.
+    PlaceMove(i64),
+    /// Put the block being placed before this line.
+    PlaceAt(usize),
+    PlaceAccept,
+    PlaceCancel,
     ImportFile(PathBuf),
     ExportBrowser(PathBuf),
     ExportHere(PathBuf, PathBuf),
@@ -1486,8 +1508,6 @@ pub struct App {
     vps_tpls: Vec<Template>,
     vps_c: vps::Common,
     vps_cache: Option<(String, Result<vps::Generated, String>, Option<Analysis>)>,
-    /// Operations of the program (EDIT revision, list) for the VPS insertions.
-    vps_ops: Option<(u64, Vec<vps::Op>)>,
     vps_gfx: Gfx,
     step_idx: usize,
     h_axis: usize,
@@ -1522,6 +1542,8 @@ pub struct App {
     /// MESSAGES window open, and where the zone is (the window opens under it).
     notes_open: bool,
     notes_rect: Rect,
+    /// VPS toolpath being placed in EDIT / MDI (#34).
+    placing: Option<Placing>,
     /// DRY RUN running: Z offset above the work zero (mm) (#31).
     dry_run: Option<f64>,
     /// DRY RUN asked, waiting for the start checks (travel confirmation...).
@@ -1680,7 +1702,6 @@ impl App {
             vps_tpls: Template::defaults(),
             vps_c: vps::Common::default(),
             vps_cache: None,
-            vps_ops: None,
             // VPS: framed on the part (MACHINE shows the whole travel)
             vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: true },
             step_idx: 2,
@@ -1707,6 +1728,7 @@ impl App {
             fw_msgs: Vec::new(),
             notes_open: false,
             notes_rect: Rect::NOTHING,
+            placing: None,
             dry_run: None,
             pending_dry: None,
             dry_ask: None,
@@ -2783,6 +2805,51 @@ impl App {
         Some(self.shop.maint_due(crate::shop::unix_now())).filter(|d| !d.is_empty())
     }
 
+    /// Text the block being placed goes into.
+    fn place_src(&self, target: PlaceIn) -> &str {
+        match target {
+            PlaceIn::Edit => &self.edit.text,
+            PlaceIn::Mdi => &self.mdi,
+        }
+    }
+
+    /// Puts the block being placed before line `l` (bounded to the text).
+    fn place_at(&mut self, l: usize) {
+        if let Some(t) = self.placing.as_ref().map(|p| p.target) {
+            let n = self.place_src(t).split('\n').count();
+            if let Some(p) = &mut self.placing {
+                p.at = l.min(n);
+            }
+        }
+    }
+
+    /// Text with the block being placed, and the lines of the block (#34).
+    fn placing_preview(&self) -> Option<(String, std::ops::Range<usize>)> {
+        let p = self.placing.as_ref()?;
+        let src = self.place_src(p.target);
+        let (t, n) = vps::insert_block(src, &p.lines, &p.title, vps::Insert::AtLine(p.at));
+        let before = if src.is_empty() { 0 } else { src.split('\n').count() };
+        let len = t.split('\n').count() - before;
+        Some((t, n..n + len))
+    }
+
+    /// ENTER: the block goes where it is shown (#34).
+    fn place_accept(&mut self) {
+        let Some(p) = self.placing.take() else { return };
+        let at = vps::Insert::AtLine(p.at);
+        match p.target {
+            PlaceIn::Edit => {
+                // EDIT is the MEMORY program
+                let (text, n) = vps::insert_block(&self.edit.text, &p.lines, &p.title, at);
+                self.edit.replace_text(text);
+                self.edit.goto_line(n);
+                self.edit.status = t!("Parcours VPS inséré ligne {} (déjà dans MEMORY ; SAVE pour l'écrire dans le fichier)", "VPS toolpath inserted at line {} (already in MEMORY; SAVE to write it to the file)", n + 1);
+                self.log(t!("[VPS : {} inséré dans {} ligne {}]", "[VPS: {} inserted into {} at line {}]", p.title, self.edit.name, n + 1));
+            }
+            PlaceIn::Mdi => self.mdi = vps::insert_block(&self.mdi, &p.lines, &p.title, at).0,
+        }
+    }
+
     /// Messages of the top bar zone (#36), most serious first.
     fn notes(&self) -> Vec<Note> {
         use NoteKind as K;
@@ -3339,6 +3406,7 @@ impl App {
                         self.hist("ARRÊT", 0, t!("RESET pendant le programme ({what})", "RESET while running ({what})"));
                     }
                     self.send(Cmd::SoftReset);
+                    self.placing = None;
                     // RESET clears the messages to read (#36); state messages stay while their state lasts
                     self.fault = None;
                     self.start_note = None;
@@ -3415,12 +3483,6 @@ impl App {
                 UiAct::ExportHere(src, dir) => {
                     self.browser = None;
                     self.lp_export(&src, &dir);
-                }
-                UiAct::VpsToMdi(text) => {
-                    if !self.streaming {
-                        self.mdi = text.trim_end().to_string();
-                        self.screen = Screen::Mdi;
-                    }
                 }
                 UiAct::GotoProblem(l) => {
                     // EDIT is the MEMORY program
@@ -3548,19 +3610,29 @@ impl App {
                     });
                 }
                 UiAct::SyncUnits => self.units_pending = true,
-                UiAct::VpsInsert(title, lines, at) => {
+                UiAct::VpsPlace(target, title, lines) => {
                     if self.streaming {
                         continue;
                     }
-                    // EDIT is the MEMORY program
-                    let at = at.unwrap_or_else(|| vps::Insert::AtLine(line_of_char(&self.edit.text, self.edit.cursor.1)));
-                    let (text, n) = vps::insert_block(&self.edit.text, &lines, &title, at);
-                    self.edit.replace_text(text);
-                    self.edit.goto_line(n);
-                    self.edit.status = t!("Parcours VPS inséré ligne {} (déjà dans MEMORY ; SAVE pour l'écrire dans le fichier)", "VPS toolpath inserted at line {} (already in MEMORY; SAVE to write it to the file)", n + 1);
-                    self.log(t!("[VPS : {title} inséré dans {} ligne {}]", "[VPS: {title} inserted into {} at line {}]", self.edit.name, n + 1));
-                    self.screen = Screen::Edit;
+                    let (empty, at) = match target {
+                        PlaceIn::Edit => (self.edit.text.trim().is_empty(), line_of_char(&self.edit.text, self.edit.cursor.1)),
+                        PlaceIn::Mdi => (self.mdi.trim().is_empty(), self.mdi.split('\n').count()),
+                    };
+                    self.screen = if target == PlaceIn::Edit { Screen::Edit } else { Screen::Mdi };
+                    self.placing = Some(Placing { target, title, lines, at });
+                    // nothing to place it among: inserted right away
+                    if empty {
+                        self.place_accept();
+                    }
                 }
+                UiAct::PlaceMove(d) => {
+                    if let Some(at) = self.placing.as_ref().map(|p| p.at as i64 + d) {
+                        self.place_at(at.max(0) as usize);
+                    }
+                }
+                UiAct::PlaceAt(l) => self.place_at(l),
+                UiAct::PlaceAccept => self.place_accept(),
+                UiAct::PlaceCancel => self.placing = None,
                 UiAct::VpsToListProg(name, text) => {
                     // free name in the machine folder: part.nc, part-2.nc, ...
                     let dir = PathBuf::from(&self.settings.prog_dir);
@@ -4061,6 +4133,13 @@ impl App {
         }
         tc::keypad_window(ctx);
         self.apply(a, ctx);
+        // placing a VPS block: cancelled when leaving its page or when a program runs (#34)
+        if let Some(p) = &self.placing {
+            let page = if p.target == PlaceIn::Edit { Screen::Edit } else { Screen::Mdi };
+            if self.screen != page || self.streaming {
+                self.placing = None;
+            }
+        }
 
         // regular $# on the screens that show offsets
         let idle = self.st.state == "Idle" || self.st.state == "Alarm";
@@ -9792,7 +9871,10 @@ mod tests {
         // VPS: after the 1st operation = before "(Contour)"
         let ops = vps::operations(&app.edit.text);
         assert_eq!(ops.len(), 2);
-        app.apply(Acts { ui: vec![UiAct::VpsInsert("Trou".into(), vec!["G81 X1 Y1 Z-2 R1".into()], Some(vps::Insert::AtLine(ops[0].end)))], ..Default::default() }, &egui::Context::default());
+        let c = egui::Context::default();
+        act(&mut app, &c, UiAct::VpsPlace(PlaceIn::Edit, "Trou".into(), vec!["G81 X1 Y1 Z-2 R1".into()]));
+        act(&mut app, &c, UiAct::PlaceAt(ops[0].end));
+        act(&mut app, &c, UiAct::PlaceAccept);
         app.edit.last_change = Instant::now() - Duration::from_secs(1);
         app.sync_mem_from_edit();
         let raw = &app.prog.as_ref().unwrap().raw;
@@ -9830,6 +9912,51 @@ mod tests {
         assert!(n.iter().all(|x| !matches!(x.kind, NoteKind::Fault | NoteKind::StartRefused | NoteKind::Firmware | NoteKind::Report)));
         assert!(n.iter().any(|x| x.kind == NoteKind::Alarm), "l'alarme reste tant qu'elle dure");
         assert!(n.iter().any(|x| x.kind == NoteKind::DryRun));
+    }
+
+    #[test]
+    fn placement_vps_entree_accepte() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        app.edit.set_doc("p.nc".into(), None, "G21\nG0 X0\nM30".into(), true);
+        app.edit.cursor = (4, 4); // line 2
+        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Edit, "Trou".into(), vec!["G81 X1 Y1 Z-2 R1".into()]));
+        assert_eq!(app.screen, Screen::Edit);
+        assert_eq!(app.placing.as_ref().unwrap().at, 1);
+        assert_eq!(app.edit.text, "G21\nG0 X0\nM30", "nothing written before ENTER");
+        act(&mut app, &ctx, UiAct::PlaceMove(1));
+        act(&mut app, &ctx, UiAct::PlaceMove(99));
+        assert_eq!(app.placing.as_ref().unwrap().at, 3, "bounded at the end");
+        let (_, r) = app.placing_preview().unwrap();
+        assert_eq!(r, 3..6);
+        act(&mut app, &ctx, UiAct::PlaceAt(2));
+        act(&mut app, &ctx, UiAct::PlaceAccept);
+        assert!(app.placing.is_none());
+        let l: Vec<&str> = app.edit.text.lines().collect();
+        assert_eq!(l[2], "(--- VPS : Trou ---)");
+        assert_eq!(l.last(), Some(&"M30"));
+    }
+
+    #[test]
+    fn placement_vps_annule_et_mdi_vide() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        app.edit.set_doc("p.nc".into(), None, "G0 X0\nM30".into(), true);
+        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Edit, "T".into(), vec!["G0 X5".into()]));
+        act(&mut app, &ctx, UiAct::Reset);
+        assert!(app.placing.is_none());
+        assert_eq!(app.edit.text, "G0 X0\nM30");
+        // empty MDI: inserted right away
+        app.mdi.clear();
+        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Mdi, "T".into(), vec!["G0 X5".into()]));
+        assert!(app.placing.is_none());
+        assert!(app.mdi.contains("G0 X5"));
+        assert_eq!(app.screen, Screen::Mdi);
+        // MDI with text: placement, starting at the end
+        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Mdi, "U".into(), vec!["G0 X6".into()]));
+        assert_eq!(app.placing.as_ref().unwrap().at, app.mdi.split('\n').count());
+        act(&mut app, &ctx, UiAct::PlaceCancel);
+        assert!(app.placing.is_none() && !app.mdi.contains("G0 X6"));
     }
 
     #[test]

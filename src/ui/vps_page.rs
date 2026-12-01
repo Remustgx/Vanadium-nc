@@ -801,74 +801,30 @@ impl App {
             let title = self.vps_tpls[kind].name().to_string();
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if tc::big(ui, "GENERATE TO MDI", bs, tc::ACCENT_BG, res.is_ok())
-                    .on_hover_text(tr("Mettre le programme dans MDI, prêt pour CYCLE START"))
+                if tc::big(ui, "ADD TO PROGRAM", bs, tc::ACCENT_BG, ok)
+                    .on_hover_text(t!("Placer ce parcours dans le programme « {} » (EDIT = MEMORY) : flèches ou clic, ENTRÉE pour accepter", "Place this toolpath in the program “{}” (EDIT = MEMORY): arrows or click, ENTER to accept", self.edit.name))
                     .clicked()
                 {
                     if let Ok(g) = res {
-                        a.ui.push(UiAct::VpsToMdi(g.text()));
+                        a.ui.push(UiAct::VpsPlace(super::PlaceIn::Edit, title.clone(), g.lines.clone()));
                     }
                 }
-                if tc::big(ui, "TO LIST PROG", bs, GREEN, ok)
-                    .on_hover_text(t!("Enregistrer le programme dans le dossier machine (LIST PROG), puis le charger de là", "Save the program to the machine folder (LIST PROG), then load it from there"))
+                if tc::big(ui, "ADD TO MDI", bs, tc::ACCENT_BG, ok)
+                    .on_hover_text(t!("Placer ce parcours dans MDI : flèches ou clic, ENTRÉE pour accepter", "Place this toolpath in MDI: arrows or click, ENTER to accept"))
                     .clicked()
                 {
                     if let Ok(g) = res {
-                        a.ui.push(UiAct::VpsToListProg(name, g.text()));
-                    }
-                }
-            });
-            // into the program (EDIT = MEMORY): at the cursor, before M30, or before / after an operation
-            let line = super::line_of_char(&self.edit.text, self.edit.cursor.1) + 1;
-            ui.label(RichText::new(t!("Insérer dans le programme « {} » (EDIT = MEMORY) :", "Insert into the program “{}” (EDIT = MEMORY):", self.edit.name)).color(DIM));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if tc::big(ui, &format!("INSERT AT L{line}"), bs, tc::ACCENT_BG, ok)
-                    .on_hover_text(t!("Insérer ce parcours à la ligne du curseur d'EDIT", "Insert this toolpath at the EDIT cursor line"))
-                    .clicked()
-                {
-                    if let Ok(g) = res {
-                        a.ui.push(UiAct::VpsInsert(title.clone(), g.lines.clone(), None));
-                    }
-                }
-                if tc::big(ui, "INSERT BEFORE M30", bs, tc::ACCENT_BG, ok)
-                    .on_hover_text(t!("Ajouter ce parcours à la fin du programme, avant le M30", "Add this toolpath at the end of the program, before M30"))
-                    .clicked()
-                {
-                    if let Ok(g) = res {
-                        a.ui.push(UiAct::VpsInsert(title.clone(), g.lines.clone(), Some(vps::Insert::BeforeEnd)));
+                        a.ui.push(UiAct::VpsPlace(super::PlaceIn::Mdi, title.clone(), g.lines.clone()));
                     }
                 }
             });
-            // operations of the program (tool changes, head comments, VPS blocks)
-            if self.vps_ops.as_ref().is_none_or(|(rev, _)| *rev != self.edit.rev) {
-                self.vps_ops = Some((self.edit.rev, vps::operations(&self.edit.text)));
-            }
-            let ops = self.vps_ops.as_ref().map(|(_, o)| o.clone()).unwrap_or_default();
-            if !ops.is_empty() {
-                ui.label(RichText::new(t!("Opérations du programme : insérer AVANT ou APRÈS l'une d'elles", "Program operations: insert BEFORE or AFTER one of them")).color(DIM));
-                egui::ScrollArea::vertical().id_salt("vps-ops").max_height(230.0).show(ui, |ui| {
-                    for (i, op) in ops.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let b = vec2(104.0, 46.0);
-                            if tc::btn(ui, "BEFORE", b, CARD_HI, ok).on_hover_text(t!("Insérer avant l'opération {} (ligne {})", "Insert before operation {} (line {})", i + 1, op.start + 1)).clicked() {
-                                if let Ok(g) = res {
-                                    a.ui.push(UiAct::VpsInsert(title.clone(), g.lines.clone(), Some(vps::Insert::AtLine(op.start))));
-                                }
-                            }
-                            if tc::btn(ui, "AFTER", b, CARD_HI, ok).on_hover_text(t!("Insérer après l'opération {} (ligne {})", "Insert after operation {} (line {})", i + 1, op.end)).clicked() {
-                                if let Ok(g) = res {
-                                    // after the last one: before M30
-                                    let at = if i + 1 == ops.len() { vps::Insert::BeforeEnd } else { vps::Insert::AtLine(op.end) };
-                                    a.ui.push(UiAct::VpsInsert(title.clone(), g.lines.clone(), Some(at)));
-                                }
-                            }
-                            let label = if op.label.is_empty() { t!("opération {}", "operation {}", i + 1) } else { op.label.clone() };
-                            ui.add(egui::Label::new(RichText::new(format!("OP {}  ·  L{}–{}  ·  {label}", i + 1, op.start + 1, op.end)).monospace().size(15.0).color(TEXT)).truncate());
-                        });
-                    }
-                });
+            if tc::big(ui, "TO LIST PROG", bs, GREEN, ok)
+                .on_hover_text(t!("Enregistrer le programme dans le dossier machine (LIST PROG), puis le charger de là", "Save the program to the machine folder (LIST PROG), then load it from there"))
+                .clicked()
+            {
+                if let Ok(g) = res {
+                    a.ui.push(UiAct::VpsToListProg(name, g.text()));
+                }
             }
             if run {
                 ui.label(RichText::new(tr("Programme en cours")).color(AMBER));
