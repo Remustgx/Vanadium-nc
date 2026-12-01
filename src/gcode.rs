@@ -10,13 +10,33 @@ pub const SYNC: &str = "G4P0.01";
 
 /// Removes comments ( ... ) and ; ..., spaces, and converts to upper case.
 /// Keeps the block delete "/" at the start of the line.
+/// A G47 line (#26) keeps its parentheses as they are: they hold the text to engrave.
 pub fn clean_line(l: &str) -> String {
+    let out = clean_with(l, false);
+    if words(&out).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
+        return clean_with(l, true);
+    }
+    out
+}
+
+fn clean_with(l: &str, keep_text: bool) -> String {
     let mut out = String::new();
     let mut paren = false;
     for c in l.chars() {
         match c {
-            '(' => paren = true,
-            ')' => paren = false,
+            '(' if !paren => {
+                paren = true;
+                if keep_text {
+                    out.push(c);
+                }
+            }
+            ')' if paren => {
+                paren = false;
+                if keep_text {
+                    out.push(c);
+                }
+            }
+            c if paren && keep_text => out.push(c),
             ';' if !paren => break,
             '%' => {}
             c if paren || c.is_whitespace() => {}
@@ -26,13 +46,33 @@ pub fn clean_line(l: &str) -> String {
     out
 }
 
-/// Words of a cleaned line: (letter, value, start, end) in bytes.
+/// Cleaned line without its `( … )` parts (the G47 text).
+pub fn code_part(cl: &str) -> String {
+    let mut out = String::new();
+    let mut paren = false;
+    for c in cl.chars() {
+        match c {
+            '(' => paren = true,
+            ')' => paren = false,
+            c if !paren => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Words of a cleaned line: (letter, value, start, end) in bytes. `( … )` is skipped.
 pub fn tokens(line: &str) -> Vec<(char, f64, usize, usize)> {
     let b = line.as_bytes();
     let mut v = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        if b[i].is_ascii_alphabetic() {
+        if b[i] == b'(' {
+            while i < b.len() && b[i] != b')' {
+                i += 1;
+            }
+            i += 1;
+        } else if b[i].is_ascii_alphabetic() {
             let mut j = i + 1;
             while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.' || b[j] == b'-' || b[j] == b'+') {
                 j += 1;
@@ -754,6 +794,15 @@ mod tests {
         assert_eq!(clean_line("g1 x2 (cmt) y3 ; fin"), "G1X2Y3");
         assert_eq!(clean_line("/G0 X1"), "/G0X1");
         assert_eq!(clean_line("%"), "");
+    }
+
+    /// G47 (#26): the text in parentheses is kept as is, and is never taken as words.
+    #[test]
+    fn nettoyage_g47() {
+        assert_eq!(clean_line("g47 p0 (Hello 5%; x) x1 y2 ; fin"), "G47P0(Hello 5%; x)X1Y2");
+        assert_eq!(clean_line("G1 X1 (cmt)"), "G1X1");
+        assert!(!words("G47P0(SN42)X1").iter().any(|(c, _)| *c == 'N'));
+        assert_eq!(code_part("G47P1(####)X1"), "G47P1X1");
     }
 
     #[test]
