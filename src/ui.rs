@@ -256,6 +256,15 @@ fn mark_lines(job: &mut egui::text::LayoutJob, text: &str, lines: &HashSet<usize
     }
 }
 
+/// Color of a message of the zone (the colors of the former banners).
+fn note_fill(level: NoteLevel) -> Color32 {
+    match level {
+        NoteLevel::Error => Color32::from_rgb(120, 25, 25),
+        NoteLevel::Warn => Color32::from_rgb(110, 75, 10),
+        NoteLevel::Info => Color32::from_rgb(20, 90, 45),
+    }
+}
+
 fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none().fill(fill).inner_margin(10.0).rounding(8.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -668,7 +677,6 @@ struct ReportNote {
     text: String,
     /// Issue address (empty: browser form).
     url: String,
-    at: Instant,
 }
 
 /// Severity of a message of the top bar zone (#36): the zone takes the color of the first one.
@@ -1511,6 +1519,9 @@ pub struct App {
     report_note: Option<ReportNote>,
     /// Firmware [MSG:…] lines still to read (newest last, at most 5), cleared by RESET (#36).
     fw_msgs: Vec<String>,
+    /// MESSAGES window open, and where the zone is (the window opens under it).
+    notes_open: bool,
+    notes_rect: Rect,
     /// DRY RUN running: Z offset above the work zero (mm) (#31).
     dry_run: Option<f64>,
     /// DRY RUN asked, waiting for the start checks (travel confirmation...).
@@ -1694,6 +1705,8 @@ impl App {
             start_note: None,
             report_note: None,
             fw_msgs: Vec::new(),
+            notes_open: false,
+            notes_rect: Rect::NOTHING,
             dry_run: None,
             pending_dry: None,
             dry_ask: None,
@@ -1739,7 +1752,7 @@ impl App {
         if let Some(m) = update::updated_note(std::env::var(update::UPDATED_FROM).ok().as_deref()) {
             app.log(m.clone());
             app.hist("SYSTÈME", 0, m.clone());
-            app.report_note = Some(ReportNote { text: m, url: String::new(), at: Instant::now() });
+            app.report_note = Some(ReportNote { text: m, url: String::new() });
         }
         if !app.settings.port.is_empty() {
             app.port = app.settings.port.clone();
@@ -2973,7 +2986,7 @@ impl App {
                     if let Some(m) = t.strip_prefix("MSG:") {
                         self.hist("MSG", 0, m.to_string());
                         // end of program: not a message to read
-                        if m.trim() != "Pgm End" {
+                        if m.trim() != "Pgm End" && !self.fw_msgs.iter().any(|x| x == m.trim()) {
                             self.fw_msgs.push(m.trim().to_string());
                             if self.fw_msgs.len() > 5 {
                                 self.fw_msgs.remove(0);
@@ -4021,14 +4034,8 @@ impl App {
         self.probes.clear();
         egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
             self.page_rect = ui.max_rect();
-            self.banner(ui, &mut a);
-            // Program running (CYCLE START): nothing can be changed, only viewed.
+            // Program running (CYCLE START): nothing can be changed, only viewed (message in the zone, #36).
             let lock = self.streaming;
-            let locked_page = matches!(self.screen, Screen::Offset | Screen::Tool | Screen::Vps)
-                || (self.screen == Screen::Machine && self.mach_sub != MachSub::Alarms);
-            if lock && locked_page {
-                ui.label(RichText::new(tr("🔒 Programme en cours : modifications bloquées")).strong().color(AMBER));
-            }
             match self.screen {
                 Screen::Edit => self.screen_edit(ui, &mut a),
                 Screen::Memory => self.screen_memory(ui, &mut a),
@@ -4174,6 +4181,8 @@ impl App {
                 if tc::lamp(ui, "BLOCK DELETE", bd, vec2(148.0, 40.0)).on_hover_text(tr("Saute les lignes /")).clicked() {
                     a.ui.push(UiAct::ToggleBD);
                 }
+                ui.add_space(8.0);
+                self.notes_zone(ui);
             });
         });
     }
@@ -5312,205 +5321,155 @@ impl App {
         resp.on_hover_text(tr("Manivelle : tourner du doigt (horaire = +) ou molette"));
     }
 
-    fn banner(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+    /// Fixed message zone right of BLOCK DELETE (#36): the most serious message,
+    /// "+N" when there are others; a click opens the MESSAGES window.
+    fn notes_zone(&mut self, ui: &mut egui::Ui) {
+        let notes = self.notes();
+        let w = ui.available_width().max(80.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+        self.notes_rect = rect;
+        let p = ui.painter();
+        p.rect_filled(rect, 6.0, notes.first().map_or(CARD, |n| note_fill(n.level)));
+        if let Some(n) = notes.first() {
+            let more = if notes.len() > 1 { format!("+{}  ›", notes.len() - 1) } else { "›".into() };
+            let more_w = p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, more, FontId::proportional(16.0), Color32::WHITE).width();
+            let mut job = egui::text::LayoutJob::simple_singleline(n.text.clone(), FontId::proportional(16.0), Color32::WHITE);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - more_w - 32.0).max(10.0));
+            let g = ui.fonts(|f| f.layout_job(job));
+            ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
+        }
+        if resp.clicked() && !notes.is_empty() {
+            self.notes_open = !self.notes_open;
+        }
+    }
+
+    /// MESSAGES window under the zone: every message in full, with its buttons.
+    fn notes_window(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        if !self.notes_open {
+            return;
+        }
+        let notes = self.notes();
+        if notes.is_empty() {
+            self.notes_open = false;
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(RichText::new("MESSAGES").strong())
+            .id(egui::Id::new("notes-window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(self.notes_rect.right_bottom() + vec2(0.0, 6.0))
+            .min_width(560.0)
+            .show(ctx, |ui| {
+                for n in &notes {
+                    self.note_row(ui, n, a);
+                }
+                ui.label(RichText::new(tr("RESET efface les messages ; les autres restent tant que leur état dure.")).color(DIM));
+            });
+        if !open {
+            self.notes_open = false;
+        }
+    }
+
+    /// One message of the MESSAGES window, with the buttons it had as a banner.
+    fn note_row(&mut self, ui: &mut egui::Ui, n: &Note, a: &mut Acts) {
         let white = |t: String, size: f32| RichText::new(t).strong().size(size).color(Color32::WHITE);
-        if let Some(f) = self.fault.clone() {
-            banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(white(t!("ALARME : {f}", "ALARM: {f}"), 16.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tc::btn(ui, "OK", vec2(80.0, 40.0), Color32::from_rgb(70, 20, 20), true).clicked() {
-                            self.fault = None;
-                        }
-                    });
-                });
-            });
-        }
-        if let Some(b) = self.blocked().filter(|_| matches!(self.screen, Screen::Memory | Screen::Edit | Screen::ListProg)) {
-            banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
-                ui.label(white(b, 18.0));
-                ui.label(RichText::new(t!("CYCLE START et la reprise sont désactivés. Toucher une ligne pour l'ouvrir dans EDIT.", "CYCLE START and restart are disabled. Tap a line to open it in EDIT.")).color(Color32::WHITE));
-                egui::ScrollArea::vertical().id_salt("blocked-list").max_height(110.0).show(ui, |ui| {
-                    for p in &self.problems {
-                        let t = t!("ligne {:<5}  {}", "line {:<5}  {}", p.line + 1, p.reason);
-                        if ui.add(egui::SelectableLabel::new(false, RichText::new(t).monospace().color(Color32::from_rgb(255, 205, 205)))).clicked() {
-                            a.ui.push(UiAct::GotoProblem(p.line));
-                        }
-                    }
-                });
-            });
-        }
-        // DRY RUN running (#31): stays as long as the program runs shifted
-        if let Some(dz) = self.dry_run {
-            let inch = self.settings.inch;
-            banner_frame(ui, Color32::from_rgb(110, 75, 10), |ui| {
-                ui.label(white(t!("DRY RUN : Z +{} {} au-dessus du zéro pièce", "DRY RUN: Z +{} {} above the work zero", fmt_len(dz, inch), ulabel(inch)), 17.0));
-            });
-        }
-        // CYCLE START refused outside MEMORY / MDI (#20): 5 s, with a shortcut to MEMORY
-        if let Some((m, t)) = self.start_note.clone() {
-            if t.elapsed() < Duration::from_secs(5) {
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
-                banner_frame(ui, Color32::from_rgb(110, 75, 10), |ui| {
+        let dark = note_fill(n.level).gamma_multiply(0.6);
+        banner_frame(ui, note_fill(n.level), |ui| {
+            ui.label(white(n.text.clone(), 16.0));
+            match n.kind {
+                NoteKind::Alarm => {
                     ui.horizontal(|ui| {
-                        ui.label(white(m, 17.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if tc::btn(ui, "OK", vec2(80.0, 40.0), Color32::from_rgb(70, 48, 8), true).clicked() {
-                                self.start_note = None;
-                            }
-                            if tc::btn(ui, "MEMORY", vec2(120.0, 40.0), Color32::from_rgb(70, 48, 8), true).clicked() {
-                                self.screen = Screen::Memory;
-                                self.start_note = None;
-                            }
-                        });
-                    });
-                });
-            } else {
-                self.start_note = None;
-            }
-        }
-        // report sent (#28): the REPORT window closed, the result stays 10 s
-        if let Some(n) = &self.report_note {
-            if n.at.elapsed() < Duration::from_secs(10) {
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
-                let (text, url) = (n.text.clone(), n.url.clone());
-                banner_frame(ui, Color32::from_rgb(20, 90, 45), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(white(text, 16.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if tc::btn(ui, "OK", vec2(80.0, 40.0), Color32::from_rgb(12, 60, 30), true).clicked() {
-                                self.report_note = None;
-                            }
-                            if !url.is_empty() && tc::btn(ui, "OPEN", vec2(100.0, 40.0), Color32::from_rgb(12, 60, 30), true).clicked() {
-                                let _ = report::open_in_browser(&url);
-                            }
-                        });
-                    });
-                });
-            } else {
-                self.report_note = None;
-            }
-        }
-        if let Some(n) = self.alarm {
-            banner_frame(ui, Color32::from_rgb(120, 25, 25), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(white(format!("ALARM:{n}  {}", protocol::alarm_text(n)), 17.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tc::btn(ui, "$H HOMING", vec2(130.0, 42.0), Color32::from_rgb(70, 20, 20), true).clicked() {
+                        if tc::btn(ui, "$H HOMING", vec2(130.0, 42.0), dark, true).clicked() {
                             a.cmds.push(Cmd::Line("$H".into()));
                         }
-                        if tc::btn(ui, "$X UNLOCK", vec2(170.0, 42.0), Color32::from_rgb(70, 20, 20), true).clicked() {
+                        if tc::btn(ui, "$X UNLOCK", vec2(170.0, 42.0), dark, true).clicked() {
                             a.cmds.push(Cmd::Line("$X".into()));
                         }
                     });
-                });
-            });
-        }
-        if let Some(r) = &self.routine {
-            let prompt = match &r.wait {
-                Wait::Prompt(m) => Some(m.clone()),
-                _ => None,
-            };
-            let fill = if prompt.is_some() { Color32::from_rgb(150, 105, 10) } else { Color32::from_rgb(30, 70, 120) };
-            let name = r.name.clone();
-            // warm-up: current step and time left, from the start time
-            let warm = self.warmup.as_ref().map(|(t0, steps)| {
-                let el = t0.elapsed().as_secs_f64();
-                let total: f64 = steps.iter().map(|s| s.1).sum();
-                let mut acc = 0.0;
-                let k = steps.iter().position(|s| {
-                    acc += s.1;
-                    el < acc
-                });
-                let k = k.unwrap_or(steps.len().saturating_sub(1));
-                t!(
-                    "Palier {} / {} : S{:.0}  ·  reste {}",
-                    "Step {} / {}: S{:.0}  ·  {} left",
-                    k + 1,
-                    steps.len(),
-                    steps.get(k).map_or(0.0, |s| s.0),
-                    fmt_secs((total - el).max(0.0))
-                )
-            });
-            banner_frame(ui, fill, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(white(t!("ROUTINE : {name}", "ROUTINE: {name}"), 16.0));
-                    if let Some(w) = &warm {
-                        ui.label(white(w.clone(), 16.0));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tc::btn(ui, "CANCEL (RESET)", vec2(170.0, 42.0), RED, true).clicked() {
-                            a.ui.push(UiAct::AbortRoutine);
+                }
+                NoteKind::Blocked => {
+                    ui.label(RichText::new(t!("CYCLE START et la reprise sont désactivés. Toucher une ligne pour l'ouvrir dans EDIT.", "CYCLE START and restart are disabled. Tap a line to open it in EDIT.")).color(Color32::WHITE));
+                    egui::ScrollArea::vertical().id_salt("blocked-list").max_height(110.0).show(ui, |ui| {
+                        for p in &self.problems {
+                            let t = t!("ligne {:<5}  {}", "line {:<5}  {}", p.line + 1, p.reason);
+                            if ui.add(egui::SelectableLabel::new(false, RichText::new(t).monospace().color(Color32::from_rgb(255, 205, 205)))).clicked() {
+                                a.ui.push(UiAct::GotoProblem(p.line));
+                            }
                         }
                     });
-                });
-                if let Some(m) = prompt {
-                    ui.label(white(m, 20.0));
-                    ui.label(white(tr("Appuie sur CYCLE START pour continuer").into(), 14.0));
                 }
-            });
-        }
-        if self.paused {
-            banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
-                ui.label(white(tr("SINGLE BLOCK : CYCLE START pour la ligne suivante").into(), 17.0));
-            });
-        }
-        if let Some(due) = self.maint_banner() {
-            banner_frame(ui, Color32::from_rgb(110, 85, 20), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(white(t!("ENTRETIEN DÛ : {}", "MAINTENANCE DUE: {}", due.join(", ")), 16.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tc::btn(ui, "LATER", vec2(100.0, 40.0), Color32::from_rgb(70, 55, 15), true).clicked() {
-                            self.maint_hidden = true;
+                NoteKind::Routine => {
+                    if let Some((t0, steps)) = &self.warmup {
+                        let el = t0.elapsed().as_secs_f64();
+                        let total: f64 = steps.iter().map(|s| s.1).sum();
+                        let mut acc = 0.0;
+                        let k = steps
+                            .iter()
+                            .position(|s| {
+                                acc += s.1;
+                                el < acc
+                            })
+                            .unwrap_or(steps.len().saturating_sub(1));
+                        let w = t!("Palier {} / {} : S{:.0}  ·  reste {}", "Step {} / {}: S{:.0}  ·  {} left", k + 1, steps.len(), steps.get(k).map_or(0.0, |s| s.0), fmt_secs((total - el).max(0.0)));
+                        ui.label(white(w, 16.0));
+                    }
+                    if tc::btn(ui, "CANCEL (RESET)", vec2(170.0, 42.0), RED, true).clicked() {
+                        a.ui.push(UiAct::AbortRoutine);
+                    }
+                }
+                NoteKind::OpPause => {
+                    let Some(p) = &self.op_pause else { return };
+                    if p.returning {
+                        return;
+                    }
+                    let sub = match &p.unreliable {
+                        Some(w) => t!(
+                            "Retour automatique désactivé ({w}) : CYCLE START annule et prépare la reprise à la ligne {}",
+                            "Automatic return disabled ({w}): CYCLE START cancels and prepares the restart at line {}",
+                            p.next + 1
+                        ),
+                        None => t!("Reprise à la ligne {}. Offsets, G92, TLO et changement d'outil bloqués.", "Resume at line {}. Offsets, G92, TLO and tool change blocked.", p.next + 1),
+                    };
+                    ui.label(RichText::new(sub).color(Color32::WHITE));
+                    ui.horizontal(|ui| {
+                        let ok = self.st.state == "Idle";
+                        if tc::btn(ui, "SPINDLE STOP (M5)", vec2(190.0, 44.0), dark, ok).clicked() {
+                            a.cmds.push(Cmd::Line("M5".into()));
                         }
-                        if tc::btn(ui, "MAINTENANCE", vec2(170.0, 40.0), Color32::from_rgb(70, 55, 15), true).clicked() {
+                        if tc::btn(ui, "COOLANT OFF (M9)", vec2(190.0, 44.0), dark, ok).clicked() {
+                            a.cmds.push(Cmd::Line("M9".into()));
+                        }
+                    });
+                }
+                NoteKind::StartRefused => {
+                    if tc::btn(ui, "MEMORY", vec2(120.0, 40.0), dark, true).clicked() {
+                        self.screen = Screen::Memory;
+                        self.start_note = None;
+                    }
+                }
+                NoteKind::Report => {
+                    let url = self.report_note.as_ref().map(|r| r.url.clone()).unwrap_or_default();
+                    if !url.is_empty() && tc::btn(ui, "OPEN", vec2(100.0, 40.0), dark, true).clicked() {
+                        let _ = report::open_in_browser(&url);
+                    }
+                }
+                NoteKind::Maintenance => {
+                    ui.horizontal(|ui| {
+                        if tc::btn(ui, "MAINTENANCE", vec2(170.0, 40.0), dark, true).clicked() {
                             self.screen = Screen::Machine;
                             self.mach_sub = MachSub::Maintenance;
                         }
+                        if tc::btn(ui, "LATER", vec2(100.0, 40.0), dark, true).clicked() {
+                            self.maint_hidden = true;
+                        }
                     });
-                });
-            });
-        }
-        if self.pause_asked {
-            banner_frame(ui, Color32::from_rgb(150, 105, 10), |ui| {
-                ui.label(white(t!("PAUSE demandée : arrêt à la fin du bloc en cours…", "PAUSE asked: stopping at the end of the current block…"), 17.0));
-            });
-        }
-        if let Some(p) = &self.op_pause {
-            let bad = p.unreliable.clone();
-            let fill = if bad.is_some() { Color32::from_rgb(120, 25, 25) } else { Color32::from_rgb(150, 105, 10) };
-            let returning = p.returning;
-            let next = p.next;
-            banner_frame(ui, fill, |ui| {
-                if returning {
-                    ui.label(white(t!("RETOUR DE PAUSE en cours (RESET = arrêt et annulation)", "PAUSE RETURN running (RESET = stop and cancel)"), 18.0));
-                    return;
                 }
-                ui.label(white(t!("PAUSE : jog permis, retour automatique au Cycle Start", "PAUSE: jog allowed, automatic return on Cycle Start"), 18.0));
-                let sub = match &bad {
-                    Some(w) => t!(
-                        "Retour automatique désactivé ({w}) : CYCLE START annule et prépare la reprise à la ligne {}",
-                        "Automatic return disabled ({w}): CYCLE START cancels and prepares the restart at line {}",
-                        next + 1
-                    ),
-                    None => t!(
-                        "Reprise à la ligne {}. Offsets, G92, TLO et changement d'outil bloqués.",
-                        "Resume at line {}. Offsets, G92, TLO and tool change blocked.",
-                        next + 1
-                    ),
-                };
-                ui.label(RichText::new(sub).color(Color32::WHITE));
-                ui.horizontal(|ui| {
-                    let ok = self.st.state == "Idle";
-                    if tc::btn(ui, "SPINDLE STOP (M5)", vec2(190.0, 44.0), Color32::from_rgb(90, 60, 10), ok).clicked() {
-                        a.cmds.push(Cmd::Line("M5".into()));
-                    }
-                    if tc::btn(ui, "COOLANT OFF (M9)", vec2(190.0, 44.0), Color32::from_rgb(90, 60, 10), ok).clicked() {
-                        a.cmds.push(Cmd::Line("M9".into()));
-                    }
-                });
-            });
-        }
+                _ => {}
+            }
+        });
     }
 
     // ---- MEM screen (running) ---------------------------------------------------------
@@ -8370,7 +8329,7 @@ impl App {
                 } else {
                     t!("✅ Rapport envoyé : {} — glisse les fichiers joints dans le ticket ouvert", "✅ Report sent: {} — drop the attached files into the opened issue", sent.url)
                 };
-                self.report_note = Some(ReportNote { text, url: sent.url.clone(), at: Instant::now() });
+                self.report_note = Some(ReportNote { text, url: sent.url.clone() });
                 self.report.open = false;
                 self.report.done = Some(Ok((sent.url, sent.missing)));
                 self.report.title.clear();
@@ -8407,7 +8366,7 @@ impl App {
                 } else {
                     t!("Formulaire GitHub ouvert dans le navigateur : glisse les fichiers joints, puis « Create »", "GitHub form opened in the browser: drop the attached files, then “Create”")
                 };
-                self.report_note = Some(ReportNote { text, url: String::new(), at: Instant::now() });
+                self.report_note = Some(ReportNote { text, url: String::new() });
                 self.report.open = false;
                 self.report.done = Some(Ok((String::new(), r.files.clone())));
             }
@@ -8955,6 +8914,7 @@ impl App {
     }
 
     fn windows(&mut self, ctx: &egui::Context, a: &mut Acts) {
+        self.notes_window(ctx, a);
         self.report_window(ctx, a);
         self.update_window(ctx);
         self.import_window(ctx, a);

@@ -38,6 +38,7 @@ macro_rules! t {
 
 const TABLE: &[(&str, &str)] = &[
     ("🔒 Programme en cours : modifications bloquées", "🔒 Program running: changes locked"),
+    ("RESET efface les messages ; les autres restent tant que leur état dure.", "RESET clears the messages; the others stay while their state lasts."),
     ("[Alarmes effacées, programme à la ligne 1]", "[Alarms cleared, program at line 1]"),
     ("Efface les alarmes ($X) et remet le programme à la ligne 1, sans couper les moteurs (les origines sont gardées)", "Clears alarms ($X) and rewinds the program to line 1, without disabling the motors (origins are kept)"),
     ("Mettre le programme dans MDI, prêt pour CYCLE START", "Put the program in MDI, ready for CYCLE START"),
