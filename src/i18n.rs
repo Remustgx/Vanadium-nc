@@ -412,6 +412,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Supprimer du dossier de la machine", "Delete from the machine folder"),
     ("Supprimer le programme ?", "Delete the program?"),
     ("Surfaçage", "Facing"),
+    ("G47 : gravure développée par le logiciel en G0/G1", "G47: engraving developed by the software into G0/G1"),
     ("TAILLE", "SIZE"),
     ("TEMPS", "TIME"),
     ("TLO appliqué par GRBL", "TLO applied by GRBL"),

@@ -426,7 +426,7 @@ impl App {
                     let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
                     let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
                     let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-                    let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
+                    let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin(), self.settings.serial);
                     self.lp.preview = Some(LpPreview { path: path.clone(), modified, raw, an });
                 }
             }

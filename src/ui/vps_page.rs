@@ -742,7 +742,7 @@ impl App {
             let res = vps::generate(&self.vps_tpls[kind], &self.vps_c);
             let an = res.as_ref().ok().map(|g| {
                 let clean: Vec<String> = g.lines.iter().map(|l| gcode::clean_line(l)).collect();
-                gcode::analyze_kin(&clean, self.settings.rapid, self.kin())
+                gcode::analyze_kin(&clean, self.settings.rapid, self.kin(), self.settings.serial)
             });
             self.vps_cache = Some((key, res, an));
         }

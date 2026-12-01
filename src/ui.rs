@@ -2009,7 +2009,7 @@ impl App {
         }
         let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-        let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
+        let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin(), self.settings.serial);
         let how = if an.with_accel { t!(" (vitesses et accélérations du contrôleur)", " (controller speeds and accelerations)") } else { String::new() };
         self.log(t!("[MEMORY : {name}, {} lignes, durée estimée {}{how}]", "[MEMORY: {name}, {} lines, estimated time {}{how}]", raw.len(), fmt_secs(an.total)));
         self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
@@ -2052,7 +2052,7 @@ impl App {
             return;
         }
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-        let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
+        let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin(), self.settings.serial);
         let n = raw.len();
         let dry_no = dry_block_of(&clean);
         self.prog = Some(Prog { name: e.name.clone(), path: e.path.clone(), raw, clean, an, dry_no });
@@ -4099,9 +4099,9 @@ impl App {
         if self.reanalyze && self.kin().is_some() {
             self.reanalyze = false;
             let k = self.kin();
-            let rapid = self.settings.rapid;
+            let (rapid, serial) = (self.settings.rapid, self.settings.serial);
             if let Some(p) = self.prog.as_mut() {
-                p.an = gcode::analyze_kin(&p.clean, rapid, k);
+                p.an = gcode::analyze_kin(&p.clean, rapid, k, serial);
                 self.mem_cache = None;
             }
             self.mdi_an = None;
@@ -7462,7 +7462,7 @@ impl App {
                 // MDI program toolpath (recomputed when the text changes)
                 if self.mdi_an.as_ref().is_none_or(|(t, _)| *t != self.mdi) {
                     let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
-                    let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin());
+                    let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin(), self.settings.serial);
                     self.mdi_an = Some((self.mdi.clone(), an));
                 }
                 ui.horizontal(|ui| {

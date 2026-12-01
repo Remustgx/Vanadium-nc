@@ -247,8 +247,9 @@ pub fn arc(start: [f64; 3], end: [f64; 3], ijk: [Option<f64>; 3], r: Option<f64>
 
 /// Analyzes a cleaned program. `rapid` = rapid speed in mm/min.
 /// Analysis with the controller kinematics, if known, for the estimated time.
-pub fn analyze_kin(lines: &[String], rapid: f64, kin: Option<Kin>) -> Analysis {
-    let mut an = analyze(lines, rapid);
+/// `serial`: next serial number, for the `G47 P1` lines (#26).
+pub fn analyze_kin(lines: &[String], rapid: f64, kin: Option<Kin>, serial: u32) -> Analysis {
+    let mut an = analyze_serial(lines, rapid, serial);
     if let Some(k) = kin {
         plan_time(&mut an, lines.len(), &k);
     }
@@ -345,7 +346,14 @@ pub fn plan_time(an: &mut Analysis, nlines: usize, k: &Kin) {
     an.with_accel = true;
 }
 
+/// Analysis of a program, without the controller kinematics (tests).
+#[cfg(test)]
 pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
+    analyze_serial(lines, rapid, 0)
+}
+
+/// `serial`: next serial number, for the `G47 P1` lines drawn (#26).
+pub fn analyze_serial(lines: &[String], rapid: f64, mut serial: u32) -> Analysis {
     let mut an = Analysis { min: [f64::MAX; 3], max: [f64::MIN; 3], ..Default::default() };
     let rapid = rapid.max(1.0);
     let mut pos = [0.0f64; 3];
@@ -355,6 +363,21 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
 
     for (i, l) in lines.iter().enumerate() {
         let l = l.trim_start_matches('/');
+        // G47: drawn as the strokes sent to the machine (engrave.rs)
+        let subs: Vec<String> = if words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
+            let u = if inch { 25.4 } else { 1.0 };
+            match crate::engrave::develop(l, serial, (feed > 0.0).then_some(feed / u), inch, !abs) {
+                Ok(d) => {
+                    serial += d.serial as u32;
+                    d.lines
+                }
+                Err(_) => vec![],
+            }
+        } else {
+            vec![l.to_string()]
+        };
+        for l in &subs {
+        let l = l.as_str();
         if !l.is_empty() && !l.starts_with('$') {
             let mut axis: [Option<f64>; 3] = [None; 3];
             let mut ijk: [Option<f64>; 3] = [None; 3];
@@ -453,6 +476,7 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
                 }
             }
         }
+        }
         an.time_end.push(t);
     }
     an.total = t;
@@ -503,6 +527,18 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
     for l in lines.iter().take(n) {
         let l = l.trim_start_matches('/');
         if l.is_empty() || l.starts_with('$') {
+            continue;
+        }
+        let w = words(l);
+        if w.iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
+            // G47: restart above its start point, at the return plane R (#26)
+            let get = |k: char| w.iter().find(|(c, _)| *c == k).map(|(_, v)| *v);
+            let u = if sc.inch { 25.4 } else { 1.0 };
+            for (k, c) in ['X', 'Y', 'R'].into_iter().enumerate() {
+                if let Some(v) = get(c) {
+                    sc.pos_mm[k] = v * u;
+                }
+            }
             continue;
         }
         let mut axis: [Option<f64>; 3] = [None; 3];
@@ -666,6 +702,7 @@ pub(crate) fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
             t!("cycle G{} : émulé par le logiciel en G0/G1/G4 (sur grblHAL : exécuté par le contrôleur)", "cycle G{}: emulated by the software with G0/G1/G4 (on grblHAL: executed by the controller)", code / 10),
         )),
         980 | 990 => None,
+        470 => Some((Level::Info, tr("G47 : gravure développée par le logiciel en G0/G1").into())),
         840 => e(tr("G84 : taraudage : nécessite synchro broche (non émulé)").into()),
         740 | 760 | 870 | 880 => e(t!(
             "cycle fixe G{} non supporté par GRBL (non émulé)", "canned cycle G{} not supported by GRBL (not emulated)",
@@ -735,15 +772,17 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
             push(Level::Warn, tr("commande système $ dans un programme : GRBL l'accepte seulement au repos").into());
             continue;
         }
-        if cl.len() > GRBL_LINE_MAX {
-            push(Level::Error, t!("ligne trop longue ({} caractères sans espaces ni commentaires, maximum {GRBL_LINE_MAX})", "line too long ({} characters without spaces or comments, maximum {GRBL_LINE_MAX})", cl.len()));
+        // G47: its text (in parentheses) is not sent, nor checked as G-code
+        let code = code_part(&cl);
+        if code.len() > GRBL_LINE_MAX {
+            push(Level::Error, t!("ligne trop longue ({} caractères sans espaces ni commentaires, maximum {GRBL_LINE_MAX})", "line too long ({} characters without spaces or comments, maximum {GRBL_LINE_MAX})", code.len()));
         }
-        if cl.contains('#') || cl.contains('[') {
+        if code.contains('#') || code.contains('[') {
             push(Level::Error, tr("variables et expressions (#, [ ]) non supportées par GRBL").into());
             continue;
         }
         // Letter followed by something other than a number (e.g. "GOTO", "IF")
-        let b = cl.as_bytes();
+        let b = code.as_bytes();
         for (i, ch) in b.iter().enumerate() {
             if ch.is_ascii_alphabetic() {
                 let next = b.get(i + 1).copied();
@@ -754,9 +793,13 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
         }
         // drilling cycle words (R, Q, P, L): handled by the emulation
         let drill = words(&cl).iter().any(|(c, v)| *c == 'G' && matches!((v * 10.0).round() as i32, 730 | 810 | 820 | 830 | 850 | 860 | 890));
+        let g47 = words(&cl).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470);
         for (c, v) in words(&cl) {
             let code = (v * 10.0).round() as i32;
             if drill && matches!(c, 'Q' | 'R' | 'P' | 'L') {
+                continue;
+            }
+            if g47 && matches!(c, 'P' | 'I' | 'J' | 'R' | 'E') {
                 continue;
             }
             let issue = match c {
@@ -803,6 +846,37 @@ mod tests {
         assert_eq!(clean_line("G1 X1 (cmt)"), "G1X1");
         assert!(!words("G47P0(SN42)X1").iter().any(|(c, _)| *c == 'N'));
         assert_eq!(code_part("G47P1(####)X1"), "G47P1X1");
+    }
+
+    /// G47 drawn in the preview with the same development as the sending.
+    #[test]
+    fn apercu_g47() {
+        let p = lines(&["G21G90", "G0X0Y0Z10", "G47P1(##)X10Y0J5R2Z-0.2F300", "G0X50"]);
+        let a = analyze_serial(&p, 3000.0, 7);
+        let on = |n: u32| a.segs.iter().filter(|s| s.line == n).collect::<Vec<_>>();
+        assert!(on(2).len() > 10, "strokes of 07: {}", on(2).len());
+        let zs: Vec<f32> = on(2).iter().flat_map(|s| [s.a[2], s.b[2]]).collect();
+        assert!(zs.iter().all(|z| (*z - 2.0).abs() < 1e-4 || (*z + 0.2).abs() < 1e-4 || (*z - 10.0).abs() < 1e-4));
+        assert!(on(2).iter().any(|s| !s.rapid && (s.a[2] + 0.2).abs() < 1e-4 && s.a[0] >= 10.0));
+        assert_eq!(a.time_end.len(), 4);
+        // another serial number: other strokes
+        assert_ne!(analyze_serial(&p, 3000.0, 1).segs.len(), 0);
+    }
+
+    #[test]
+    fn verification_g47() {
+        let v = check(&lines(&["G21G90", "G47 P1 (####) X0 Y0 I0 J5 R2 Z-0.2 F300 E100", "G47 P0 (Go 1-2 ; ok) X0 Y9 J5 R2 Z-0.2 F300", "M30"]));
+        assert!(v.iter().all(|i| i.level == Level::Info), "{v:?}");
+        assert_eq!(v.len(), 2, "{v:?}");
+    }
+
+    /// Restart after a G47: above its start, at R (never at the engraving depth).
+    #[test]
+    fn reprise_apres_g47() {
+        let p = lines(&["G21G90F500", "G47P0(AB)X10Y5J5R2Z-0.2F300", "G0X50"]);
+        let sc = scan_to(&p, 2);
+        assert_eq!(sc.pos_mm, [10.0, 5.0, 2.0]);
+        assert_eq!(sc.feed_raw, 500.0);
     }
 
     #[test]
@@ -939,17 +1013,17 @@ mod tests {
         assert!((simple - 2.0).abs() < 1e-6);
         // acceleration 100 mm/s²: 100 mm/s reached after 50 mm → triangle, reversal at a stop
         let k = Kin { vmax: [10000.0; 3], accel: [100.0; 3], junction: 0.01 };
-        let an = analyze_kin(&p, 3000.0, Some(k));
+        let an = analyze_kin(&p, 3000.0, Some(k), 0);
         assert!(an.with_accel);
         assert!((an.total - 4.0).abs() < 1e-3, "{}", an.total); // 2 × (2 × 1 s)
         assert_eq!(an.time_end.len(), 3);
         // axis max speed lower than F: limited by $110
         let k2 = Kin { vmax: [3000.0; 3], accel: [10000.0; 3], junction: 0.01 };
-        let t2 = analyze_kin(&p, 3000.0, Some(k2)).total;
+        let t2 = analyze_kin(&p, 3000.0, Some(k2), 0).total;
         assert!((t2 - 4.0).abs() < 0.05, "{t2}");
         // straight line in 2 segments: no stop at the junction
         let q: Vec<String> = ["G1X50F6000", "X100"].iter().map(|s| s.to_string()).collect();
-        let tq = analyze_kin(&q, 3000.0, Some(k)).total;
+        let tq = analyze_kin(&q, 3000.0, Some(k), 0).total;
         assert!((tq - 2.0).abs() < 1e-3, "{tq}");
     }
 }
