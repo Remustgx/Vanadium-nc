@@ -203,5 +203,5 @@ l'attache ; les 9 points de référence placent la boîte au X Y ; chaînage de 
 ## Réponses de l'utilisateur (2026-11-30)
 1. **POCHE avec des contours fermés dedans** : ce sont des **îlots épargnés** (la poche tourne autour, ils ne sont pas usinés) — si c'est simple et faisable, ce qui est le cas avec `cavalier_contours` (décalage de la poche avec trous).
 2. **Unités** : choix proposé à l'opérateur parmi **mm, cm, dm, m, po, pied, verge** (mm par défaut si le fichier n'en dit rien, avec un avertissement ; la valeur lue du fichier est présélectionnée quand elle existe).
-3. **Contours SUR LA LIGNE** : question ré-expliquée à l'utilisateur, réponse en attente (par défaut : même profondeur que la découpe).
+3. **Contours SUR LA LIGNE** (traits ouverts : pliage, repères, texte en traits) : **détectés automatiquement**, avec une **option pour les faire ou non** (case à cocher, cochée par défaut s'il y en a) et **leur propre profondeur** (petite, pour marquer sans couper, ex. 0,5 mm ; réglable).
 4. **Attaches** : **les deux formes**, au choix : rectangulaires (montée droite) ou trapèze (montée en rampe) ; trapèze par défaut.
