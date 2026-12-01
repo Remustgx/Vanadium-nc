@@ -719,6 +719,8 @@ enum NoteKind {
     Locked,
     Report,
     Firmware,
+    /// The program runs, with something added by the software (G80 before a G47).
+    Warnings,
 }
 
 /// One message of the top bar zone, computed every frame from the state (#36).
@@ -1448,6 +1450,8 @@ pub struct App {
     caps: Capabilities,
     /// Lines of the MEMORY program this controller cannot run: CYCLE START blocked.
     problems: Vec<Problem>,
+    /// MEMORY program: runs, but the operator should know before starting (G80 added before a G47).
+    warnings: Vec<Problem>,
     /// Same problems for the EDIT text (lines highlighted in red).
     edit_problems: Vec<Problem>,
     edit_checked: Option<(u64, u64)>,
@@ -1465,6 +1469,8 @@ pub struct App {
     routine_total: usize,
     /// (line, caps_gen, expansion) of the current line, for the SUB-PROGRAM panel.
     sub_cache: Option<(usize, u64, Option<Expansion>)>,
+    /// Serial number at CYCLE START: the sub-line panel replays the program from it.
+    run_serial: u32,
     /// Translator advanced up to a line (next line, caps_gen): avoids replaying
     /// the whole program on every line for the SUB-PROGRAM panel.
     sub_tr: Option<(usize, u64, Translator)>,
@@ -1660,6 +1666,7 @@ impl App {
             calib: Calib::default(),
             caps: Capabilities::default(),
             problems: vec![],
+            warnings: vec![],
             edit_problems: vec![],
             edit_checked: None,
             mem_rev: 0,
@@ -1669,6 +1676,7 @@ impl App {
             fault: None,
             routine_total: 0,
             sub_cache: None,
+            run_serial: 0,
             sub_tr: None,
             cool_guess: None,
             mdi_lines: vec![],
@@ -2218,9 +2226,10 @@ impl App {
 
     /// Checks the MEMORY program against the controller capabilities.
     fn recheck_mem(&mut self) {
-        self.problems = match &self.prog {
-            Some(p) => Translator::new(self.caps.clone()).check(&p.raw),
-            None => vec![],
+        let t = Translator::new(self.caps.clone());
+        (self.problems, self.warnings) = match &self.prog {
+            Some(p) => (t.check(&p.raw), t.warnings(&p.raw)),
+            None => (vec![], vec![]),
         };
         self.caps_gen += 1;
     }
@@ -2235,6 +2244,14 @@ impl App {
             self.edit_problems = Translator::new(self.caps.clone()).check(&lines);
             self.edit_checked = Some(key);
         }
+    }
+
+    /// EDIT CHECK: what GRBL does not support, and what the software adds (G80 before a G47).
+    fn edit_check(caps: &Capabilities, lines: &[String]) -> Vec<gcode::Issue> {
+        let mut v = gcode::check_axes(lines, caps.rotary());
+        v.extend(Translator::new(caps.clone()).warnings(lines).into_iter().map(|p| gcode::Issue { line: p.line, level: gcode::Level::Warn, msg: p.reason }));
+        v.sort_by_key(|i| i.line);
+        v
     }
 
     /// Why CYCLE START and resume are blocked (None = program can run).
@@ -2281,6 +2298,9 @@ impl App {
         // DRY RUN asked (#31): only for a start of the MEMORY program
         let dz = self.pending_dry.take().filter(|_| start == 0 && preamble.is_empty()).unwrap_or(0.0);
         self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: dz, serial: self.settings.serial });
+        self.run_serial = self.settings.serial;
+        self.sub_tr = None;
+        self.sub_cache = None;
         self.dry_run = (dz > 0.0).then_some(dz);
         if dz > 0.0 {
             let m = t!("DRY RUN : Z +{} {} au-dessus du zéro pièce", "DRY RUN: Z +{} {} above the work zero", fmt_len(dz, self.settings.inch), ulabel(self.settings.inch));
@@ -2864,6 +2884,9 @@ impl App {
         }
         if let Some(b) = self.blocked().filter(|_| matches!(self.screen, Screen::Memory | Screen::Edit | Screen::ListProg)) {
             add(L::Error, K::Blocked, b);
+        }
+        if !self.warnings.is_empty() && matches!(self.screen, Screen::Memory | Screen::Edit | Screen::ListProg) {
+            add(L::Warn, K::Warnings, self.warnings.iter().map(|w| w.reason.as_str()).collect::<Vec<_>>().join("  ·  "));
         }
         if let Some(r) = &self.routine {
             let text = match &r.wait {
@@ -3545,7 +3568,9 @@ impl App {
                     let e = &self.edit;
                     let n = line_of_char(&e.text, e.cursor.1);
                     let lines: Vec<&str> = e.text.split('\n').collect();
-                    if let Some(r) = Translator::new(self.caps.clone()).expansion_at(&lines, n) {
+                    let mut t = Translator::new(self.caps.clone());
+                    t.set_serial(self.settings.serial);
+                    if let Some(r) = t.expansion_at(&lines, n) {
                         self.emu_view = Some((n, r));
                     }
                 }
@@ -5756,7 +5781,11 @@ impl App {
         // restart from the already-advanced translator if the line is further on (normal case), otherwise from the start
         let mut st = match self.sub_tr.take() {
             Some((next, g, t)) if g == self.caps_gen && next <= line => (next, t),
-            _ => (0, Translator::new(self.caps.clone())),
+            _ => {
+                let mut t = Translator::new(self.caps.clone());
+                t.set_serial(self.run_serial);
+                (0, t)
+            }
         };
         for (i, l) in p.clean.iter().enumerate().take(line).skip(st.0) {
             let _ = st.1.translate(i, l);
@@ -6854,7 +6883,7 @@ impl App {
         let bad: HashSet<usize> = self.edit_problems.iter().map(|p| p.line).collect();
         let mut close_emu = false;
         let emu = self.emu_view.clone();
-        let rotary = self.caps.rotary();
+        let caps = self.caps.clone();
         let e = &mut self.edit;
 
         // --- File and edit bar
@@ -6882,7 +6911,7 @@ impl App {
             vsep(ui, 44.0);
             if tc::btn(ui, "✔ CHECK", vec2(130.0, 44.0), tc::ACCENT_BG, true).on_hover_text(tr("Signale ce que GRBL ne supporte pas")).clicked() {
                 let lines: Vec<String> = e.text.split('\n').map(|l| l.to_string()).collect();
-                let v = gcode::check_axes(&lines, rotary);
+                let v = App::edit_check(&caps, &lines);
                 e.status = if v.is_empty() { tr("Vérification : aucun problème pour GRBL").into() } else { t!("Vérification : {} remarque(s)", "Check: {} remark(s)", v.len()) };
                 e.issues = Some(v);
             }
@@ -9620,6 +9649,30 @@ mod tests {
         assert_eq!(app.settings.serial, 42);
     }
 
+    /// VIEW EMULATION and the sub-line panel show the number really engraved.
+    #[test]
+    fn g47_emulation_avec_le_numero() {
+        let l = "G47P1(##)X0Y0J5R2Z-0.2F300";
+        let want = |n: u32| crate::engrave::develop(l, n, None, false, false).unwrap().lines;
+        let (mut app, _rx) = dry_app(&format!("{l}\n{l}\nM30"));
+        let ctx = egui::Context::default();
+        app.settings.serial = 42;
+        app.edit.text = format!("{l}\n{l}\nM30");
+        act(&mut app, &ctx, UiAct::ViewEmulation);
+        assert_eq!(app.emu_view.as_ref().and_then(|(_, r)| r.as_ref().ok()).map(|e| e.lines.clone()), Some(want(42)));
+        app.start_file(0, vec![], 0);
+        app.settings.serial = 43; // Event::Serial after the 1st one
+        app.acked = 1;
+        app.refresh_sub_cache();
+        assert_eq!(app.sub_cache.as_ref().and_then(|c| c.2.as_ref()).map(|e| e.lines.clone()), Some(want(43)), "2nd line: 43");
+        // next part: started again with the new number, nothing kept from the last run
+        app.settings.serial = 50;
+        app.start_file(0, vec![], 0);
+        app.acked = 1;
+        app.refresh_sub_cache();
+        assert_eq!(app.sub_cache.as_ref().and_then(|c| c.2.as_ref()).map(|e| e.lines.clone()), Some(want(51)));
+    }
+
     /// The DRY RUN window's START: offset remembered, program sent shifted.
     #[test]
     fn dry_run_depuis_la_fenetre() {
@@ -9998,6 +10051,26 @@ mod tests {
         assert!(app.confirm.is_some(), "confirmation before losing the EDIT changes");
         assert_ne!(app.prog.as_ref().unwrap().path.as_deref(), Some(g.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// G47 while a drilling cycle is active (#26): runs (G80 added), and the operator
+    /// is told before CYCLE START, in the message zone and in EDIT CHECK.
+    #[test]
+    fn g47_avertissement_g80() {
+        let mut app = test_app();
+        let prog = "G21G90G0X0Y0Z5\nG81X5Y5Z-3R1F100\nG47P0(A)X0Y0J5R2Z-0.2F300\nM30";
+        app.load_text("p.nc".into(), None, prog);
+        app.screen = Screen::Memory;
+        assert!(app.blocked().is_none(), "{:?}", app.problems);
+        let msg = "G80 ajouté avant le G47 ligne 3 : le cycle de perçage était encore actif";
+        let n = app.notes();
+        assert!(n.iter().any(|x| x.kind == NoteKind::Warnings && x.level == NoteLevel::Warn && x.text.contains(msg)), "{:?}", n.iter().map(|x| &x.text).collect::<Vec<_>>());
+        let lines: Vec<String> = prog.split('\n').map(str::to_string).collect();
+        let v = App::edit_check(&app.caps, &lines);
+        assert!(v.iter().any(|i| i.line == 2 && i.level == gcode::Level::Warn && i.msg == msg), "{v:?}");
+        // without the cycle: nothing
+        app.load_text("q.nc".into(), None, "G47P0(A)X0Y0J5R2Z-0.2F300\nM30");
+        assert!(!app.notes().iter().any(|x| x.kind == NoteKind::Warnings));
     }
 
     #[test]
