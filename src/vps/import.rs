@@ -342,8 +342,9 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
     }
     let step = if has(Role::Pocket) { step_from_overlap(c.tool_dia, overlap)? } else { 0.0 };
 
-    // islands: closed contours directly inside a pocket, left uncut
-    let closed: Vec<usize> = (0..cs.len()).filter(|i| cs[*i].is_closed()).collect();
+    // islands: closed contours directly inside a pocket, left uncut (an IGNORE contour
+    // is as if not drawn)
+    let closed: Vec<usize> = (0..cs.len()).filter(|i| cs[*i].is_closed() && role(*i) != Role::Ignore).collect();
     let direct = |j: usize, i: usize| inside(&cs[j], &cs[i]) && !closed.iter().any(|&m| m != i && m != j && inside(&cs[j], &cs[m]) && inside(&cs[m], &cs[i]));
     let mut island = vec![false; cs.len()];
     for &i in closed.iter().filter(|i| active(**i) && role(**i) == Role::Pocket) {

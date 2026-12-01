@@ -1553,6 +1553,19 @@ mod tests {
         assert!(close(mx[0] - mn[0], 34.0) && close(mx[1] - mn[1], 24.0), "{mn:?} {mx:?}");
     }
 
+    /// An IGNORE contour inside a POCKET is as if not drawn: no island, the pocket cuts there.
+    #[test]
+    fn ilot_ignore_est_usine() {
+        let mut d = square_hole();
+        for r in d.roles.iter_mut() {
+            *r = if *r == Role::Outside { Role::Pocket } else { Role::Ignore };
+        }
+        let g = gen_imp(&import_tpl(), &common(), &d);
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        let center = an.segs.iter().filter(|s| !s.rapid && (s.a[2] + 3.0).abs() < 1e-4).any(|s| ((s.a[0] - 25.0) as f64).hypot((s.a[1] - 25.0) as f64) < 3.0);
+        assert!(center, "the middle of the pocket is cut");
+    }
+
     /// Where the tabs are, for the sketch: on the toolpath of the outside contour.
     #[test]
     fn points_des_attaches() {
