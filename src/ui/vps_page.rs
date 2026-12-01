@@ -200,7 +200,8 @@ fn tool_mark(p: &egui::Painter, c: egui::Pos2, r: f32) {
 }
 
 /// Draws the template sketch with its dimensions.
-fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
+/// `serial`: next serial number, shown by the GRAVURE sketch (#26).
+fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, serial: u32) {
     use crate::engrave;
     let (resp, p) = ui.allocate_painter(size, Sense::hover());
     let rect = resp.rect;
@@ -403,10 +404,12 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
         }
         Template::Engrave { .. } => {} // drawn below
     }
+    let serial_no = serial;
     if let Template::Engrave { anchor, x, y, ref text, serial, digits, height, angle } = *t {
         // the text as engraved (serial number: zeros), its frame turned around the reference point
-        let shown = vps::engrave_text(text, serial, digits);
-        let w = engrave::width(&shown, height);
+        // same width as the program (VPS frame), the next number drawn in it
+        let w = engrave::width(&vps::engrave_text(text, serial, digits), height);
+        let shown = if serial { engrave::serial_text(digits as usize, serial_no) } else { text.clone() };
         let (hx, hy) = vps::engrave_start(anchor, x, y, w, height, angle);
         let (s, co) = angle.to_radians().sin_cos();
         let at = |u: f64, v: f64| [hx + u * co - v * s, hy + u * s + v * co];
@@ -420,7 +423,8 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
                 mx[k] = mx[k].max(q[k]);
             }
         }
-        let m = Map::fit(rect, mn, mx, pad);
+        // no dimension lines around the text: it gets most of the sketch
+        let m = Map::fit(rect, mn, mx, 44.0);
         p.add(egui::Shape::convex_polygon(frame.iter().map(|q| m.p(q[0], q[1])).collect(), PART, Stroke::new(1.0_f32, DIMC.gamma_multiply(0.6))));
         for st in &strokes {
             p.add(egui::Shape::line(st.iter().map(|q| m.p(q[0], q[1])).collect(), Stroke::new(2.0_f32, EDGE)));
@@ -429,10 +433,8 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
         let r = at(fx * w, fy * height);
         cross(&p, m.p(r[0], r[1]), &format!("X{} Y{}", n(x), n(y)));
         let info = t!("hauteur {} · angle {}°", "height {} · angle {}°", n(height), vnum(angle, false));
-        label(&p, rect.right_top() + vec2(-12.0, 28.0), Align2::RIGHT_TOP, &info);
-        if serial {
-            label(&p, rect.right_top() + vec2(-12.0, 48.0), Align2::RIGHT_TOP, &t!("numéro de série sur {digits} chiffres", "serial number on {digits} digits"));
-        }
+        let info = if serial { t!("{info} · n° {} ({digits} chiffres)", "{info} · no. {} ({digits} digits)", shown) } else { info };
+        p.text(rect.left_top() + vec2(12.0, 26.0), Align2::LEFT_TOP, info, FontId::proportional(12.5), VAL);
     }
     let note = match t {
         Template::RectContour { side: Side::Outside, .. } | Template::CircContour { side: Side::Outside, .. } => tr("outil à l'extérieur (rouge)"),
@@ -616,8 +618,11 @@ impl App {
         // --- Template choice
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            // 9 templates: one row down to the 1260 px minimum (narrower padding, shared width)
+            ui.spacing_mut().button_padding.x = 5.0;
+            let kw = ((ui.available_width() - 6.0 * (KINDS.len() - 1) as f32) / KINDS.len() as f32).floor().clamp(90.0, 134.0);
             for (i, k) in KINDS.iter().enumerate() {
-                tc::choice(ui, &mut self.vps_kind, i, k, vec2(134.0, 42.0));
+                tc::choice(ui, &mut self.vps_kind, i, k, vec2(kw, 42.0));
             }
         });
         ui.add_space(4.0);
@@ -826,7 +831,7 @@ impl App {
             let half = ((w - 8.0) / 2.0).floor();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                schematic(ui, vec2(half, h), &self.vps_tpls[kind], &self.vps_c);
+                schematic(ui, vec2(half, h), &self.vps_tpls[kind], &self.vps_c, self.settings.serial);
                 ui.vertical(|ui| {
                     ui.set_width(half);
                     // the view buttons go on 2 rows when the column is narrow
