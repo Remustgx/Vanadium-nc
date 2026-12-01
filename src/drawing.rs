@@ -57,6 +57,63 @@ impl Unit {
     }
 }
 
+/// What is done with a contour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    Outside,
+    Inside,
+    OnLine,
+    Pocket,
+    Ignore,
+}
+
+/// Closed contour `a` lies inside closed contour `b`.
+pub fn inside(a: &Polyline<f64>, b: &Polyline<f64>) -> bool {
+    a.is_closed() && b.is_closed() && b.contains(a) == cavalier_contours::polyline::PlineContainsResult::Pline2InsidePline1
+}
+
+/// Automatic roles: a closed contour inside an even number of others is OUTSIDE
+/// (a part, even drawn in the hole of another), odd is INSIDE; open is ON LINE.
+pub fn classify(contours: &[Polyline<f64>]) -> Vec<Role> {
+    contours
+        .iter()
+        .map(|c| {
+            if !c.is_closed() {
+                return Role::OnLine;
+            }
+            let n = contours.iter().filter(|o| !std::ptr::eq(*o, c) && inside(c, o)).count();
+            if n % 2 == 0 {
+                Role::Outside
+            } else {
+                Role::Inside
+            }
+        })
+        .collect()
+}
+
+/// Drawing loaded on the VPS page, with the operator's choices.
+#[derive(Clone, Debug)]
+pub struct Imported {
+    /// File name (without the folder).
+    pub name: String,
+    pub drawing: Drawing,
+    /// One role per contour.
+    pub roles: Vec<Role>,
+    /// Units of the drawing (from the file, or chosen).
+    pub unit: Unit,
+}
+
+impl Imported {
+    pub fn new(name: String, mut drawing: Drawing) -> Self {
+        let roles = classify(&drawing.contours);
+        if drawing.unit.is_none() {
+            drawing.notes.insert(0, tr("le fichier ne dit pas ses unités : mm choisis, à vérifier").into());
+        }
+        let unit = drawing.unit.unwrap_or(Unit::Mm);
+        Self { name, drawing, roles, unit }
+    }
+}
+
 /// Chaining and closing tolerance: 0.01 mm, in file units.
 fn tolerance(unit: Option<Unit>) -> f64 {
     0.01 / unit.unwrap_or(Unit::Mm).mm()
@@ -606,6 +663,41 @@ pub(crate) mod tests {
         let (x0, _, x1, _) = ext(&d.contours[0]);
         assert!(near(x1 - x0, 25.4));
         assert!(!d.contours[0].is_closed());
+    }
+
+    /// Closed contours: even nesting = OUTSIDE, odd = INSIDE; open = ON LINE.
+    #[test]
+    fn reconnaissance_auto() {
+        // a small part (Ø 20) drawn in a big hole (Ø 60) of a square, and an open line
+        let ents = [
+            line(0.0, 0.0, 100.0, 0.0),
+            line(100.0, 0.0, 100.0, 100.0),
+            line(100.0, 100.0, 0.0, 100.0),
+            line(0.0, 100.0, 0.0, 0.0),
+            circle(50.0, 50.0, 30.0),
+            circle(50.0, 50.0, 10.0),
+            line(5.0, 5.0, 15.0, 5.0),
+        ]
+        .concat();
+        let d = load("a.dxf", &dxf(Some(4), &ents)).unwrap();
+        let roles = classify(&d.contours);
+        let size = |i: usize| ext(&d.contours[i]).2 - ext(&d.contours[i]).0;
+        for (i, r) in roles.iter().enumerate() {
+            let want = if !d.contours[i].is_closed() {
+                Role::OnLine
+            } else if near(size(i), 60.0) {
+                Role::Inside
+            } else {
+                Role::Outside
+            };
+            assert_eq!(*r, want, "contour {i} size {}", size(i));
+        }
+        let im = Imported::new("a.dxf".into(), d);
+        assert_eq!(im.roles, roles);
+        assert_eq!(im.unit, Unit::Mm);
+        let none = Imported::new("b.dxf".into(), load("b.dxf", &square_hole_dxf(None)).unwrap());
+        assert_eq!(none.unit, Unit::Mm, "unknown: mm");
+        assert!(none.drawing.notes.iter().any(|n| n.contains("mm")), "with a warning {:?}", none.drawing.notes);
     }
 
     #[test]
