@@ -8,6 +8,7 @@ mod calib;
 mod capture;
 mod config;
 mod core;
+mod drawing;
 mod gcode;
 mod keys;
 mod link;

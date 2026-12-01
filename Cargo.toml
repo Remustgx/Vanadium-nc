@@ -14,6 +14,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 web-time = "1"
 # local time of the history (shop data)
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# drawing import (#30): SVG reading (no fonts) and tool radius offset with arcs
+usvg = { version = "0.50.0", default-features = false }
+cavalier_contours = "0.9.0"
 
 # desktop: serial ports, communication thread
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -21,6 +24,8 @@ serialport = "4"
 # default browser on Windows / macOS (ShellExecute, not explorer.exe), last resort on Linux
 webbrowser = "1"
 pollster = "0.4"
+# DXF reading (#30); its uuid dependency does not build for the web
+dxf = "0.6.2"
 
 # web test version (simulators only)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
