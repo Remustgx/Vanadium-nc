@@ -145,7 +145,8 @@ pub enum Cmd {
     /// Synchronization: `Event::Synced(id)` when all moves are finished.
     Sync(u64),
     /// `z_shift`: DRY RUN, absolute Z raised by this (mm, 0 = normal run) (#31).
-    StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, z_shift: f64 },
+    /// `serial`: next serial number of `G47 P1` (#26).
+    StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, z_shift: f64, serial: u32 },
     ResumeFile,
     /// Pause at the end of the current block: no more lines sent, the controller
     /// buffer empties, then `Event::Paused(Pause::Operator)`. An arc or an emulated
@@ -188,6 +189,8 @@ pub enum Event {
     /// Impossible line met while machining: feed hold sent, nothing of it was sent.
     Fault { line: usize, msg: String },
     Paused(Pause),
+    /// A `G47 P1` used the serial number: this is the next one (to save at once).
+    Serial(u32),
     FileEnd { ok: bool, msg: String },
     Alarm(u32),
     GrblError { code: u32, line: Option<usize>, cmd: String },
@@ -243,6 +246,8 @@ struct Stream {
     /// DRY RUN (#31): absolute Z of the program lines raised by this (mm, 0 = normal).
     z_shift: f64,
     z_state: ZShift,
+    /// Serial number last reported (`Event::Serial`).
+    serial_seen: u32,
 }
 
 /// RAPIDS 5 %: a rapid move (modal G0 with axis words) becomes `G1 … F<slow>`, followed by
@@ -375,7 +380,23 @@ impl Stream {
             sent_f: 0.0,
             z_shift: 0.0,
             z_state: ZShift::default(),
+            serial_seen: 0,
         }
+    }
+
+    /// Serial number of the next `G47 P1`, given after the replay (a restart does not count).
+    fn set_serial(&mut self, n: u32) {
+        self.tr.set_serial(n);
+        self.serial_seen = n;
+    }
+
+    /// New serial number to report, once.
+    fn serial_news(&mut self) -> Option<u32> {
+        let n = self.tr.serial();
+        (n != self.serial_seen).then(|| {
+            self.serial_seen = n;
+            n
+        })
     }
 
     /// Fills `pending` with the next line(s) to send.
@@ -409,8 +430,9 @@ impl Stream {
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                     self.waiting = self.m6_after.take();
                     self.pause_req = false; // the tool change already stops the program
-                } else if sb {
-                    // SINGLE BLOCK: one line sent (native or emulated) per CYCLE START
+                } else if sb && pos.stop {
+                    // SINGLE BLOCK: one line sent (native or emulated) per CYCLE START,
+                    // one stroke for a G47
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                     self.waiting = Some(Pause::SingleBlock);
                 }
@@ -686,8 +708,9 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     bd = c;
                     m6_native = m;
                 }
-                Ok(Cmd::StartFile { lines, start, preamble, tool, z_shift }) => {
+                Ok(Cmd::StartFile { lines, start, preamble, tool, z_shift, serial }) => {
                     let mut s = Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()), last_wpos);
+                    s.set_serial(serial);
                     s.z_shift = z_shift;
                     s.z_state.inch = modal_inch;
                     s.slow_rapid = slow_rapid;
@@ -753,6 +776,9 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 stream = None;
                 emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté avant la ligne {} : {}", p.line + 1, p.reason) });
             }
+        }
+        if let Some(n) = stream.as_mut().and_then(|s| s.serial_news()) {
+            emit(Event::Serial(n));
         }
 
         // Deferred handwheel cancel: everything acknowledged (a few ms), or 300 ms at most
@@ -1017,7 +1043,7 @@ mod tests {
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
         tc.send(Cmd::Line("$X".into())).unwrap();
         tc.send(Cmd::SlowRapid(Some(120.0))).unwrap();
-        tc.send(Cmd::StartFile { lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()], start: 0, preamble: vec![], tool: 0, z_shift: 0.0 }).unwrap();
+        tc.send(Cmd::StartFile { lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()], start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0 }).unwrap();
         let f = wait(&re, 10, |e| match e {
             Event::Status(st) if st.state == "Run" && st.feed > 0.0 => Some(st.feed),
             _ => None,
@@ -1052,7 +1078,7 @@ mod tests {
             lines.push("G0X-5".into());
         }
         lines.push("G90".into());
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0 }).unwrap();
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0 }).unwrap();
         wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Run").then_some(()));
         tc.send(Cmd::SlowRapid(Some(300.0))).unwrap();
         let f = wait(&re, 20, |e| match e {
@@ -1180,7 +1206,7 @@ mod tests {
         tc.send(Cmd::Line("$X".into())).unwrap();
         wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Idle").then_some(())).expect("Idle");
         let lines = ["G21 G90", "G0 Z5", "G1 Z0 F600", "M30"].map(String::from).to_vec();
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 10.0 }).unwrap();
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 10.0, serial: 0 }).unwrap();
         let (mut up, mut low, mut end_z) = (false, f64::MAX, f64::NAN);
         let done = wait(&re, 15, |e| match e {
             Event::Status(st) => {
@@ -1307,7 +1333,7 @@ mod tests {
             let caps = wait(&re, 10, |e| if let Event::Caps(c) = e { Some(c.clone()) } else { None }).expect("caps");
             assert_eq!(caps.rx_buffer, rx, "{}", caps.summary());
             tc.send(Cmd::Line("$X".into())).unwrap();
-            tc.send(Cmd::StartFile { lines: prog.clone(), start: 0, preamble: vec![], tool: 0, z_shift: 0.0 }).unwrap();
+            tc.send(Cmd::StartFile { lines: prog.clone(), start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0 }).unwrap();
             let mut errors = 0;
             let end = wait(&re, 30, |e| match e {
                 Event::GrblError { .. } => {
@@ -1535,6 +1561,73 @@ mod tests {
         s.prepare(false, false, false).unwrap();
         assert!(matches!(s.pending.front(), Some((Kind::StreamSync, _))));
         assert!(matches!(s.waiting, Some(Pause::Operator { next: 3 })));
+    }
+
+    const G47: &str = "G47P0(II)X0Y0J21R5Z-0.5F300";
+
+    /// SINGLE BLOCK in a G47: one stop per stroke, not per line (#26).
+    #[test]
+    fn g47_bloc_par_bloc() {
+        let mut s = stream(&[G47, "G0X1"], 0, FEATURES);
+        let mut stops = vec![];
+        for _ in 0..20 {
+            s.prepare(true, false, false).unwrap();
+            let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
+            if v.is_empty() || s.ending {
+                break;
+            }
+            if matches!(s.waiting, Some(Pause::SingleBlock)) {
+                stops.push(files(&v).last().copied());
+            }
+            s.waiting = None;
+        }
+        assert_eq!(stops, vec![Some((0, 4, 9)), Some((0, 8, 9)), Some((1, 0, 1))]);
+    }
+
+    /// Restart after a G47 P1: the replayed one does not count, the serial number set
+    /// after `Stream::new` is engraved, then the next one is reported.
+    #[test]
+    fn g47_rejeu_ne_compte_pas() {
+        let l = "G47P1(##)X0Y0J21R5Z-0.5F300";
+        let mut s = stream(&[l, l], 1, FEATURES);
+        s.set_serial(7);
+        assert_eq!(s.serial_news(), None);
+        let v = drain(&mut s, false);
+        let sent: Vec<String> = v.iter().filter(|(k, _)| matches!(k, Kind::File(_))).map(|(_, l)| l.clone()).collect();
+        assert_eq!(sent, crate::engrave::develop(l, 7, None, false, false).unwrap().lines);
+        assert_eq!(s.serial_news(), Some(8));
+        assert_eq!(s.serial_news(), None, "reported once");
+    }
+
+    /// Operator pause during a G47: only after its last line.
+    #[test]
+    fn g47_pause_fin_de_bloc() {
+        let mut s = stream(&[G47, "G0X1"], 0, FEATURES);
+        s.prepare(false, false, false).unwrap();
+        s.pending.clear();
+        s.pause_req = true;
+        let mut n = 1;
+        loop {
+            s.prepare(false, false, false).unwrap();
+            let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
+            if v.iter().any(|(k, _)| *k == Kind::StreamSync) {
+                break;
+            }
+            n += v.len();
+            assert!(n < 50);
+        }
+        assert_eq!(n, 9, "the whole G47 before the pause");
+        assert!(matches!(s.waiting, Some(Pause::Operator { next: 1 })));
+    }
+
+    /// DRY RUN: the strokes are raised (Z absolute, G90 at the start of the development).
+    #[test]
+    fn g47_dry_run() {
+        let mut s = stream(&["G91", G47], 0, FEATURES);
+        s.z_shift = 10.0;
+        let v = drain(&mut s, false);
+        assert!(v.iter().any(|(_, l)| l == "G1Z9.5F300"), "{v:?}");
+        assert!(v.iter().any(|(_, l)| l == "G90G0Z15"), "{v:?}");
     }
 
     /// M6: native (controller tool change, sent as is) or emulated (pause and

@@ -2280,7 +2280,7 @@ impl App {
         self.send_opts();
         // DRY RUN asked (#31): only for a start of the MEMORY program
         let dz = self.pending_dry.take().filter(|_| start == 0 && preamble.is_empty()).unwrap_or(0.0);
-        self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: dz });
+        self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: dz, serial: self.settings.serial });
         self.dry_run = (dz > 0.0).then_some(dz);
         if dz > 0.0 {
             let m = t!("DRY RUN : Z +{} {} au-dessus du zéro pièce", "DRY RUN: Z +{} {} above the work zero", fmt_len(dz, self.settings.inch), ulabel(self.settings.inch));
@@ -2688,7 +2688,7 @@ impl App {
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
-        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0 });
+        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0, serial: self.settings.serial });
         self.streaming = true;
         self.paused = false;
         self.mdi_running = true;
@@ -2927,7 +2927,15 @@ impl App {
 
     fn autosave(&mut self) {
         // web version: nothing is saved (no files in the browser); capture mode and tests neither
-        if cfg!(target_arch = "wasm32") || cfg!(test) || self.dry || self.last_save.elapsed() < Duration::from_secs(3) {
+        if self.last_save.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        self.save_settings();
+    }
+
+    /// Writes the settings now if they changed (not on the web, in capture mode or in tests).
+    fn save_settings(&mut self) {
+        if cfg!(target_arch = "wasm32") || cfg!(test) || self.dry {
             return;
         }
         self.last_save = Instant::now();
@@ -3096,6 +3104,11 @@ impl App {
                 let m = t!("Ligne {} impossible avec ce contrôleur : {msg}. FEED HOLD envoyé, la ligne n'a pas été envoyée.", "Line {} impossible with this controller: {msg}. FEED HOLD sent, the line was not sent.", line + 1);
                 self.log(format!("[{m}]"));
                 self.fault = Some(m);
+            }
+            Event::Serial(n) => {
+                // saved at once: a power cut must not engrave the same number again
+                self.settings.serial = n;
+                self.save_settings();
             }
             Event::Paused(p) => match p {
                 Pause::SingleBlock => self.paused = true,
@@ -9593,6 +9606,18 @@ mod tests {
 
     fn sent_shift(rx: &std::sync::mpsc::Receiver<Cmd>) -> Option<f64> {
         rx.try_iter().find_map(|c| if let Cmd::StartFile { z_shift, .. } = c { Some(z_shift) } else { None })
+    }
+
+    /// G47 (#26): the serial number goes with the program, the next one comes back.
+    #[test]
+    fn serie_envoyee_et_enregistree() {
+        let (mut app, rx) = dry_app("G21G90\nG47P1(####)X0Y0J5R2Z-0.2F300\nM30");
+        app.settings.serial = 41;
+        app.start_file(0, vec![], 0);
+        let serial = rx.try_iter().find_map(|c| if let Cmd::StartFile { serial, .. } = c { Some(serial) } else { None });
+        assert_eq!(serial, Some(41));
+        app.on_event(Event::Serial(42));
+        assert_eq!(app.settings.serial, 42);
     }
 
     /// The DRY RUN window's START: offset remembered, program sent shifted.
