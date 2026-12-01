@@ -236,18 +236,9 @@ impl Generated {
     }
 }
 
-/// Where to put a VPS block in a program.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Insert {
-    /// Before line n (0..): the cursor line in EDIT.
-    AtLine(usize),
-    /// Before the final M30 / M2 (or at the end if there is none).
-    BeforeEnd,
-}
-
 /// Inserts a VPS toolpath into a program: the block loses its program end
-/// (M30 / M2, %) and is wrapped in comments. Returns the text and the block line.
-pub fn insert_block(prog: &str, block: &[String], title: &str, at: Insert) -> (String, usize) {
+/// (M30 / M2, %) and is wrapped in comments, before line `at` (0..). Returns the text and the block line.
+pub fn insert_block(prog: &str, block: &[String], title: &str, at: usize) -> (String, usize) {
     let mut lines: Vec<String> = if prog.is_empty() { vec![] } else { prog.split('\n').map(str::to_string).collect() };
     let is_end = |l: &str| {
         let c = crate::gcode::clean_line(l);
@@ -260,88 +251,9 @@ pub fn insert_block(prog: &str, block: &[String], title: &str, at: Insert) -> (S
     let mut ins = vec![format!("(--- VPS : {title} ---)")];
     ins.extend(body);
     ins.push(format!("(--- fin VPS : {title} ---)"));
-    let n = match at {
-        Insert::AtLine(n) => n.min(lines.len()),
-        Insert::BeforeEnd => lines.iter().rposition(|l| is_end(l) && l.trim() != "%").unwrap_or_else(|| {
-            // no M30: after the last non-empty line
-            lines.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |i| i + 1)
-        }),
-    };
+    let n = at.min(lines.len());
     lines.splice(n..n, ins);
     (lines.join("\n"), n)
-}
-
-/// One operation of a program, for VPS insertions (before / after it).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Op {
-    /// First line (0..) of the operation.
-    pub start: usize,
-    /// Line after its end (start of the next one, or the program end).
-    pub end: usize,
-    pub label: String,
-}
-
-/// Cuts a program into operations: a new one starts at a tool change (T.. M6),
-/// at a VPS block already inserted, or at a head comment (comment alone on its
-/// line, after an empty line). A start only counts if a move follows before the
-/// next one: "(Pocket 1)" then "T1 M6" make ONE operation. What comes before the
-/// first one is the header (units, plane...).
-pub fn operations(prog: &str) -> Vec<Op> {
-    let lines: Vec<&str> = prog.split('\n').collect();
-    let comment_of = |l: &str| -> Option<String> {
-        let t = l.trim();
-        (t.starts_with('(') && t.ends_with(')') && crate::gcode::clean_line(t).is_empty()).then(|| t[1..t.len() - 1].trim().to_string())
-    };
-    let is_end = |c: &str| crate::gcode::has_m(c, 30.0) || crate::gcode::has_m(c, 2.0);
-    let end_line = lines.iter().rposition(|l| is_end(&crate::gcode::clean_line(l))).unwrap_or(lines.len());
-    let mut cands: Vec<(usize, String)> = Vec::new();
-    for (i, l) in lines.iter().enumerate().take(end_line) {
-        let c = crate::gcode::clean_line(l);
-        let w = crate::gcode::words(&c);
-        if let Some(t) = comment_of(l) {
-            if t.starts_with("--- fin VPS") {
-                continue;
-            }
-            let vps = t.starts_with("--- VPS");
-            let after_blank = i > 0 && lines[i - 1].trim().is_empty();
-            if vps || after_blank {
-                let label = t.trim_start_matches("--- ").trim_end_matches(" ---").to_string();
-                cands.push((i, label));
-            }
-        } else if crate::gcode::has_m(&c, 6.0) || (w.iter().any(|(k, _)| *k == 'T') && !c.starts_with('$')) {
-            let t = w.iter().find(|(k, _)| *k == 'T').map_or(String::new(), |(_, v)| format!("T{}", *v as i64));
-            cands.push((i, t));
-        }
-    }
-    let moves = |a: usize, b: usize| {
-        lines[a..b].iter().any(|l| {
-            let c = crate::gcode::clean_line(l);
-            !c.starts_with('$') && crate::gcode::words(&c).iter().any(|(k, _)| matches!(k, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C'))
-        })
-    };
-    let mut ops: Vec<Op> = Vec::new();
-    let mut k = 0;
-    while k < cands.len() {
-        let (start, mut label) = cands[k].clone();
-        // following starts with no move in between: same operation
-        let mut j = k + 1;
-        while j < cands.len() && !moves(start, cands[j].0) {
-            if !cands[j].1.is_empty() && !label.contains(&cands[j].1) {
-                label = if label.is_empty() { cands[j].1.clone() } else { format!("{label} · {}", cands[j].1) };
-            }
-            j += 1;
-        }
-        let end = cands.get(j).map_or(end_line, |c| c.0);
-        if moves(start, end) {
-            ops.push(Op { start, end, label });
-        }
-        k = j;
-    }
-    // trailing lines of an operation (M5, M9, empty) up to the next start belong to it
-    for i in 1..ops.len() {
-        ops[i - 1].end = ops[i].start;
-    }
-    ops
 }
 
 /// Z levels (negative) in equal passes down to -depth.
@@ -1337,33 +1249,19 @@ mod tests {
     fn inserer_dans_un_programme() {
         let block: Vec<String> = ["(VPS poche)", "G21G90", "M3S1000", "G0X0Y0", "G1Z-1F100", "M5", "M30", "%"].iter().map(|s| s.to_string()).collect();
         let prog = "G21\nG0Z5\nG1X10F300\nM30";
-        let (t, n) = insert_block(prog, &block, "poche", Insert::BeforeEnd);
+        let (t, n) = insert_block(prog, &block, "poche", 3);
         let l: Vec<&str> = t.split('\n').collect();
         assert_eq!(n, 3);
         assert_eq!(l[3], "(--- VPS : poche ---)");
         assert_eq!(*l.last().unwrap(), "M30", "le M30 du programme reste à la fin");
         assert_eq!(l.iter().filter(|x| x.contains("M30")).count(), 1, "le M30 du bloc est retiré");
         assert!(l.contains(&"M5"));
-        let (t, n) = insert_block(prog, &block, "poche", Insert::AtLine(1));
+        let (t, n) = insert_block(prog, &block, "poche", 1);
         assert_eq!(n, 1);
         assert_eq!(t.split('\n').nth(1), Some("(--- VPS : poche ---)"));
         assert_eq!(t.split('\n').next_back(), Some("M30"));
         // empty program: the block alone
-        let (t, _) = insert_block("", &block, "p", Insert::BeforeEnd);
+        let (t, _) = insert_block("", &block, "p", 0);
         assert!(t.starts_with("(--- VPS : p ---)"));
-    }
-    #[test]
-    fn operations_du_programme() {
-        let p = "%\n(PIECE 12)\nG21 G90 G17\n\n(2D Pocket1)\nT1 M6\nS12000 M3\nG0 X0 Y0\nG1 Z-1 F100\nM5\n\n(2D Contour2)\nG0 X10\nG1 Z-2\nT2 M6\nG0 X5\n(--- VPS : Perçage ---)\nG81 X1 Y1 Z-3 R2\n(--- fin VPS : Perçage ---)\nM30\n%";
-        let ops = operations(p);
-        let v: Vec<(usize, usize, &str)> = ops.iter().map(|o| (o.start, o.end, o.label.as_str())).collect();
-        assert_eq!(v, vec![(4, 11, "2D Pocket1 · T1"), (11, 14, "2D Contour2"), (14, 16, "T2"), (16, 19, "VPS : Perçage")]);
-        // insert after the 1st operation = before the 2nd
-        let block = vec!["G0 X50".to_string()];
-        let (t, n) = insert_block(p, &block, "Trou", Insert::AtLine(ops[0].end));
-        assert_eq!(n, 11);
-        assert_eq!(t.split('\n').nth(12), Some("G0 X50"));
-        // program without head comments nor tool: no operation
-        assert!(operations("G21\nG0 X1\nM30").is_empty());
     }
 }
