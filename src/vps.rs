@@ -139,6 +139,9 @@ pub enum Template {
     DrillGrid { x: f64, y: f64, nx: u32, ny: u32, dx: f64, dy: f64, mode: Drill, hole_dia: f64 },
     /// Bolt circle: n holes on diameter dia, 1st hole at start_deg.
     BoltCircle { x: f64, y: f64, dia: f64, n: u32, start_deg: f64, mode: Drill, hole_dia: f64 },
+    /// Haas G47 engraving (#26): the text, or the serial number on `digits` digits
+    /// (`serial`), letters `height` high, frame turned by `angle`° around (x, y).
+    Engrave { anchor: Anchor, x: f64, y: f64, text: String, serial: bool, digits: u32, height: f64, angle: f64 },
 }
 
 impl Template {
@@ -152,6 +155,7 @@ impl Template {
             Template::Slot { .. } => "Rainure",
             Template::DrillGrid { .. } => "Perçage en grille",
             Template::BoltCircle { .. } => "Cercle de trous",
+            Template::Engrave { .. } => "Gravure",
         }
     }
 
@@ -166,6 +170,7 @@ impl Template {
             Template::Slot { .. } => "vps-rainure.nc",
             Template::DrillGrid { .. } => "vps-percage-grille.nc",
             Template::BoltCircle { .. } => "vps-cercle-trous.nc",
+            Template::Engrave { .. } => "vps-gravure.nc",
         }
     }
 
@@ -184,6 +189,7 @@ impl Template {
             Template::Slot { ax: 0.0, ay: 0.0, bx: 50.0, by: 0.0 },
             Template::DrillGrid { x: 10.0, y: 10.0, nx: 4, ny: 3, dx: 15.0, dy: 15.0, mode: Drill::Simple, hole_dia: 10.0 },
             Template::BoltCircle { x: 0.0, y: 0.0, dia: 60.0, n: 6, start_deg: 0.0, mode: Drill::Peck, hole_dia: 10.0 },
+            Template::Engrave { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, text: "VANADIUM".into(), serial: false, digits: 4, height: 5.0, angle: 0.0 },
         ]
     }
 
@@ -199,6 +205,7 @@ impl Template {
             Template::Slot { ax, ay, bx, by } => [ax, ay, bx, by].into_iter().for_each(|v| *v *= k),
             Template::DrillGrid { x, y, dx, dy, hole_dia, .. } => [x, y, dx, dy, hole_dia].into_iter().for_each(|v| *v *= k),
             Template::BoltCircle { x, y, dia, hole_dia, .. } => [x, y, dia, hole_dia].into_iter().for_each(|v| *v *= k),
+            Template::Engrave { x, y, height, .. } => [x, y, height].into_iter().for_each(|v| *v *= k),
         }
         t
     }
@@ -501,6 +508,24 @@ pub fn rect_origin(anchor: Anchor, x: f64, y: f64, len: f64, wid: f64) -> (f64, 
     (x - fx * len, y - fy * wid)
 }
 
+/// Engraving (#26): text as engraved (P1: `digits` zeros, the width of any number).
+pub fn engrave_text(text: &str, serial: bool, digits: u32) -> String {
+    if serial {
+        "0".repeat(digits as usize)
+    } else {
+        text.to_string()
+    }
+}
+
+/// Haas X Y of a G47 (lower-left corner of the first character cell) from the reference
+/// point (x, y) of the w × h text frame, the frame turned by `angle`° around that point.
+pub fn engrave_start(anchor: Anchor, x: f64, y: f64, w: f64, h: f64, angle: f64) -> (f64, f64) {
+    let (fx, fy) = anchor.frac();
+    let (u, v) = (-fx * w, -fy * h);
+    let (s, c) = angle.to_radians().sin_cos();
+    (x + u * c - v * s, y + u * s + v * c)
+}
+
 fn step_from_overlap(dia: f64, overlap: f64) -> Result<f64, String> {
     if !(5.0..=90.0).contains(&overlap) {
         return Err(tr("le recouvrement doit être entre 5 % et 90 %").into());
@@ -553,6 +578,34 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
     let mut body = Out::new(c.inch);
     body.pos = [f64::NAN, f64::NAN, c.safe_z];
     match *t {
+        Template::Engrave { anchor, x, y, ref text, serial, digits, height, angle } => {
+            pos(height, tr("la hauteur des lettres"))?;
+            if serial && !(1..=9).contains(&digits) {
+                return Err(tr("le numéro de série a de 1 à 9 chiffres").into());
+            }
+            if !serial && text.is_empty() {
+                return Err(tr("écris le texte à graver").into());
+            }
+            if let Some(ch) = text.chars().find(|ch| matches!(ch, '(' | ')')).filter(|_| !serial).or_else(|| crate::engrave::bad_char(text).filter(|_| !serial)) {
+                return Err(t!("caractère « {ch} » non gravable (pas d'accents ni de parenthèses)", "character “{ch}” can't be engraved (no accents or parentheses)"));
+            }
+            let shown = engrave_text(text, serial, digits);
+            let (hx, hy) = engrave_start(anchor, x, y, crate::engrave::width(&shown, height), height, angle);
+            let txt = if serial { "#".repeat(digits as usize) } else { text.clone() };
+            body.g0(Some(hx), Some(hy), None);
+            body.raw(format!(
+                "G47 P{} ({txt}) X{} Y{} I{} J{} R{} Z{} F{} E{}",
+                serial as u8,
+                body.num(hx),
+                body.num(hy),
+                body.num(angle),
+                body.num(height),
+                body.num(c.safe_z),
+                body.num(-c.depth),
+                body.feed_num(c.feed),
+                body.feed_num(c.plunge)
+            ));
+        }
         Template::Face { anchor, x, y, len, wid, overlap, pattern } => {
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
@@ -952,6 +1005,62 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 2e-3
+    }
+
+    fn engrave(anchor: Anchor, text: &str, serial: bool, angle: f64) -> Template {
+        Template::Engrave { anchor, x: 10.0, y: 20.0, text: text.into(), serial, digits: 4, height: 5.0, angle }
+    }
+
+    /// GRAVURE (#26): header as usual, G0 X Y of the start, then the Haas G47 line.
+    #[test]
+    fn gravure_generee() {
+        let c = Common { feed: 300.0, plunge: 100.0, depth: 0.2, ..common() };
+        let g = generate(&engrave(Anchor::LowerLeft, "Hello", false, 0.0), &c).unwrap();
+        let i = g.lines.iter().position(|l| l.starts_with("G47")).expect("G47 line");
+        assert_eq!(g.lines[i], "G47 P0 (Hello) X10 Y20 I0 J5 R5 Z-0.2 F300 E100");
+        assert!(g.lines[..i].iter().any(|l| l == "G0 X10 Y20"), "{:?}", g.lines);
+        let g = generate(&engrave(Anchor::LowerLeft, "", true, 0.0), &c).unwrap();
+        assert!(g.lines.iter().any(|l| l.starts_with("G47 P1 (####) X10 Y20")), "{:?}", g.lines);
+        // the preview draws the strokes, at R and Z
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        assert!(an.segs.iter().any(|s| !s.rapid && close(s.a[2] as f64, -0.2) && close(s.b[2] as f64, -0.2)));
+    }
+
+    /// The reference point is a point of the text frame; the frame turns around it.
+    #[test]
+    fn gravure_reference() {
+        let w = crate::engrave::width("AB", 5.0);
+        assert_eq!(engrave_start(Anchor::LowerLeft, 10.0, 20.0, w, 5.0, 0.0), (10.0, 20.0));
+        let (x, y) = engrave_start(Anchor::Center, 10.0, 20.0, w, 5.0, 0.0);
+        assert!(close(x, 10.0 - w / 2.0) && close(y, 17.5));
+        // 90°: the text goes up; the center stays at (10, 20)
+        let (x, y) = engrave_start(Anchor::Center, 10.0, 20.0, w, 5.0, 90.0);
+        assert!(close(x, 12.5) && close(y, 20.0 - w / 2.0), "{x} {y}");
+        // P1: frame of `digits` digits
+        let c = common();
+        let g = generate(&Template::Engrave { anchor: Anchor::Right, x: 0.0, y: 0.0, text: String::new(), serial: true, digits: 3, height: 21.0, angle: 0.0 }, &c).unwrap();
+        assert!(g.lines.iter().any(|l| l.starts_with("G47 P1 (###) X-60 Y-10.5 ")), "{:?}", g.lines);
+    }
+
+    #[test]
+    fn gravure_erreurs() {
+        let c = common();
+        for t in [
+            engrave(Anchor::LowerLeft, "", false, 0.0),
+            engrave(Anchor::LowerLeft, "Été", false, 0.0),
+            engrave(Anchor::LowerLeft, "a(b)", false, 0.0),
+            Template::Engrave { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, text: "A".into(), serial: false, digits: 4, height: 0.0, angle: 0.0 },
+            Template::Engrave { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, text: String::new(), serial: true, digits: 0, height: 5.0, angle: 0.0 },
+        ] {
+            assert!(generate(&t, &c).is_err(), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn gravure_pouces() {
+        let t = engrave(Anchor::LowerLeft, "A", false, 30.0).scaled(1.0 / 25.4);
+        let Template::Engrave { x, y, height, angle, .. } = t else { panic!() };
+        assert!(close(x, 10.0 / 25.4) && close(y, 20.0 / 25.4) && close(height, 5.0 / 25.4) && angle == 30.0);
     }
 
     #[test]

@@ -201,6 +201,7 @@ fn tool_mark(p: &egui::Painter, c: egui::Pos2, r: f32) {
 
 /// Draws the template sketch with its dimensions.
 fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
+    use crate::engrave;
     let (resp, p) = ui.allocate_painter(size, Sense::hover());
     let rect = resp.rect;
     p.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
@@ -400,6 +401,38 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             }
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
         }
+        Template::Engrave { .. } => {} // drawn below
+    }
+    if let Template::Engrave { anchor, x, y, ref text, serial, digits, height, angle } = *t {
+        // the text as engraved (serial number: zeros), its frame turned around the reference point
+        let shown = vps::engrave_text(text, serial, digits);
+        let w = engrave::width(&shown, height);
+        let (hx, hy) = vps::engrave_start(anchor, x, y, w, height, angle);
+        let (s, co) = angle.to_radians().sin_cos();
+        let at = |u: f64, v: f64| [hx + u * co - v * s, hy + u * s + v * co];
+        let frame = [at(0.0, 0.0), at(w, 0.0), at(w, height), at(0.0, height)];
+        let strokes = engrave::strokes(&shown, hx, hy, angle, height);
+        let all = frame.iter().chain(strokes.iter().flatten());
+        let (mut mn, mut mx) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for q in all {
+            for k in 0..2 {
+                mn[k] = mn[k].min(q[k]);
+                mx[k] = mx[k].max(q[k]);
+            }
+        }
+        let m = Map::fit(rect, mn, mx, pad);
+        p.add(egui::Shape::convex_polygon(frame.iter().map(|q| m.p(q[0], q[1])).collect(), PART, Stroke::new(1.0_f32, DIMC.gamma_multiply(0.6))));
+        for st in &strokes {
+            p.add(egui::Shape::line(st.iter().map(|q| m.p(q[0], q[1])).collect(), Stroke::new(2.0_f32, EDGE)));
+        }
+        let (fx, fy) = anchor.frac();
+        let r = at(fx * w, fy * height);
+        cross(&p, m.p(r[0], r[1]), &format!("X{} Y{}", n(x), n(y)));
+        let info = t!("hauteur {} · angle {}°", "height {} · angle {}°", n(height), vnum(angle, false));
+        label(&p, rect.right_top() + vec2(-12.0, 28.0), Align2::RIGHT_TOP, &info);
+        if serial {
+            label(&p, rect.right_top() + vec2(-12.0, 48.0), Align2::RIGHT_TOP, &t!("numéro de série sur {digits} chiffres", "serial number on {digits} digits"));
+        }
     }
     let note = match t {
         Template::RectContour { side: Side::Outside, .. } | Template::CircContour { side: Side::Outside, .. } => tr("outil à l'extérieur (rouge)"),
@@ -524,7 +557,7 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
 // Page
 // ---------------------------------------------------------------------------
 
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 9] = [
     "FACING",
     "RECT POCKET",
     "CIRC POCKET",
@@ -533,6 +566,7 @@ const KINDS: [&str; 8] = [
     "SLOT",
     "DRILL GRID",
     "BOLT CIRCLE",
+    "ENGRAVE",
 ];
 
 impl App {
@@ -602,6 +636,7 @@ impl App {
                 let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
                 let t = &mut self.vps_tpls[kind];
                 let c = &mut self.vps_c;
+                let next_serial = &mut self.settings.serial;
                 tc::section(ui, &t!("COTES · {}", "DIMENSIONS · {}", tr(t.name()).to_uppercase()));
                 egui::Grid::new(("vps-cotes", kind)).num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| match t {
                     Template::Face { anchor, x, y, len, wid, overlap, pattern } => {
@@ -665,6 +700,26 @@ impl App {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
                         }
                     }
+                    Template::Engrave { anchor, x, y, text, serial, digits, height, angle } => {
+                        row_anchor(ui, anchor);
+                        row_len(ui, "X", x, inch);
+                        row_len(ui, "Y", y, inch);
+                        row_choice(ui, tr("Graver"), serial, &[(false, "TEXT"), (true, "SERIAL NO.")]);
+                        if *serial {
+                            row_count(ui, tr("Nombre de chiffres"), digits, 9.0);
+                            ui.label(tr("Prochain numéro"));
+                            tc::int_field(ui, next_serial, &NumSpec::new(tr("Prochain numéro"), 0).range(0.0, 999_999_999.0).width(150.0));
+                            ui.end_row();
+                        } else {
+                            ui.label(tr("Texte"));
+                            ui.add(egui::TextEdit::singleline(text).font(FontId::monospace(16.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(250.0));
+                            ui.end_row();
+                        }
+                        row_pos(ui, tr("Hauteur des lettres"), height, inch);
+                        ui.label(tr("Angle"));
+                        tc::num_field(ui, angle, &NumSpec::new(tr("Angle"), 2).suffix("°").range(-360.0, 360.0).width(150.0));
+                        ui.end_row();
+                    }
                     Template::BoltCircle { x, y, dia, n, start_deg, mode, hole_dia } => {
                         row_len(ui, tr("X du centre"), x, inch);
                         row_len(ui, tr("Y du centre"), y, inch);
@@ -680,7 +735,8 @@ impl App {
                     }
                 });
                 let drill = t.is_drill();
-                let dir_matters = !matches!(t, Template::Face { .. } | Template::Slot { .. }) && !drill;
+                let engrave = matches!(t, Template::Engrave { .. });
+                let dir_matters = !matches!(t, Template::Face { .. } | Template::Slot { .. }) && !drill && !engrave;
 
                 ui.add_space(8.0);
                 tc::section(ui, tr("PARAMÈTRES COMMUNS"));
@@ -706,7 +762,10 @@ impl App {
                     }
                     row_feed(ui, if drill { tr("Avance de perçage") } else { tr("Avance de plongée") }, &mut c.plunge, inch);
                     row_pos(ui, tr("Profondeur totale"), &mut c.depth, inch);
-                    row_pos(ui, if drill { tr("Débourrage (par coup)") } else { tr("Passe en Z") }, &mut c.step_z, inch);
+                    // engraving: one pass at the depth
+                    if !engrave {
+                        row_pos(ui, if drill { tr("Débourrage (par coup)") } else { tr("Passe en Z") }, &mut c.step_z, inch);
+                    }
                     row_pos(ui, tr("Z sécuritaire"), &mut c.safe_z, inch);
                     ui.label(tr("Repère pièce"));
                     ui.horizontal_wrapped(|ui| {
@@ -737,7 +796,7 @@ impl App {
         // --- Generation (cached as long as nothing changes)
         self.vps_c.z_top = self.vps_z_top();
         let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
-        let key = format!("{:?}|{:?}", self.vps_tpls[kind], self.vps_c);
+        let key = format!("{:?}|{:?}|{}", self.vps_tpls[kind], self.vps_c, self.settings.serial);
         if self.vps_cache.as_ref().is_none_or(|(k, _, _)| *k != key) {
             let res = vps::generate(&self.vps_tpls[kind], &self.vps_c);
             let an = res.as_ref().ok().map(|g| {
