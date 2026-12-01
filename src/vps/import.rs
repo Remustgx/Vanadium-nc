@@ -203,8 +203,12 @@ fn place_tabs(path: &[Seg], n: u32, keep: f64, spacing: f64, r: f64) -> (Vec<f64
     let mut placed: Vec<f64> = Vec::new();
     let mut missing = Vec::new();
     let step = total / 4000.0;
+    // evenly spaced, the whole set turned to be as far as possible from the corners
+    let gap = total / n as f64;
+    let worst = |phase: f64| (0..n).flat_map(|k| cs.iter().map(move |c| (k, c))).map(|(k, c)| cyc(phase + k as f64 * gap, *c)).fold(f64::MAX, f64::min);
+    let phase = (0..200).map(|j| j as f64 * gap / 200.0).max_by(|a, b| worst(*a).total_cmp(&worst(*b))).unwrap_or(0.0);
     for k in 0..n {
-        let want = (k as f64 + 0.5) * total / n as f64;
+        let want = phase + k as f64 * gap;
         let ok = |s: f64, placed: &[f64]| cs.iter().all(|c| cyc(s, *c) >= keep) && placed.iter().all(|p| cyc(s, *p) >= spacing);
         let found = (0..2000).flat_map(|j| [want + j as f64 * step, want - j as f64 * step]).map(|s| s.rem_euclid(total)).find(|s| ok(*s, &placed));
         match found {
@@ -260,6 +264,43 @@ pub fn placed(t: &Template, c: &Common, d: &Imported) -> (Vec<Polyline<f64>>, [f
         p.translate_mut(x0 - bb[0], y0 - bb[1]);
     }
     (cs, [x0, y0, x0 + w, y0 + h])
+}
+
+/// Tab spacing rules: (keep-out around corners, minimum distance between tab centers).
+fn tab_rules(t: &Template, c: &Common) -> (f64, f64) {
+    let Template::Import { tab_w, tab_h, tab_shape, .. } = *t else { return (0.0, 0.0) };
+    let ramp = if tab_shape == TabShape::Trapezoid { tab_h } else { 0.0 };
+    (tab_w / 2.0 + c.tool_dia + ramp, tab_w + c.tool_dia + 2.0 * ramp)
+}
+
+/// Where the tabs of the outside contours are (on the toolpath), for the sketch.
+pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
+    let Template::Import { tabs, .. } = *t else { return vec![] };
+    if tabs == 0 {
+        return vec![];
+    }
+    let r = c.tool_dia / 2.0;
+    let (keep, spacing) = tab_rules(t, c);
+    let mut out = Vec::new();
+    for (i, p) in placed(t, c, d).0.iter().enumerate() {
+        if d.roles.get(i) != Some(&Role::Outside) || !p.is_closed() {
+            continue;
+        }
+        for q in offset(p, r, true, !c.climb) {
+            let path = start_mid_longest_line(segs(&q));
+            for s in place_tabs(&path, tabs, keep, spacing, r).0 {
+                let mut acc = 0.0;
+                if let Some(g) = path.iter().find(|g| {
+                    acc += g.len();
+                    acc >= s
+                }) {
+                    let l = g.len();
+                    out.push(g.at(((s - (acc - l)) / l).clamp(0.0, 1.0)));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Toolpath body of an IMPORT template.
@@ -400,6 +441,7 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
 
     // order: inside work first, outside last; nearest start first in each group
     let mut at: P = (0.0, 0.0);
+    items.retain(|it| !it.loops.is_empty() && it.loops.iter().all(|l| !l.is_empty()));
     let mut order: Vec<Item> = Vec::new();
     for last in [false, true] {
         let mut group: Vec<Item> = items.extract_if(.., |it| (it.role == Role::Outside) == last).collect();
@@ -411,12 +453,9 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         }
     }
 
-    let keep_ramp = if tab_shape == TabShape::Trapezoid { tab_h } else { 0.0 };
+    let (keep, spacing) = tab_rules(t, c);
     for it in order {
         let levels = z_levels(it.depth, c.step_z);
-        if it.loops.iter().all(|l| l.is_empty()) {
-            continue;
-        }
         let start = it.loops[0][0].a;
         o.g0(None, None, Some(c.safe_z));
         o.g0(Some(start.0), Some(start.1), None);
@@ -451,10 +490,10 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         }
         let centers = if tabbed && it.role == Role::Outside {
             let total: f64 = path.iter().map(Seg::len).sum();
-            if tabs as f64 * (tab_w + c.tool_dia + 2.0 * keep_ramp) > total {
+            if tabs as f64 * spacing > total {
                 return Err(t!("contour {} : trop d'attaches pour sa longueur", "contour {}: too many tabs for its length", it.n));
             }
-            let (cs, missing) = place_tabs(path, tabs, tab_w / 2.0 + c.tool_dia + keep_ramp, tab_w + c.tool_dia + 2.0 * keep_ramp, r);
+            let (cs, missing) = place_tabs(path, tabs, keep, spacing, r);
             for k in missing {
                 warn.push(t!("contour {} : attache {k} impossible (trop près des coins)", "contour {}: tab {k} impossible (too close to the corners)", it.n));
             }

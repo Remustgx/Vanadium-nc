@@ -122,10 +122,11 @@ fn tolerance(unit: Option<Unit>) -> f64 {
 /// Reads a .dxf or .svg file (chosen by the extension of `name`).
 pub fn load(name: &str, bytes: &[u8]) -> Result<Drawing, String> {
     let low = name.to_lowercase();
+    let named = |e: String| t!("{name} : {e}", "{name}: {e}");
     let mut d = if low.ends_with(".dxf") {
-        load_dxf(bytes)?
+        load_dxf(bytes).map_err(named)?
     } else if low.ends_with(".svg") {
-        load_svg(bytes)?
+        load_svg(bytes).map_err(named)?
     } else {
         return Err(t!("{name} : il faut un fichier .dxf ou .svg", "{name}: a .dxf or .svg file is needed"));
     };

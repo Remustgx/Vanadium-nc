@@ -15,7 +15,7 @@ use crate::i18n::tr;
 use std::f64::consts::TAU;
 
 mod import;
-pub use import::placed;
+pub use import::{placed, tab_points};
 
 /// Parameters shared by all templates.
 #[derive(Clone, Debug, PartialEq)]
@@ -1538,6 +1538,38 @@ mod tests {
                     assert!(on_side, "{shape:?} tab on a corner at ({x}, {y})");
                 }
             }
+        }
+    }
+
+    /// SVG rounded rectangle (Bézier corners) as a POCKET: no panic in the offset
+    /// (a debug check of cavalier_contours fired here), the pocket stays inside.
+    #[test]
+    fn poche_rectangle_arrondi_svg() {
+        let s = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80"><rect x="40" y="30" width="40" height="30" rx="5" fill="none" stroke="black"/></svg>"#;
+        let mut d = Imported::new("r.svg".into(), dr::load("r.svg", s.as_bytes()).unwrap());
+        d.roles = vec![Role::Pocket];
+        let g = gen_imp(&import_tpl(), &common(), &d);
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(close(mx[0] - mn[0], 34.0) && close(mx[1] - mn[1], 24.0), "{mn:?} {mx:?}");
+    }
+
+    /// Where the tabs are, for the sketch: on the toolpath of the outside contour.
+    #[test]
+    fn points_des_attaches() {
+        let pts = tab_points(&with_tabs(4, TabShape::Trapezoid), &common(), &square_hole());
+        assert_eq!(pts.len(), 4, "{pts:?}");
+        for (x, y) in pts {
+            let side = |v: f64| (v + 3.0).abs() < 1e-6 || (v - 53.0).abs() < 1e-6;
+            assert!(side(x) || side(y), "({x}, {y})");
+        }
+        assert!(tab_points(&with_tabs(0, TabShape::Rect), &common(), &square_hole()).is_empty());
+        // spread to stay well away from the corners, not just outside the keep-out
+        let plate = imp(&dxf(Some(4), &[line(0.0, 0.0, 110.0, 0.0), line(110.0, 0.0, 110.0, 70.0), line(110.0, 70.0, 0.0, 70.0), line(0.0, 70.0, 0.0, 0.0)].concat()));
+        let pts = tab_points(&with_tabs(4, TabShape::Trapezoid), &common(), &plate);
+        assert_eq!(pts.len(), 4);
+        for (x, y) in pts {
+            let near = [(0.0, 0.0), (110.0, 0.0), (110.0, 70.0), (0.0, 70.0)].iter().map(|(cx, cy)| (x - cx).hypot(y - cy)).fold(f64::MAX, f64::min);
+            assert!(near >= 15.0, "tab at ({x:.1}, {y:.1}) only {near:.1} from a corner");
         }
     }
 

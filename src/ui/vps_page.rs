@@ -3,6 +3,9 @@
 //! The toolpaths themselves are computed by `crate::vps` (no egui).
 
 use super::*;
+use crate::drawing::{self, Imported, Role};
+use crate::vps::TabShape;
+use cavalier_contours::polyline::PlineSource;
 
 const PART: Color32 = Color32::from_rgb(52, 60, 74);
 const CUT: Color32 = Color32::from_rgb(0, 84, 135);
@@ -10,6 +13,64 @@ const EDGE: Color32 = Color32::from_rgb(0, 168, 255);
 const DIMC: Color32 = Color32::from_rgb(200, 206, 216);
 const VAL: Color32 = Color32::from_rgb(235, 178, 30);
 const TOOLC: Color32 = Color32::from_rgb(255, 110, 110);
+
+/// Color of a contour on the sketch and in the list, by its role (#30).
+fn role_color(r: Role) -> Color32 {
+    match r {
+        Role::Outside => EDGE,
+        Role::Inside => Color32::from_rgb(90, 200, 120),
+        Role::Pocket => Color32::from_rgb(190, 130, 255),
+        Role::OnLine => Color32::from_rgb(255, 150, 60),
+        Role::Ignore => Color32::from_rgb(105, 112, 124),
+    }
+}
+
+const ROLES: [(Role, &str); 5] = [(Role::Outside, "OUTSIDE"), (Role::Inside, "INSIDE"), (Role::Pocket, "POCKET"), (Role::OnLine, "ON LINE"), (Role::Ignore, "IGNORE")];
+
+/// Sketch of an imported drawing: the contours placed, numbered and colored by role,
+/// the tabs (red squares), the box dimensions and the X Y reference.
+fn drawing_sketch(p: &egui::Painter, rect: Rect, pad: f32, t: &Template, c: &vps::Common, d: Option<&Imported>) {
+    let Template::Import { anchor, x, y, .. } = *t else { return };
+    let Some(d) = d else {
+        p.text(rect.center(), Align2::CENTER_CENTER, tr("OPEN FILE… : choisir un dessin .dxf ou .svg"), FontId::proportional(16.0), DIM);
+        return;
+    };
+    let n = |v: f64| vnum(v, c.inch);
+    let (cs, bb) = vps::placed(t, c, d);
+    let (mut lo, mut hi) = ([bb[0], bb[1]], [bb[2], bb[3]]);
+    for e in cs.iter().filter_map(|q| q.extents()) {
+        lo = [lo[0].min(e.min_x), lo[1].min(e.min_y)];
+        hi = [hi[0].max(e.max_x), hi[1].max(e.max_y)];
+    }
+    let r = c.tool_dia / 2.0;
+    let m = Map::fit(rect, [lo[0] - r, lo[1] - r], [hi[0] + r, hi[1] + r], pad);
+    let err = ((hi[0] - lo[0]).max(hi[1] - lo[1]) / 2000.0).max(1e-4);
+    for (i, q) in cs.iter().enumerate() {
+        let role = d.roles.get(i).copied().unwrap_or(Role::Ignore);
+        let col = role_color(role);
+        let flat = q.arcs_to_approx_lines(err).unwrap_or_else(|| q.clone());
+        let mut pts: Vec<egui::Pos2> = flat.iter_vertexes().map(|v| m.p(v.x, v.y)).collect();
+        if q.is_closed() {
+            if let Some(f) = pts.first().copied() {
+                pts.push(f);
+            }
+        }
+        p.add(egui::Shape::line(pts, Stroke::new(if role == Role::Ignore { 1.0_f32 } else { 2.0 }, col)));
+        if let Some(e) = q.extents() {
+            p.text(m.p(e.min_x, e.max_y) + vec2(2.0, -2.0), Align2::LEFT_BOTTOM, format!("{}", i + 1), FontId::proportional(13.0), col);
+        }
+    }
+    for (tx, ty) in vps::tab_points(t, c, d) {
+        p.rect_filled(Rect::from_center_size(m.p(tx, ty), vec2(9.0, 9.0)), 1.0, TOOLC);
+    }
+    if bb[2] > bb[0] || bb[3] > bb[1] {
+        let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
+        dim(p, m.p(bb[0], lo[1]), m.p(bb[2], lo[1]), vec2(0.0, 30.0), &t!("Longueur {}", "Length {}", n(w)));
+        dim(p, m.p(lo[0], bb[1]), m.p(lo[0], bb[3]), vec2(-30.0, 0.0), &t!("Largeur {}", "Width {}", n(h)));
+        let (fx, fy) = anchor.frac();
+        cross(p, m.p(bb[0] + fx * w, bb[1] + fy * h), &format!("X{} Y{}", n(x), n(y)));
+    }
+}
 
 /// Displayed dimension: decimals depending on the units, useless zeros removed.
 fn vnum(v: f64, inch: bool) -> String {
@@ -200,7 +261,7 @@ fn tool_mark(p: &egui::Painter, c: egui::Pos2, r: f32) {
 }
 
 /// Draws the template sketch with its dimensions.
-fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
+fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, d: Option<&Imported>) {
     let (resp, p) = ui.allocate_painter(size, Sense::hover());
     let rect = resp.rect;
     p.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
@@ -400,12 +461,13 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             }
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
         }
-        Template::Import { .. } => {}
+        Template::Import { .. } => drawing_sketch(&p, rect, pad, t, c, d),
     }
     let note = match t {
         Template::RectContour { side: Side::Outside, .. } | Template::CircContour { side: Side::Outside, .. } => tr("outil à l'extérieur (rouge)"),
         Template::RectContour { side: Side::Inside, .. } | Template::CircContour { side: Side::Inside, .. } => tr("outil à l'intérieur (rouge)"),
         Template::RectContour { side: Side::OnLine, .. } | Template::CircContour { side: Side::OnLine, .. } => tr("outil sur la ligne (rouge)"),
+        Template::Import { .. } if d.is_some() => tr("couleur = rôle · rouge = attache"),
         _ => "",
     };
     if !note.is_empty() {
@@ -525,7 +587,7 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
 // Page
 // ---------------------------------------------------------------------------
 
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 9] = [
     "FACING",
     "RECT POCKET",
     "CIRC POCKET",
@@ -534,6 +596,7 @@ const KINDS: [&str; 8] = [
     "SLOT",
     "DRILL GRID",
     "BOLT CIRCLE",
+    "IMPORT DXF/SVG",
 ];
 
 impl App {
@@ -571,6 +634,38 @@ impl App {
         self.vps_cache = None;
     }
 
+    /// Reads a drawing for the IMPORT template and shows that template (#30).
+    pub(super) fn vps_load_drawing(&mut self, p: &std::path::Path) {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let res = std::fs::read(p).map_err(|e| t!("{name} : {e}", "{name}: {e}")).and_then(|b| crate::drawing::load(&name, &b));
+        match res {
+            Ok(d) => {
+                if let Some(dir) = p.parent() {
+                    self.settings.last_dir = dir.to_string_lossy().to_string();
+                }
+                self.vps_drawing = Some(crate::drawing::Imported::new(name, d));
+                self.vps_drawing_rev += 1;
+                self.vps_import_err = None;
+                if let Some(k) = self.vps_tpls.iter().position(|t| matches!(t, Template::Import { .. })) {
+                    self.vps_kind = k;
+                }
+            }
+            Err(e) => self.vps_import_err = Some(e),
+        }
+    }
+
+    /// Title of the inserted block and proposed file name of a template.
+    pub(super) fn vps_names(&self, kind: usize) -> (String, String) {
+        let t = &self.vps_tpls[kind];
+        match (t, &self.vps_drawing) {
+            (Template::Import { .. }, Some(d)) => {
+                let stem = d.name.rsplit_once('.').map_or(d.name.as_str(), |(s, _)| s);
+                (format!("IMPORT {}", d.name), format!("vps-import-{stem}.nc"))
+            }
+            _ => (t.name().to_string(), t.file_name().to_string()),
+        }
+    }
+
     pub(super) fn screen_vps_paths(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         // Tool: diameter and description taken from the TOOL table
         if let Some(t) = self.tools.iter().find(|t| t.num == self.vps_c.tool) {
@@ -583,8 +678,12 @@ impl App {
         // --- Template choice
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            // 9 templates on one row: same width when there is room, else as wide as
+            // their text (a second row pushed the buttons below the window at 1260 x 740)
+            let room = ui.available_width() - 6.0 * (KINDS.len() - 1) as f32;
+            let w = if room >= 134.0 * KINDS.len() as f32 { 134.0 } else { 0.0 };
             for (i, k) in KINDS.iter().enumerate() {
-                tc::choice(ui, &mut self.vps_kind, i, k, vec2(134.0, 42.0));
+                tc::choice(ui, &mut self.vps_kind, i, k, vec2(w, 42.0));
             }
         });
         ui.add_space(4.0);
@@ -603,6 +702,9 @@ impl App {
                 let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
                 let t = &mut self.vps_tpls[kind];
                 let c = &mut self.vps_c;
+                let drawing = &mut self.vps_drawing;
+                let box_size = drawing.as_ref().map(|d| vps::placed(t, c, d).1).map(|b| (b[2] - b[0], b[3] - b[1]));
+                let has = |d: &Option<Imported>, r: Role| d.as_ref().is_some_and(|d| d.roles.contains(&r));
                 tc::section(ui, &t!("COTES · {}", "DIMENSIONS · {}", tr(t.name()).to_uppercase()));
                 egui::Grid::new(("vps-cotes", kind)).num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| match t {
                     Template::Face { anchor, x, y, len, wid, overlap, pattern } => {
@@ -679,8 +781,85 @@ impl App {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
                         }
                     }
-                    Template::Import { .. } => {}
+                    Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth } => {
+                        ui.label(tr("Dessin"));
+                        ui.horizontal(|ui| {
+                            if tc::btn(ui, "OPEN FILE…", vec2(150.0, 40.0), CARD_HI, true).on_hover_text(tr("Choisir un dessin .dxf ou .svg")).clicked() {
+                                a.ui.push(UiAct::OpenBrowser(BrowseFor::Drawing));
+                            }
+                            ui.label(RichText::new(drawing.as_ref().map_or(tr("aucun fichier"), |d| d.name.as_str())).strong().color(CYAN));
+                        });
+                        ui.end_row();
+                        if let Some(d) = drawing.as_mut() {
+                            ui.label(tr("Unités du dessin"));
+                            egui::ComboBox::from_id_salt("vps-unit").width(150.0).selected_text(RichText::new(d.unit.label()).size(15.0)).show_ui(ui, |ui| {
+                                for u in drawing::Unit::ALL {
+                                    ui.selectable_value(&mut d.unit, u, RichText::new(u.label()).size(17.0));
+                                }
+                            });
+                            ui.end_row();
+                        }
+                        if let Some((w, h)) = box_size {
+                            ui.label(tr("Taille"));
+                            ui.label(RichText::new(format!("{} × {} {}", vnum(w, inch), vnum(h, inch), ulabel(inch))).color(CYAN));
+                            ui.end_row();
+                        }
+                        row_anchor(ui, anchor);
+                        row_len(ui, "X", x, inch);
+                        row_len(ui, "Y", y, inch);
+                        if has(drawing, Role::Pocket) {
+                            row_pct(ui, tr("Recouvrement"), overlap);
+                        }
+                        if has(drawing, Role::Outside) {
+                            ui.label(tr("Attaches (OUTSIDE)"));
+                            tc::int_field(ui, tabs, &NumSpec::new(tr("Attaches (OUTSIDE)"), 0).range(0.0, 100.0).width(150.0));
+                            ui.end_row();
+                            if *tabs > 0 {
+                                row_pos(ui, tr("Largeur d'attache"), tab_w, inch);
+                                row_pos(ui, tr("Hauteur d'attache"), tab_h, inch);
+                                row_choice(ui, tr("Forme d'attache"), tab_shape, &[(TabShape::Trapezoid, "TRAPEZOID"), (TabShape::Rect, "RECT")]);
+                            }
+                        }
+                        if has(drawing, Role::OnLine) {
+                            ui.label("ON LINE");
+                            ui.checkbox(on_line, tr("usiner les contours ON LINE"));
+                            ui.end_row();
+                            if *on_line {
+                                row_pos(ui, tr("Profondeur ON LINE"), on_line_depth, inch);
+                            }
+                        }
+                    }
                 });
+                if let (Template::Import { .. }, Some(d)) = (&*t, drawing.as_mut()) {
+                    for note in &d.drawing.notes {
+                        ui.label(RichText::new(format!("• {note}")).color(AMBER));
+                    }
+                    ui.add_space(8.0);
+                    tc::section(ui, tr("CONTOURS"));
+                    let k = d.unit.mm() / if inch { 25.4 } else { 1.0 };
+                    for i in 0..d.drawing.contours.len() {
+                        let q = &d.drawing.contours[i];
+                        let closed = q.is_closed();
+                        let (w, h) = q.extents().map_or((0.0, 0.0), |e| ((e.max_x - e.min_x) * k, (e.max_y - e.min_y) * k));
+                        ui.horizontal(|ui| {
+                            tc::dot(ui, role_color(d.roles[i]));
+                            let kind = if closed { tr("fermé") } else { tr("ouvert") };
+                            ui.label(RichText::new(format!("{}  ·  {kind}  ·  {} × {} {}", i + 1, vnum(w, inch), vnum(h, inch), ulabel(inch))).strong());
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (role, txt) in ROLES {
+                                // an open contour has no inside: ON LINE or IGNORE only
+                                let ok = closed || matches!(role, Role::OnLine | Role::Ignore);
+                                ui.add_enabled_ui(ok, |ui| tc::choice(ui, &mut d.roles[i], role, txt, vec2(92.0, 36.0)));
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                }
+                if let (Template::Import { .. }, Some(e)) = (&*t, &self.vps_import_err) {
+                    ui.label(RichText::new(format!("⚠ {e}")).strong().color(Color32::from_rgb(255, 110, 90)));
+                }
                 let drill = t.is_drill();
                 let dir_matters = !matches!(t, Template::Face { .. } | Template::Slot { .. }) && !drill;
 
@@ -739,9 +918,13 @@ impl App {
         // --- Generation (cached as long as nothing changes)
         self.vps_c.z_top = self.vps_z_top();
         let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
-        let key = format!("{:?}|{:?}", self.vps_tpls[kind], self.vps_c);
+        let mut key = format!("{:?}|{:?}", self.vps_tpls[kind], self.vps_c);
+        if let (Template::Import { .. }, Some(d)) = (&self.vps_tpls[kind], &self.vps_drawing) {
+            // the drawing by its load count, not its (long) text
+            key += &format!("|{}|{:?}|{:?}", self.vps_drawing_rev, d.unit, d.roles);
+        }
         if self.vps_cache.as_ref().is_none_or(|(k, _, _)| *k != key) {
-            let res = vps::generate(&self.vps_tpls[kind], &self.vps_c);
+            let res = vps::generate_with(&self.vps_tpls[kind], &self.vps_c, self.vps_drawing.as_ref());
             let an = res.as_ref().ok().map(|g| {
                 let clean: Vec<String> = g.lines.iter().map(|l| gcode::clean_line(l)).collect();
                 gcode::analyze_kin(&clean, self.settings.rapid, self.kin())
@@ -769,7 +952,7 @@ impl App {
             let half = ((w - 8.0) / 2.0).floor();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                schematic(ui, vec2(half, h), &self.vps_tpls[kind], &self.vps_c);
+                schematic(ui, vec2(half, h), &self.vps_tpls[kind], &self.vps_c, self.vps_drawing.as_ref());
                 ui.vertical(|ui| {
                     ui.set_width(half);
                     // the view buttons go on 2 rows when the column is narrow
@@ -799,8 +982,7 @@ impl App {
             // 2 buttons per row, width from the column (nothing goes off screen)
             let bw = ((ui.available_width() - 8.0) / 2.0).floor().max(100.0);
             let bs = vec2(bw, 52.0);
-            let name = self.vps_tpls[kind].file_name().to_string();
-            let title = self.vps_tpls[kind].name().to_string();
+            let (title, name) = self.vps_names(kind);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if tc::big(ui, "ADD TO PROGRAM", bs, tc::ACCENT_BG, ok)
