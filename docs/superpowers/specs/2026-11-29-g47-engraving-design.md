@@ -108,3 +108,7 @@ Le design date d'avant plusieurs changements de main (0.1.6, #33, #34). Ce qui a
   dans le développement pour que le décalage s'applique.
 - **Aperçu** : `gcode::analyze` ne passe pas par le traducteur, il doit appeler
   `engrave::expand` lui-même.
+
+## Réponses de l'utilisateur (2026-11-30)
+- **SINGLE BLOCK** : arrêt à **chaque trait** de la gravure (elle est développée comme un sous-programme, chaque trait = un bloc).
+- **G47 pendant un cycle de perçage actif** : question ré-expliquée à l'utilisateur, réponse en attente (par défaut : problème bloquant, il faut `G80` avant).
