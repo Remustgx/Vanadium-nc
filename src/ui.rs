@@ -2827,7 +2827,7 @@ impl App {
     fn placing_preview(&self) -> Option<(String, std::ops::Range<usize>)> {
         let p = self.placing.as_ref()?;
         let src = self.place_src(p.target);
-        let (t, n) = vps::insert_block(src, &p.lines, &p.title, vps::Insert::AtLine(p.at));
+        let (t, n) = vps::insert_block(src, &p.lines, &p.title, p.at);
         let before = if src.is_empty() { 0 } else { src.split('\n').count() };
         let len = t.split('\n').count() - before;
         Some((t, n..n + len))
@@ -2836,7 +2836,7 @@ impl App {
     /// ENTER: the block goes where it is shown (#34).
     fn place_accept(&mut self) {
         let Some(p) = self.placing.take() else { return };
-        let at = vps::Insert::AtLine(p.at);
+        let at = p.at;
         match p.target {
             PlaceIn::Edit => {
                 // EDIT is the MEMORY program
@@ -3245,6 +3245,22 @@ impl App {
         let typing = ctx.wants_keyboard_input();
         for e in events {
             let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { continue };
+            // placing a VPS block (#34): these keys move / accept / cancel it, nothing else
+            if self.placing.is_some() && pressed {
+                let k = match key {
+                    egui::Key::ArrowUp => Some(UiAct::PlaceMove(-1)),
+                    egui::Key::ArrowDown => Some(UiAct::PlaceMove(1)),
+                    egui::Key::PageUp => Some(UiAct::PlaceMove(-10)),
+                    egui::Key::PageDown => Some(UiAct::PlaceMove(10)),
+                    egui::Key::Enter if !repeat => Some(UiAct::PlaceAccept),
+                    egui::Key::Escape if !repeat => Some(UiAct::PlaceCancel),
+                    _ => None,
+                };
+                if let Some(k) = k {
+                    a.ui.push(k);
+                    continue;
+                }
+            }
             if repeat {
                 continue;
             }
@@ -6753,7 +6769,67 @@ impl App {
         });
     }
 
+    /// EDIT / MDI while a VPS block is being placed (#34): the text, read only,
+    /// with the block highlighted where it will go. Arrows / click move it,
+    /// ENTER accepts, ESC or RESET cancels.
+    fn placing_view(&mut self, ui: &mut egui::Ui, a: &mut Acts, font: FontId) {
+        let Some((text, block)) = self.placing_preview() else { return };
+        let at = block.start;
+        banner_frame(ui, note_fill(NoteLevel::Warn), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t!("PLACER LE BLOC VPS : flèches haut / bas ou clic sur une ligne · ENTRÉE = accepter · RESET = annuler", "PLACE THE VPS BLOCK: up / down arrows or click a line · ENTER = accept · RESET = cancel")).strong().size(16.0).color(Color32::WHITE));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if tc::btn(ui, "CANCEL", vec2(110.0, 40.0), CARD_HI, true).clicked() {
+                        a.ui.push(UiAct::PlaceCancel);
+                    }
+                    if tc::btn(ui, "ACCEPT", vec2(110.0, 40.0), GREEN, true).clicked() {
+                        a.ui.push(UiAct::PlaceAccept);
+                    }
+                });
+            });
+        });
+        let row_h = ui.fonts(|f| f.row_height(&font));
+        let n = text.split('\n').count();
+        let mut gut = egui::text::LayoutJob::default();
+        for k in 0..n {
+            let col = if block.contains(&k) { tc::LAMP } else { DIM };
+            let t = if k + 1 < n { format!("{:>5}\n", k + 1) } else { format!("{:>5}", k + 1) };
+            gut.append(&t, 0.0, egui::TextFormat { font_id: font.clone(), color: col, ..Default::default() });
+        }
+        let mut job = tc::gcode_text_job(&text, font.clone());
+        mark_lines(&mut job, &text, &block.clone().collect(), note_fill(NoteLevel::Warn));
+        // scroll to the block only when it moved, so the wheel still works
+        let id = egui::Id::new("placing-at");
+        let moved = ui.data(|d| d.get_temp::<usize>(id)) != Some(at);
+        ui.data_mut(|d| d.insert_temp(id, at));
+        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(10.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::both().id_salt("placing-scroll").auto_shrink([false; 2]).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.label(gut);
+                    ui.add_space(12.0);
+                    let r = ui.add(egui::Label::new(job).sense(Sense::click()));
+                    if moved {
+                        let top = r.rect.top() + block.start as f32 * row_h;
+                        ui.scroll_to_rect(Rect::from_min_size(pos2(r.rect.left(), top), vec2(10.0, block.len() as f32 * row_h)), Some(egui::Align::Center));
+                    }
+                    if let Some(pos) = r.interact_pointer_pos().filter(|_| r.clicked()) {
+                        // line of the text without the block
+                        let k = ((pos.y - r.rect.top()) / row_h).floor().max(0.0) as usize;
+                        if !block.contains(&k) {
+                            a.ui.push(UiAct::PlaceAt(if k < block.start { k } else { k - block.len() }));
+                        }
+                    }
+                });
+            });
+        });
+    }
+
     fn screen_edit(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        if self.placing.as_ref().is_some_and(|p| p.target == PlaceIn::Edit) {
+            self.placing_view(ui, a, FontId::monospace(16.0));
+            return;
+        }
         let run = self.streaming;
         let can = !run;
         // lines incompatible with this controller: highlighted in red
@@ -7308,6 +7384,10 @@ impl App {
     }
 
     fn screen_mdi(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        if self.placing.as_ref().is_some_and(|p| p.target == PlaceIn::Mdi) {
+            self.placing_view(ui, a, FontId::monospace(19.0));
+            return;
+        }
         let c = self.connected();
         let ok = c && !self.streaming && self.routine.is_none();
         // Locked while a program is running (MEMORY or MDI).
@@ -9868,12 +9948,10 @@ mod tests {
         assert!(!app.edit.dirty);
         assert!(std::fs::read_to_string(&f).unwrap().contains("G0 X20"));
         assert_eq!(app.prog.as_ref().unwrap().path.as_deref(), Some(f.as_path()));
-        // VPS: after the 1st operation = before "(Contour)"
-        let ops = vps::operations(&app.edit.text);
-        assert_eq!(ops.len(), 2);
+        // VPS placed before "(Contour)" (line 8), accepted with ENTER
         let c = egui::Context::default();
         act(&mut app, &c, UiAct::VpsPlace(PlaceIn::Edit, "Trou".into(), vec!["G81 X1 Y1 Z-2 R1".into()]));
-        act(&mut app, &c, UiAct::PlaceAt(ops[0].end));
+        act(&mut app, &c, UiAct::PlaceAt(7));
         act(&mut app, &c, UiAct::PlaceAccept);
         app.edit.last_change = Instant::now() - Duration::from_secs(1);
         app.sync_mem_from_edit();
