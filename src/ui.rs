@@ -2862,7 +2862,7 @@ impl App {
         if let Some(n) = self.alarm {
             add(L::Error, K::Alarm, format!("ALARM:{n}  {}", protocol::alarm_text(n)));
         }
-        if let Some(b) = self.blocked() {
+        if let Some(b) = self.blocked().filter(|_| matches!(self.screen, Screen::Memory | Screen::Edit | Screen::ListProg)) {
             add(L::Error, K::Blocked, b);
         }
         if let Some(r) = &self.routine {
@@ -2907,7 +2907,9 @@ impl App {
         for m in &self.fw_msgs {
             add(L::Info, K::Firmware, format!("MSG : {m}"));
         }
-        v.sort_by_key(|n| n.level);
+        // a routine waiting for the operator (insert the tool...) comes first: it is what to do now
+        let prompt = self.routine.as_ref().is_some_and(|r| matches!(r.wait, Wait::Prompt(_)));
+        v.sort_by_key(|n| (!(prompt && n.kind == K::Routine), n.level));
         v
     }
 
@@ -3252,8 +3254,8 @@ impl App {
                     egui::Key::ArrowDown => Some(UiAct::PlaceMove(1)),
                     egui::Key::PageUp => Some(UiAct::PlaceMove(-10)),
                     egui::Key::PageDown => Some(UiAct::PlaceMove(10)),
-                    egui::Key::Enter if !repeat => Some(UiAct::PlaceAccept),
-                    egui::Key::Escape if !repeat => Some(UiAct::PlaceCancel),
+                    // Ctrl+Enter is CYCLE START; Escape stays RESET (which also cancels)
+                    egui::Key::Enter if !repeat && modifiers.is_none() => Some(UiAct::PlaceAccept),
                     _ => None,
                 };
                 if let Some(k) = k {
@@ -3632,7 +3634,7 @@ impl App {
                     }
                     let (empty, at) = match target {
                         PlaceIn::Edit => (self.edit.text.trim().is_empty(), line_of_char(&self.edit.text, self.edit.cursor.1)),
-                        PlaceIn::Mdi => (self.mdi.trim().is_empty(), self.mdi.split('\n').count()),
+                        PlaceIn::Mdi => (self.mdi.trim().is_empty(), self.mdi.trim_end_matches('\n').split('\n').count()),
                     };
                     self.screen = if target == PlaceIn::Edit { Screen::Edit } else { Screen::Mdi };
                     self.placing = Some(Placing { target, title, lines, at });
@@ -5497,6 +5499,9 @@ impl App {
                     });
                 }
                 NoteKind::Routine => {
+                    if let Some(Wait::Prompt(m)) = self.routine.as_ref().map(|r| &r.wait) {
+                        ui.label(white(m.clone(), 22.0));
+                    }
                     if let Some((t0, steps)) = &self.warmup {
                         let el = t0.elapsed().as_secs_f64();
                         let total: f64 = steps.iter().map(|s| s.1).sum();
@@ -9990,6 +9995,45 @@ mod tests {
         assert!(n.iter().all(|x| !matches!(x.kind, NoteKind::Fault | NoteKind::StartRefused | NoteKind::Firmware | NoteKind::Report)));
         assert!(n.iter().any(|x| x.kind == NoteKind::Alarm), "l'alarme reste tant qu'elle dure");
         assert!(n.iter().any(|x| x.kind == NoteKind::DryRun));
+    }
+
+    #[test]
+    fn invite_de_routine_en_premier() {
+        let mut app = test_app();
+        app.problems = vec![crate::core::translate::Problem { line: 2, code: "G76".into(), reason: "G76".into() }];
+        app.screen = Screen::Memory;
+        let mut r = Routine::new("M6".into(), vec![], false);
+        r.wait = Wait::Prompt("Mets l'outil T2".into());
+        app.routine = Some(r);
+        let n = app.notes();
+        assert_eq!(n[0].kind, NoteKind::Routine, "the operator must see what to do");
+        assert!(n.iter().any(|x| x.kind == NoteKind::Blocked));
+        // the blocked program shows only where it matters, as before
+        app.screen = Screen::Jog;
+        assert!(app.notes().iter().all(|x| x.kind != NoteKind::Blocked));
+    }
+
+    #[test]
+    fn touches_pendant_le_placement() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        app.mdi = "G0 X0\n".into();
+        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Mdi, "T".into(), vec!["G0 X5".into()]));
+        assert_eq!(app.placing.as_ref().unwrap().at, 1, "after the last line, not after the empty one");
+        let key = |key, ctrl| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers { ctrl, ..Default::default() } };
+        let run = |app: &mut App, e: egui::Event| {
+            let mut a = Acts::default();
+            // a fresh context per key: egui would take a second Enter for a repeat
+            let input = egui::RawInput { events: vec![e], ..Default::default() };
+            let _ = egui::Context::default().run(input, |c| app.keys(c, &mut a));
+            a.ui
+        };
+        let u = run(&mut app, key(egui::Key::Enter, true));
+        assert!(u.iter().all(|x| !matches!(x, UiAct::PlaceAccept)), "Ctrl+Enter is CYCLE START, not ACCEPT");
+        let u = run(&mut app, key(egui::Key::Escape, false));
+        assert!(u.iter().any(|x| matches!(x, UiAct::Reset)), "the RESET key still resets the machine");
+        let u = run(&mut app, key(egui::Key::Enter, false));
+        assert!(u.iter().any(|x| matches!(x, UiAct::PlaceAccept)));
     }
 
     #[test]
