@@ -518,6 +518,7 @@ const TABLE: &[(&str, &str)] = &[
     ("zigzag : les passes alternent avalant et opposition", "zigzag: passes alternate climb and conventional"),
     ("outil sur la ligne (rouge)", "tool on the line (red)"),
     ("Ø du trou", "Hole Ø"),
+    ("Parcours", "Toolpath"),
     ("Passe à vide : le programme tourne normalement, remonté en Z au-dessus du zéro pièce", "Dry run: the program runs normally, raised in Z above the work zero"),
     ("Le programme tourne normalement (broche, avances), tous les Z remontés de :", "The program runs normally (spindle, feeds), every Z raised by:"),
     ("Cocher plusieurs programmes (pour les supprimer ensemble)", "Tick several programs (to delete them together)"),

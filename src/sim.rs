@@ -396,7 +396,7 @@ impl Sim {
         if self.kind == Some(SimKind::Fluid) {
             s = s.replace("|FS:", "|Bf:15,128|FS:"); // FluidNC reports its buffers
         }
-        if self.reports % 10 == 0 {
+        if self.reports.is_multiple_of(10) {
             s += &format!("|WCO:{}", self.axes_text(std::array::from_fn(|k| self.off(k))));
         }
         if self.reports % 10 == 5 {
@@ -733,7 +733,7 @@ impl Sim {
                         900 => self.abs = true,
                         910 => self.abs = false,
                         540 | 550 | 560 | 570 | 580 | 590 => self.active = ((g - 540) / 10) as usize,
-                        591 | 592 | 593 if self.hal => self.active = (g - 585) as usize,
+                        591..=593 if self.hal => self.active = (g - 585) as usize,
                         530 => g53 = true,
                         40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 => non = Some(g),
                         930 | 940 | 400 | 610 | 901 | 911 => {}
@@ -884,7 +884,7 @@ impl Sim {
                         self.push_move(p, f, false, false);
                     }
                 }
-                382 | 383 | 384 | 385 => {
+                382..=385 => {
                     if self.feed <= 0.0 {
                         return Err(22);
                     }

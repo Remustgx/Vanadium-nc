@@ -345,11 +345,32 @@ pub fn save(s: &Settings, tools: &[Tool]) -> std::io::Result<()> {
     crate::shop::atomic_write(&d.join("tools.txt"), &tools_to_text(tools))
 }
 
+/// Macro edited by the user (~/.config/grbl-sender/macros/<name>.nc), or None.
+pub fn load_macro(name: &str) -> Option<String> {
+    std::fs::read_to_string(dir().join("macros").join(format!("{name}.nc"))).ok()
+}
+
+pub fn save_macro(name: &str, text: &str) -> std::io::Result<()> {
+    let d = dir().join("macros");
+    std::fs::create_dir_all(&d)?;
+    std::fs::write(d.join(format!("{name}.nc")), text)
+}
+
+/// Goes back to the default macro.
+pub fn delete_macro(name: &str) -> std::io::Result<()> {
+    let p = dir().join("macros").join(format!("{name}.nc"));
+    if p.exists() {
+        std::fs::remove_file(p)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)] // one field per line reads better here
     fn aller_retour() {
         let mut s = Settings::default();
         s.inch = true;
@@ -379,24 +400,4 @@ mod tests {
         n.material = "HSS".into();
         assert_eq!(tools_from_text(&tools_to_text(&[n.clone()])), vec![n]);
     }
-}
-
-/// Macro edited by the user (~/.config/grbl-sender/macros/<name>.nc), or None.
-pub fn load_macro(name: &str) -> Option<String> {
-    std::fs::read_to_string(dir().join("macros").join(format!("{name}.nc"))).ok()
-}
-
-pub fn save_macro(name: &str, text: &str) -> std::io::Result<()> {
-    let d = dir().join("macros");
-    std::fs::create_dir_all(&d)?;
-    std::fs::write(d.join(format!("{name}.nc")), text)
-}
-
-/// Goes back to the default macro.
-pub fn delete_macro(name: &str) -> std::io::Result<()> {
-    let p = dir().join("macros").join(format!("{name}.nc"));
-    if p.exists() {
-        std::fs::remove_file(p)?;
-    }
-    Ok(())
 }
