@@ -671,6 +671,39 @@ struct ReportNote {
     at: Instant,
 }
 
+/// Severity of a message of the top bar zone (#36): the zone takes the color of the first one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum NoteLevel {
+    Error,
+    Warn,
+    Info,
+}
+
+/// What a message is about: picks its buttons in the MESSAGES window.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum NoteKind {
+    Fault,
+    Alarm,
+    Blocked,
+    Routine,
+    OpPause,
+    PauseAsked,
+    SingleBlock,
+    DryRun,
+    StartRefused,
+    Maintenance,
+    Locked,
+    Report,
+    Firmware,
+}
+
+/// One message of the top bar zone, computed every frame from the state (#36).
+struct Note {
+    level: NoteLevel,
+    kind: NoteKind,
+    text: String,
+}
+
 /// State of the REPORT window.
 struct ReportForm {
     open: bool,
@@ -1476,6 +1509,8 @@ pub struct App {
     /// CYCLE START refused (page other than MEMORY / MDI): message and when (#20).
     start_note: Option<(String, Instant)>,
     report_note: Option<ReportNote>,
+    /// Firmware [MSG:…] lines still to read (newest last, at most 5), cleared by RESET (#36).
+    fw_msgs: Vec<String>,
     /// DRY RUN running: Z offset above the work zero (mm) (#31).
     dry_run: Option<f64>,
     /// DRY RUN asked, waiting for the start checks (travel confirmation...).
@@ -1658,6 +1693,7 @@ impl App {
             jog_note: None,
             start_note: None,
             report_note: None,
+            fw_msgs: Vec::new(),
             dry_run: None,
             pending_dry: None,
             dry_ask: None,
@@ -2734,6 +2770,67 @@ impl App {
         Some(self.shop.maint_due(crate::shop::unix_now())).filter(|d| !d.is_empty())
     }
 
+    /// Messages of the top bar zone (#36), most serious first.
+    fn notes(&self) -> Vec<Note> {
+        use NoteKind as K;
+        use NoteLevel as L;
+        let mut v = Vec::new();
+        let mut add = |level, kind, text: String| v.push(Note { level, kind, text });
+        if let Some(f) = &self.fault {
+            add(L::Error, K::Fault, t!("ALARME : {f}", "ALARM: {f}"));
+        }
+        if let Some(n) = self.alarm {
+            add(L::Error, K::Alarm, format!("ALARM:{n}  {}", protocol::alarm_text(n)));
+        }
+        if let Some(b) = self.blocked() {
+            add(L::Error, K::Blocked, b);
+        }
+        if let Some(r) = &self.routine {
+            let text = match &r.wait {
+                Wait::Prompt(m) => format!("{m} — {}", tr("Appuie sur CYCLE START pour continuer")),
+                _ => t!("ROUTINE : {}", "ROUTINE: {}", r.name),
+            };
+            add(L::Warn, K::Routine, text);
+        }
+        if let Some(p) = &self.op_pause {
+            let level = if p.unreliable.is_some() { L::Error } else { L::Warn };
+            let text = if p.returning {
+                t!("RETOUR DE PAUSE en cours (RESET = arrêt et annulation)", "PAUSE RETURN running (RESET = stop and cancel)")
+            } else {
+                t!("PAUSE : jog permis, retour automatique au Cycle Start", "PAUSE: jog allowed, automatic return on Cycle Start")
+            };
+            add(level, K::OpPause, text);
+        }
+        if self.pause_asked {
+            add(L::Warn, K::PauseAsked, t!("PAUSE demandée : arrêt à la fin du bloc en cours…", "PAUSE asked: stopping at the end of the current block…"));
+        }
+        if self.paused {
+            add(L::Warn, K::SingleBlock, tr("SINGLE BLOCK : CYCLE START pour la ligne suivante").into());
+        }
+        if let Some(dz) = self.dry_run {
+            let inch = self.settings.inch;
+            add(L::Warn, K::DryRun, t!("DRY RUN : Z +{} {} au-dessus du zéro pièce", "DRY RUN: Z +{} {} above the work zero", fmt_len(dz, inch), ulabel(inch)));
+        }
+        if let Some((m, _)) = &self.start_note {
+            add(L::Warn, K::StartRefused, m.clone());
+        }
+        if let Some(due) = self.maint_banner() {
+            add(L::Warn, K::Maintenance, t!("ENTRETIEN DÛ : {}", "MAINTENANCE DUE: {}", due.join(", ")));
+        }
+        let locked_page = matches!(self.screen, Screen::Offset | Screen::Tool | Screen::Vps) || (self.screen == Screen::Machine && self.mach_sub != MachSub::Alarms);
+        if self.streaming && locked_page {
+            add(L::Warn, K::Locked, tr("🔒 Programme en cours : modifications bloquées").into());
+        }
+        if let Some(n) = &self.report_note {
+            add(L::Info, K::Report, n.text.clone());
+        }
+        for m in &self.fw_msgs {
+            add(L::Info, K::Firmware, format!("MSG : {m}"));
+        }
+        v.sort_by_key(|n| n.level);
+        v
+    }
+
     /// Batch goal reached: CYCLE START (MEMORY) blocked until RESET BATCH.
     fn goal_block(&self) -> Option<String> {
         self.shop.goal_reached().then(|| {
@@ -2875,6 +2972,13 @@ impl App {
                 Msg::Text(t) => {
                     if let Some(m) = t.strip_prefix("MSG:") {
                         self.hist("MSG", 0, m.to_string());
+                        // end of program: not a message to read
+                        if m.trim() != "Pgm End" {
+                            self.fw_msgs.push(m.trim().to_string());
+                            if self.fw_msgs.len() > 5 {
+                                self.fw_msgs.remove(0);
+                            }
+                        }
                     } else if let Some((id, h)) = protocol::parse_hal_setting(&t) {
                         self.hal_settings.insert(id, h);
                     } else if let Some((id, g)) = protocol::parse_hal_group(&t) {
@@ -3222,6 +3326,12 @@ impl App {
                         self.hist("ARRÊT", 0, t!("RESET pendant le programme ({what})", "RESET while running ({what})"));
                     }
                     self.send(Cmd::SoftReset);
+                    // RESET clears the messages to read (#36); state messages stay while their state lasts
+                    self.fault = None;
+                    self.start_note = None;
+                    self.report_note = None;
+                    self.fw_msgs.clear();
+                    self.maint_hidden = true;
                     self.routine = None;
                     self.paused = false;
                     // RESET during a pause or its return: stop and cancel, no resume
@@ -9738,6 +9848,28 @@ mod tests {
         assert!(app.confirm.is_some(), "confirmation before losing the EDIT changes");
         assert_ne!(app.prog.as_ref().unwrap().path.as_deref(), Some(g.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zone_messages_ordre_et_reset() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        assert!(app.notes().is_empty());
+        app.dry_run = Some(10.0);
+        app.alarm = Some(1);
+        app.fault = Some("ligne 3".into());
+        app.start_note = Some(("passe en MEMORY".into(), Instant::now() - Duration::from_secs(60)));
+        app.fw_msgs.push("Caution: Unlocked".into());
+        let n = app.notes();
+        assert_eq!(n[0].level, NoteLevel::Error);
+        assert!(n.windows(2).all(|w| w[0].level <= w[1].level), "rouge, puis orange, puis info");
+        assert!(n.iter().any(|x| x.kind == NoteKind::StartRefused), "plus de disparition après 5 s");
+        assert!(n.iter().any(|x| x.kind == NoteKind::Firmware));
+        act(&mut app, &ctx, UiAct::Reset);
+        let n = app.notes();
+        assert!(n.iter().all(|x| !matches!(x.kind, NoteKind::Fault | NoteKind::StartRefused | NoteKind::Firmware | NoteKind::Report)));
+        assert!(n.iter().any(|x| x.kind == NoteKind::Alarm), "l'alarme reste tant qu'elle dure");
+        assert!(n.iter().any(|x| x.kind == NoteKind::DryRun));
     }
 
     #[test]
