@@ -14,6 +14,9 @@
 use crate::i18n::tr;
 use std::f64::consts::TAU;
 
+mod import;
+pub use import::placed;
+
 /// Parameters shared by all templates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Common {
@@ -121,6 +124,15 @@ pub enum Drill {
     Helix,
 }
 
+/// Shape of the tabs left on an outside contour (#30).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TabShape {
+    /// Straight up and down.
+    Rect,
+    /// Up and down on 45° ramps.
+    Trapezoid,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
     /// Zigzag facing along X, from (x, y) over len × wid; stepover in %.
@@ -139,6 +151,10 @@ pub enum Template {
     DrillGrid { x: f64, y: f64, nx: u32, ny: u32, dx: f64, dy: f64, mode: Drill, hole_dia: f64 },
     /// Bolt circle: n holes on diameter dia, 1st hole at start_deg.
     BoltCircle { x: f64, y: f64, dia: f64, n: u32, start_deg: f64, mode: Drill, hole_dia: f64 },
+    /// Drawing imported from a DXF / SVG file (#30), its box placed at (x, y); the
+    /// drawing itself and its roles come with `generate_with`. Tabs on the outside
+    /// contours (count, width on the part, height left); ON LINE contours at their own depth.
+    Import { anchor: Anchor, x: f64, y: f64, overlap: f64, tabs: u32, tab_w: f64, tab_h: f64, tab_shape: TabShape, on_line: bool, on_line_depth: f64 },
 }
 
 impl Template {
@@ -152,6 +168,7 @@ impl Template {
             Template::Slot { .. } => "Rainure",
             Template::DrillGrid { .. } => "Perçage en grille",
             Template::BoltCircle { .. } => "Cercle de trous",
+            Template::Import { .. } => "Import DXF/SVG",
         }
     }
 
@@ -166,6 +183,7 @@ impl Template {
             Template::Slot { .. } => "vps-rainure.nc",
             Template::DrillGrid { .. } => "vps-percage-grille.nc",
             Template::BoltCircle { .. } => "vps-cercle-trous.nc",
+            Template::Import { .. } => "vps-import.nc",
         }
     }
 
@@ -184,6 +202,7 @@ impl Template {
             Template::Slot { ax: 0.0, ay: 0.0, bx: 50.0, by: 0.0 },
             Template::DrillGrid { x: 10.0, y: 10.0, nx: 4, ny: 3, dx: 15.0, dy: 15.0, mode: Drill::Simple, hole_dia: 10.0 },
             Template::BoltCircle { x: 0.0, y: 0.0, dia: 60.0, n: 6, start_deg: 0.0, mode: Drill::Peck, hole_dia: 10.0 },
+            Template::Import { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, overlap: 50.0, tabs: 4, tab_w: 5.0, tab_h: 1.0, tab_shape: TabShape::Trapezoid, on_line: true, on_line_depth: 0.5 },
         ]
     }
 
@@ -199,6 +218,7 @@ impl Template {
             Template::Slot { ax, ay, bx, by } => [ax, ay, bx, by].into_iter().for_each(|v| *v *= k),
             Template::DrillGrid { x, y, dx, dy, hole_dia, .. } => [x, y, dx, dy, hole_dia].into_iter().for_each(|v| *v *= k),
             Template::BoltCircle { x, y, dia, hole_dia, .. } => [x, y, dia, hole_dia].into_iter().for_each(|v| *v *= k),
+            Template::Import { x, y, tab_w, tab_h, on_line_depth, .. } => [x, y, tab_w, tab_h, on_line_depth].into_iter().for_each(|v| *v *= k),
         }
         t
     }
@@ -541,6 +561,11 @@ fn validate(t: &Template, c: &Common) -> Result<(), String> {
 
 /// Generates the full program: header, T M6, S M3, toolpath, M5, M30.
 pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
+    generate_with(t, c, None)
+}
+
+/// Same, with the drawing of an IMPORT template (#30).
+pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::Imported>) -> Result<Generated, String> {
     validate(t, c)?;
     let mut o = Out::new(c.inch);
     let mut warn: Vec<String> = Vec::new();
@@ -809,6 +834,7 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
                 .collect();
             holes(&mut body, c, &pts, mode, hole_dia)?;
         }
+        Template::Import { .. } => import::body(&mut body, &mut warn, t, c, drawing)?,
     }
 
     // --- Header
@@ -966,8 +992,9 @@ mod tests {
 
     #[test]
     fn tous_les_gabarits_sont_acceptes_par_grbl() {
+        assert!(Template::defaults().iter().any(|t| matches!(t, Template::Import { .. })));
         for t in Template::defaults() {
-            let g = generate(&t, &common()).unwrap_or_else(|e| panic!("{} : {e}", t.name()));
+            let g = generate_with(&t, &common(), Some(&square_hole())).unwrap_or_else(|e| panic!("{} : {e}", t.name()));
             let txt = g.text();
             for w in ["T1 M6", "S12000 M3", "G90 G94 G17 G21", "G54"] {
                 assert!(g.lines.iter().any(|l| l == w), "{} : manque {w}", t.name());
@@ -990,7 +1017,7 @@ mod tests {
     fn z_haut_machine_avant_xy() {
         let c = Common { z_top: Some(-1.0), ..common() };
         for t in Template::defaults() {
-            let g = generate(&t, &c).unwrap();
+            let g = generate_with(&t, &c, Some(&square_hole())).unwrap();
             let l = &g.lines;
             let n = t.name();
             let top = l.iter().position(|x| x == "G53 G0 Z-1").unwrap_or_else(|| panic!("{n} : pas de G53 G0 Z-1 au début {l:?}"));
@@ -1243,6 +1270,275 @@ mod tests {
         assert!(g.lines.iter().any(|l| l.contains("Z-0.1")));
         let mm = c.scaled(25.4);
         assert!(close(mm.tool_dia, 6.35) && close(mm.feed, 762.0));
+    }
+
+    // -----------------------------------------------------------------------
+    // Import DXF / SVG (#30)
+    // -----------------------------------------------------------------------
+
+    use crate::drawing::tests::{circle, dxf, line, square_hole_dxf};
+    use crate::drawing::{self as dr, Imported, Role};
+
+    fn imp(bytes: &[u8]) -> Imported {
+        Imported::new("t.dxf".into(), dr::load("t.dxf", bytes).unwrap())
+    }
+
+    fn square_hole() -> Imported {
+        imp(&square_hole_dxf(Some(4)))
+    }
+
+    fn import_tpl() -> Template {
+        Template::Import { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, overlap: 50.0, tabs: 0, tab_w: 5.0, tab_h: 1.0, tab_shape: TabShape::Trapezoid, on_line: true, on_line_depth: 0.5 }
+    }
+
+    fn with_tabs(n: u32, shape: TabShape) -> Template {
+        match import_tpl() {
+            Template::Import { anchor, x, y, overlap, tab_w, tab_h, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap, tabs: n, tab_w, tab_h, tab_shape: shape, on_line, on_line_depth },
+            _ => unreachable!(),
+        }
+    }
+
+    fn gen_imp(t: &Template, c: &Common, d: &Imported) -> Generated {
+        generate_with(t, c, Some(d)).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Lines of each "(CONTOUR n ROLE)" section, in program order.
+    fn sections(g: &Generated) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for l in &g.lines {
+            if l.starts_with("(CONTOUR") {
+                out.push((l.clone(), vec![]));
+            } else if let Some(s) = out.last_mut() {
+                s.1.push(l.clone());
+            }
+        }
+        out
+    }
+
+    fn word(l: &str, w: char) -> Option<f64> {
+        let i = l.find(w)?;
+        let rest = &l[i + 1..];
+        let end = rest.find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '-')).unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    }
+
+    /// #30: square 50 with a hole Ø 10: offset by the tool radius, hole first and in arcs.
+    #[test]
+    fn import_decalage_et_ordre() {
+        let g = gen_imp(&import_tpl(), &common(), &square_hole());
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(close(mn[0], -3.0) && close(mn[1], -3.0) && close(mx[0], 53.0) && close(mx[1], 53.0), "{mn:?} {mx:?}");
+        let s = sections(&g);
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert!(s[0].0.ends_with("INSIDE)") && s[1].0.ends_with("OUTSIDE)"), "hole first: {:?} {:?}", s[0].0, s[1].0);
+        // the hole: arcs only (G3 in climb), radius 5 - 3 = 2
+        let mut modal = "";
+        for l in &s[0].1 {
+            if let Some(g) = ["G0", "G1", "G2", "G3"].into_iter().find(|g| l.starts_with(g)) {
+                modal = g;
+            }
+            if !(l.contains('X') || l.contains('Y')) {
+                continue;
+            }
+            assert!(modal == "G0" || modal == "G3", "hole line {l}");
+            if l.starts_with("G3") {
+                let (i, j) = (word(l, 'I').unwrap(), word(l, 'J').unwrap());
+                assert!(close(i.hypot(j), 2.0), "{l}");
+            }
+        }
+        assert!(s[1].1.iter().any(|l| l.starts_with("G2")), "outside corners in G2");
+        assert!(!g.text().contains("G41") && !g.text().contains("G42"));
+        let issues = gcode::check(&g.lines);
+        assert!(issues.iter().all(|i| i.level == gcode::Level::Info), "{issues:?}");
+    }
+
+    /// Climb: OUTSIDE G2, INSIDE G3; conventional: the opposite. A DXF circle
+    /// (counterclockwise in the file) used as OUTSIDE still comes out G2.
+    #[test]
+    fn exterieur_en_g2_interieur_en_g3() {
+        let c = Common { climb: false, ..common() };
+        let s = sections(&gen_imp(&import_tpl(), &c, &square_hole()));
+        assert!(s[0].1.iter().any(|l| l.starts_with("G2")) && !s[0].1.iter().any(|l| l.starts_with("G3")));
+        assert!(s[1].1.iter().any(|l| l.starts_with("G3")) && !s[1].1.iter().any(|l| l.starts_with("G2")));
+        let disc = imp(&dxf(Some(4), &circle(0.0, 0.0, 20.0)));
+        assert_eq!(disc.roles, vec![Role::Outside]);
+        let g = gen_imp(&import_tpl(), &common(), &disc);
+        let arcs: Vec<&String> = g.lines.iter().filter(|l| l.starts_with("G2") || l.starts_with("G3")).collect();
+        assert!(!arcs.is_empty() && arcs.iter().all(|l| l.starts_with("G2")), "{arcs:?}");
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!((mx[0] - mn[0] - 46.0).abs() < 0.05, "Ø 40 + 6: {mn:?} {mx:?}");
+    }
+
+    /// Drawing units: inches in a mm program × 25.4; units chosen by the operator.
+    #[test]
+    fn import_unites() {
+        let e = [line(0.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 2.0, 2.0), line(2.0, 2.0, 0.0, 2.0), line(0.0, 2.0, 0.0, 0.0)].concat();
+        let d = imp(&dxf(Some(1), &e));
+        let (mn, mx) = feed_box(&gen_imp(&import_tpl(), &common(), &d), -3.0);
+        assert!(close(mx[0] - mn[0], 50.8 + 6.0), "{mn:?} {mx:?}");
+        let mut d = square_hole();
+        d.unit = dr::Unit::Cm;
+        let (mn, mx) = feed_box(&gen_imp(&import_tpl(), &common(), &d), -3.0);
+        assert!(close(mx[0] - mn[0], 506.0), "{mn:?} {mx:?}");
+        // inch program, mm drawing
+        let c = Common { inch: true, tool_dia: 0.25, depth: 0.1, step_z: 0.05, safe_z: 0.2, feed: 30.0, plunge: 10.0, ..common() };
+        let t = import_tpl().scaled(1.0 / 25.4);
+        let g = gen_imp(&t, &c, &square_hole());
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        // analyze works in mm
+        assert!((an.max[0] - an.min[0] - (50.0 + 6.35)).abs() < 0.01, "{:?} {:?}", an.min, an.max);
+    }
+
+    /// The 9 reference points place the box of the drawing at X Y.
+    #[test]
+    fn import_neuf_references() {
+        for a in Anchor::ALL {
+            let t = match import_tpl() {
+                Template::Import { overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor: a, x: 100.0, y: 200.0, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth },
+                _ => unreachable!(),
+            };
+            let (x0, y0) = rect_origin(a, 100.0, 200.0, 50.0, 50.0);
+            let (mn, mx) = feed_box(&gen_imp(&t, &common(), &square_hole()), -3.0);
+            assert!(close(mn[0], x0 - 3.0) && close(mn[1], y0 - 3.0) && close(mx[0], x0 + 53.0) && close(mx[1], y0 + 53.0), "{a:?} {mn:?} {mx:?}");
+        }
+    }
+
+    #[test]
+    fn trou_trop_petit_erreur_numero() {
+        let e = [line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0), circle(25.0, 25.0, 2.5)].concat();
+        let d = imp(&dxf(Some(4), &e));
+        let n = d.roles.iter().position(|r| *r == Role::Inside).unwrap() + 1;
+        let err = generate_with(&import_tpl(), &common(), Some(&d)).unwrap_err();
+        assert!(err.contains(&format!("contour {n}")) && err.contains("outil trop gros"), "{err}");
+    }
+
+    #[test]
+    fn import_verifications() {
+        let c = common();
+        assert!(generate_with(&import_tpl(), &c, None).is_err(), "no file");
+        let mut d = square_hole();
+        d.roles = vec![Role::Ignore; 2];
+        assert!(generate_with(&import_tpl(), &c, Some(&d)).is_err_and(|e| e.contains("IGNORE")));
+        let mut open = imp(&dxf(Some(4), &line(0.0, 0.0, 10.0, 0.0)));
+        open.roles = vec![Role::Outside];
+        assert!(generate_with(&import_tpl(), &c, Some(&open)).is_err_and(|e| e.contains("contour 1")));
+        let bad = |t: Template| generate_with(&t, &c, Some(&square_hole())).is_err();
+        let tabs = |w: f64, h: f64, n: u32| match with_tabs(n, TabShape::Rect) {
+            Template::Import { anchor, x, y, overlap, tabs, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap, tabs, tab_w: w, tab_h: h, tab_shape, on_line, on_line_depth },
+            _ => unreachable!(),
+        };
+        assert!(bad(tabs(0.0, 1.0, 4)), "width 0");
+        assert!(bad(tabs(5.0, 0.0, 4)), "height 0");
+        assert!(bad(tabs(5.0, 3.0, 4)), "height = depth");
+        assert!(bad(tabs(5.0, 1.0, 40)), "too many tabs for the length");
+        assert!(!bad(tabs(5.0, 1.0, 4)));
+    }
+
+    /// POCKET: the closed contour inside is an island left uncut.
+    #[test]
+    fn poche_avec_ilot() {
+        let mut d = square_hole();
+        let sq = d.roles.iter().position(|r| *r == Role::Outside).unwrap();
+        d.roles[sq] = Role::Pocket;
+        let g = gen_imp(&import_tpl(), &common(), &d);
+        let s = sections(&g);
+        assert_eq!(s.len(), 1, "the island is not machined on its own: {:?}", s.iter().map(|x| &x.0).collect::<Vec<_>>());
+        assert!(s[0].0.ends_with("POCKET)"));
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(close(mn[0], 3.0) && close(mx[0], 47.0) && close(mn[1], 3.0) && close(mx[1], 47.0), "{mn:?} {mx:?}");
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        for sg in an.segs.iter().filter(|s| !s.rapid && s.a[2] < -0.01) {
+            for p in [sg.a, sg.b] {
+                let dd = ((p[0] as f64 - 25.0).powi(2) + (p[1] as f64 - 25.0).powi(2)).sqrt();
+                assert!(dd >= 8.0 - 0.01, "the tool cuts the island at {p:?}");
+            }
+        }
+        face_like_cover(&g, -3.0);
+        assert!(g.warnings.iter().any(|w| w.contains("centre")), "{:?}", g.warnings);
+    }
+
+    /// Every point of the pocket floor (outside the island) is under the tool.
+    fn face_like_cover(g: &Generated, z: f64) {
+        let an = gcode::analyze(&clean(g), 3000.0);
+        let segs: Vec<_> = an.segs.iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4).collect();
+        let dist = |px: f64, py: f64, a: [f32; 3], b: [f32; 3]| {
+            let (ax, ay, bx, by) = (a[0] as f64, a[1] as f64, b[0] as f64, b[1] as f64);
+            let (dx, dy) = (bx - ax, by - ay);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 < 1e-12 { 0.0 } else { (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0) };
+            ((px - ax - t * dx).powi(2) + (py - ay - t * dy).powi(2)).sqrt()
+        };
+        for i in 0..=25 {
+            for j in 0..=25 {
+                let (px, py) = (3.0 + 44.0 * i as f64 / 25.0, 3.0 + 44.0 * j as f64 / 25.0);
+                if ((px - 25.0).powi(2) + (py - 25.0).powi(2)).sqrt() < 8.0 {
+                    continue;
+                }
+                assert!(segs.iter().any(|s| dist(px, py, s.a, s.b) <= 3.0 + 1e-3), "({px:.1}, {py:.1}) left uncut");
+            }
+        }
+    }
+
+    /// ON LINE: open lines at their own depth, one way each pass; unchecked: left out.
+    #[test]
+    fn sur_la_ligne_profondeur_propre() {
+        let ents = [line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0), line(10.0, 20.0, 40.0, 20.0)].concat();
+        let d = imp(&dxf(Some(4), &ents));
+        assert!(d.roles.contains(&Role::OnLine));
+        let c = Common { step_z: 0.3, ..common() };
+        let g = gen_imp(&import_tpl(), &c, &d);
+        let s = sections(&g);
+        let ol = s.iter().find(|x| x.0.ends_with("ON LINE)")).expect("ON LINE section");
+        let text = ol.1.join("\n");
+        assert!(text.contains("Z-0.5") && !text.contains("Z-3"), "{text}");
+        // 2 passes (0.25 and 0.5), both from X10 towards X40
+        let cuts: Vec<&String> = ol.1.iter().filter(|l| l.contains("X40")).collect();
+        assert_eq!(cuts.len(), 2, "{text}");
+        assert!(!ol.1.iter().any(|l| l.starts_with("G1") && l.contains("X10") && !l.contains('Z')), "never cut back: {text}");
+        let off = match import_tpl() {
+            Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line_depth, .. } => Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line: false, on_line_depth },
+            _ => unreachable!(),
+        };
+        let g = gen_imp(&off, &c, &d);
+        assert!(!sections(&g).iter().any(|x| x.0.ends_with("ON LINE)")));
+    }
+
+    /// Feed segments of the program at height z (to 1e-4).
+    fn at_z(g: &Generated, z: f64) -> Vec<gcode::Seg> {
+        gcode::analyze(&clean(g), 3000.0).segs.into_iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4).collect()
+    }
+
+    /// Tabs: 4 on the square, away from the corners, Z raised only below the top of the tab.
+    #[test]
+    fn attaches() {
+        let d = imp(&dxf(Some(4), &[line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0)].concat()));
+        for shape in [TabShape::Rect, TabShape::Trapezoid] {
+            let g = gen_imp(&with_tabs(4, shape), &common(), &d);
+            // tab top at -3 + 1 = -2: the passes at -1 and -2 are full squares
+            let an = gcode::analyze(&clean(&g), 3000.0);
+            let ups: Vec<&gcode::Seg> = an.segs.iter().filter(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4).collect();
+            assert_eq!(ups.len(), 4, "{shape:?}: one climb per tab\n{}", g.text());
+            assert!(ups.iter().all(|s| (s.a[2] + 3.0).abs() < 1e-3 && (s.b[2] + 2.0).abs() < 1e-3), "{shape:?} only from the last pass to the tab top");
+            if shape == TabShape::Rect {
+                assert!(ups.iter().all(|s| s.a[0] == s.b[0] && s.a[1] == s.b[1]), "rectangular: straight up");
+            } else {
+                assert!(ups.iter().all(|s| s.a[0] != s.b[0] || s.a[1] != s.b[1]), "trapezoid: ramp");
+            }
+            // flat tops at -2 during the last pass: on the straight sides, never on a corner,
+            // as long as width + Ø = 11
+            let lines: Vec<usize> = ups.iter().map(|s| s.line as usize).collect();
+            let first_up = *lines.iter().min().unwrap();
+            let tops: Vec<gcode::Seg> = at_z(&g, -2.0).into_iter().filter(|s| s.line as usize > first_up - 2).collect();
+            let len: f64 = tops.iter().map(|s| ((s.b[0] - s.a[0]) as f64).hypot((s.b[1] - s.a[1]) as f64)).sum();
+            assert!((len - 4.0 * 11.0).abs() < 0.05, "{shape:?} tops {len}");
+            for s in &tops {
+                for p in [s.a, s.b] {
+                    let (x, y) = (p[0] as f64, p[1] as f64);
+                    let on_side = ((x + 3.0).abs() < 1e-3 || (x - 53.0).abs() < 1e-3) && (-1e-3..=50.001).contains(&y) || ((y + 3.0).abs() < 1e-3 || (y - 53.0).abs() < 1e-3) && (-1e-3..=50.001).contains(&x);
+                    assert!(on_side, "{shape:?} tab on a corner at ({x}, {y})");
+                }
+            }
+        }
     }
 
     #[test]

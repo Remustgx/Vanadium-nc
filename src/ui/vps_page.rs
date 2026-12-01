@@ -400,6 +400,7 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common) {
             }
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
         }
+        Template::Import { .. } => {}
     }
     let note = match t {
         Template::RectContour { side: Side::Outside, .. } | Template::CircContour { side: Side::Outside, .. } => tr("outil à l'extérieur (rouge)"),
@@ -678,6 +679,7 @@ impl App {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
                         }
                     }
+                    Template::Import { .. } => {}
                 });
                 let drill = t.is_drill();
                 let dir_matters = !matches!(t, Template::Face { .. } | Template::Slot { .. }) && !drill;

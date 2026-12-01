@@ -189,6 +189,8 @@ pub fn chain(pieces: Vec<Polyline<f64>>, tol: f64) -> Vec<Polyline<f64>> {
                 cur.invert_direction_mut();
                 flipped = true;
             } else {
+                // back to the drawn direction of the first piece
+                cur.invert_direction_mut();
                 break;
             }
             if cur.vertex_count() > 2 && dist(first(&cur), last(&cur)) <= tol {
@@ -628,6 +630,7 @@ pub(crate) mod tests {
         let d = load("a.dxf", &dxf(Some(4), &e)).unwrap();
         assert_eq!(d.contours.len(), 1);
         assert!(!d.contours[0].is_closed(), "open line");
+        assert_eq!((d.contours[0].at(0).x, d.contours[0].at(1).x), (0.0, 10.0), "drawn direction kept");
         assert!(d.notes.iter().any(|n| n.contains("TEXT")), "{:?}", d.notes);
     }
 
