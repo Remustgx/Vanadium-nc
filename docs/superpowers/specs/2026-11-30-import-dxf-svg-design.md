@@ -200,12 +200,8 @@ l'attache ; les 9 points de référence placent la boîte au X Y ; chaînage de 
 - **Clic sur le schéma** pour choisir un contour dans la liste : utile si simple. — à
   trancher par le constructeur.
 
-## Questions pour l'utilisateur
-1. **POCHE avec des contours fermés dedans** : ces contours sont-ils des îlots à épargner
-   (la poche tourne autour, non usinés), ou usinés à part selon leur propre rôle ?
-2. **Unités inconnues** (DXF sans `$INSUNITS`, SVG sans unité) : supposer mm avec un
-   avertissement et un choix mm/po modifiable, ou bloquer tant que l'opérateur n'a pas choisi ?
-3. **Contours SUR LA LIGNE** (gravure, traits de repère) : à la même profondeur que la
-   découpe, ou faut-il une profondeur à part pour eux dès cette première version ?
-4. **Forme des attaches** : rectangulaires (montée droite, proposé) ou en trapèze (montée
-   en rampe, plus douce pour l'outil et plus facile à casser) ?
+## Réponses de l'utilisateur (2026-11-30)
+1. **POCHE avec des contours fermés dedans** : ce sont des **îlots épargnés** (la poche tourne autour, ils ne sont pas usinés) — si c'est simple et faisable, ce qui est le cas avec `cavalier_contours` (décalage de la poche avec trous).
+2. **Unités** : choix proposé à l'opérateur parmi **mm, cm, dm, m, po, pied, verge** (mm par défaut si le fichier n'en dit rien, avec un avertissement ; la valeur lue du fichier est présélectionnée quand elle existe).
+3. **Contours SUR LA LIGNE** : question ré-expliquée à l'utilisateur, réponse en attente (par défaut : même profondeur que la découpe).
+4. **Attaches** : **les deux formes**, au choix : rectangulaires (montée droite) ou trapèze (montée en rampe) ; trapèze par défaut.
