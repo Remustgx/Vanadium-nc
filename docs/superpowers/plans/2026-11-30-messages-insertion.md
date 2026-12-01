@@ -35,7 +35,6 @@
 - `#[derive(Clone, Copy, PartialEq, Debug)] enum NoteKind { Fault, Alarm, Blocked, Routine, OpPause, PauseAsked, SingleBlock, DryRun, StartRefused, Maintenance, Locked, Report, Firmware }`
 - `struct Note { level: NoteLevel, kind: NoteKind, text: String }`
 - `fn notes(&self) -> Vec<Note>` trié par `level` (tri stable : ordre de déclaration dans `kind` à niveau égal).
-- `UiAct::ClearNotes` : efface les messages « à lire » **sans** `Cmd::SoftReset` ; `UiAct::Reset` fait la même chose en plus du reset.
 - nouveau champ `fw_msgs: Vec<String>` (les `[MSG:…]`, 5 au plus, les plus récents ; `Pgm End` ignoré).
 
 - [ ] **Step 1: tests qui échouent**
@@ -59,14 +58,10 @@ fn zone_messages_ordre_et_reset() {
     assert!(n.iter().all(|x| !matches!(x.kind, NoteKind::Fault | NoteKind::StartRefused | NoteKind::Firmware | NoteKind::Report)));
     assert!(n.iter().any(|x| x.kind == NoteKind::Alarm), "l'alarme reste tant qu'elle dure");
     assert!(n.iter().any(|x| x.kind == NoteKind::DryRun));
-    // CLEAR : mêmes messages effacés, rien envoyé à la machine (pas de homing)
-    app.fault = Some("x".into());
-    act(&mut app, &ctx, UiAct::ClearNotes);
-    assert!(app.notes().iter().all(|x| x.kind != NoteKind::Fault));
 }
 ```
 - [ ] **Step 2:** `cargo test zone_messages_ordre_et_reset` → FAIL (types / `notes` inexistants).
-- [ ] **Step 3:** implémenter `notes()` à partir des conditions exactes de `banner()` (sans les délais de 5 s / 10 s), le champ `fw_msgs` (rempli dans `Msg::Text` en plus de `hist`), et dans `UiAct::Reset` : `fault`, `start_note`, `report_note` à `None`, `fw_msgs.clear()`, `maint_hidden = true` — dans une fonction `clear_notes(&mut self)` appelée par `Reset` et `ClearNotes`. Le texte « Locked » (= `🔒 Programme en cours…`) uniquement si `streaming` et page verrouillée (même condition qu'en `update`).
+- [ ] **Step 3:** implémenter `notes()` à partir des conditions exactes de `banner()` (sans les délais de 5 s / 10 s), le champ `fw_msgs` (rempli dans `Msg::Text` en plus de `hist`), et dans `UiAct::Reset` : `fault`, `start_note`, `report_note` à `None`, `fw_msgs.clear()`, `maint_hidden = true`. Le texte « Locked » (= `🔒 Programme en cours…`) uniquement si `streaming` et page verrouillée (même condition qu'en `update`).
 - [ ] **Step 4:** `cargo test zone_messages` → PASS ; `cargo test` → tout vert.
 - [ ] **Step 5:** commit `feat(ui): computed message list cleared by RESET (#36)`.
 
@@ -77,7 +72,7 @@ fn zone_messages_ordre_et_reset() {
 **Interfaces — Consumes:** `notes()`, `Note`, `NoteKind`. **Produces:** champ `notes_open: bool`.
 
 - [ ] **Step 1:** dans `top_bar` rangée 2, après BLOCK DELETE : rectangle de toute la largeur restante, hauteur 40, couleur du premier `Note` (rouge `rgb(120,25,25)`, orange `rgb(110,75,10)`, info `rgb(20,90,45)` ; vide = `CARD`), texte blanc 16 px coupé (`Label::truncate`), « +N » à droite si N > 0. Clic → `notes_open = !notes_open`.
-- [ ] **Step 2:** `windows()` : si `notes_open`, `egui::Window` « MESSAGES » ancrée sous la zone ; chaque note en entier avec les boutons de l'ancien bandeau correspondant (déplacés tels quels, sans OK) ; en bas un bouton `CLEAR` → `UiAct::ClearNotes` (bulle : « efface sans RESET machine ») ; la liste cliquable des lignes fautives pour `Blocked` ; le texte d'aide et les boutons M5 / M9 pour `OpPause` ; invite PROMPT en gros pour `Routine`. Fermée automatiquement quand `notes()` est vide.
+- [ ] **Step 2:** `windows()` : si `notes_open`, `egui::Window` « MESSAGES » ancrée sous la zone ; chaque note en entier avec les boutons de l'ancien bandeau correspondant (déplacés tels quels, sans OK) ; la liste cliquable des lignes fautives pour `Blocked` ; le texte d'aide et les boutons M5 / M9 pour `OpPause` ; invite PROMPT en gros pour `Routine`. Fermée automatiquement quand `notes()` est vide.
 - [ ] **Step 3:** supprimer `banner()` et son appel, la ligne 🔒 dans `update`, les délais `start_note` (5 s) / `report_note` (10 s). Garder `banner_frame` seulement si encore utilisé.
 - [ ] **Step 4:** `cargo test` + `cargo clippy --all-targets` → vert / 0.
 - [ ] **Step 5:** captures (test `#[ignore]` temporaire) : (a) aucun message, (b) alarme + entretien + DRY RUN, zone + fenêtre ouverte, (c) largeur 1260. Vérifier : page qui ne bouge pas, BLOCK DELETE visible, texte coupé proprement. Retirer le test.
