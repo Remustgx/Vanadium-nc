@@ -111,4 +111,4 @@ Le design date d'avant plusieurs changements de main (0.1.6, #33, #34). Ce qui a
 
 ## Réponses de l'utilisateur (2026-11-30)
 - **SINGLE BLOCK** : arrêt à **chaque trait** de la gravure (elle est développée comme un sous-programme, chaque trait = un bloc).
-- **G47 pendant un cycle de perçage actif** : question ré-expliquée à l'utilisateur, réponse en attente (par défaut : problème bloquant, il faut `G80` avant).
+- **G47 pendant un cycle de perçage actif** : VANADIUM **ajoute lui-même un `G80`** juste avant la gravure (plus de problème bloquant), **et** la vérification G-code avant le départ (CHECK / CYCLE START) affiche un **avertissement** « G80 ajouté avant le G47 ligne N : le cycle de perçage était encore actif », pour que l'opérateur le sache avant de démarrer. Remplace le point « `G47` alors qu'un cycle de perçage est encore actif » de la section Vérification.
