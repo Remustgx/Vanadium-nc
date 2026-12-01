@@ -1554,6 +1554,102 @@ mod tests {
     }
 
     /// An IGNORE contour inside a POCKET is as if not drawn: no island, the pocket cuts there.
+    fn square(x0: f64, y0: f64, s: f64) -> String {
+        [line(x0, y0, x0 + s, y0), line(x0 + s, y0, x0 + s, y0 + s), line(x0 + s, y0 + s, x0, y0 + s), line(x0, y0 + s, x0, y0)].concat()
+    }
+
+    fn contour_of(d: &Imported, size: f64) -> usize {
+        d.drawing.contours.iter().position(|c| cavalier_contours::polyline::PlineSource::extents(c).is_some_and(|e| (e.max_x - e.min_x - size).abs() < 0.01)).unwrap() + 1
+    }
+
+    /// A part drawn in a hole is cut before the hole that holds it (the slug would be loose).
+    #[test]
+    fn piece_dans_un_trou_avant_le_trou() {
+        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 100.0), circle(50.0, 50.0, 30.0), circle(50.0, 50.0, 10.0)].concat()));
+        let g = gen_imp(&import_tpl(), &common(), &d);
+        let at = |size: f64| g.lines.iter().position(|l| l.starts_with(&format!("(CONTOUR {} ", contour_of(&d, size)))).unwrap();
+        assert!(at(20.0) < at(60.0) && at(60.0) < at(100.0), "part Ø20, then hole Ø60, then the plate: {} {} {}", at(20.0), at(60.0), at(100.0));
+    }
+
+    /// Feed passes at depth z come within the tool radius of every point given.
+    fn covers(g: &Generated, z: f64, pts: &[(f64, f64)], r: f64) -> Result<(), String> {
+        let an = gcode::analyze(&clean(g), 3000.0);
+        let segs: Vec<_> = an.segs.iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4).collect();
+        let dist = |px: f64, py: f64, a: [f32; 3], b: [f32; 3]| {
+            let (ax, ay, bx, by) = (a[0] as f64, a[1] as f64, b[0] as f64, b[1] as f64);
+            let (dx, dy) = (bx - ax, by - ay);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 < 1e-12 { 0.0 } else { (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0) };
+            ((px - ax - t * dx).powi(2) + (py - ay - t * dy).powi(2)).sqrt()
+        };
+        for &(px, py) in pts {
+            if !segs.iter().any(|s| dist(px, py, s.a, s.b) <= r + 1e-3) {
+                return Err(format!("({px:.1}, {py:.1}) left uncut"));
+            }
+        }
+        Ok(())
+    }
+
+    /// A pocket that splits into lobes: the lobe that closes first gets its middle too.
+    #[test]
+    fn poche_en_lobes_sans_reste() {
+        // 40 × 40 and 22 × 22 joined by a neck 8 wide; overlap 30 %: rings every 4.2,
+        // the small lobe ends between the ring at 7.2 and the one at 11.4
+        let pts = [(0, 0), (40, 0), (40, 16), (60, 16), (60, 9), (82, 9), (82, 31), (60, 31), (60, 24), (40, 24), (40, 40), (0, 40)];
+        let mut lw = format!("0\nLWPOLYLINE\n8\n0\n90\n{}\n70\n1\n", pts.len());
+        for (x, y) in pts {
+            lw += &format!("10\n{x}\n20\n{y}\n");
+        }
+        let mut d = imp(&dxf(Some(4), &lw));
+        d.roles = vec![Role::Pocket];
+        let t = match import_tpl() {
+            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap: 30.0, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth },
+            _ => unreachable!(),
+        };
+        let g = gen_imp(&t, &common(), &d);
+        let mut grid = vec![];
+        for i in 0..=20 {
+            for j in 0..=20 {
+                grid.push((3.0 + 34.0 * i as f64 / 20.0, 3.0 + 34.0 * j as f64 / 20.0));
+                grid.push((63.0 + 16.0 * i as f64 / 20.0, 12.0 + 16.0 * j as f64 / 20.0));
+            }
+        }
+        covers(&g, -3.0, &grid, 3.0).unwrap();
+    }
+
+    /// A contour that leaves no toolpath is an error naming it, whatever its role.
+    #[test]
+    fn contour_sans_parcours_erreur() {
+        let mut d = imp(&dxf(Some(4), &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 1e-11)].concat()));
+        let n = contour_of(&d, 0.0);
+        d.roles[n - 1] = Role::OnLine;
+        let e = generate_with(&import_tpl(), &common(), Some(&d)).unwrap_err();
+        assert!(e.contains(&format!("contour {n}")), "{e}");
+    }
+
+    /// A pocket needing more rings than the limit is refused, not left half done.
+    #[test]
+    fn poche_trop_grande_erreur() {
+        let mut d = imp(&dxf(Some(6), &square(0.0, 0.0, 10.0)));
+        d.roles = vec![Role::Pocket];
+        let t = match import_tpl() {
+            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap: 90.0, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth },
+            _ => unreachable!(),
+        };
+        let e = generate_with(&t, &common(), Some(&d)).unwrap_err();
+        assert!(e.contains("contour 1"), "{e}");
+    }
+
+    /// Closed contours that touch or cross: a note naming them (the roles may be wrong).
+    #[test]
+    fn contours_qui_se_croisent_note() {
+        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 50.0), square(40.0, 10.0, 30.0)].concat()));
+        let g = gen_imp(&import_tpl(), &common(), &d);
+        assert!(g.warnings.iter().any(|w| w.contains("contours 1 et 2")), "{:?}", g.warnings);
+        let g = gen_imp(&import_tpl(), &common(), &square_hole());
+        assert!(!g.warnings.iter().any(|w| w.contains("croisent")), "{:?}", g.warnings);
+    }
+
     #[test]
     fn ilot_ignore_est_usine() {
         let mut d = square_hole();

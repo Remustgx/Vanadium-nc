@@ -223,6 +223,8 @@ fn place_tabs(path: &[Seg], n: u32, keep: f64, spacing: f64, r: f64) -> (Vec<f64
 /// One contour to machine.
 struct Item {
     n: usize,
+    /// How many closed contours it lies in: the deepest are cut first.
+    nest: usize,
     role: Role,
     /// Loops in machining order (pocket: from the center to the wall).
     loops: Vec<Vec<Seg>>,
@@ -346,6 +348,22 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
     // is as if not drawn)
     let closed: Vec<usize> = (0..cs.len()).filter(|i| cs[*i].is_closed() && role(*i) != Role::Ignore).collect();
     let direct = |j: usize, i: usize| inside(&cs[j], &cs[i]) && !closed.iter().any(|&m| m != i && m != j && inside(&cs[j], &cs[m]) && inside(&cs[m], &cs[i]));
+    // closed contours that touch or cross: the automatic roles may be wrong
+    for (a, &i) in closed.iter().enumerate() {
+        for &j in &closed[a + 1..] {
+            if cs[i].contains(&cs[j]) == cavalier_contours::polyline::PlineContainsResult::Intersected {
+                warn.push(t!("contours {} et {} se touchent ou se croisent : vérifier les rôles", "contours {} and {} touch or cross: check the roles", i + 1, j + 1));
+            }
+        }
+    }
+    // nesting: closed contours around a contour (around the start of an open one)
+    let nest = |i: usize| {
+        let v = cs[i].at(0);
+        closed
+            .iter()
+            .filter(|&&j| j != i && if cs[i].is_closed() { inside(&cs[i], &cs[j]) } else { cs[j].winding_number(cavalier_contours::core::math::Vector2::new(v.x, v.y)) != 0 })
+            .count()
+    };
     let mut island = vec![false; cs.len()];
     for &i in closed.iter().filter(|i| active(**i) && role(**i) == Role::Pocket) {
         for &j in &closed {
@@ -362,10 +380,16 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         }
         let n = i + 1;
         let too_big = || t!("contour {n} : outil trop gros (Ø {})", "contour {n}: tool too big (Ø {})", o.num(c.tool_dia));
-        let item = |role, loops, closed, depth| Item { n, role, loops, closed, depth };
+        let nest = nest(i);
+        let item = |role, loops, closed, depth| Item { n, nest, role, loops, closed, depth };
+        let no_path = || t!("contour {n} : aucun parcours possible (contour trop petit ou décalage impossible)", "contour {n}: no toolpath possible (contour too small or offset failed)");
         match role(i) {
             Role::Outside => {
-                for q in offset(p, r, true, !c.climb) {
+                let qs = offset(p, r, true, !c.climb);
+                if qs.is_empty() {
+                    return Err(no_path());
+                }
+                for q in qs {
                     items.push(item(Role::Outside, vec![start_mid_longest_line(segs(&q))], true, c.depth));
                 }
             }
@@ -391,38 +415,41 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
                 plines.extend(closed.iter().filter(|&&j| island[j] && direct(j, i)).map(|&j| oriented(&cs[j], false)));
                 let shape = Shape::from_plines(plines);
                 let opts = ShapeOffsetOptions::default();
-                let ring = |dd: f64| -> Vec<Polyline<f64>> {
+                // (outer loops, loops around islands) at an offset
+                let ring = |dd: f64| -> (Vec<Polyline<f64>>, Vec<Polyline<f64>>) {
                     let s = shape.parallel_offset(dd, &opts);
-                    s.ccw_plines.into_iter().chain(s.cw_plines).map(|ip| ip.polyline).collect()
+                    (s.ccw_plines.into_iter().map(|ip| ip.polyline).collect(), s.cw_plines.into_iter().map(|ip| ip.polyline).collect())
                 };
-                let mut rings: Vec<Vec<Polyline<f64>>> = Vec::new();
+                let mut rings: Vec<(f64, Polyline<f64>)> = Vec::new();
                 let mut dd = r;
-                loop {
-                    let rg = ring(dd);
-                    if rg.is_empty() {
-                        // what is left in the middle: one more ring half a step further
-                        if !rings.is_empty() {
-                            let half = ring(dd - step / 2.0);
-                            if !half.is_empty() {
-                                rings.push(half);
-                            }
-                        }
-                        break;
-                    }
-                    rings.push(rg);
-                    dd += step;
-                    if rings.len() > 2000 {
-                        break;
-                    }
-                }
-                if rings.is_empty() {
+                let mut cur = ring(dd);
+                if cur.0.is_empty() && cur.1.is_empty() {
                     return Err(too_big());
                 }
+                loop {
+                    let next = ring(dd + step);
+                    // a lobe that ends before the next ring gets one more loop half a step
+                    // further, else its middle stays uncut
+                    for h in ring(dd + step / 2.0).0 {
+                        if !next.0.iter().any(|q| inside(q, &h)) {
+                            rings.push((dd + step / 2.0, h));
+                        }
+                    }
+                    let (outer, around) = std::mem::replace(&mut cur, next);
+                    rings.extend(outer.into_iter().chain(around).map(|q| (dd, q)));
+                    if cur.0.is_empty() && cur.1.is_empty() {
+                        break;
+                    }
+                    dd += step;
+                    if dd > r + 2000.0 * step {
+                        return Err(t!("contour {n} : poche trop grande pour cet outil (trop d'anneaux)", "contour {n}: pocket too large for this tool (too many rings)"));
+                    }
+                }
+                // from the middle to the wall
+                rings.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let loops = rings
                     .iter()
-                    .rev()
-                    .flat_map(|rg| rg.iter())
-                    .map(|q| {
+                    .map(|(_, q)| {
                         let mut q = q.clone();
                         if !c.climb {
                             q.invert_direction_mut();
@@ -435,17 +462,23 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
             }
             Role::Ignore => {}
         }
+        if items.last().is_some_and(|it| it.n == n && (it.loops.is_empty() || it.loops.iter().any(|l| l.is_empty()))) {
+            return Err(no_path());
+        }
     }
     if has(Role::Pocket) {
         warn.push(tr("POCKET : plongée au début de chaque anneau, il faut une fraise qui coupe au centre").into());
     }
 
-    // order: inside work first, outside last; nearest start first in each group
+    // order: the deepest first (a part drawn in a hole before that hole), at the same
+    // depth inside work before the outside; nearest start first in each group
     let mut at: P = (0.0, 0.0);
-    items.retain(|it| !it.loops.is_empty() && it.loops.iter().all(|l| !l.is_empty()));
+    let mut keys: Vec<(std::cmp::Reverse<usize>, bool)> = items.iter().map(|it| (std::cmp::Reverse(it.nest), it.role == Role::Outside)).collect();
+    keys.sort();
+    keys.dedup();
     let mut order: Vec<Item> = Vec::new();
-    for last in [false, true] {
-        let mut group: Vec<Item> = items.extract_if(.., |it| (it.role == Role::Outside) == last).collect();
+    for key in keys {
+        let mut group: Vec<Item> = items.extract_if(.., |it| (std::cmp::Reverse(it.nest), it.role == Role::Outside) == key).collect();
         while !group.is_empty() {
             let k = (0..group.len()).min_by(|a, b| dist(at, group[*a].loops[0][0].a).total_cmp(&dist(at, group[*b].loops[0][0].a))).unwrap_or(0);
             let it = group.remove(k);

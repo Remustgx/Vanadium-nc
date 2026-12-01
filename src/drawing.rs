@@ -130,6 +130,9 @@ pub fn load(name: &str, bytes: &[u8]) -> Result<Drawing, String> {
     } else {
         return Err(t!("{name} : il faut un fichier .dxf ou .svg", "{name}: a .dxf or .svg file is needed"));
     };
+    if d.contours.iter().flat_map(|p| p.iter_vertexes()).any(|v| !(v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite())) {
+        return Err(t!("{name} : coordonnées invalides dans le fichier", "{name}: invalid coordinates in the file"));
+    }
     let tol = tolerance(d.unit);
     d.contours = chain(std::mem::take(&mut d.contours), tol);
     if d.contours.is_empty() {
@@ -357,13 +360,15 @@ fn load_dxf(bytes: &[u8]) -> Result<Drawing, String> {
                 pieces.push(close_dup(p, tol));
             }
             E::Ellipse(el) => {
-                let (c, mj, r) = (&el.center, &el.major_axis, el.minor_axis_ratio);
-                let s = mx(el.normal.z);
+                // center and major axis in world coordinates; minor axis = normal × major
+                // (with extrusion −Z the curve turns clockwise)
+                let (c, mj) = (&el.center, &el.major_axis);
+                let r = el.minor_axis_ratio * mx(el.normal.z);
                 let (t0, mut t1) = (el.start_parameter, el.end_parameter);
                 if t1 <= t0 + 1e-12 {
                     t1 += TAU;
                 }
-                let f = |t: f64| (s * (c.x + mj.x * t.cos() - r * mj.y * t.sin()), c.y + mj.y * t.cos() + r * mj.x * t.sin());
+                let f = |t: f64| (c.x + mj.x * t.cos() - r * mj.y * t.sin(), c.y + mj.y * t.cos() + r * mj.x * t.sin());
                 pieces.push(curve(&f, t0, t1, tol));
             }
             E::Spline(sp) => {
@@ -702,6 +707,25 @@ pub(crate) mod tests {
         let none = Imported::new("b.dxf".into(), load("b.dxf", &square_hole_dxf(None)).unwrap());
         assert_eq!(none.unit, Unit::Mm, "unknown: mm");
         assert!(none.drawing.notes.iter().any(|n| n.contains("mm")), "with a warning {:?}", none.drawing.notes);
+    }
+
+    /// ELLIPSE center and major axis are in world coordinates, even with extrusion −Z
+    /// (only the curve turns the other way).
+    #[test]
+    fn ellipse_normale_negative() {
+        let el = |nz: i32| format!("0\nELLIPSE\n8\n0\n10\n50\n20\n20\n30\n0\n11\n10\n21\n0\n31\n0\n210\n0\n220\n0\n230\n{nz}\n40\n0.5\n41\n0\n42\n6.283185307179586\n");
+        for nz in [1, -1] {
+            let d = load("e.dxf", &dxf(Some(4), &el(nz))).unwrap();
+            let (x0, y0, x1, y1) = ext(&d.contours[0]);
+            assert!(near(x0, 40.0) && near(x1, 60.0) && near(y0, 15.0) && near(y1, 25.0), "normal {nz}: {:?}", ext(&d.contours[0]));
+        }
+    }
+
+    /// Geometry that is not a number (broken file) is refused, never passed on.
+    #[test]
+    fn geometrie_non_finie_refusee() {
+        let e = [line(0.0, 0.0, 10.0, 0.0), "0\nLINE\n8\n0\n10\nNaN\n20\n0\n30\n0\n11\n5\n21\n5\n31\n0\n".to_string()].concat();
+        assert!(load("a.dxf", &dxf(Some(4), &e)).is_err());
     }
 
     #[test]
