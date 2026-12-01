@@ -1,0 +1,564 @@
+//! IMPORT DXF/SVG toolpaths (#30): the contours of the drawing, offset by the tool
+//! radius with `cavalier_contours`, written as G0/G1/G2/G3 (arcs stay arcs), with
+//! pockets around islands, on-line marking and tabs on the outside contours.
+
+use super::*;
+use crate::drawing::{inside, Imported, Role};
+use cavalier_contours::polyline::{PlineOrientation, PlineSource, PlineSourceMut, Polyline};
+use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
+
+type P = (f64, f64);
+
+fn dist(a: P, b: P) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// One move of a toolpath: straight (bulge 0) or arc (bulge = tan(sweep / 4), > 0 counterclockwise).
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    a: P,
+    b: P,
+    bulge: f64,
+}
+
+impl Seg {
+    fn is_arc(&self) -> bool {
+        self.bulge.abs() > 1e-12
+    }
+
+    /// Signed sweep angle (radians).
+    fn sweep(&self) -> f64 {
+        4.0 * self.bulge.atan()
+    }
+
+    fn center(&self) -> P {
+        let (cx, cy) = (self.b.0 - self.a.0, self.b.1 - self.a.1);
+        let k = (1.0 - self.bulge * self.bulge) / (4.0 * self.bulge);
+        ((self.a.0 + self.b.0) / 2.0 - cy * k, (self.a.1 + self.b.1) / 2.0 + cx * k)
+    }
+
+    fn radius(&self) -> f64 {
+        dist(self.center(), self.a)
+    }
+
+    fn len(&self) -> f64 {
+        if self.is_arc() {
+            self.radius() * self.sweep().abs()
+        } else {
+            dist(self.a, self.b)
+        }
+    }
+
+    /// Point at the fraction f (0..1) of the move.
+    fn at(&self, f: f64) -> P {
+        if !self.is_arc() {
+            return (self.a.0 + (self.b.0 - self.a.0) * f, self.a.1 + (self.b.1 - self.a.1) * f);
+        }
+        let c = self.center();
+        let (s, co) = (self.sweep() * f).sin_cos();
+        let (dx, dy) = (self.a.0 - c.0, self.a.1 - c.1);
+        (c.0 + dx * co - dy * s, c.1 + dx * s + dy * co)
+    }
+
+    /// The two halves at the fraction f.
+    fn split(&self, f: f64) -> (Seg, Seg) {
+        let m = self.at(f);
+        let q = self.bulge.atan();
+        (Seg { a: self.a, b: m, bulge: (q * f).tan() }, Seg { a: m, b: self.b, bulge: (q * (1.0 - f)).tan() })
+    }
+
+    /// Unit direction of travel at the start (f = 0) or the end (f = 1).
+    fn tangent(&self, f: f64) -> P {
+        let (x, y) = if self.is_arc() {
+            let c = self.center();
+            let p = if f < 0.5 { self.a } else { self.b };
+            let (rx, ry) = (p.0 - c.0, p.1 - c.1);
+            if self.bulge > 0.0 {
+                (-ry, rx)
+            } else {
+                (ry, -rx)
+            }
+        } else {
+            (self.b.0 - self.a.0, self.b.1 - self.a.1)
+        };
+        let l = x.hypot(y).max(1e-300);
+        (x / l, y / l)
+    }
+}
+
+/// Moves of a polyline (with the closing move when closed), tiny ones dropped.
+fn segs(p: &Polyline<f64>) -> Vec<Seg> {
+    p.iter_segments().map(|(v1, v2)| Seg { a: (v1.x, v1.y), b: (v2.x, v2.y), bulge: v1.bulge }).filter(|s| dist(s.a, s.b) > 1e-9).collect()
+}
+
+/// Closed path starting in the middle of its longest straight move (not in a corner).
+fn start_mid_longest_line(s: Vec<Seg>) -> Vec<Seg> {
+    let best = s.iter().enumerate().filter(|(_, g)| !g.is_arc()).max_by(|a, b| a.1.len().total_cmp(&b.1.len())).map(|(i, _)| i);
+    let Some(i) = best else { return s };
+    let (h1, h2) = s[i].split(0.5);
+    let mut out = vec![h2];
+    out.extend_from_slice(&s[i + 1..]);
+    out.extend_from_slice(&s[..i]);
+    out.push(h1);
+    out
+}
+
+fn oriented(p: &Polyline<f64>, ccw: bool) -> Polyline<f64> {
+    let mut p = p.clone();
+    if (p.orientation() == PlineOrientation::CounterClockwise) != ccw {
+        p.invert_direction_mut();
+    }
+    p
+}
+
+/// Closed polyline offset by d towards the outside or the inside, results turning `ccw`.
+fn offset(p: &Polyline<f64>, d: f64, outward: bool, ccw: bool) -> Vec<Polyline<f64>> {
+    // positive offset = to the left of the direction of travel = inside of a counterclockwise loop
+    let left_is_inside = p.orientation() == PlineOrientation::CounterClockwise;
+    let sign = if left_is_inside != outward { 1.0 } else { -1.0 };
+    p.parallel_offset(sign * d).iter().map(|q| oriented(q, ccw)).collect()
+}
+
+/// Z along a path: knots (path length, Z arriving, Z leaving), straight between knots.
+type Knots = Vec<(f64, f64, f64)>;
+
+fn z_at(k: &Knots, s: f64, z: f64) -> f64 {
+    let mut prev = (0.0, z);
+    for &(ks, zl, zr) in k {
+        if s <= ks {
+            return if ks - prev.0 < 1e-12 { zl } else { prev.1 + (zl - prev.1) * (s - prev.0) / (ks - prev.0) };
+        }
+        prev = (ks, zr);
+    }
+    prev.1
+}
+
+/// Writes the path at depth z, raised where the knots say (tabs).
+fn write_path(o: &mut Out, c: &Common, path: &[Seg], z: f64, knots: &Knots) {
+    let eps = 1e-7;
+    let mut s0 = 0.0;
+    let emit = |o: &mut Out, g: &Seg, zend: f64| {
+        if g.len() < 1e-7 {
+            return;
+        }
+        if g.is_arc() {
+            let cc = g.center();
+            o.arc(g.bulge > 0.0, g.b.0, g.b.1, Some(zend), cc.0 - g.a.0, cc.1 - g.a.1, c.feed);
+        } else {
+            o.g1(Some(g.b.0), Some(g.b.1), Some(zend), c.feed);
+        }
+    };
+    for g in path {
+        let l = g.len();
+        let s1 = s0 + l;
+        let mut cur = *g;
+        let mut cs = s0;
+        for &(ks, zl, zr) in knots.iter().filter(|k| k.0 > s0 + eps && k.0 < s1 - eps) {
+            let (h1, h2) = cur.split((ks - cs) / (s1 - cs));
+            emit(o, &h1, zl);
+            if (zr - zl).abs() > 1e-9 {
+                o.g1(None, None, Some(zr), c.plunge);
+            }
+            cur = h2;
+            cs = ks;
+        }
+        emit(o, &cur, z_at(knots, s1, z));
+        for &(_, zl, zr) in knots.iter().filter(|k| (k.0 - s1).abs() <= eps) {
+            if (zr - zl).abs() > 1e-9 {
+                o.g1(None, None, Some(zr), c.plunge);
+            }
+        }
+        s0 = s1;
+    }
+}
+
+/// Path lengths of the corners: offset joins (arcs of the tool radius), tangent breaks
+/// over 10°, and the start of the path.
+fn corners(path: &[Seg], r: f64) -> Vec<f64> {
+    let mut out = vec![0.0];
+    let mut s = 0.0;
+    for (i, g) in path.iter().enumerate() {
+        let prev = &path[(i + path.len() - 1) % path.len()];
+        let (t0, t1) = (prev.tangent(1.0), g.tangent(0.0));
+        if (t0.0 * t1.0 + t0.1 * t1.1) < 10f64.to_radians().cos() {
+            out.push(s);
+        }
+        if g.is_arc() && g.radius() <= r * (1.0 + 1e-6) + 1e-9 {
+            out.push(s + g.len() / 2.0);
+        }
+        s += g.len();
+    }
+    out
+}
+
+/// Tab centers (path length) evenly spread, slid away from the corners; the numbers
+/// (1..) of the tabs that found no room.
+fn place_tabs(path: &[Seg], n: u32, keep: f64, spacing: f64, r: f64) -> (Vec<f64>, Vec<u32>) {
+    let total: f64 = path.iter().map(Seg::len).sum();
+    let cyc = |a: f64, b: f64| {
+        let d = (a - b).rem_euclid(total);
+        d.min(total - d)
+    };
+    let cs = corners(path, r);
+    let mut placed: Vec<f64> = Vec::new();
+    let mut missing = Vec::new();
+    let step = total / 4000.0;
+    // evenly spaced, the whole set turned to be as far as possible from the corners
+    let gap = total / n as f64;
+    let worst = |phase: f64| (0..n).flat_map(|k| cs.iter().map(move |c| (k, c))).map(|(k, c)| cyc(phase + k as f64 * gap, *c)).fold(f64::MAX, f64::min);
+    let phase = (0..200).map(|j| j as f64 * gap / 200.0).max_by(|a, b| worst(*a).total_cmp(&worst(*b))).unwrap_or(0.0);
+    for k in 0..n {
+        let want = phase + k as f64 * gap;
+        let ok = |s: f64, placed: &[f64]| cs.iter().all(|c| cyc(s, *c) >= keep) && placed.iter().all(|p| cyc(s, *p) >= spacing);
+        let found = (0..2000).flat_map(|j| [want + j as f64 * step, want - j as f64 * step]).map(|s| s.rem_euclid(total)).find(|s| ok(*s, &placed));
+        match found {
+            Some(s) => placed.push(s),
+            None => missing.push(k + 1),
+        }
+    }
+    placed.sort_by(f64::total_cmp);
+    (placed, missing)
+}
+
+/// One contour to machine.
+struct Item {
+    n: usize,
+    /// How many closed contours it lies in: the deepest are cut first.
+    nest: usize,
+    role: Role,
+    /// Loops in machining order (pocket: from the center to the wall).
+    loops: Vec<Vec<Seg>>,
+    closed: bool,
+    depth: f64,
+}
+
+fn role_word(r: Role) -> &'static str {
+    match r {
+        Role::Outside => "OUTSIDE",
+        Role::Inside => "INSIDE",
+        Role::OnLine => "ON LINE",
+        Role::Pocket => "POCKET",
+        Role::Ignore => "IGNORE",
+    }
+}
+
+/// The contours of the drawing placed in program units (with the roles that machine
+/// something), and the box of the non-IGNORE ones once placed.
+pub fn placed(t: &Template, c: &Common, d: &Imported) -> (Vec<Polyline<f64>>, [f64; 4]) {
+    let Template::Import { anchor, x, y, .. } = *t else { return (vec![], [0.0; 4]) };
+    let k = d.unit.mm() / if c.inch { 25.4 } else { 1.0 };
+    let mut cs: Vec<Polyline<f64>> = d.drawing.contours.clone();
+    let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (i, p) in cs.iter_mut().enumerate() {
+        p.scale_mut(k);
+        if d.roles.get(i).is_some_and(|r| *r != Role::Ignore) {
+            if let Some(e) = p.extents() {
+                bb = [bb[0].min(e.min_x), bb[1].min(e.min_y), bb[2].max(e.max_x), bb[3].max(e.max_y)];
+            }
+        }
+    }
+    if bb[0] > bb[2] {
+        return (cs, [0.0; 4]);
+    }
+    let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
+    let (x0, y0) = rect_origin(anchor, x, y, w, h);
+    for p in cs.iter_mut() {
+        p.translate_mut(x0 - bb[0], y0 - bb[1]);
+    }
+    (cs, [x0, y0, x0 + w, y0 + h])
+}
+
+/// Tab spacing rules: (keep-out around corners, minimum distance between tab centers).
+fn tab_rules(t: &Template, c: &Common) -> (f64, f64) {
+    let Template::Import { tab_w, tab_h, tab_shape, .. } = *t else { return (0.0, 0.0) };
+    let ramp = if tab_shape == TabShape::Trapezoid { tab_h } else { 0.0 };
+    (tab_w / 2.0 + c.tool_dia + ramp, tab_w + c.tool_dia + 2.0 * ramp)
+}
+
+/// Where the tabs of the outside contours are (on the toolpath), for the sketch.
+pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
+    let Template::Import { tabs, .. } = *t else { return vec![] };
+    if tabs == 0 {
+        return vec![];
+    }
+    let r = c.tool_dia / 2.0;
+    let (keep, spacing) = tab_rules(t, c);
+    let mut out = Vec::new();
+    for (i, p) in placed(t, c, d).0.iter().enumerate() {
+        if d.roles.get(i) != Some(&Role::Outside) || !p.is_closed() {
+            continue;
+        }
+        for q in offset(p, r, true, !c.climb) {
+            let path = start_mid_longest_line(segs(&q));
+            for s in place_tabs(&path, tabs, keep, spacing, r).0 {
+                let mut acc = 0.0;
+                if let Some(g) = path.iter().find(|g| {
+                    acc += g.len();
+                    acc >= s
+                }) {
+                    let l = g.len();
+                    out.push(g.at(((s - (acc - l)) / l).clamp(0.0, 1.0)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Toolpath body of an IMPORT template.
+pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common, d: Option<&Imported>) -> Result<(), String> {
+    let Template::Import { overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } = *t else { return Ok(()) };
+    let Some(d) = d else { return Err(tr("ouvre un fichier DXF ou SVG (OPEN FILE…)").into()) };
+    let r = c.tool_dia / 2.0;
+    let (cs, _) = placed(t, c, d);
+    let role = |i: usize| d.roles.get(i).copied().unwrap_or(Role::Ignore);
+    for (i, p) in cs.iter().enumerate() {
+        if !p.is_closed() && !matches!(role(i), Role::OnLine | Role::Ignore) {
+            return Err(t!("contour {} ouvert : seulement ON LINE ou IGNORE", "contour {} is open: ON LINE or IGNORE only", i + 1));
+        }
+    }
+    let active = |i: usize| match role(i) {
+        Role::Ignore => false,
+        Role::OnLine => on_line,
+        _ => true,
+    };
+    if !(0..cs.len()).any(active) {
+        return Err(tr("rien à usiner : tous les contours sont IGNORE (ou ON LINE décoché)").into());
+    }
+    let has = |want: Role| (0..cs.len()).any(|i| active(i) && role(i) == want);
+    let tabbed = has(Role::Outside) && tabs > 0;
+    if tabbed {
+        pos(tab_w, tr("la largeur des attaches"))?;
+        pos(tab_h, tr("la hauteur des attaches"))?;
+        if tab_h >= c.depth {
+            return Err(t!(
+                "la hauteur des attaches ({}) doit être plus petite que la profondeur ({})",
+                "the tab height ({}) must be smaller than the depth ({})",
+                o.num(tab_h),
+                o.num(c.depth)
+            ));
+        }
+    }
+    if has(Role::OnLine) {
+        pos(on_line_depth, tr("la profondeur ON LINE"))?;
+    }
+    // under 30 % the sharp corners keep material between two rings
+    if has(Role::Pocket) && overlap < 30.0 {
+        return Err(t!("POCKET : le recouvrement doit être d'au moins 30 % (sinon il reste de la matière dans les coins)", "POCKET: the overlap must be at least 30 % (otherwise material is left in the corners)"));
+    }
+    let step = if has(Role::Pocket) { step_from_overlap(c.tool_dia, overlap)? } else { 0.0 };
+
+    // islands: closed contours directly inside a pocket, left uncut (an IGNORE contour
+    // is as if not drawn)
+    let closed: Vec<usize> = (0..cs.len()).filter(|i| cs[*i].is_closed() && role(*i) != Role::Ignore).collect();
+    let direct = |j: usize, i: usize| inside(&cs[j], &cs[i]) && !closed.iter().any(|&m| m != i && m != j && inside(&cs[j], &cs[m]) && inside(&cs[m], &cs[i]));
+    // closed contours that touch or cross: the automatic roles may be wrong
+    for (a, &i) in closed.iter().enumerate() {
+        for &j in &closed[a + 1..] {
+            if cs[i].contains(&cs[j]) == cavalier_contours::polyline::PlineContainsResult::Intersected {
+                warn.push(t!("contours {} et {} se touchent ou se croisent : vérifier les rôles", "contours {} and {} touch or cross: check the roles", i + 1, j + 1));
+            }
+        }
+    }
+    // nesting: closed contours around a contour (around the start of an open one)
+    let nest = |i: usize| {
+        let v = cs[i].at(0);
+        closed
+            .iter()
+            .filter(|&&j| j != i && if cs[i].is_closed() { inside(&cs[i], &cs[j]) } else { cs[j].winding_number(cavalier_contours::core::math::Vector2::new(v.x, v.y)) != 0 })
+            .count()
+    };
+    let mut island = vec![false; cs.len()];
+    for &i in closed.iter().filter(|i| active(**i) && role(**i) == Role::Pocket) {
+        for &j in &closed {
+            if j != i && direct(j, i) {
+                island[j] = true;
+            }
+        }
+    }
+
+    let mut items: Vec<Item> = Vec::new();
+    for (i, p) in cs.iter().enumerate() {
+        if !active(i) || (island[i] && role(i) != Role::Pocket) {
+            continue;
+        }
+        let n = i + 1;
+        let too_big = || t!("contour {n} : outil trop gros (Ø {})", "contour {n}: tool too big (Ø {})", o.num(c.tool_dia));
+        let nest = nest(i);
+        let item = |role, loops, closed, depth| Item { n, nest, role, loops, closed, depth };
+        let no_path = || t!("contour {n} : aucun parcours possible (contour trop petit ou décalage impossible)", "contour {n}: no toolpath possible (contour too small or offset failed)");
+        match role(i) {
+            Role::Outside => {
+                let qs = offset(p, r, true, !c.climb);
+                if qs.is_empty() {
+                    return Err(no_path());
+                }
+                for q in qs {
+                    items.push(item(Role::Outside, vec![start_mid_longest_line(segs(&q))], true, c.depth));
+                }
+            }
+            Role::Inside => {
+                let qs = offset(p, r, false, c.climb);
+                if qs.is_empty() {
+                    return Err(too_big());
+                }
+                if qs.len() > 1 {
+                    warn.push(t!("contour {n} : passage étroit, usiné en {} morceaux", "contour {n}: narrow passage, machined in {} pieces", qs.len()));
+                }
+                for q in qs {
+                    items.push(item(Role::Inside, vec![start_mid_longest_line(segs(&q))], true, c.depth));
+                }
+            }
+            Role::OnLine => {
+                let s = segs(p);
+                let s = if p.is_closed() { start_mid_longest_line(s) } else { s };
+                items.push(item(Role::OnLine, vec![s], p.is_closed(), on_line_depth));
+            }
+            Role::Pocket => {
+                let mut plines = vec![oriented(p, true)];
+                plines.extend(closed.iter().filter(|&&j| island[j] && direct(j, i)).map(|&j| oriented(&cs[j], false)));
+                let shape = Shape::from_plines(plines);
+                let opts = ShapeOffsetOptions::default();
+                // (outer loops, loops around islands) at an offset
+                let ring = |dd: f64| -> (Vec<Polyline<f64>>, Vec<Polyline<f64>>) {
+                    let s = shape.parallel_offset(dd, &opts);
+                    (s.ccw_plines.into_iter().map(|ip| ip.polyline).collect(), s.cw_plines.into_iter().map(|ip| ip.polyline).collect())
+                };
+                let mut rings: Vec<(f64, Polyline<f64>)> = Vec::new();
+                let mut dd = r;
+                let mut cur = ring(dd);
+                if cur.0.is_empty() && cur.1.is_empty() {
+                    return Err(too_big());
+                }
+                loop {
+                    let next = ring(dd + step);
+                    // a lobe that ends before the next ring gets one more loop half a step
+                    // further, else its middle stays uncut
+                    for h in ring(dd + step / 2.0).0 {
+                        if !next.0.iter().any(|q| inside(q, &h)) {
+                            rings.push((dd + step / 2.0, h));
+                        }
+                    }
+                    let (outer, around) = std::mem::replace(&mut cur, next);
+                    rings.extend(outer.into_iter().chain(around).map(|q| (dd, q)));
+                    if cur.0.is_empty() && cur.1.is_empty() {
+                        break;
+                    }
+                    dd += step;
+                    if dd > r + 2000.0 * step {
+                        return Err(t!("contour {n} : poche trop grande pour cet outil (trop d'anneaux)", "contour {n}: pocket too large for this tool (too many rings)"));
+                    }
+                }
+                // from the middle to the wall
+                rings.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let loops = rings
+                    .iter()
+                    .map(|(_, q)| {
+                        let mut q = q.clone();
+                        if !c.climb {
+                            q.invert_direction_mut();
+                        }
+                        start_mid_longest_line(segs(&q))
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                items.push(item(Role::Pocket, loops, true, c.depth));
+            }
+            Role::Ignore => {}
+        }
+        if items.last().is_some_and(|it| it.n == n && (it.loops.is_empty() || it.loops.iter().any(|l| l.is_empty()))) {
+            return Err(no_path());
+        }
+    }
+    if has(Role::Pocket) {
+        warn.push(tr("POCKET : plongée au début de chaque anneau, il faut une fraise qui coupe au centre").into());
+    }
+
+    // order: the deepest first (a part drawn in a hole before that hole), at the same
+    // depth inside work before the outside; nearest start first in each group
+    let mut at: P = (0.0, 0.0);
+    let mut keys: Vec<(std::cmp::Reverse<usize>, bool)> = items.iter().map(|it| (std::cmp::Reverse(it.nest), it.role == Role::Outside)).collect();
+    keys.sort();
+    keys.dedup();
+    let mut order: Vec<Item> = Vec::new();
+    for key in keys {
+        let mut group: Vec<Item> = items.extract_if(.., |it| (std::cmp::Reverse(it.nest), it.role == Role::Outside) == key).collect();
+        while !group.is_empty() {
+            let k = (0..group.len()).min_by(|a, b| dist(at, group[*a].loops[0][0].a).total_cmp(&dist(at, group[*b].loops[0][0].a))).unwrap_or(0);
+            let it = group.remove(k);
+            at = it.loops.last().and_then(|l| l.last()).map_or(at, |s| s.b);
+            order.push(it);
+        }
+    }
+
+    let (keep, spacing) = tab_rules(t, c);
+    for it in order {
+        let levels = z_levels(it.depth, c.step_z);
+        let start = it.loops[0][0].a;
+        o.g0(None, None, Some(c.safe_z));
+        o.g0(Some(start.0), Some(start.1), None);
+        o.raw(format!("(CONTOUR {} {})", it.n, role_word(it.role)));
+        let mut prev = 0.0;
+        if it.role == Role::Pocket {
+            for &z in &levels {
+                for lp in &it.loops {
+                    if o.pos[2] < clearance(c) - 1e-9 {
+                        o.g0(None, None, Some(clearance(c)));
+                    }
+                    o.g0(Some(lp[0].a.0), Some(lp[0].a.1), None);
+                    plunge_to(o, c, prev, z);
+                    write_path(o, c, lp, z, &vec![]);
+                }
+                prev = z;
+            }
+            continue;
+        }
+        let path = &it.loops[0];
+        if !it.closed {
+            for (k, &z) in levels.iter().enumerate() {
+                if k > 0 {
+                    o.g0(None, None, Some(clearance(c)));
+                    o.g0(Some(start.0), Some(start.1), None);
+                }
+                plunge_to(o, c, prev, z);
+                write_path(o, c, path, z, &vec![]);
+                prev = z;
+            }
+            continue;
+        }
+        let centers = if tabbed && it.role == Role::Outside {
+            let total: f64 = path.iter().map(Seg::len).sum();
+            if tabs as f64 * spacing > total {
+                return Err(t!("contour {} : trop d'attaches pour sa longueur", "contour {}: too many tabs for its length", it.n));
+            }
+            let (cs, missing) = place_tabs(path, tabs, keep, spacing, r);
+            for k in missing {
+                warn.push(t!("contour {} : attache {k} impossible (trop près des coins)", "contour {}: tab {k} impossible (too close to the corners)", it.n));
+            }
+            cs
+        } else {
+            vec![]
+        };
+        let ztab = -c.depth + tab_h;
+        let half = (tab_w + c.tool_dia) / 2.0;
+        for &z in &levels {
+            let mut knots: Knots = Vec::new();
+            if z < ztab - 1e-9 {
+                for &sc in &centers {
+                    let (a, b) = (sc - half, sc + half);
+                    match tab_shape {
+                        TabShape::Rect => knots.extend([(a, z, ztab), (b, ztab, z)]),
+                        TabShape::Trapezoid => {
+                            let rise = ztab - z;
+                            knots.extend([(a - rise, z, z), (a, ztab, ztab), (b, ztab, ztab), (b + rise, z, z)]);
+                        }
+                    }
+                }
+            }
+            plunge_to(o, c, prev, z);
+            write_path(o, c, path, z, &knots);
+            prev = z;
+        }
+    }
+    Ok(())
+}

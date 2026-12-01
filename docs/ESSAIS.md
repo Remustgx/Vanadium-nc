@@ -87,7 +87,32 @@ Zéro pièce Z fait sur la pièce, programme connu en MEMORY :
 - [ ] **ADD TO MDI** avec MDI vide : inséré tout de suite ; avec du texte en MDI : placement comme dans EDIT, départ à la fin. *Empty MDI: direct; otherwise placed.*
 - [ ] Pendant un placement en MDI, **Ctrl+Entrée** lance le MDI (CYCLE START) au lieu d'insérer. *Ctrl+Enter still runs.*
 
-## 12. Mise à jour (à faire quand la 0.1.8 sortira)
+## 12. Gravure G47 (#26) / *G47 engraving*
+
+Dans une chute, outil à graver, zéro pièce Z sur le dessus :
+- [ ] VPS → **ENGRAVE**, texte « TEST 12 », hauteur 5 mm → ADD TO PROGRAM → à vide d'abord, puis dans la chute : le texte est lisible, à la bonne place (coin bas-gauche = X Y avec la référence bas-gauche), à la bonne profondeur. *Readable, right place, right depth.*
+- [ ] Entre les lettres, l'outil remonte au plan R ; avant de descendre, il va d'abord en X Y à sa hauteur. *Retracts to R; XY before going down.*
+- [ ] Après la ligne G47, le programme continue en **G1** à la bonne avance (pas de rapide dans la matière). Mettre exprès un `G1 X0 Y0 F200`, puis le G47, puis `Z-1` et `X40` : ces deux mouvements sont lents. *Back in G1 after G47.*
+- [ ] **Numéro de série** (P1, `####`) : 3 pièces de suite → 0001, 0002, 0003. RESET au milieu d'une gravure, puis redémarrage : le **même numéro** est regravé. *Serial counts, same number after a RESET.*
+- [ ] **SINGLE BLOCK** : arrêt après chaque trait. *Stops after each stroke.*
+- [ ] Un `G81` sans `G80` avant la gravure : avertissement orange « G80 ajouté avant le G47 ligne N », et la gravure ne perce pas de trou. *G80 added, warning shown.*
+- [ ] `G55 G47 …` sur une même ligne : programme bloqué avec « à mettre sur sa propre ligne ». *Extra words refused.*
+- [ ] **DRY RUN** sur un programme avec gravure : tout se passe 10 mm plus haut. *Dry run shifts the engraving too.*
+
+## 13. Import DXF / SVG (#30) / *DXF / SVG import*
+
+Avec un dessin simple (plaque avec 2 trous et une poche), d'abord à vide :
+- [ ] VPS → **IMPORT DXF/SVG** → OPEN FILE… : seuls les .dxf / .svg apparaissent ; le schéma montre les contours numérotés, la taille est juste. *Only drawings listed, right size.*
+- [ ] Unités : un DXF en pouces est présélectionné en **po** ; un fichier sans unité est en **mm** avec un avertissement ; changer l'unité change la taille. *Units preselected or mm with a warning.*
+- [ ] Les rôles proposés sont justes (plaque = OUTSIDE, trous = INSIDE, poche = POCKET) ; on peut les changer contour par contour. *Roles right and editable.*
+- [ ] Dans une chute, **mesurer** : la plaque a la bonne taille (le décalage est **à l'extérieur**), les trous ont le bon diamètre (décalage **à l'intérieur**). *Measure: offsets on the right side.*
+- [ ] Les trous et la poche sont faits **avant** le contour extérieur ; une pièce dessinée dans un trou est coupée **avant** ce trou. *Insides first.*
+- [ ] Une poche avec un îlot : l'îlot reste, la poche est propre (pas de reste dans les coins à 30 % de recouvrement ou plus). Sous 30 % : refusé avec un message. *Island kept, clean pocket, under 30 % refused.*
+- [ ] **Attaches** en TRAPEZOID puis en RECT : elles tiennent la pièce, à la bonne hauteur, et se cassent proprement. *Tabs hold the part.*
+- [ ] Traits ouverts (ON LINE) : case cochée → gravés à leur petite profondeur ; décochée → pas faits. *Open lines optional, own depth.*
+- [ ] Un arc du DXF sort en **G2/G3** dans le programme (pas en petits segments). *Arcs as G2/G3.*
+
+## 14. Mise à jour (à faire quand la 0.1.8 sortira)
 
 - [ ] Depuis la 0.1.7 : **UPDATE** → barre de progression (Mo téléchargés), installation, redémarrage → « ✅ Mise à jour réussie : 0.1.7 → 0.1.8 ». *Progress bar, then success message.*
 - [ ] Sans internet : UPDATE → fenêtre « ❌ Échec » avec l'explication et le lien pour installer à la main. *Failure explained.*

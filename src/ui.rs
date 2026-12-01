@@ -648,6 +648,8 @@ enum BrowseFor {
     Attach,
     /// Software parameters to import (.vanadium)
     Params,
+    /// Drawing for the VPS IMPORT template (.dxf, .svg) (#30)
+    Drawing,
 }
 
 /// In-app updates (GitHub releases).
@@ -800,7 +802,12 @@ impl Browser {
     fn new(dir: PathBuf, purpose: BrowseFor, name: String) -> Self {
         let gcode = [".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci"];
         let params = [".vanadium"];
-        let exts: &[&str] = if purpose == BrowseFor::Params { &params } else { &gcode };
+        let drawings = [".dxf", ".svg"];
+        let exts: &[&str] = match purpose {
+            BrowseFor::Params => &params,
+            BrowseFor::Drawing => &drawings,
+            _ => &gcode,
+        };
         let mut entries: Vec<(String, bool)> = std::fs::read_dir(&dir)
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
@@ -1255,6 +1262,8 @@ enum UiAct {
     ToggleOpt,
     ToggleBD,
     OpenBrowser(BrowseFor),
+    /// Drawing chosen for the VPS IMPORT template (#30).
+    DrawingFile(PathBuf),
     /// File chosen for the REPORT window.
     AttachFile(PathBuf),
     /// GO TO (JOG page): G53 lines in mm.
@@ -1515,6 +1524,10 @@ pub struct App {
     vps_c: vps::Common,
     vps_cache: Option<(String, Result<vps::Generated, String>, Option<Analysis>)>,
     vps_gfx: Gfx,
+    /// Drawing of the IMPORT template (#30), its load count (cache key) and the last read error.
+    vps_drawing: Option<crate::drawing::Imported>,
+    vps_drawing_rev: u64,
+    vps_import_err: Option<String>,
     step_idx: usize,
     h_axis: usize,
     h_acc: f32,
@@ -1712,6 +1725,9 @@ impl App {
             vps_cache: None,
             // VPS: framed on the part (MACHINE shows the whole travel)
             vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: true },
+            vps_drawing: None,
+            vps_drawing_rev: 0,
+            vps_import_err: None,
             step_idx: 2,
             h_axis: 0,
             h_acc: 0.0,
@@ -2111,7 +2127,7 @@ impl App {
     fn browse(&mut self, purpose: BrowseFor) {
         let last = PathBuf::from(&self.settings.last_dir);
         let d = match purpose {
-            BrowseFor::Import | BrowseFor::Export | BrowseFor::Params => last,
+            BrowseFor::Import | BrowseFor::Export | BrowseFor::Params | BrowseFor::Drawing => last,
             BrowseFor::SaveAs => self.edit.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.prog_dir()),
             // screenshots are in ~/Pictures/Screenshots on Ubuntu
             BrowseFor::Attach => {
@@ -3488,6 +3504,10 @@ impl App {
                     self.send_opts();
                 }
                 UiAct::OpenBrowser(f) => self.browse(f),
+                UiAct::DrawingFile(p) => {
+                    self.browser = None;
+                    self.vps_load_drawing(&p);
+                }
                 UiAct::AttachFile(p) => {
                     if !self.report.files.contains(&p) {
                         self.report.files.push(p);
@@ -9134,6 +9154,7 @@ impl App {
                 BrowseFor::SaveAs => tr("Enregistrer sous").to_string(),
                 BrowseFor::Attach => t!("REPORT : joindre un fichier", "REPORT: attach a file"),
                 BrowseFor::Params => t!("IMPORT : fichier de paramètres (.vanadium)", "IMPORT: parameter file (.vanadium)"),
+                BrowseFor::Drawing => t!("VPS : dessin à importer (.dxf, .svg)", "VPS: drawing to import (.dxf, .svg)"),
             };
             // normal-size title (a big title overflowed onto the content), height limited to the screen
             let max_h = (ctx.screen_rect().height() - 140.0).max(300.0);
@@ -9200,6 +9221,7 @@ impl App {
                                 ui.label(match b.purpose {
                                     BrowseFor::Attach => t!("Dossier vide.", "Empty folder."),
                                     BrowseFor::Params => t!("Aucun dossier ni fichier .vanadium ici.", "No folder or .vanadium file here."),
+                                    BrowseFor::Drawing => t!("Aucun dossier ni fichier .dxf / .svg ici.", "No folder or .dxf / .svg file here."),
                                     _ => tr("Aucun dossier ni fichier G-code ici.").to_string(),
                                 });
                             }
@@ -9217,6 +9239,7 @@ impl App {
                                             BrowseFor::SaveAs => b.name = name.clone(),
                                             BrowseFor::Attach => a.ui.push(UiAct::AttachFile(p)),
                                             BrowseFor::Params => a.ui.push(UiAct::ParamsFile(p)),
+                                            BrowseFor::Drawing => a.ui.push(UiAct::DrawingFile(p)),
                                         }
                                     }
                                 }
@@ -9365,6 +9388,40 @@ mod tests {
 
     fn act(app: &mut App, ctx: &egui::Context, u: UiAct) {
         app.apply(Acts { ui: vec![u], ..Default::default() }, ctx);
+    }
+
+    /// #30: the file window lists drawings; the chosen one goes on the IMPORT template,
+    /// its toolpath is generated and placed under the title "IMPORT <file>".
+    #[test]
+    fn import_dessin_depuis_fichier() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("vanadium-test-dessin-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let f = dir.join("plaque.svg");
+        std::fs::write(&f, crate::drawing::tests::SQUARE_HOLE_SVG).unwrap();
+        std::fs::write(dir.join("prog.nc"), "G0 X0").unwrap();
+        let b = Browser::new(dir.clone(), BrowseFor::Drawing, String::new());
+        assert_eq!(b.entries, vec![("plaque.svg".to_string(), false)], "drawings only");
+        // unreadable file: message, nothing loaded
+        let bad = dir.join("vide.dxf");
+        std::fs::write(&bad, "garbage").unwrap();
+        act(&mut app, &ctx, UiAct::DrawingFile(bad));
+        assert!(app.vps_drawing.is_none());
+        assert!(app.vps_import_err.as_deref().is_some_and(|e| e.contains("vide.dxf")), "{:?}", app.vps_import_err);
+        act(&mut app, &ctx, UiAct::DrawingFile(f));
+        assert!(app.vps_import_err.is_none());
+        let d = app.vps_drawing.as_ref().expect("drawing loaded");
+        assert_eq!((d.name.as_str(), d.drawing.contours.len()), ("plaque.svg", 2));
+        assert!(matches!(app.vps_tpls[app.vps_kind], Template::Import { .. }), "IMPORT template shown");
+        // no TOOL table in the test app: the page normally picks the tool
+        app.vps_c.tool = 1;
+        if let Err(e) = vps::generate_with(&app.vps_tpls[app.vps_kind], &app.vps_c, app.vps_drawing.as_ref()) {
+            panic!("{e}");
+        }
+        assert_eq!(app.vps_names(app.vps_kind), ("IMPORT plaque.svg".to_string(), "vps-import-plaque.nc".to_string()));
+        assert_eq!(app.vps_names(1).0, "Poche rectangulaire");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Whole pause against the simulator, program in G91: pause at the end of a
