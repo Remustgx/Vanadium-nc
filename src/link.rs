@@ -246,8 +246,6 @@ struct Stream {
     /// DRY RUN (#31): absolute Z of the program lines raised by this (mm, 0 = normal).
     z_shift: f64,
     z_state: ZShift,
-    /// Serial number last reported (`Event::Serial`).
-    serial_seen: u32,
 }
 
 /// RAPIDS 5 %: a rapid move (modal G0 with axis words) becomes `G1 … F<slow>`, followed by
@@ -380,23 +378,12 @@ impl Stream {
             sent_f: 0.0,
             z_shift: 0.0,
             z_state: ZShift::default(),
-            serial_seen: 0,
         }
     }
 
     /// Serial number of the next `G47 P1`, given after the replay (a restart does not count).
     fn set_serial(&mut self, n: u32) {
         self.tr.set_serial(n);
-        self.serial_seen = n;
-    }
-
-    /// New serial number to report, once.
-    fn serial_news(&mut self) -> Option<u32> {
-        let n = self.tr.serial();
-        (n != self.serial_seen).then(|| {
-            self.serial_seen = n;
-            n
-        })
     }
 
     /// Fills `pending` with the next line(s) to send.
@@ -777,9 +764,6 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté avant la ligne {} : {}", p.line + 1, p.reason) });
             }
         }
-        if let Some(n) = stream.as_mut().and_then(|s| s.serial_news()) {
-            emit(Event::Serial(n));
-        }
 
         // Deferred handwheel cancel: everything acknowledged (a few ms), or 300 ms at most
         if let Some(t) = cancel_wait {
@@ -893,6 +877,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                         if let Some(s) = stream.as_ref() {
                             cmd = s.lines.get(i).cloned().unwrap_or_default();
                             emit(Event::Progress { sent: s.sent, acked: i, at: p });
+                        }
+                        // last line of a G47 P1 done: the number is used (a RESET before gives it back)
+                        if let Some(n) = p.serial.filter(|_| code.is_none()) {
+                            emit(Event::Serial(n));
                         }
                         if let Some(c) = code {
                             emit(Event::GrblError { code: c, line: Some(i), cmd });
@@ -1063,6 +1051,51 @@ mod tests {
             _ => None,
         });
         assert_eq!(g, Some(120.0));
+        tc.send(Cmd::Disconnect).unwrap();
+    }
+
+    /// G47 P1 completed: the next number comes back once the engraving is done (review #4).
+    #[test]
+    fn g47_numero_compte_a_la_fin() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        let lines = vec!["G21G90G0X0Y0Z5".to_string(), crate::gcode::clean_line("G47 P1 (#) X0 Y0 J2 R1 Z-0.1 F3000"), "M30".into()];
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 5 }).unwrap();
+        let mut serial = None;
+        let end = wait(&re, 30, |e| match e {
+            Event::Serial(n) => {
+                serial = Some(*n);
+                None
+            }
+            Event::FileEnd { ok, .. } => Some(*ok),
+            _ => None,
+        });
+        assert_eq!(end, Some(true));
+        assert_eq!(serial, Some(6));
+        tc.send(Cmd::Disconnect).unwrap();
+    }
+
+    /// RESET in the middle of a G47 P1: the number is not used, a restart engraves it again.
+    #[test]
+    fn g47_reset_rend_le_numero() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        let lines = vec!["G21G90G0X0Y0Z5".to_string(), crate::gcode::clean_line("G47 P1 (########) X0 Y0 J5 R1 Z-0.1 F60"), "M30".into()];
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 5 }).unwrap();
+        let mid = wait(&re, 20, |e| match e {
+            Event::Serial(n) => panic!("number used before the end: {n}"),
+            Event::Progress { at, .. } if at.source == 1 && at.sub >= 3 => Some(()),
+            _ => None,
+        });
+        assert!(mid.is_some(), "engraving never started");
+        tc.send(Cmd::SoftReset).unwrap();
+        let used = wait(&re, 2, |e| match e {
+            Event::Serial(n) => Some(*n),
+            _ => None,
+        });
+        assert_eq!(used, None, "RESET mid-engraving: number given back");
         tc.send(Cmd::Disconnect).unwrap();
     }
 
@@ -1591,12 +1624,11 @@ mod tests {
         let l = "G47P1(##)X0Y0J21R5Z-0.5F300";
         let mut s = stream(&[l, l], 1, FEATURES);
         s.set_serial(7);
-        assert_eq!(s.serial_news(), None);
         let v = drain(&mut s, false);
         let sent: Vec<String> = v.iter().filter(|(k, _)| matches!(k, Kind::File(_))).map(|(_, l)| l.clone()).collect();
-        assert_eq!(sent, crate::engrave::develop(l, 7, None, false, false).unwrap().lines);
-        assert_eq!(s.serial_news(), Some(8));
-        assert_eq!(s.serial_news(), None, "reported once");
+        assert_eq!(sent, crate::engrave::develop(l, &crate::engrave::Ctx { serial: 7, z: Some(5.0), ..Default::default() }).unwrap().lines);
+        let marks: Vec<Option<u32>> = v.iter().filter_map(|(k, _)| if let Kind::File(p) = k { p.serial } else { None }.map(Some)).collect();
+        assert_eq!(marks, vec![Some(8)], "next number on the last line only");
     }
 
     /// Operator pause during a G47: only after its last line.

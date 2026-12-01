@@ -366,7 +366,7 @@ pub fn analyze_serial(lines: &[String], rapid: f64, mut serial: u32) -> Analysis
         // G47: drawn as the strokes sent to the machine (engrave.rs)
         let subs: Vec<String> = if words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
             let u = if inch { 25.4 } else { 1.0 };
-            match crate::engrave::develop(l, serial, (feed > 0.0).then_some(feed / u), inch, !abs) {
+            match crate::engrave::develop(l, &crate::engrave::Ctx { serial, feed: (feed > 0.0).then_some(feed / u), inch, g91: !abs, motion: if motion == 10 { 10 } else { 0 }, z: Some(pos[2] / u) }) {
                 Ok(d) => {
                     serial += d.serial as u32;
                     d.lines
@@ -531,13 +531,23 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         }
         let w = words(l);
         if w.iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
-            // G47: restart above its start point, at the return plane R (#26)
+            // G47: a run ends above the end of its last stroke, at the return plane R (#26);
+            // P1: the digits of the number change that end a little, still at R
             let get = |k: char| w.iter().find(|(c, _)| *c == k).map(|(_, v)| *v);
             let u = if sc.inch { 25.4 } else { 1.0 };
-            for (k, c) in ['X', 'Y', 'R'].into_iter().enumerate() {
-                if let Some(v) = get(c) {
-                    sc.pos_mm[k] = v * u;
-                }
+            let ctx = crate::engrave::Ctx { inch: sc.inch, feed: Some(1.0), ..Default::default() };
+            let end = crate::engrave::develop(l, &ctx).ok().and_then(|d| {
+                d.lines.iter().rev().find_map(|x| {
+                    let xw = words(x);
+                    let g = |k: char| xw.iter().find(|(c, _)| *c == k).map(|(_, v)| *v);
+                    Some((g('X')?, g('Y')?))
+                })
+            });
+            let (ex, ey) = end.unwrap_or((get('X').unwrap_or(sc.pos_mm[0] / u), get('Y').unwrap_or(sc.pos_mm[1] / u)));
+            sc.pos_mm[0] = ex * u;
+            sc.pos_mm[1] = ey * u;
+            if let Some(r) = get('R') {
+                sc.pos_mm[2] = r * u;
             }
             continue;
         }
@@ -875,7 +885,10 @@ mod tests {
     fn reprise_apres_g47() {
         let p = lines(&["G21G90F500", "G47P0(AB)X10Y5J5R2Z-0.2F300", "G0X50"]);
         let sc = scan_to(&p, 2);
-        assert_eq!(sc.pos_mm, [10.0, 5.0, 2.0]);
+        // a normal run ends above the end of the last stroke, at R (review #5)
+        let end = *crate::engrave::strokes("AB", 10.0, 5.0, 0.0, 5.0).last().unwrap().last().unwrap();
+        assert!((sc.pos_mm[0] - end[0]).abs() < 1e-3 && (sc.pos_mm[1] - end[1]).abs() < 1e-3, "{:?} {end:?}", sc.pos_mm);
+        assert_eq!(sc.pos_mm[2], 2.0);
         assert_eq!(sc.feed_raw, 500.0);
     }
 

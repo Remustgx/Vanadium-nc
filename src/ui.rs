@@ -9653,7 +9653,7 @@ mod tests {
     #[test]
     fn g47_emulation_avec_le_numero() {
         let l = "G47P1(##)X0Y0J5R2Z-0.2F300";
-        let want = |n: u32| crate::engrave::develop(l, n, None, false, false).unwrap().lines;
+        let want = |n: u32| crate::engrave::develop(l, &crate::engrave::Ctx { serial: n, feed: None, inch: false, g91: false, ..Default::default() }).unwrap().lines;
         let (mut app, _rx) = dry_app(&format!("{l}\n{l}\nM30"));
         let ctx = egui::Context::default();
         app.settings.serial = 42;

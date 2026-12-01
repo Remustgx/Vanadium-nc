@@ -189,12 +189,14 @@ pub struct Expansion {
     pub lines: Vec<String>,
     /// Sub-lines after which SINGLE BLOCK stops; empty = after every line.
     pub stops: Vec<usize>,
+    /// `G47 P1`: next serial number, used up once the last line is done.
+    pub serial_next: Option<u32>,
 }
 
 impl Expansion {
     pub fn native(source: usize, line: &str) -> Self {
         let lines = if line.trim().is_empty() { vec![] } else { vec![line.to_string()] };
-        Self { source, description: String::new(), mode: Mode::Native, lines, stops: vec![] }
+        Self { source, description: String::new(), mode: Mode::Native, lines, stops: vec![], serial_next: None }
     }
 }
 
@@ -219,7 +221,8 @@ pub struct Pos {
     pub depth: usize,
     pub mode: Mode,
     /// SINGLE BLOCK stops after this sub-line (each stroke of a G47 is one block).
-    pub stop: bool,
+    pub stop: bool,    /// Last line of a `G47 P1`: once it is done, this is the next serial number.
+    pub serial: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -267,6 +270,7 @@ impl Translator {
         self.serial = n;
     }
 
+    #[cfg(test)]
     pub fn serial(&self) -> u32 {
         self.serial
     }
@@ -413,12 +417,12 @@ impl Translator {
                 let code = self.m.cycle.as_ref().map_or("G8x", |c| c.kind.name()).to_string();
                 Err(Problem { line: source, code, reason })
             }
-            Ok(Some(lines)) => Ok(Expansion { source, description: desc(&self.m).unwrap_or_else(|| "G80".into()), mode: Mode::Emulated, lines, stops: vec![] }),
+            Ok(Some(lines)) => Ok(Expansion { source, description: desc(&self.m).unwrap_or_else(|| "G80".into()), mode: Mode::Emulated, lines, stops: vec![], serial_next: None }),
             Ok(None) => {
                 for u in self.uses(&cl) {
                     if let (Some(Mode::Emulated), Emu::Lines(emu)) = (u.mode, u.feature.emulate) {
                         let f = u.feature;
-                        return Ok(Expansion { source, description: format!("{} {}", f.code, txt(f.description.0, f.description.1)), mode: Mode::Emulated, lines: emu(line), stops: vec![] });
+                        return Ok(Expansion { source, description: format!("{} {}", f.code, txt(f.description.0, f.description.1)), mode: Mode::Emulated, lines: emu(line), stops: vec![], serial_next: None });
                     }
                 }
                 let mut e = Expansion::native(source, line);
@@ -436,7 +440,15 @@ impl Translator {
     /// still active. The modal state follows every line sent.
     fn engrave(&mut self, source: usize, cl: &str, emulate: bool) -> Result<Expansion, Problem> {
         let u = if self.m.inch { 25.4 } else { 1.0 };
-        let dev = crate::engrave::develop(cl, self.serial, self.m.feed.map(|f| f / u), self.m.inch, !self.m.abs).map_err(|reason| Problem { line: source, code: "G47".into(), reason })?;
+        let dev = crate::engrave::develop(cl, &crate::engrave::Ctx {
+            serial: self.serial,
+            feed: self.m.feed.map(|f| f / u),
+            inch: self.m.inch,
+            g91: !self.m.abs,
+            // G0 / G1 of the program put back after it (an active cycle is cancelled by the G80)
+            motion: if matches!(self.m.motion, 0 | 10) { self.m.motion } else { 0 },
+            z: self.m.pos[2].map(|z| z / u),
+        }).map_err(|reason| Problem { line: source, code: "G47".into(), reason })?;
         let mut lines = Vec::new();
         if self.m.cycle_active() {
             lines.push("G80".to_string());
@@ -455,11 +467,12 @@ impl Translator {
         for l in &lines {
             let _ = self.m.line(&gcode::words(l), l, emulate);
         }
-        if dev.serial {
-            self.serial += 1;
+        let serial_next = dev.serial.then(|| self.serial.wrapping_add(1));
+        if let Some(n) = serial_next {
+            self.serial = n;
         }
         let stops = dev.stops.iter().map(|s| s + first).collect();
-        Ok(Expansion { source, description: format!("G47 {}", txt("gravure", "engraving")), mode: Mode::Emulated, lines, stops })
+        Ok(Expansion { source, description: format!("G47 {}", txt("gravure", "engraving")), mode: Mode::Emulated, lines, stops, serial_next })
     }
 
     /// Pushes an expansion: its lines go before the rest.
@@ -486,7 +499,8 @@ impl Translator {
         let depth = self.stack.len();
         let f = self.stack.last_mut()?;
         let stop = f.exp.stops.is_empty() || f.exp.stops.contains(&f.next);
-        let pos = Pos { source, sub: f.next, of: f.exp.lines.len(), depth, mode: f.exp.mode, stop };
+        let serial = f.exp.serial_next.filter(|_| f.next + 1 == f.exp.lines.len());
+        let pos = Pos { source, sub: f.next, of: f.exp.lines.len(), depth, mode: f.exp.mode, stop, serial };
         let l = f.exp.lines[f.next].clone();
         f.next += 1;
         self.drop_done();
@@ -499,7 +513,7 @@ mod tests {
     use super::*;
 
     fn emulated(source: usize, n: usize) -> Expansion {
-        Expansion { source, description: "test".into(), mode: Mode::Emulated, lines: (0..n).map(|i| format!("G1X{i}")).collect(), stops: vec![] }
+        Expansion { source, description: "test".into(), mode: Mode::Emulated, lines: (0..n).map(|i| format!("G1X{i}")).collect(), stops: vec![], serial_next: None }
     }
 
     #[test]
@@ -650,6 +664,28 @@ mod tests {
         // other expansions: a stop after every line, as before
         t.push(emulated(1, 2));
         assert!(std::iter::from_fn(|| t.next_line()).all(|(p, _)| p.stop));
+    }
+
+    /// The serial number is used up only when the last line of the G47 P1 is done
+    /// (review #4): only that sub-line carries the next number.
+    #[test]
+    fn g47_numero_sur_la_derniere_ligne() {
+        let p = clean(&["G47P1(#)X0Y0J5R2Z-0.2F300", "G47P0(A)X0Y0J5R2Z-0.2F300"]);
+        let mut t = Translator::new(Capabilities::default());
+        t.set_serial(5);
+        let e = t.translate(0, &p[0]).unwrap();
+        let n = e.lines.len();
+        t.push(e);
+        let marks: Vec<(usize, Option<u32>)> = std::iter::from_fn(|| t.next_line()).map(|(p, _)| (p.sub, p.serial)).filter(|x| x.1.is_some()).collect();
+        assert_eq!(marks, vec![(n - 1, Some(6))]);
+        let e = t.translate(1, &p[1]).unwrap();
+        t.push(e);
+        assert!(std::iter::from_fn(|| t.next_line()).all(|(p, _)| p.serial.is_none()), "P0: no number used");
+        // no overflow at the end of the counter
+        let mut u = Translator::new(Capabilities::default());
+        u.set_serial(u32::MAX);
+        u.translate(0, &p[0]).unwrap();
+        assert_eq!(u.serial(), 0);
     }
 
     #[test]
