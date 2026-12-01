@@ -1,5 +1,5 @@
-# Plan d'essais sur la machine — VANADIUM NC 0.1.6
-*Machine test plan — VANADIUM NC 0.1.6*
+# Plan d'essais sur la machine — VANADIUM NC 0.1.7
+*Machine test plan — VANADIUM NC 0.1.7*
 
 Ces fonctions ont été testées automatiquement et sur le simulateur, **pas encore sur une vraie machine**. Coche chaque case quand l'essai est fait. Un problème ? Bouton **REPORT** dans VANADIUM (le rapport part avec la version, le firmware et le système).
 *These features were tested automatically and on the simulator, not yet on a real machine. Tick each box when done. A problem? REPORT button in VANADIUM.*
@@ -22,8 +22,8 @@ Ces fonctions ont été testées automatiquement et sur le simulateur, **pas enc
 
 ## 2. CYCLE START seulement en MEMORY ou MDI (#20)
 
-- [ ] Programme chargé, page **EDIT** ou **JOG** : CYCLE START → rien ne bouge, bandeau orange « passe en MEMORY ou MDI ». *Nothing moves, amber banner.*
-- [ ] Bouton **MEMORY** du bandeau → page MEMORY. CYCLE START → le programme démarre. *Program starts.*
+- [ ] Programme chargé, page **EDIT** ou **JOG** : CYCLE START → rien ne bouge, message orange « passe en MEMORY ou MDI » dans la zone de messages. *Nothing moves, amber message in the zone.*
+- [ ] Clic sur la zone → bouton **MEMORY** → page MEMORY. CYCLE START → le programme démarre. *Program starts.*
 - [ ] Pendant un programme : FEED HOLD, changer de page, CYCLE START → **reprise** normale. *Resume works from any page.*
 
 ## 3. Programmes VPS : haut de la machine avant X Y (#24)
@@ -46,7 +46,7 @@ Sans homing (`$22=0`) :
 ## 5. DRY RUN : passe à vide décalée en Z (#31)
 
 Zéro pièce Z fait sur la pièce, programme connu en MEMORY :
-- [ ] **DRY RUN** → décalage 10 mm (ou 0.5 po) → START : la broche tourne, tout se passe comme d'habitude mais **10 mm plus haut**. Bandeau orange pendant le cycle. *Runs normally, 10 mm higher.*
+- [ ] **DRY RUN** → décalage 10 mm (ou 0.5 po) → START : la broche tourne, tout se passe comme d'habitude mais **10 mm plus haut**. Message orange DRY RUN dans la zone pendant le cycle. *Runs normally, 10 mm higher.*
 - [ ] À la fin : **pas de pièce comptée**, ligne « DRY RUN terminé » dans l'historique. *No part counted.*
 - [ ] Ensuite **CYCLE START normal** (sans couper : chute ou bien au-dessus) : le programme repart **sans décalage**. *Next normal run has no offset.*
 - [ ] RESET pendant une passe à vide, puis CYCLE START : **sans décalage**. *No offset after RESET.*
@@ -63,15 +63,33 @@ Zéro pièce Z fait sur la pièce, programme connu en MEMORY :
 
 ## 8. Fenêtre REPORT (#28)
 
-- [ ] Envoyer un rapport (ou BROWSER FORM) → la fenêtre **se ferme**, bandeau vert avec le lien. *Window closes, green banner.*
+- [ ] Envoyer un rapport (ou BROWSER FORM) → la fenêtre **se ferme**, message vert dans la zone ; clic → bouton OPEN pour le lien. *Window closes, green message in the zone.*
 
 ## 9. Pause + jog + retour (#14)
 
 - [ ] Programme lancé → **PAUSE + JOG** → jog ailleurs → CYCLE START → confirmation des mouvements → retour au point de pause (Z en haut d'abord, puis X Y, puis descente lente) → le programme continue. *Return to the pause point, program goes on.*
 
-## 10. Mise à jour (à faire quand la 0.1.7 sortira)
+## 10. Zone de messages (#36) / *Message zone*
 
-- [ ] Depuis la 0.1.6 : **UPDATE** → barre de progression (Mo téléchargés), installation, redémarrage → « ✅ Mise à jour réussie : 0.1.6 → 0.1.7 ». *Progress bar, then success message.*
+- [ ] Provoquer une alarme (fin de course ou RESET pendant un jog) : le message apparaît **en rouge dans la zone à droite de BLOCK DELETE**, la page **ne bouge pas**. *Red message in the zone, the page does not move.*
+- [ ] Clic sur la zone → fenêtre **MESSAGES** avec `$H HOMING` / `$X UNLOCK` ; `$X` débloque. *MESSAGES window with its buttons.*
+- [ ] Deux messages en même temps (ex. DRY RUN + entretien dû) : la zone montre le plus grave et **« +1 »**, la fenêtre montre les deux. *Most serious first, "+1".*
+- [ ] **RESET machine à l'arrêt** efface les messages à lire **sans demander de homing** (état IDLE gardé, GO TO toujours permis). *RESET at rest clears messages, no homing asked.*
+- [ ] Les messages d'état (DRY RUN, pause, routine) restent **tant que leur état dure**, même après RESET. *State messages stay while the state lasts.*
+- [ ] Changement d'outil M6 avec invite : l'invite est **la première** dans la zone et **en gros** dans la fenêtre. *Tool change prompt first and large.*
+
+## 11. VPS → programme ou MDI, ENTRÉE pour accepter (#34) / *VPS placed at the cursor*
+
+- [ ] Page VPS, un parcours valide → **ADD TO PROGRAM** : on arrive dans EDIT, le bloc est **surligné en orange** à la ligne du curseur, rien n'est encore écrit. *Highlighted preview, nothing written yet.*
+- [ ] Flèches **haut / bas**, **Page haut / bas**, **clic sur une ligne** : le bloc se déplace ; **la machine ne jogge pas** pendant ce temps. *Block moves, no jog.*
+- [ ] **ENTRÉE** (ou ACCEPT) : le bloc est inséré, MEMORY l'a ; **SAVE** l'écrit dans le fichier. *Inserted, SAVE writes it.*
+- [ ] Recommencer, puis **RESET** (ou CANCEL) : rien n'est changé. Changer de page pendant le placement : annulé aussi. *Cancelled, text unchanged.*
+- [ ] **ADD TO MDI** avec MDI vide : inséré tout de suite ; avec du texte en MDI : placement comme dans EDIT, départ à la fin. *Empty MDI: direct; otherwise placed.*
+- [ ] Pendant un placement en MDI, **Ctrl+Entrée** lance le MDI (CYCLE START) au lieu d'insérer. *Ctrl+Enter still runs.*
+
+## 12. Mise à jour (à faire quand la 0.1.8 sortira)
+
+- [ ] Depuis la 0.1.7 : **UPDATE** → barre de progression (Mo téléchargés), installation, redémarrage → « ✅ Mise à jour réussie : 0.1.7 → 0.1.8 ». *Progress bar, then success message.*
 - [ ] Sans internet : UPDATE → fenêtre « ❌ Échec » avec l'explication et le lien pour installer à la main. *Failure explained.*
 
 ---
