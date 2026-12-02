@@ -101,6 +101,8 @@ pub struct Imported {
     pub roles: Vec<Role>,
     /// Units of the drawing (from the file, or chosen).
     pub unit: Unit,
+    /// Number of tabs per contour (#46), used on the closed OUTSIDE / INSIDE ones.
+    pub tabs: Vec<u32>,
 }
 
 impl Imported {
@@ -110,7 +112,13 @@ impl Imported {
             drawing.notes.insert(0, tr("le fichier ne dit pas ses unités : mm choisis, à vérifier").into());
         }
         let unit = drawing.unit.unwrap_or(Unit::Mm);
-        Self { name, drawing, roles, unit }
+        let tabs = vec![0; roles.len()];
+        Self { name, drawing, roles, unit, tabs }
+    }
+
+    /// The default number of tabs on each OUTSIDE contour, none on the others (#46).
+    pub fn set_default_tabs(&mut self, n: u32) {
+        self.tabs = self.roles.iter().map(|r| if *r == Role::Outside { n } else { 0 }).collect();
     }
 }
 

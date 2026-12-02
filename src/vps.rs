@@ -155,8 +155,9 @@ pub enum Template {
     /// (`serial`), letters `height` high, frame turned by `angle`° around (x, y).
     Engrave { anchor: Anchor, x: f64, y: f64, text: String, serial: bool, digits: u32, height: f64, angle: f64 },
     /// Drawing imported from a DXF / SVG file (#30), its box placed at (x, y); the
-    /// drawing itself and its roles come with `generate_with`. Tabs on the outside
-    /// contours (count, width on the part, height left); ON LINE contours at their own depth.
+    /// drawing itself, its roles and its tab counts come with `generate_with`. `tabs`:
+    /// default count on the OUTSIDE contours (#46); tab width on the part, height left;
+    /// ON LINE contours at their own depth.
     Import { anchor: Anchor, x: f64, y: f64, overlap: f64, tabs: u32, tab_w: f64, tab_h: f64, tab_shape: TabShape, on_line: bool, on_line_depth: f64 },
 }
 
@@ -1401,10 +1402,17 @@ mod tests {
     }
 
     fn with_tabs(n: u32, shape: TabShape) -> Template {
-        match import_tpl() {
-            Template::Import { anchor, x, y, overlap, tab_w, tab_h, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap, tabs: n, tab_w, tab_h, tab_shape: shape, on_line, on_line_depth },
-            _ => unreachable!(),
+        let mut t = import_tpl();
+        if let Template::Import { tabs, tab_shape, .. } = &mut t {
+            (*tabs, *tab_shape) = (n, shape);
         }
+        t
+    }
+
+    /// The drawing with n tabs on each OUTSIDE contour (the default of the template).
+    fn tabbed(mut d: Imported, n: u32) -> Imported {
+        d.set_default_tabs(n);
+        d
     }
 
     fn gen_imp(t: &Template, c: &Common, d: &Imported) -> Generated {
@@ -1531,16 +1539,20 @@ mod tests {
         let mut open = imp(&dxf(Some(4), &line(0.0, 0.0, 10.0, 0.0)));
         open.roles = vec![Role::Outside];
         assert!(generate_with(&import_tpl(), &c, Some(&open)).is_err_and(|e| e.contains("contour 1")));
-        let bad = |t: Template| generate_with(&t, &c, Some(&square_hole())).is_err();
-        let tabs = |w: f64, h: f64, n: u32| match with_tabs(n, TabShape::Rect) {
-            Template::Import { anchor, x, y, overlap, tabs, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap, tabs, tab_w: w, tab_h: h, tab_shape, on_line, on_line_depth },
-            _ => unreachable!(),
+        let bad = |t: Template, n: u32| generate_with(&t, &c, Some(&tabbed(square_hole(), n))).is_err();
+        let tabs = |w: f64, h: f64| {
+            let mut t = with_tabs(4, TabShape::Rect);
+            if let Template::Import { tab_w, tab_h, .. } = &mut t {
+                (*tab_w, *tab_h) = (w, h);
+            }
+            t
         };
-        assert!(bad(tabs(0.0, 1.0, 4)), "width 0");
-        assert!(bad(tabs(5.0, 0.0, 4)), "height 0");
-        assert!(bad(tabs(5.0, 3.0, 4)), "height = depth");
-        assert!(bad(tabs(5.0, 1.0, 40)), "too many tabs for the length");
-        assert!(!bad(tabs(5.0, 1.0, 4)));
+        assert!(bad(tabs(0.0, 1.0), 4), "width 0");
+        assert!(bad(tabs(5.0, 0.0), 4), "height 0");
+        assert!(bad(tabs(5.0, 3.0), 4), "height = depth");
+        assert!(bad(tabs(5.0, 1.0), 40), "too many tabs for the length");
+        assert!(!bad(tabs(5.0, 1.0), 4));
+        assert!(!bad(tabs(0.0, 1.0), 0), "no tab anywhere: the tab size does not matter");
     }
 
     /// POCKET: the closed contour inside is an island left uncut.
@@ -1620,7 +1632,7 @@ mod tests {
     /// Tabs: 4 on the square, away from the corners, Z raised only below the top of the tab.
     #[test]
     fn attaches() {
-        let d = imp(&dxf(Some(4), &[line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0)].concat()));
+        let d = tabbed(imp(&dxf(Some(4), &[line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0)].concat())), 4);
         for shape in [TabShape::Rect, TabShape::Trapezoid] {
             let g = gen_imp(&with_tabs(4, shape), &common(), &d);
             // tab top at -3 + 1 = -2: the passes at -1 and -2 are full squares
@@ -1789,21 +1801,81 @@ mod tests {
     /// Where the tabs are, for the sketch: on the toolpath of the outside contour.
     #[test]
     fn points_des_attaches() {
-        let pts = tab_points(&with_tabs(4, TabShape::Trapezoid), &common(), &square_hole());
+        let pts = tab_points(&with_tabs(4, TabShape::Trapezoid), &common(), &tabbed(square_hole(), 4));
         assert_eq!(pts.len(), 4, "{pts:?}");
         for (x, y) in pts {
             let side = |v: f64| (v + 3.0).abs() < 1e-6 || (v - 53.0).abs() < 1e-6;
             assert!(side(x) || side(y), "({x}, {y})");
         }
-        assert!(tab_points(&with_tabs(0, TabShape::Rect), &common(), &square_hole()).is_empty());
+        assert!(tab_points(&with_tabs(4, TabShape::Rect), &common(), &tabbed(square_hole(), 0)).is_empty());
         // spread to stay well away from the corners, not just outside the keep-out
         let plate = imp(&dxf(Some(4), &[line(0.0, 0.0, 110.0, 0.0), line(110.0, 0.0, 110.0, 70.0), line(110.0, 70.0, 0.0, 70.0), line(0.0, 70.0, 0.0, 0.0)].concat()));
-        let pts = tab_points(&with_tabs(4, TabShape::Trapezoid), &common(), &plate);
+        let pts = tab_points(&with_tabs(4, TabShape::Trapezoid), &common(), &tabbed(plate, 4));
         assert_eq!(pts.len(), 4);
         for (x, y) in pts {
             let near = [(0.0, 0.0), (110.0, 0.0), (110.0, 70.0), (0.0, 70.0)].iter().map(|(cx, cy)| (x - cx).hypot(y - cy)).fold(f64::MAX, f64::min);
             assert!(near >= 15.0, "tab at ({x:.1}, {y:.1}) only {near:.1} from a corner");
         }
+    }
+
+    /// Plate 100 with a square hole 40 (contour numbers: plate, hole).
+    fn plate_square_hole() -> (Imported, usize, usize) {
+        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 100.0), square(30.0, 30.0, 40.0)].concat()));
+        let (o, i) = (contour_of(&d, 100.0), contour_of(&d, 40.0));
+        assert_eq!((d.roles[o - 1], d.roles[i - 1]), (Role::Outside, Role::Inside));
+        (d, o, i)
+    }
+
+    /// #46: the default count goes to the OUTSIDE contours only; a contour switched to
+    /// OUTSIDE later with 0 tabs gets it too (in the page).
+    #[test]
+    fn attaches_par_defaut_exterieurs() {
+        let (d, o, i) = plate_square_hole();
+        assert!(d.tabs.iter().all(|n| *n == 0), "none before the template default: {:?}", d.tabs);
+        let d = tabbed(d, 4);
+        assert_eq!((d.tabs[o - 1], d.tabs[i - 1]), (4, 0));
+    }
+
+    /// #46: tabs chosen per contour: 2 on the hole, none on the plate.
+    #[test]
+    fn attaches_par_contour_interieur() {
+        let (mut d, o, i) = plate_square_hole();
+        d.tabs[o - 1] = 0;
+        d.tabs[i - 1] = 2;
+        for shape in [TabShape::Rect, TabShape::Trapezoid] {
+            let g = gen_imp(&with_tabs(4, shape), &common(), &d);
+            let s = sections(&g);
+            let ups = |sec: &(String, Vec<String>)| {
+                let mut lines = vec!["G0 Z5".to_string()];
+                lines.extend(sec.1.iter().cloned());
+                let an = gcode::analyze(&lines.iter().map(|l| gcode::clean_line(l)).collect::<Vec<_>>(), 3000.0);
+                an.segs.iter().filter(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4).map(|s| (s.a, s.b)).collect::<Vec<_>>()
+            };
+            let hole = s.iter().find(|x| x.0.starts_with(&format!("(CONTOUR {i} "))).unwrap();
+            let plate = s.iter().find(|x| x.0.starts_with(&format!("(CONTOUR {o} "))).unwrap();
+            let hu = ups(hole);
+            assert_eq!(hu.len(), 2, "{shape:?}: 2 tabs on the hole {hu:?}");
+            assert!(ups(plate).is_empty(), "{shape:?}: no tab on the plate");
+            for (a, b) in hu {
+                assert!((a[2] + 3.0).abs() < 1e-3 && (b[2] + 2.0).abs() < 1e-3, "{shape:?}: from the last pass to the tab top");
+                // on the toolpath of the hole: 3 inside the square 30..70
+                let on = |v: f32| (v - 33.0).abs() < 1e-3 || (v - 67.0).abs() < 1e-3;
+                assert!(on(b[0]) || on(b[1]), "{shape:?}: tab off the hole path at {b:?}");
+            }
+        }
+        let pts = tab_points(&with_tabs(4, TabShape::Rect), &common(), &d);
+        assert_eq!(pts.len(), 2, "sketch: the tabs of the hole {pts:?}");
+        assert!(pts.iter().all(|(x, y)| (33.0..=67.0).contains(x) && (33.0..=67.0).contains(y)), "{pts:?}");
+        // too many for the hole: the error names it
+        d.tabs[i - 1] = 30;
+        let e = generate_with(&with_tabs(4, TabShape::Rect), &common(), Some(&d)).unwrap_err();
+        assert!(e.contains(&format!("contour {i}")), "{e}");
+        // POCKET and ON LINE never get tabs, whatever the count
+        d.tabs = vec![4; 2];
+        d.roles[o - 1] = Role::Pocket;
+        let g = gen_imp(&with_tabs(4, TabShape::Rect), &common(), &d);
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        assert!(!an.segs.iter().any(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4), "no climb in a pocket");
     }
 
     #[test]

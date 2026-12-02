@@ -1,6 +1,6 @@
 //! IMPORT DXF/SVG toolpaths (#30): the contours of the drawing, offset by the tool
 //! radius with `cavalier_contours`, written as G0/G1/G2/G3 (arcs stay arcs), with
-//! pockets around islands, on-line marking and tabs on the outside contours.
+//! pockets around islands, on-line marking and tabs on the closed contours (count per contour, #46).
 
 use super::*;
 use crate::drawing::{inside, Imported, Role};
@@ -230,6 +230,8 @@ struct Item {
     loops: Vec<Vec<Seg>>,
     closed: bool,
     depth: f64,
+    /// Number of tabs (#46).
+    tabs: u32,
 }
 
 fn role_word(r: Role) -> &'static str {
@@ -275,20 +277,29 @@ fn tab_rules(t: &Template, c: &Common) -> (f64, f64) {
     (tab_w / 2.0 + c.tool_dia + ramp, tab_w + c.tool_dia + 2.0 * ramp)
 }
 
-/// Where the tabs of the outside contours are (on the toolpath), for the sketch.
+/// Tabs wanted on contour i (#46): its own count, on closed OUTSIDE / INSIDE contours only.
+fn tab_count(d: &Imported, i: usize) -> u32 {
+    match d.roles.get(i) {
+        Some(Role::Outside | Role::Inside) => d.tabs.get(i).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Where the tabs of the outside and inside contours are (on the toolpath), for the sketch.
 pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
-    let Template::Import { tabs, .. } = *t else { return vec![] };
-    if tabs == 0 {
+    if !matches!(t, Template::Import { .. }) {
         return vec![];
     }
     let r = c.tool_dia / 2.0;
     let (keep, spacing) = tab_rules(t, c);
     let mut out = Vec::new();
     for (i, p) in placed(t, c, d).0.iter().enumerate() {
-        if d.roles.get(i) != Some(&Role::Outside) || !p.is_closed() {
+        let tabs = tab_count(d, i);
+        if tabs == 0 || !p.is_closed() {
             continue;
         }
-        for q in offset(p, r, true, !c.climb) {
+        let outward = d.roles[i] == Role::Outside;
+        for q in offset(p, r, outward, outward != c.climb) {
             let path = start_mid_longest_line(segs(&q));
             for s in place_tabs(&path, tabs, keep, spacing, r).0 {
                 let mut acc = 0.0;
@@ -307,7 +318,7 @@ pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
 
 /// Toolpath body of an IMPORT template.
 pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common, d: Option<&Imported>) -> Result<(), String> {
-    let Template::Import { overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } = *t else { return Ok(()) };
+    let Template::Import { overlap, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } = *t else { return Ok(()) };
     let Some(d) = d else { return Err(tr("ouvre un fichier DXF ou SVG (OPEN FILE…)").into()) };
     let r = c.tool_dia / 2.0;
     let (cs, _) = placed(t, c, d);
@@ -326,7 +337,7 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         return Err(tr("rien à usiner : tous les contours sont IGNORE (ou ON LINE décoché)").into());
     }
     let has = |want: Role| (0..cs.len()).any(|i| active(i) && role(i) == want);
-    let tabbed = has(Role::Outside) && tabs > 0;
+    let tabbed = (0..cs.len()).any(|i| active(i) && cs[i].is_closed() && tab_count(d, i) > 0);
     if tabbed {
         pos(tab_w, tr("la largeur des attaches"))?;
         pos(tab_h, tr("la hauteur des attaches"))?;
@@ -385,7 +396,8 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         let n = i + 1;
         let too_big = || t!("contour {n} : outil trop gros (Ø {})", "contour {n}: tool too big (Ø {})", o.num(c.tool_dia));
         let nest = nest(i);
-        let item = |role, loops, closed, depth| Item { n, nest, role, loops, closed, depth };
+        let tabs = tab_count(d, i);
+        let item = |role, loops, closed, depth| Item { n, nest, role, loops, closed, depth, tabs };
         let no_path = || t!("contour {n} : aucun parcours possible (contour trop petit ou décalage impossible)", "contour {n}: no toolpath possible (contour too small or offset failed)");
         match role(i) {
             Role::Outside => {
@@ -526,12 +538,12 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
             }
             continue;
         }
-        let centers = if tabbed && it.role == Role::Outside {
+        let centers = if it.tabs > 0 && matches!(it.role, Role::Outside | Role::Inside) {
             let total: f64 = path.iter().map(Seg::len).sum();
-            if tabs as f64 * spacing > total {
+            if it.tabs as f64 * spacing > total {
                 return Err(t!("contour {} : trop d'attaches pour sa longueur", "contour {}: too many tabs for its length", it.n));
             }
-            let (cs, missing) = place_tabs(path, tabs, keep, spacing, r);
+            let (cs, missing) = place_tabs(path, it.tabs, keep, spacing, r);
             for k in missing {
                 warn.push(t!("contour {} : attache {k} impossible (trop près des coins)", "contour {}: tab {k} impossible (too close to the corners)", it.n));
             }
