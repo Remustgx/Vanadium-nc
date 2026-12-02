@@ -36,6 +36,16 @@ const RED: Color32 = theme::RESET;
 const GRAY: Color32 = Color32::from_rgb(68, 74, 84);
 const CYAN: Color32 = Color32::from_rgb(120, 220, 255);
 const MAX_CONSOLE: usize = 800;
+/// Size the interface needs (points): the bottom bar is ~1550 wide; 5 and 6 axes
+/// need 800 high for the A B C jog row (#37).
+const UI_W: f32 = 1550.0;
+const UI_H: [f32; 2] = [740.0, 800.0];
+
+/// Zoom so the whole interface fits a window of `size` points (at zoom 1): never above 1 (#37).
+fn fit_zoom(size: Vec2, axes: usize) -> f32 {
+    let h = UI_H[usize::from(axes > 4)];
+    (size.x / UI_W).min(size.y / h).min(1.0)
+}
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 use crate::core::axes::{Axis, LETTERS};
 
@@ -1289,6 +1299,8 @@ enum UiAct {
     SyncUnits,
     /// VPS toolpath into the EDIT program: (title, lines, before M30 otherwise at the cursor).
     /// PAUSE (end of block): jog allowed, automatic return on CYCLE START.
+    /// Button removed from the bottom bar (#37); to be merged into FEED HOLD later.
+    #[allow(dead_code)]
     OpPause,
     /// FluidNC: send the editor changes / write the config file (after a confirmation).
     AskYamlApply,
@@ -4122,6 +4134,11 @@ impl App {
     /// One frame of the interface (also drawn off-screen by the capture mode).
     pub fn frame(&mut self, ctx: &egui::Context) {
         crate::i18n::set_english(self.settings.english);
+        // #37: a smaller window shrinks the whole interface instead of cutting it
+        let z = fit_zoom(ctx.screen_rect().size() * ctx.zoom_factor(), self.caps.axis_list().len());
+        if (z - ctx.zoom_factor()).abs() > 0.002 {
+            ctx.set_zoom_factor(z);
+        }
         self.poll_events();
         self.tick_routine();
 
@@ -4675,14 +4692,6 @@ impl App {
                 self.key_hint(ui, &r, keys::Action::FeedHold);
                 if r.clicked() {
                     a.cmds.push(Cmd::Realtime(rt::FEED_HOLD));
-                }
-                // end-of-block pause: jog allowed, automatic return on CYCLE START
-                let can_pause = c && self.streaming && !self.mdi_running && self.routine.is_none() && self.op_pause.is_none() && !self.paused && !self.pause_asked;
-                if tc::big(ui, "⏸ PAUSE\n+ JOG", vec2(110.0, bh), Color32::from_rgb(120, 90, 20), can_pause)
-                    .on_hover_text(t!("Arrêt à la fin du bloc en cours, jog permis, retour automatique au point de pause au CYCLE START", "Stop at the end of the current block, jog allowed, automatic return to the pause point on CYCLE START"))
-                    .clicked()
-                {
-                    a.ui.push(UiAct::OpPause);
                 }
                 let r = tc::big(ui, "⏹ RESET", vec2(104.0, bh), RED, c);
                 self.key_hint(ui, &r, keys::Action::Reset);
@@ -10398,10 +10407,19 @@ mod tests {
         app.send(Cmd::Disconnect);
     }
 
+    #[test]
+    fn zoom_suit_la_fenetre() {
+        let z = |w, h, n| (fit_zoom(vec2(w, h), n) * 1000.0).round() / 1000.0;
+        assert_eq!(z(1920.0, 1080.0, 3), 1.0);
+        assert_eq!(z(1366.0, 700.0, 3), 0.881); // Qosmio F60, Debian (#37)
+        assert_eq!(z(1550.0, 740.0, 4), 1.0);
+        assert_eq!(z(1550.0, 740.0, 5), 0.925);
+    }
+
     /// 3, 4, 5 and 6 axes at 800x480, 1024x600, 1280x800 and 1920x1080: the axes
     /// shown are those of the controller; no touch button under 15 mm, 3 mm apart,
-    /// no overlap; nothing outside the page from 1280x800 (the interface needs
-    /// 1260x740: the small screens have their own ticket).
+    /// no overlap; nothing outside the page at any size (smaller windows are
+    /// zoomed out, #37).
     #[test]
     fn mise_en_page_3_a_6_axes() {
         for n in [3u8, 4, 5, 6] {
@@ -10417,7 +10435,7 @@ mod tests {
                     // a few frames: egui grids take their column widths from the frame before
                     let mut last: Vec<Rect> = vec![];
                     for i in 0..6 {
-                        let _ = ctx.run(crate::capture::input(w, h, i as f64 * 0.1), |c| app.frame(c));
+                        let _ = ctx.run(crate::capture::input(w / ctx.zoom_factor(), h / ctx.zoom_factor(), i as f64 * 0.1), |c| app.frame(c));
                         let now: Vec<Rect> = app.probes.iter().map(|p| p.rect).collect();
                         if i == 5 {
                             assert_eq!(now, last, "{name} {n} axes {w}x{h}: the layout must be stable (no jitter)");
@@ -10555,7 +10573,7 @@ pub mod shots {
     use crate::capture::{input, Raster};
 
     /// Resolutions of the review: Pi 4 touch 7", tablet 7", tablet 10", PC.
-    pub const RES: [(f32, f32); 4] = [(800.0, 480.0), (1024.0, 600.0), (1280.0, 800.0), (1920.0, 1080.0)];
+    pub const RES: [(f32, f32); 5] = [(800.0, 480.0), (1024.0, 600.0), (1280.0, 800.0), (1366.0, 700.0), (1920.0, 1080.0)];
 
     pub struct Shot {
         pub img: image::RgbaImage,
@@ -10620,7 +10638,7 @@ pub mod shots {
         for i in 0..N {
             app.poll_events();
             let t0 = Instant::now();
-            let o = ctx.run(input(w, h, i as f64 * 0.1), |c| app.frame(c));
+            let o = ctx.run(input(w / ctx.zoom_factor(), h / ctx.zoom_factor(), i as f64 * 0.1), |c| app.frame(c));
             let prims = ctx.tessellate(o.shapes.clone(), o.pixels_per_point);
             if i >= 2 {
                 total += t0.elapsed(); // the first frames load fonts and images

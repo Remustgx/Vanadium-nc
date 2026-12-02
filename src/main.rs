@@ -41,7 +41,7 @@ fn main() -> eframe::Result<()> {
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 900.0])
-        .with_min_inner_size([1260.0, 740.0])
+        .with_min_inner_size([1024.0, 600.0])
         .with_title("VANADIUM NC")
         .with_app_id("vanadium-nc");
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/vanadium-icone-sombre.png")) {
