@@ -80,9 +80,9 @@ Zéro pièce Z fait sur la pièce, programme connu en MEMORY :
 
 ## 11. VPS → programme ou MDI, ENTRÉE pour accepter (#34) / *VPS placed at the cursor*
 
-- [ ] Page VPS, un parcours valide → **ADD TO PROGRAM** : on arrive dans EDIT, le bloc est **surligné en orange** à la ligne du curseur, rien n'est encore écrit. *Highlighted preview, nothing written yet.*
-- [ ] Flèches **haut / bas**, **Page haut / bas**, **clic sur une ligne** : le bloc se déplace ; **la machine ne jogge pas** pendant ce temps. *Block moves, no jog.*
-- [ ] **ENTRÉE** (ou ACCEPT) : le bloc est inséré, MEMORY l'a ; **SAVE** l'écrit dans le fichier. *Inserted, SAVE writes it.*
+- [ ] Page VPS, un parcours valide → **ADD TO PROGRAM** : on arrive dans EDIT, **une seule ligne orange « INSERTION ICI »** à la ligne du curseur (pas le code du parcours, #41), rien n'est encore écrit. *One "INSERT HERE" marker line, not the code; nothing written yet.*
+- [ ] Flèches **haut / bas**, **Page haut / bas**, **clic sur une ligne** : la ligne « INSERTION ICI » se déplace ; **la machine ne jogge pas** pendant ce temps. *Marker moves, no jog.*
+- [ ] **ENTRÉE** (ou ACCEPT) : le bloc est inséré à la place de la ligne « INSERTION ICI », MEMORY l'a ; **SAVE** l'écrit dans le fichier. *Inserted at the marker, SAVE writes it.*
 - [ ] Recommencer, puis **RESET** (ou CANCEL) : rien n'est changé. Changer de page pendant le placement : annulé aussi. *Cancelled, text unchanged.*
 - [ ] **ADD TO MDI** avec MDI vide : inséré tout de suite ; avec du texte en MDI : placement comme dans EDIT, départ à la fin. *Empty MDI: direct; otherwise placed.*
 - [ ] Pendant un placement en MDI, **Ctrl+Entrée** lance le MDI (CYCLE START) au lieu d'insérer. *Ctrl+Enter still runs.*

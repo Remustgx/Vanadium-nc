@@ -2904,17 +2904,18 @@ impl App {
         }
     }
 
-    /// Text with the block being placed, and the lines of the block (#34).
+    /// Text with one marker line where the block will go, and that line (#34, #41):
+    /// the block itself can be big, it is written only on ACCEPT.
     fn placing_preview(&self) -> Option<(String, std::ops::Range<usize>)> {
         let p = self.placing.as_ref()?;
         let src = self.place_src(p.target);
-        let (t, n) = vps::insert_block(src, &p.lines, &p.title, p.at);
-        let before = if src.is_empty() { 0 } else { src.split('\n').count() };
-        let len = t.split('\n').count() - before;
-        Some((t, n..n + len))
+        let mut lines: Vec<String> = if src.is_empty() { vec![] } else { src.split('\n').map(str::to_string).collect() };
+        let n = p.at.min(lines.len());
+        lines.insert(n, t!("INSERTION ICI", "INSERT HERE"));
+        Some((lines.join("\n"), n..n + 1))
     }
 
-    /// ENTER: the block goes where it is shown (#34).
+    /// ENTER: the block goes where the marker is (#34).
     fn place_accept(&mut self) {
         let Some(p) = self.placing.take() else { return };
         let at = p.at;
@@ -6884,7 +6885,7 @@ impl App {
     }
 
     /// EDIT / MDI while a VPS block is being placed (#34): the text, read only,
-    /// with the block highlighted where it will go. Arrows / click move it,
+    /// with a highlighted marker line where the block will go (#41). Arrows / click move it,
     /// ENTER accepts, ESC or RESET cancels.
     fn placing_view(&mut self, ui: &mut egui::Ui, a: &mut Acts, font: FontId) {
         let Some((text, block)) = self.placing_preview() else { return };
@@ -6912,6 +6913,12 @@ impl App {
         }
         let mut job = tc::gcode_text_job(&text, font.clone());
         mark_lines(&mut job, &text, &block.clone().collect(), note_fill(NoteLevel::Warn));
+        // the marker in plain white, not colored like G-code words
+        for sec in &mut job.sections {
+            if sec.format.background != Color32::TRANSPARENT {
+                sec.format.color = Color32::WHITE;
+            }
+        }
         // scroll to the block only when it moved, so the wheel still works
         let id = egui::Id::new("placing-at");
         let moved = ui.data(|d| d.get_temp::<usize>(id)) != Some(at);
@@ -10295,8 +10302,12 @@ mod tests {
         act(&mut app, &ctx, UiAct::PlaceMove(1));
         act(&mut app, &ctx, UiAct::PlaceMove(99));
         assert_eq!(app.placing.as_ref().unwrap().at, 3, "bounded at the end");
-        let (_, r) = app.placing_preview().unwrap();
-        assert_eq!(r, 3..6);
+        // #41: one marker line where the block will go, not the block itself (it can be big)
+        let (t, r) = app.placing_preview().unwrap();
+        assert_eq!(r, 3..4);
+        assert_eq!(t, "G21\nG0 X0\nM30\nINSERTION ICI");
+        assert!(!t.contains("G81"), "the code is not shown before ACCEPT");
+        assert_eq!(app.edit.text, "G21\nG0 X0\nM30");
         act(&mut app, &ctx, UiAct::PlaceAt(2));
         act(&mut app, &ctx, UiAct::PlaceAccept);
         assert!(app.placing.is_none());
@@ -10323,6 +10334,10 @@ mod tests {
         // MDI with text: placement, starting at the end
         act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Mdi, "U".into(), vec!["G0 X6".into()]));
         assert_eq!(app.placing.as_ref().unwrap().at, app.mdi.split('\n').count());
+        let (t, r) = app.placing_preview().unwrap();
+        assert_eq!(t.split('\n').nth(r.start), Some("INSERTION ICI"));
+        assert_eq!(r.len(), 1);
+        assert!(!t.contains("G0 X6"));
         act(&mut app, &ctx, UiAct::PlaceCancel);
         assert!(app.placing.is_none() && !app.mdi.contains("G0 X6"));
     }
