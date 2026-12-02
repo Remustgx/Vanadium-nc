@@ -1431,6 +1431,40 @@ mod tests {
         rest[..end].parse().ok()
     }
 
+    /// #48: a hole whose bottom side is drawn as many points on a slight curve (as in
+    /// DXF from drawing software) gets tiny offset join arcs at each point; rounded to
+    /// the program decimals their end was their start, and G2/G3 with the same start and
+    /// end is a full circle of the tool radius that cuts into the part.
+    #[test]
+    fn import_arc_minuscule_pas_un_cercle_complet() {
+        // square 50 with a hole 25 x 15 whose bottom side bends 0.0004 rad at each point
+        let mut e = [line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0)].concat();
+        let bottom = |k: usize| {
+            let x = 12.5 + 2.5 * k as f64;
+            (x, 15.0 - 0.00008 * (x - 25.0).powi(2))
+        };
+        for k in 0..10 {
+            let (a, b) = (bottom(k), bottom(k + 1));
+            e += &line(a.0, a.1, b.0, b.1);
+        }
+        let (l, r) = (bottom(0), bottom(10));
+        e += &[line(r.0, r.1, r.0, 30.0), line(r.0, 30.0, l.0, 30.0), line(l.0, 30.0, l.0, l.1)].concat();
+        let d = imp(&dxf(Some(4), &e));
+        assert_eq!(d.roles, vec![Role::Outside, Role::Inside]);
+        let c = Common { inch: true, tool_dia: 0.25, depth: 0.1, step_z: 0.05, safe_z: 0.2, feed: 30.0, plunge: 10.0, ..common() };
+        for (t, c) in [(import_tpl().scaled(1.0 / 25.4), c), (import_tpl(), common())] {
+            let g = gen_imp(&t, &c, &d);
+            let (mut x, mut y) = (None, None);
+            for l in &g.lines {
+                let (nx, ny) = (word(l, 'X').or(x), word(l, 'Y').or(y));
+                if l.starts_with("G2 ") || l.starts_with("G3 ") {
+                    assert!((nx, ny) != (x, y), "full circle: {l} from X{x:?} Y{y:?}");
+                }
+                (x, y) = (nx, ny);
+            }
+        }
+    }
+
     /// #30: square 50 with a hole Ø 10: offset by the tool radius, hole first and in arcs.
     #[test]
     fn import_decalage_et_ordre() {

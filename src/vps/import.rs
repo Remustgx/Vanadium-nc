@@ -141,7 +141,9 @@ fn write_path(o: &mut Out, c: &Common, path: &[Seg], z: f64, knots: &Knots) {
         if g.len() < 1e-7 {
             return;
         }
-        if g.is_arc() {
+        // an arc whose end rounds to its start would be read as a full circle (#48)
+        let full_circle = o.num(g.b.0) == o.num(o.pos[0]) && o.num(g.b.1) == o.num(o.pos[1]);
+        if g.is_arc() && !full_circle {
             let cc = g.center();
             o.arc(g.bulge > 0.0, g.b.0, g.b.1, Some(zend), cc.0 - g.a.0, cc.1 - g.a.1, c.feed);
         } else {
