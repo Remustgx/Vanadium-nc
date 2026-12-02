@@ -224,14 +224,14 @@ fn write_path(o: &mut Out, c: &Common, path: &[Seg], z: f64, knots: &Knots) {
 }
 
 /// Path lengths of the corners: offset joins (arcs of the tool radius), tangent breaks
-/// over 10°, and the start of the path.
+/// over 30° (a circle drawn with small sides is a curve, not corners), and the start.
 fn corners(path: &[Seg], r: f64) -> Vec<f64> {
     let mut out = vec![0.0];
     let mut s = 0.0;
     for (i, g) in path.iter().enumerate() {
         let prev = &path[(i + path.len() - 1) % path.len()];
         let (t0, t1) = (prev.tangent(1.0), g.tangent(0.0));
-        if (t0.0 * t1.0 + t0.1 * t1.1) < 10f64.to_radians().cos() {
+        if (t0.0 * t1.0 + t0.1 * t1.1) < 30f64.to_radians().cos() {
             out.push(s);
         }
         if g.is_arc() && g.radius() <= r * (1.0 + 1e-6) + 1e-9 {
@@ -709,4 +709,35 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poly(pts: &[P]) -> Vec<Seg> {
+        let mut p = Polyline::new_closed();
+        for &(x, y) in pts {
+            p.add(x, y, 0.0);
+        }
+        segs(&p)
+    }
+
+    /// A circle drawn as a 33-sided polygon (11° per vertex, like the DXF wheels) is a
+    /// curve, not 33 corners: its tabs find room. A square keeps its 4 corners.
+    #[test]
+    fn attaches_sur_cercle_a_facettes() {
+        let n = 33;
+        let circle: Vec<P> = (0..n).map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / n as f64;
+            (60.0 * a.cos(), 60.0 * a.sin())
+        }).collect();
+        let path = poly(&circle);
+        let (placed, missing) = place_tabs(&path, 2, 9.85, 13.7, 3.175);
+        assert!(missing.is_empty(), "tabs missing {missing:?}");
+        assert_eq!(placed.len(), 2);
+        let square = poly(&[(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (0.0, 50.0)]);
+        // start of the path + the 4 corners (the start is a corner here)
+        assert_eq!(corners(&square, 3.175).len(), 5);
+    }
 }
