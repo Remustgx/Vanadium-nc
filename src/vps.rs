@@ -1419,6 +1419,29 @@ mod tests {
         generate_with(t, c, Some(d)).unwrap_or_else(|e| panic!("{e}"))
     }
 
+    /// The program with its lead-in / lead-out arcs (#47) turned into rapids, so the
+    /// feed moves are the contour toolpath alone: the arc right after a plunge (a feed
+    /// move in Z only) and the arc right before a rapid up.
+    fn without_leads(g: &Generated) -> Generated {
+        let only_z = |l: &str| l.contains('Z') && !l.contains('X') && !l.contains('Y');
+        let arc = |l: &str| l.starts_with("G2") || l.starts_with("G3");
+        let as_rapid = |l: &str| format!("G0 X{} Y{}", word(l, 'X').unwrap(), word(l, 'Y').unwrap());
+        let mut lines = g.lines.clone();
+        for k in 1..lines.len() {
+            let (prev, cur) = (g.lines[k - 1].as_str(), g.lines[k].as_str());
+            let plunge = only_z(prev) && !prev.starts_with("G0");
+            let retract = g.lines.get(k + 1).is_some_and(|n| n.starts_with("G0") && only_z(n));
+            if arc(cur) && (plunge || retract) {
+                lines[k] = as_rapid(cur);
+            }
+        }
+        Generated { lines, warnings: g.warnings.clone() }
+    }
+
+    fn gen_path(t: &Template, c: &Common, d: &Imported) -> Generated {
+        without_leads(&gen_imp(t, c, d))
+    }
+
     /// Lines of each "(CONTOUR n ROLE)" section, in program order.
     fn sections(g: &Generated) -> Vec<(String, Vec<String>)> {
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
@@ -1476,7 +1499,7 @@ mod tests {
     /// #30: square 50 with a hole Ø 10: offset by the tool radius, hole first and in arcs.
     #[test]
     fn import_decalage_et_ordre() {
-        let g = gen_imp(&import_tpl(), &common(), &square_hole());
+        let g = gen_path(&import_tpl(), &common(), &square_hole());
         let (mn, mx) = feed_box(&g, -3.0);
         assert!(close(mn[0], -3.0) && close(mn[1], -3.0) && close(mx[0], 53.0) && close(mx[1], 53.0), "{mn:?} {mx:?}");
         let s = sections(&g);
@@ -1508,12 +1531,12 @@ mod tests {
     #[test]
     fn exterieur_en_g2_interieur_en_g3() {
         let c = Common { climb: false, ..common() };
-        let s = sections(&gen_imp(&import_tpl(), &c, &square_hole()));
+        let s = sections(&gen_path(&import_tpl(), &c, &square_hole()));
         assert!(s[0].1.iter().any(|l| l.starts_with("G2")) && !s[0].1.iter().any(|l| l.starts_with("G3")));
         assert!(s[1].1.iter().any(|l| l.starts_with("G3")) && !s[1].1.iter().any(|l| l.starts_with("G2")));
         let disc = imp(&dxf(Some(4), &circle(0.0, 0.0, 20.0)));
         assert_eq!(disc.roles, vec![Role::Outside]);
-        let g = gen_imp(&import_tpl(), &common(), &disc);
+        let g = gen_path(&import_tpl(), &common(), &disc);
         let arcs: Vec<&String> = g.lines.iter().filter(|l| l.starts_with("G2") || l.starts_with("G3")).collect();
         assert!(!arcs.is_empty() && arcs.iter().all(|l| l.starts_with("G2")), "{arcs:?}");
         let (mn, mx) = feed_box(&g, -3.0);
@@ -1525,16 +1548,16 @@ mod tests {
     fn import_unites() {
         let e = [line(0.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 2.0, 2.0), line(2.0, 2.0, 0.0, 2.0), line(0.0, 2.0, 0.0, 0.0)].concat();
         let d = imp(&dxf(Some(1), &e));
-        let (mn, mx) = feed_box(&gen_imp(&import_tpl(), &common(), &d), -3.0);
+        let (mn, mx) = feed_box(&gen_path(&import_tpl(), &common(), &d), -3.0);
         assert!(close(mx[0] - mn[0], 50.8 + 6.0), "{mn:?} {mx:?}");
         let mut d = square_hole();
         d.unit = dr::Unit::Cm;
-        let (mn, mx) = feed_box(&gen_imp(&import_tpl(), &common(), &d), -3.0);
+        let (mn, mx) = feed_box(&gen_path(&import_tpl(), &common(), &d), -3.0);
         assert!(close(mx[0] - mn[0], 506.0), "{mn:?} {mx:?}");
         // inch program, mm drawing
         let c = Common { inch: true, tool_dia: 0.25, depth: 0.1, step_z: 0.05, safe_z: 0.2, feed: 30.0, plunge: 10.0, ..common() };
         let t = import_tpl().scaled(1.0 / 25.4);
-        let g = gen_imp(&t, &c, &square_hole());
+        let g = gen_path(&t, &c, &square_hole());
         let an = gcode::analyze(&clean(&g), 3000.0);
         // analyze works in mm
         assert!((an.max[0] - an.min[0] - (50.0 + 6.35)).abs() < 0.01, "{:?} {:?}", an.min, an.max);
@@ -1549,7 +1572,7 @@ mod tests {
                 _ => unreachable!(),
             };
             let (x0, y0) = rect_origin(a, 100.0, 200.0, 50.0, 50.0);
-            let (mn, mx) = feed_box(&gen_imp(&t, &common(), &square_hole()), -3.0);
+            let (mn, mx) = feed_box(&gen_path(&t, &common(), &square_hole()), -3.0);
             assert!(close(mn[0], x0 - 3.0) && close(mn[1], y0 - 3.0) && close(mx[0], x0 + 53.0) && close(mx[1], y0 + 53.0), "{a:?} {mn:?} {mx:?}");
         }
     }
@@ -1910,6 +1933,163 @@ mod tests {
         let g = gen_imp(&with_tabs(4, TabShape::Rect), &common(), &d);
         let an = gcode::analyze(&clean(&g), 3000.0);
         assert!(!an.segs.iter().any(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4), "no climb in a pocket");
+    }
+
+    /// One move of a program: G word, start, end, arc center (XY).
+    #[derive(Debug, Clone, Copy)]
+    struct Mv {
+        g: u8,
+        a: [f64; 3],
+        b: [f64; 3],
+        c: Option<(f64, f64)>,
+    }
+
+    /// The moves of a program in order (motion is modal).
+    fn moves(g: &Generated) -> Vec<Mv> {
+        let (mut pos, mut modal, mut out) = ([0.0f64; 3], 0u8, Vec::new());
+        // G53 moves are in machine coordinates: left out
+        for l in clean(g).into_iter().filter(|l| !l.contains("G53")) {
+            if let Some(m) = ["G0", "G1", "G2", "G3"].iter().position(|w| l.starts_with(w) && !l[w.len()..].starts_with(|ch: char| ch.is_ascii_digit())) {
+                modal = m as u8;
+            }
+            let mut b = pos;
+            for (k, w) in ['X', 'Y', 'Z'].iter().enumerate() {
+                if let Some(v) = word(&l, *w) {
+                    b[k] = v;
+                }
+            }
+            if b == pos {
+                continue;
+            }
+            let c = (modal >= 2).then(|| (pos[0] + word(&l, 'I').unwrap_or(0.0), pos[1] + word(&l, 'J').unwrap_or(0.0)));
+            out.push(Mv { g: modal, a: pos, b, c });
+            pos = b;
+        }
+        out
+    }
+
+    /// Lead-in and lead-out (#47) of every pass: plunge at the entry point, a quarter arc of
+    /// radius `rho` tangent to the path, the path, a quarter arc tangent leaving it, then a
+    /// rapid up. Returns the plunge points.
+    fn check_leads(mv: &[Mv], rho: f64) -> Vec<(f64, f64)> {
+        let mut plunges = vec![];
+        for k in 0..mv.len() {
+            let m = mv[k];
+            let z_only = m.a[0] == m.b[0] && m.a[1] == m.b[1];
+            if m.g == 1 && z_only && m.b[2] < m.a[2] && m.b[2] < -1e-6 && mv[k + 1].g >= 2 {
+                plunges.push((m.b[0], m.b[1]));
+                let (arc, next) = (mv[k + 1], mv[k + 2]);
+                let c = arc.c.unwrap();
+                assert!(((arc.a[0] - c.0).hypot(arc.a[1] - c.1) - rho).abs() < 2e-3, "lead-in radius {arc:?}");
+                let (rx, ry) = (arc.b[0] - c.0, arc.b[1] - c.1);
+                let (dx, dy) = (next.b[0] - next.a[0], next.b[1] - next.a[1]);
+                assert!((rx * dx + ry * dy).abs() / dx.hypot(dy) < 2e-3, "lead-in tangent to the path: {arc:?} then {next:?}");
+            }
+            if m.g == 0 && z_only && m.b[2] > m.a[2] && m.a[2] < -1e-6 {
+                let (arc, prev) = (mv[k - 1], mv[k - 2]);
+                assert!(arc.g >= 2, "a lead-out arc before the rapid up: {arc:?}");
+                let c = arc.c.unwrap();
+                assert!(((arc.a[0] - c.0).hypot(arc.a[1] - c.1) - rho).abs() < 2e-3, "lead-out radius {arc:?}");
+                let (rx, ry) = (arc.a[0] - c.0, arc.a[1] - c.1);
+                let (dx, dy) = (prev.b[0] - prev.a[0], prev.b[1] - prev.a[1]);
+                assert!((rx * dx + ry * dy).abs() / dx.hypot(dy) < 2e-3, "lead-out tangent to the path: {prev:?} then {arc:?}");
+            }
+        }
+        plunges
+    }
+
+    /// Distance from a point to the outline of the square [lo, hi]², negative inside.
+    fn sq_dist(x: f64, y: f64, lo: f64, hi: f64) -> f64 {
+        let (dx, dy) = ((lo - x).max(x - hi), (lo - y).max(y - hi));
+        if dx > 0.0 || dy > 0.0 {
+            dx.max(0.0).hypot(dy.max(0.0))
+        } else {
+            dx.max(dy)
+        }
+    }
+
+    /// Every feed point below the top in the given sections (arcs sampled).
+    fn cut_points(g: &Generated, sect: &str) -> Vec<(f64, f64)> {
+        let mut inside = false;
+        let mut mine = vec![];
+        for l in &g.lines {
+            if l.starts_with("(CONTOUR") {
+                inside = l.starts_with(sect);
+            }
+            mine.push(inside);
+        }
+        let an = gcode::analyze(&clean(g), 3000.0);
+        let line = |s: &gcode::Seg| mine.get(s.line as usize) == Some(&true);
+        let pts: Vec<(f64, f64)> = an.segs.iter().filter(|s| !s.rapid && s.a[2].min(s.b[2]) < -1e-3 && line(s)).flat_map(|s| [s.a, s.b]).map(|p| (p[0] as f64, p[1] as f64)).collect();
+        assert!(!pts.is_empty(), "no cut in {sect}");
+        pts
+    }
+
+    /// #47: OUTSIDE square: tangent arc lead-in / lead-out of the tool radius, plunge
+    /// outside the part, nothing cut closer than the tool radius.
+    #[test]
+    fn entree_sortie_tangentes_exterieur() {
+        for climb in [true, false] {
+            let d = imp(&dxf(Some(4), &square(0.0, 0.0, 50.0)));
+            let c = Common { climb, ..common() };
+            let g = gen_imp(&import_tpl(), &c, &d);
+            let pl = check_leads(&moves(&g), 3.0);
+            assert_eq!(pl.len(), 3, "one plunge per pass, at the entry: {}", g.text());
+            for (x, y) in pl {
+                assert!(sq_dist(x, y, 0.0, 50.0) > 3.0 + 2.9, "climb {climb}: plunge ({x}, {y}) on the path");
+            }
+            for (x, y) in cut_points(&g, "(CONTOUR") {
+                assert!(sq_dist(x, y, 0.0, 50.0) >= 3.0 - 1e-3, "climb {climb}: cuts the part at ({x}, {y})");
+            }
+            assert!(!g.warnings.iter().any(|w| w.contains("entrée")), "{:?}", g.warnings);
+        }
+    }
+
+    /// #47: INSIDE square hole: the leads stay in the hole (the scrap), the tabs too.
+    #[test]
+    fn entree_sortie_interieur() {
+        let (mut d, _, i) = plate_square_hole();
+        d.tabs[i - 1] = 2;
+        let g = gen_imp(&with_tabs(4, TabShape::Trapezoid), &common(), &d);
+        let mv = moves(&g);
+        let pl = check_leads(&mv, 3.0);
+        assert_eq!(pl.len(), 6, "3 passes of the hole, 3 of the plate");
+        assert!(pl.iter().filter(|p| sq_dist(p.0, p.1, 30.0, 70.0) < -(3.0 + 2.9)).count() == 3, "entry of the hole well inside: {pl:?}");
+        for (x, y) in cut_points(&g, &format!("(CONTOUR {i} ")) {
+            assert!(sq_dist(x, y, 30.0, 70.0) <= -3.0 + 1e-3, "cuts outside the hole at ({x}, {y})");
+        }
+    }
+
+    /// #47: a small hole gets a smaller lead arc; too small: no arc, plunge on the path and a note.
+    #[test]
+    fn entree_petit_trou() {
+        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 4.0)].concat()));
+        let hole = d.roles.iter().position(|r| *r == Role::Inside).unwrap() + 1;
+        let g = gen_imp(&import_tpl(), &common(), &d);
+        let mv = moves(&g);
+        // the arcs right after the plunges of the hole: radius under 1 (path radius 1)
+        let hole_leads: Vec<f64> = mv
+            .windows(2)
+            .filter(|w| w[0].g == 1 && w[0].a[0] == w[0].b[0] && w[0].a[1] == w[0].b[1] && w[0].b[2] < w[0].a[2] && w[1].g >= 2)
+            .map(|w| {
+                let c = w[1].c.unwrap();
+                (w[1].a[0] - c.0).hypot(w[1].a[1] - c.1)
+            })
+            .filter(|r| *r < 2.9)
+            .collect();
+        assert_eq!(hole_leads.len(), 3, "smaller lead arcs in the hole: {}", g.text());
+        assert!(hole_leads.iter().all(|r| *r > 0.1 && *r <= 1.0 + 1e-3), "{hole_leads:?}");
+        for (x, y) in cut_points(&g, &format!("(CONTOUR {hole} ")) {
+            assert!((x - 25.0).hypot(y - 25.0) <= 1.0 + 1e-3, "cuts the hole wall at ({x}, {y})");
+        }
+        assert!(!g.warnings.iter().any(|w| w.contains("entrée")), "{:?}", g.warnings);
+        // Ø 6.5 with a tool Ø 6: no room for an arc
+        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 3.25)].concat()));
+        let g = gen_imp(&import_tpl(), &common(), &d);
+        assert!(g.warnings.iter().any(|w| w.contains(&format!("contour {hole}")) && w.contains("entrée")), "{:?}", g.warnings);
+        for (x, y) in cut_points(&g, &format!("(CONTOUR {hole} ")) {
+            assert!((x - 25.0).hypot(y - 25.0) <= 0.25 + 1e-3, "cuts the hole wall at ({x}, {y})");
+        }
     }
 
     #[test]
