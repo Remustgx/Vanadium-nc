@@ -90,7 +90,7 @@ Each "it works" report adds a row to this table.
 - Program check against what the controller can run; drilling cycles G73/G81–G89 emulated on GRBL 1.1.
 - POWER UP homing window, JOG page with OPERATOR / WORK / MACHINE positions, handwheel and GO TO corners.
 - VPS: probing cycles and toolpath templates (pockets, contours, facing, drilling) with sketch and 3D preview.
-- Tool table, M6 and probing macros, steps/mm and squaring calibration, editable shortcuts.
+- Tool table, M6, probing and machine warm-up macros, steps/mm and squaring calibration, editable shortcuts.
 - REPORT window: bugs and feature requests sent straight to GitHub with screenshots.
 
 Software to drive a GRBL 1.1 / grblHAL CNC milling machine from Linux, with an interface inspired by industrial machining-center controls, designed for a **touch screen** (40 px and larger targets, on-screen numeric keypad, no F keys).
@@ -159,7 +159,7 @@ assets/          VANADIUM NC logos, icons and banners (dark, light, mono)
 | TOOL | Ctrl+6 | Tool table (diameter, teeth, material, H) and TOOL OFFSET MEASURE |
 | VPS | Ctrl+7 | a) Probing (2-pass probing cycles). b) Toolpaths: templates that generate G-code for GRBL (GENERATE TO MDI; TO LIST PROG, which saves it in the machine folder; INSERT AT Ln (cursor line) / INSERT BEFORE M30, which adds it to the MEMORY program in EDIT, without its M30, then SAVE) |
 | LIST PROG | Ctrl+8 | **The only way programs come in.** Machine folder (`~/grbl-programmes`): NEW, COPY IN / COPY OUT (USB stick), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
-| MACHINE | Ctrl+9 | **CALIBRATION**: steps per mm motor by motor (axes with 1 or 2 motors, like gSender) and 3-point X/Y squaring (offset to correct over the gantry width). **MACROS**: editable M6, PROBE START and PROBE END; editable M6 macro (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, SYNC / PROMPT / MSG lines, saved in `macros/m6.nc`) and probing previews. **PARAMETERS**: every `$` of the board (axes 4-5 named from `$I`, grblHAL settings) and value checks (2 motors of one axis that differ, $30...). **SETTING** (software settings, language, shortcuts), **ALARMS**, **CURRENT COMMANDS** |
+| MACHINE | Ctrl+9 | **CALIBRATION**: steps per mm motor by motor (axes with 1 or 2 motors, like gSender) and 3-point X/Y squaring (offset to correct over the gantry width). **MACROS**: editable M6, PROBE START, PROBE END and WARM-UP (machine warm-up offered at CYCLE START after some hours without spindle, ON/OFF in SETTING; spindle steps by default, axis moves allowed once ZERO RET is done); editable M6 macro (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, SYNC / PROMPT / MSG lines, saved in `macros/m6.nc`) and probing previews. **PARAMETERS**: every `$` of the board (axes 4-5 named from `$I`, grblHAL settings) and value checks (2 motors of one axis that differ, $30...). **SETTING** (software settings, language, shortcuts), **ALARMS**, **CURRENT COMMANDS** |
 
 ## VPS: toolpaths
 Templates: facing (zigzag), rectangular pocket (corner or center, corner radius), circular pocket (helical entry), rectangle and circle contour (inside / outside), slot A → B, grid drilling and bolt circle (simple or peck).

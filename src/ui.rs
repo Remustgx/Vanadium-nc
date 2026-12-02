@@ -396,17 +396,18 @@ impl Default for Calib {
 /// Macro shown in MACHINE > MACROS.
 #[derive(Clone, Copy, PartialEq)]
 enum MacroSel {
-    /// Editable text macro: "m6", "probe_start", "probe_end".
+    /// Editable text macro: "m6", "probe_start", "probe_end", "warmup".
     Edit(&'static str),
     Probe(ProbeKind),
 }
 
 /// Editable text macros: (id = file name, title, default text).
 #[allow(clippy::type_complexity)] // a plain table: a type alias would only hide it
-const EDIT_MACROS: [(&str, &str, fn() -> String); 3] = [
+const EDIT_MACROS: [(&str, &str, fn() -> String); 4] = [
     ("m6", "M6  TOOL CHANGE", routines::m6_default),
     ("probe_start", "PROBE START", routines::probe_start_default),
     ("probe_end", "PROBE END", routines::probe_end_default),
+    ("warmup", "WARM-UP", routines::warmup_default),
 ];
 
 fn macro_default(id: &str) -> String {
@@ -1129,7 +1130,7 @@ enum ConfirmAct {
     PauseReturn(Vec<String>),
     ResetCounter(Counter),
     ClearHistory,
-    /// Spindle warm-up: CONFIRM = run it, SKIP = noted (not asked again), CANCEL = nothing;
+    /// Machine warm-up (WARM-UP macro): CONFIRM = run it, SKIP = noted (not asked again), CANCEL = nothing;
     /// the program never starts by itself: CYCLE START again (#42).
     Warmup,
     /// M6 to a worn tool: OK = go on, cancel = stop the program.
@@ -1533,8 +1534,8 @@ pub struct App {
     hist_sel: Option<usize>,
     /// Maintenance banner closed by the operator (shown again after the next program).
     maint_hidden: bool,
-    /// Spindle warm-up running: start and its steps (rpm, seconds); skipped this session.
-    warmup: Option<(Instant, Vec<(f64, f64)>)>,
+    /// Machine warm-up running: start and the total of its dwells (s); skipped this session.
+    warmup: Option<(Instant, f64)>,
     warmup_skipped: bool,
 
     prog: Option<Prog>,
@@ -2433,17 +2434,26 @@ impl App {
                 let h = self.settings.warmup_after_h;
                 let steps = self.warmup_steps();
                 let mut text = t!(
-                    "La broche n'a pas tourné depuis plus de {h} h.\nRéchauffer avant d'usiner ?\n\n",
-                    "The spindle has not turned for more than {h} h.\nWarm it up before machining?\n\n"
+                    "La broche n'a pas tourné depuis plus de {h} h.\nRéchauffer la machine avant d'usiner ?\nMacro WARM-UP (MACHINE › MACROS) :\n\n",
+                    "The spindle has not turned for more than {h} h.\nWarm up the machine before machining?\nWARM-UP macro (MACHINE › MACROS):\n\n"
                 );
-                for (rpm, secs) in &steps {
-                    text += &t!("    S{rpm:.0}  pendant {}\n", "    S{rpm:.0}  for {}\n", fmt_secs(*secs));
+                for st in steps.iter().take(14) {
+                    text += &format!("    {}\n", routines::step_text(st));
                 }
-                text += &t!(
-                    "\nBroche seulement, aucun mouvement d'axe.\n⚠ Aucun outil en contact, porte fermée.",
-                    "\nSpindle only, no axis move.\n⚠ No tool touching anything, door closed."
-                );
-                self.confirm = Some(Confirm { title: t!("Réchauffement de la broche", "Spindle warm-up"), text, action: ConfirmAct::Warmup });
+                if steps.len() > 14 {
+                    text += "    …\n";
+                }
+                if let Some(w) = self.warmup_refusal() {
+                    text += &format!("\n⚠ {w}");
+                } else if routines::has_axis_move(&steps) {
+                    text += &t!("\n⚠ La macro déplace les axes : zone dégagée, porte fermée.", "\n⚠ The macro moves the axes: area clear, door closed.");
+                } else {
+                    text += &t!(
+                        "\nBroche seulement, aucun mouvement d'axe.\n⚠ Aucun outil en contact, porte fermée.",
+                        "\nSpindle only, no axis move.\n⚠ No tool touching anything, door closed."
+                    );
+                }
+                self.confirm = Some(Confirm { title: t!("Réchauffement machine", "Machine warm-up"), text, action: ConfirmAct::Warmup });
                 return;
             }
             if let Some(w) = self.limit_check_dz(self.pending_dry.unwrap_or(0.0)) {
@@ -2853,31 +2863,27 @@ impl App {
         }
     }
 
-    /// Warm-up proposed before CYCLE START after `warmup_after_h` hours without spindle.
+    /// Warm-up proposed before CYCLE START when on, after `warmup_after_h` hours without spindle.
     fn warmup_needed(&self) -> bool {
         let h = self.settings.warmup_after_h;
         let idle = (crate::shop::unix_now() - self.shop.last_spindle) as f64;
-        h > 0.0 && !self.warmup_skipped && self.settings.spindle_max > 0.0 && idle > h * 3600.0
+        self.settings.warmup_on && h > 0.0 && !self.warmup_skipped && self.settings.spindle_max > 0.0 && idle > h * 3600.0
     }
 
-    /// Steps of the warm-up: 25, 50, 75, 100 % of the max speed, `warmup_step_min` each.
-    fn warmup_steps(&self) -> Vec<(f64, f64)> {
-        let max = self.settings.spindle_max;
-        let secs = self.settings.warmup_step_min * 60.0;
-        [0.25, 0.5, 0.75, 1.0].iter().map(|p| ((max * p).round(), secs)).collect()
+    /// Steps of the WARM-UP macro (MACHINE > MACROS) with today's settings.
+    fn warmup_steps(&self) -> Vec<Step> {
+        let v = routines::WarmupVars { smax: self.settings.spindle_max, step_s: self.settings.warmup_step_min * 60.0, safe_z: self.settings.safe_z };
+        routines::warmup_macro(&self.macro_text("warmup"), &v)
     }
 
-    /// The warm-up as a routine: spindle words and dwells only, never an axis word.
-    fn warmup_routine(steps: &[(f64, f64)]) -> Vec<Step> {
-        let mut v = Vec::new();
-        for (rpm, secs) in steps {
-            v.push(Step::G(format!("S{rpm:.0}M3")));
-            v.push(Step::G(format!("G4P{secs:.1}")));
-        }
-        v.push(Step::G("M5".into()));
-        v.push(Step::Sync);
-        v.push(Step::Msg(t!("Réchauffement de la broche terminé", "Spindle warm-up finished")));
-        v
+    /// Why the warm-up can't run: an axis move without ZERO RET ($H) since power-up, like GO TO.
+    fn warmup_refusal(&self) -> Option<String> {
+        (!self.homed && routines::has_axis_move(&self.warmup_steps())).then(|| {
+            t!(
+                "La macro WARM-UP déplace les axes : fais ZERO RET ($H) d'abord (position machine inconnue). CONFIRM refusé ; SKIP pour usiner sans réchauffement.",
+                "The WARM-UP macro moves the axes: do ZERO RET ($H) first (machine position unknown). CONFIRM refused; SKIP to machine without warm-up."
+            )
+        })
     }
 
     /// Maintenance due to show: never while a program runs, not after LATER
@@ -3846,11 +3852,17 @@ impl App {
                                 ConfirmAct::Warmup => {
                                     // the DRY RUN is asked again after the warm-up
                                     self.pending_dry = None;
-                                    let steps = self.warmup_steps();
-                                    self.hist("BROCHE", 0, t!("Réchauffement lancé", "Warm-up started"));
-                                    self.start_routine(t!("RÉCHAUFFEMENT BROCHE", "SPINDLE WARM-UP"), Self::warmup_routine(&steps), false);
-                                    if self.routine.is_some() {
-                                        self.warmup = Some((Instant::now(), steps));
+                                    if let Some(w) = self.warmup_refusal() {
+                                        self.log(format!("[{w}]"));
+                                        self.hist("MACHINE", 0, w);
+                                    } else {
+                                        let steps = self.warmup_steps();
+                                        let total = routines::dwell_total(&steps);
+                                        self.hist("MACHINE", 0, t!("Réchauffement machine lancé", "Machine warm-up started"));
+                                        self.start_routine(t!("RÉCHAUFFEMENT MACHINE", "MACHINE WARM-UP"), steps, false);
+                                        if self.routine.is_some() {
+                                            self.warmup = Some((Instant::now(), total));
+                                        }
                                     }
                                 }
                                 ConfirmAct::WornTool { tool, line } => {
@@ -4008,7 +4020,7 @@ impl App {
                 UiAct::WarmupSkip => {
                     self.confirm = None;
                     self.warmup_skipped = true;
-                    self.hist("BROCHE", 0, t!("Réchauffement ignoré par l'opérateur", "Warm-up skipped by the operator"));
+                    self.hist("MACHINE", 0, t!("Réchauffement machine ignoré par l'opérateur", "Machine warm-up skipped by the operator"));
                     // like after the warm-up: CYCLE START again starts the program (#42)
                     self.pending_dry = None;
                 }
@@ -5611,18 +5623,14 @@ impl App {
                     if let Some(Wait::Prompt(m)) = self.routine.as_ref().map(|r| &r.wait) {
                         ui.label(white(m.clone(), 22.0));
                     }
-                    if let Some((t0, steps)) = &self.warmup {
+                    if let Some((t0, total)) = self.warmup {
+                        // remaining time from the G4 dwells of the macro (axis moves not counted)
                         let el = t0.elapsed().as_secs_f64();
-                        let total: f64 = steps.iter().map(|s| s.1).sum();
-                        let mut acc = 0.0;
-                        let k = steps
-                            .iter()
-                            .position(|s| {
-                                acc += s.1;
-                                el < acc
-                            })
-                            .unwrap_or(steps.len().saturating_sub(1));
-                        let w = t!("Palier {} / {} : S{:.0}  ·  reste {}", "Step {} / {}: S{:.0}  ·  {} left", k + 1, steps.len(), steps.get(k).map_or(0.0, |s| s.0), fmt_secs((total - el).max(0.0)));
+                        let w = if total > 0.0 {
+                            t!("Réchauffement machine  ·  reste ≈ {}", "Machine warm-up  ·  ≈ {} left", fmt_secs((total - el).max(0.0)))
+                        } else {
+                            t!("Réchauffement machine  ·  {}", "Machine warm-up  ·  {}", fmt_secs(el))
+                        };
                         ui.label(white(w, 16.0));
                     }
                     if tc::btn(ui, "CANCEL (RESET)", vec2(170.0, 42.0), RED, true).clicked() {
@@ -7860,10 +7868,16 @@ impl App {
                 ui.add_enabled(native, egui::Checkbox::new(&mut s.m6_native, t!("M6 natif (sinon VANADIUM fait le changement)", "Native M6 (otherwise VANADIUM does the change)")))
                     .on_disabled_hover_text(t!("Ce contrôleur n'annonce pas de changement d'outil (TC)", "This controller does not report a tool change (TC)"));
                 ui.end_row();
-                ui.label(t!("Réchauffement broche après (h sans broche, 0 = jamais)", "Spindle warm-up after (h without spindle, 0 = never)"));
-                tc::num_field(ui, &mut s.warmup_after_h, &NumSpec::new(&t!("Réchauffement après (h)", "Warm-up after (h)"), 1).range(0.0, 1000.0).suffix("h"));
+                ui.label(t!("Proposer le réchauffement machine (macro WARM-UP)", "Offer the machine warm-up (WARM-UP macro)"));
+                ui.horizontal(|ui| {
+                    tc::choice(ui, &mut s.warmup_on, true, "ON", vec2(90.0, 40.0));
+                    tc::choice(ui, &mut s.warmup_on, false, "OFF", vec2(90.0, 40.0));
+                });
                 ui.end_row();
-                ui.label(t!("Réchauffement : durée par palier (25/50/75/100 %)", "Warm-up: time per step (25/50/75/100 %)"));
+                ui.label(t!("Réchauffement proposé après (h sans broche)", "Warm-up offered after (h without spindle)"));
+                tc::num_field(ui, &mut s.warmup_after_h, &NumSpec::new(&t!("Réchauffement après (h)", "Warm-up after (h)"), 1).range(0.1, 1000.0).suffix("h"));
+                ui.end_row();
+                ui.label(t!("Réchauffement : durée par palier ({{STEP_S}})", "Warm-up: time per step ({{STEP_S}})"));
                 tc::num_field(ui, &mut s.warmup_step_min, &NumSpec::new(&t!("Durée par palier (min)", "Time per step (min)"), 1).range(0.1, 60.0).suffix("min"));
                 ui.end_row();
                 ui.label(t!("Retour de pause : dégagement Z", "Pause return: Z clearance"));
@@ -8338,6 +8352,10 @@ impl App {
                     let v = routines::M6Vars { tool: t, h, desc: &desc, tc: self.settings.tc_pos, safe_z: self.settings.safe_z };
                     routines::tool_change_macro(&self.macros["m6"].0, &v, true)
                 }
+                MacroSel::Edit("warmup") => {
+                    let v = routines::WarmupVars { smax: self.settings.spindle_max, step_s: self.settings.warmup_step_min * 60.0, safe_z: self.settings.safe_z };
+                    routines::warmup_macro(&self.macros["warmup"].0, &v)
+                }
                 MacroSel::Edit(id) => {
                     let p = self.settings.probe.clone();
                     routines::probe_with_macros(&self.macros[id].0, "", vec![], &p)
@@ -8363,6 +8381,11 @@ impl App {
                         t!(
                             "Variables : {{T}} outil, {{H}} longueur, {{DESC}} description, {{TC_X}} {{TC_Y}} {{TC_Z}} position de changement (SETTING, machine mm), {{SAFE_Z}}.\nLignes spéciales : SYNC (attendre la fin des mouvements), PROMPT texte (attendre CYCLE START), MSG texte.\nAprès la macro, le logiciel applique la longueur H (G43.1), note l'outil et reprend le programme.",
                             "Variables: {{T}} tool, {{H}} length, {{DESC}} description, {{TC_X}} {{TC_Y}} {{TC_Z}} tool change position (SETTING, machine mm), {{SAFE_Z}}.\nSpecial lines: SYNC (wait for motion to finish), PROMPT text (wait for CYCLE START), MSG text.\nAfter the macro, the software applies the length H (G43.1), records the tool and resumes the program."
+                        )
+                    } else if id == "warmup" {
+                        t!(
+                            "Proposée au CYCLE START après le délai sans broche (SETTING). Variables : {{S25}} {{S50}} {{S75}} {{S100}} {{SMAX}} vitesses broche (tr/min, % de la vitesse max), {{STEP_S}} durée d'un palier (s), {{SAFE_Z}}.\nLignes spéciales : SYNC, PROMPT texte (attendre CYCLE START), MSG texte.\nMouvements d'axes permis : ils exigent ZERO RET ($H) depuis la mise sous tension. Après la chauffe, réappuyer CYCLE START.",
+                            "Offered at CYCLE START after the delay without spindle (SETTING). Variables: {{S25}} {{S50}} {{S75}} {{S100}} {{SMAX}} spindle speeds (rpm, % of max speed), {{STEP_S}} time per step (s), {{SAFE_Z}}.\nSpecial lines: SYNC, PROMPT text (wait for CYCLE START), MSG text.\nAxis moves allowed: they need ZERO RET ($H) since power-up. After the warm-up, press CYCLE START again."
                         )
                     } else {
                         t!(
@@ -9421,6 +9444,8 @@ impl App {
             }
         }
 
+        // warm-up refused (axis move without ZERO RET): CONFIRM off, SKIP still there
+        let warm_ok = !matches!(self.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::Warmup)) || self.warmup_refusal().is_none();
         if let Some(cf) = &self.confirm {
             let mut res: Option<bool> = None;
             egui::Window::new(RichText::new(cf.title.clone()).size(18.0).strong())
@@ -9431,7 +9456,7 @@ impl App {
                     ui.label(RichText::new(&cf.text).monospace());
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if tc::btn(ui, "CONFIRM", vec2(170.0, 54.0), GREEN, true).clicked() {
+                        if tc::btn(ui, "CONFIRM", vec2(170.0, 54.0), GREEN, warm_ok).clicked() {
                             res = Some(true);
                         }
                         if matches!(cf.action, ConfirmAct::Warmup) && tc::btn(ui, "SKIP", vec2(130.0, 54.0), AMBER, true).clicked() {
@@ -9456,7 +9481,7 @@ mod tests {
     fn test_app() -> App {
         // French like the other tests (the language is global); no warm-up proposal
         // (the tests that need it switch it on)
-        App::build(config::Settings { english: false, warmup_after_h: 0.0, ..Default::default() }, vec![])
+        App::build(config::Settings { english: false, warmup_on: false, ..Default::default() }, vec![])
     }
 
     fn ret() -> PauseReturn {
@@ -10165,24 +10190,26 @@ mod tests {
         assert!(app.history.iter().any(|h| h.kind == "ENTRETIEN"));
     }
 
-    /// Warm-up: proposed after the delay without spindle, right steps, spindle only
-    /// (no axis move), cancel with RESET; SKIP is noted, CYCLE START again starts the program.
+    /// Machine warm-up (#51): proposed after the delay without spindle, default WARM-UP macro
+    /// (spindle only, no axis move), cancel with RESET; SKIP is noted, CYCLE START again starts the program.
     #[test]
-    fn rechauffement_broche() {
+    fn rechauffement_machine() {
         let ctx = egui::Context::default();
         let mut app = sim_app(&ctx, "G21 G91\nG1 X1 F3000\nG1 X-1\nM30");
+        app.settings.warmup_on = true;
         app.settings.warmup_after_h = 4.0;
         app.settings.warmup_step_min = 0.01; // 0.6 s per step for the test
         app.settings.spindle_max = 24000.0;
         app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
         assert!(app.warmup_needed());
         let steps = app.warmup_steps();
-        assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), vec![6000.0, 12000.0, 18000.0, 24000.0]);
-        for st in App::warmup_routine(&steps) {
-            if let Step::G(l) = st {
-                assert!(!gcode::words(&gcode::clean_line(&l)).iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C')), "axis word in {l}");
-            }
-        }
+        let g: Vec<String> = steps.iter().filter_map(|s| if let Step::G(l) = s { Some(l.clone()) } else { None }).collect();
+        assert_eq!(g, ["S6000M3", "G4P0.6", "S12000M3", "G4P0.6", "S18000M3", "G4P0.6", "S24000M3", "G4P0.6", "M5"]);
+        assert!(!routines::has_axis_move(&steps));
+        // OFF: never proposed
+        app.settings.warmup_on = false;
+        assert!(!app.warmup_needed());
+        app.settings.warmup_on = true;
         app.cycle_start();
         assert!(matches!(app.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::Warmup)), "proposed before CYCLE START");
         assert!(app.confirm.as_ref().unwrap().text.contains("porte"));
@@ -10218,10 +10245,42 @@ mod tests {
         assert!(app.confirm.is_some());
         act(&mut app, &ctx, UiAct::WarmupSkip);
         assert!(app.confirm.is_none() && !app.streaming && app.routine.is_none(), "SKIP doesn't start the program");
-        assert!(app.history.iter().any(|h| h.kind == "BROCHE" && h.text.contains("ignor")));
+        assert!(app.history.iter().any(|h| h.kind == "MACHINE" && h.text.contains("ignor")));
         app.cycle_start();
         assert!(app.confirm.is_none(), "warm-up not asked again");
         assert!(app.streaming, "program started");
+        app.send(Cmd::Disconnect);
+    }
+
+    /// Edited WARM-UP macro (#51): used as written; an axis word needs ZERO RET ($H)
+    /// since power-up, like GO TO, otherwise refused with the reason (SKIP still there).
+    #[test]
+    fn rechauffement_macro_modifiee() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21 G91\nG1 X1 F3000\nG1 X-1\nM30");
+        app.settings.warmup_on = true;
+        app.settings.warmup_after_h = 4.0;
+        app.settings.spindle_max = 10000.0;
+        app.macros.insert("warmup", ("S{S50} M3\nG91 G0 X1\nG0 X-1\nG90\nM5\n".into(), Some("S{S50} M3\nG91 G0 X1\nG0 X-1\nG90\nM5\n".into())));
+        let t: Vec<String> = app.warmup_steps().iter().map(routines::step_text).collect();
+        assert_eq!(&t[..2], ["S5000M3", "G91G0X1"]);
+        app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
+        app.homed = false;
+        assert!(app.warmup_refusal().is_some());
+        app.cycle_start();
+        let c = app.confirm.as_ref().expect("proposed");
+        assert!(matches!(c.action, ConfirmAct::Warmup));
+        assert!(c.text.contains("ZERO RET"), "reason shown: {}", c.text);
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(app.routine.is_none(), "refused without $H");
+        assert!(app.history.iter().any(|h| h.kind == "MACHINE" && h.text.contains("ZERO RET")));
+        // homed: runs
+        app.homed = true;
+        assert!(app.warmup_refusal().is_none());
+        app.cycle_start();
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(app.routine.as_ref().is_some_and(|r| r.name.contains("MACHINE")), "started");
+        assert!(pump(&mut app, &ctx, 10, |a| a.routine.is_none()), "warm-up finished");
         app.send(Cmd::Disconnect);
     }
 
@@ -10742,6 +10801,9 @@ mod tests {
         src.tools = config::default_tools();
         src.tools[0].desc = "Fraise 6 mm 3 dents".into();
         src.macros.insert("m6", ("G53 G0 Z0\nM0\n".into(), Some("G53 G0 Z0\nM0\n".into())));
+        src.macros.insert("warmup", ("S{SMAX} M3\nG4 P60\nM5\n".into(), Some("S{SMAX} M3\nG4 P60\nM5\n".into())));
+        src.settings.warmup_on = true;
+        src.settings.warmup_after_h = 7.5;
         src.shop.parts = 12;
         src.offsets.insert("G54".into(), [-200.0, -150.0, -60.0]);
         let dir = temp_dir("export");
@@ -10749,7 +10811,7 @@ mod tests {
         assert!(f.extension().is_some_and(|e| e == "vanadium"));
         let b = backup::Bundle::parse(&std::fs::read_to_string(&f).unwrap()).unwrap();
         assert_eq!(b.offsets, vec![("G54".to_string(), [-200.0, -150.0, -60.0], [0.0; 3])]);
-        assert_eq!(b.macros, vec![("m6".to_string(), "G53 G0 Z0\nM0\n".to_string())], "only the edited macro");
+        assert_eq!(b.macros, vec![("m6".to_string(), "G53 G0 Z0\nM0\n".to_string()), ("warmup".to_string(), "S{SMAX} M3\nG4 P60\nM5\n".to_string())], "only the edited macros");
 
         let mut dst = test_app();
         dst.settings.port = "/dev/ttyUSB9".into();
@@ -10762,6 +10824,8 @@ mod tests {
         assert_eq!(dst.settings.port, "/dev/ttyUSB9", "port of this computer kept");
         assert_eq!(dst.tools, src.tools);
         assert_eq!(dst.macros["m6"].0, "G53 G0 Z0\nM0\n");
+        assert_eq!(dst.macros["warmup"].0, "S{SMAX} M3\nG4 P60\nM5\n");
+        assert!(dst.settings.warmup_on && dst.settings.warmup_after_h == 7.5, "warm-up setting (#51)");
         assert_eq!(dst.shop.parts, 12);
         assert!(done.iter().any(|d| d.contains("NON écrits")), "not connected: offsets not written {done:?}");
         let copies = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("avant-import-")).count();
@@ -10852,7 +10916,7 @@ pub mod shots {
     /// The application connected to the simulator with `n` axes, unlocked,
     /// rotary axes at a few angles (A beyond 360° to show the modulo).
     pub fn sim_app(n: u8, ctx: &egui::Context) -> App {
-        let mut app = App::build(config::Settings { english: false, warmup_after_h: 0.0, power_up: false, ..Default::default() }, vec![]);
+        let mut app = App::build(config::Settings { english: false, warmup_on: false, power_up: false, ..Default::default() }, vec![]);
         // never touch the operator's settings, counters and history
         app.dry = true;
         app.splash_done = true;
