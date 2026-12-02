@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::drawing::{self, Imported, Role};
-use crate::vps::TabShape;
+use crate::vps::{Descent, TabShape};
 use cavalier_contours::polyline::PlineSource;
 
 const PART: Color32 = Color32::from_rgb(52, 60, 74);
@@ -843,7 +843,7 @@ impl App {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
                         }
                     }
-                    Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth } => {
+                    Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent } => {
                         ui.label(tr("Dessin"));
                         ui.horizontal(|ui| {
                             if tc::btn(ui, "OPEN FILE…", vec2(150.0, 40.0), CARD_HI, true).on_hover_text(tr("Choisir un dessin .dxf ou .svg")).clicked() {
@@ -886,6 +886,9 @@ impl App {
                                 }
                             }
                             ui.end_row();
+                        }
+                        if has(drawing, Role::Outside) || has(drawing, Role::Inside) {
+                            row_choice(ui, tr("Descente"), descent, &[(Descent::Passes, "PASSES"), (Descent::Helix, "HELIX")]);
                         }
                         // tab size and shape: the same for all the contours (#46)
                         if drawing.as_ref().is_some_and(|d| d.tabs.iter().zip(&d.roles).any(|(n, r)| *n > 0 && matches!(r, Role::Outside | Role::Inside))) {

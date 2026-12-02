@@ -133,6 +133,16 @@ pub enum TabShape {
     Trapezoid,
 }
 
+/// How an IMPORT contour goes down to its depth (#47).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Descent {
+    /// Flat passes of `step_z`, as before.
+    Passes,
+    /// Closed OUTSIDE / INSIDE contours: a continuous helix along the contour, at most
+    /// `step_z` per turn, then one flat turn at the depth.
+    Helix,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
     /// Zigzag facing along X, from (x, y) over len × wid; stepover in %.
@@ -157,8 +167,8 @@ pub enum Template {
     /// Drawing imported from a DXF / SVG file (#30), its box placed at (x, y); the
     /// drawing itself, its roles and its tab counts come with `generate_with`. `tabs`:
     /// default count on the OUTSIDE contours (#46); tab width on the part, height left;
-    /// ON LINE contours at their own depth.
-    Import { anchor: Anchor, x: f64, y: f64, overlap: f64, tabs: u32, tab_w: f64, tab_h: f64, tab_shape: TabShape, on_line: bool, on_line_depth: f64 },
+    /// ON LINE contours at their own depth; descent in passes or helix (#47).
+    Import { anchor: Anchor, x: f64, y: f64, overlap: f64, tabs: u32, tab_w: f64, tab_h: f64, tab_shape: TabShape, on_line: bool, on_line_depth: f64, descent: Descent },
 }
 
 impl Template {
@@ -209,7 +219,7 @@ impl Template {
             Template::DrillGrid { x: 10.0, y: 10.0, nx: 4, ny: 3, dx: 15.0, dy: 15.0, mode: Drill::Simple, hole_dia: 10.0 },
             Template::BoltCircle { x: 0.0, y: 0.0, dia: 60.0, n: 6, start_deg: 0.0, mode: Drill::Peck, hole_dia: 10.0 },
             Template::Engrave { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, text: "VANADIUM".into(), serial: false, digits: 4, height: 5.0, angle: 0.0 },
-            Template::Import { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, overlap: 50.0, tabs: 4, tab_w: 5.0, tab_h: 1.0, tab_shape: TabShape::Trapezoid, on_line: true, on_line_depth: 0.5 },
+            Template::Import { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, overlap: 50.0, tabs: 4, tab_w: 5.0, tab_h: 1.0, tab_shape: TabShape::Trapezoid, on_line: true, on_line_depth: 0.5, descent: Descent::Passes },
         ]
     }
 
@@ -1398,7 +1408,7 @@ mod tests {
     }
 
     fn import_tpl() -> Template {
-        Template::Import { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, overlap: 50.0, tabs: 0, tab_w: 5.0, tab_h: 1.0, tab_shape: TabShape::Trapezoid, on_line: true, on_line_depth: 0.5 }
+        Template::Import { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, overlap: 50.0, tabs: 0, tab_w: 5.0, tab_h: 1.0, tab_shape: TabShape::Trapezoid, on_line: true, on_line_depth: 0.5, descent: Descent::Passes }
     }
 
     fn with_tabs(n: u32, shape: TabShape) -> Template {
@@ -1568,7 +1578,7 @@ mod tests {
     fn import_neuf_references() {
         for a in Anchor::ALL {
             let t = match import_tpl() {
-                Template::Import { overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor: a, x: 100.0, y: 200.0, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth },
+                Template::Import { overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } => Template::Import { anchor: a, x: 100.0, y: 200.0, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent },
                 _ => unreachable!(),
             };
             let (x0, y0) = rect_origin(a, 100.0, 200.0, 50.0, 50.0);
@@ -1674,7 +1684,7 @@ mod tests {
         assert_eq!(cuts.len(), 2, "{text}");
         assert!(!ol.1.iter().any(|l| l.starts_with("G1") && l.contains("X10") && !l.contains('Z')), "never cut back: {text}");
         let off = match import_tpl() {
-            Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line_depth, .. } => Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line: false, on_line_depth },
+            Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line_depth, descent, .. } => Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line: false, on_line_depth, descent },
             _ => unreachable!(),
         };
         let g = gen_imp(&off, &c, &d);
@@ -1781,7 +1791,7 @@ mod tests {
         let mut d = imp(&dxf(Some(4), &lw));
         d.roles = vec![Role::Pocket];
         let t = match import_tpl() {
-            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap: 30.0, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth },
+            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } => Template::Import { anchor, x, y, overlap: 30.0, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent },
             _ => unreachable!(),
         };
         let g = gen_imp(&t, &common(), &d);
@@ -1802,7 +1812,7 @@ mod tests {
         let mut d = imp(&dxf(Some(4), &square(0.0, 0.0, 50.0)));
         d.roles = vec![Role::Pocket];
         let with = |o: f64| match import_tpl() {
-            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap: o, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth },
+            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } => Template::Import { anchor, x, y, overlap: o, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent },
             _ => unreachable!(),
         };
         let e = generate_with(&with(29.0), &common(), Some(&d)).unwrap_err();
@@ -1826,7 +1836,7 @@ mod tests {
         let mut d = imp(&dxf(Some(6), &square(0.0, 0.0, 10.0)));
         d.roles = vec![Role::Pocket];
         let t = match import_tpl() {
-            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } => Template::Import { anchor, x, y, overlap: 90.0, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth },
+            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } => Template::Import { anchor, x, y, overlap: 90.0, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent },
             _ => unreachable!(),
         };
         let e = generate_with(&t, &common(), Some(&d)).unwrap_err();
@@ -2090,6 +2100,109 @@ mod tests {
         for (x, y) in cut_points(&g, &format!("(CONTOUR {hole} ")) {
             assert!((x - 25.0).hypot(y - 25.0) <= 0.25 + 1e-3, "cuts the hole wall at ({x}, {y})");
         }
+    }
+
+    fn helix(t: Template) -> Template {
+        let mut t = t;
+        if let Template::Import { descent, .. } = &mut t {
+            *descent = Descent::Helix;
+        }
+        t
+    }
+
+    /// Feed moves of the program, arcs as short lines (mm), in order.
+    fn feed_segs(g: &Generated) -> Vec<gcode::Seg> {
+        gcode::analyze(&clean(g), 3000.0).segs.into_iter().filter(|s| !s.rapid).collect()
+    }
+
+    /// #47 HELIX: OUTSIDE square, depth 3 in steps of 1: one plunge to the top at the
+    /// entry, Z going down along the contour at most 1 per turn, one flat turn at -3,
+    /// then the lead-out; nothing cut closer than the tool radius.
+    #[test]
+    fn descente_helice() {
+        let d = imp(&dxf(Some(4), &square(0.0, 0.0, 50.0)));
+        let g = gen_imp(&helix(import_tpl()), &common(), &d);
+        let turn = 4.0 * 50.0 + 2.0 * std::f64::consts::PI * 3.0;
+        let mv = moves(&g);
+        let plunges: Vec<&Mv> = mv.iter().filter(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2]).collect();
+        assert_eq!(plunges.len(), 1, "one plunge: {}", g.text());
+        assert!(plunges[0].b[2].abs() < 1e-9 && sq_dist(plunges[0].b[0], plunges[0].b[1], 0.0, 50.0) > 5.9, "to the top, at the entry");
+        let fs = feed_segs(&g);
+        let (mut z, mut flat) = (0.0f64, 0.0);
+        for sg in &fs {
+            let (za, zb) = (sg.a[2] as f64, sg.b[2] as f64);
+            let len = ((sg.b[0] - sg.a[0]) as f64).hypot((sg.b[1] - sg.a[1]) as f64);
+            if len < 1e-9 {
+                continue;
+            }
+            assert!(zb <= za + 1e-6, "Z goes down only: {:?} {:?}", sg.a, sg.b);
+            assert!(za - zb <= len / turn + 1e-4, "at most step_z per turn: {:?} {:?}", sg.a, sg.b);
+            assert!(zb >= -3.0 - 1e-6);
+            if (za + 3.0).abs() < 1e-4 && (zb + 3.0).abs() < 1e-4 {
+                flat += len;
+            }
+            z = zb;
+        }
+        assert!((z + 3.0).abs() < 1e-6, "ends at the depth");
+        // the flat turn, plus the lead-out
+        assert!(flat >= turn - 1e-2 && flat < turn + 6.0, "flat {flat} turn {turn}");
+        let last = mv.iter().rposition(|m| m.g != 0).unwrap();
+        assert!(mv[last].g >= 2 && (mv[last].b[2] + 3.0).abs() < 1e-9, "lead-out at the bottom");
+        for (x, y) in cut_points(&g, "(CONTOUR") {
+            assert!(sq_dist(x, y, 0.0, 50.0) >= 3.0 - 1e-3, "cuts the part at ({x}, {y})");
+        }
+    }
+
+    /// #47 HELIX over tabs: where a tab is, Z never below its top (-2), with a ramp or a
+    /// step; away from the tabs Z keeps going down.
+    #[test]
+    fn helice_et_attaches() {
+        let d = tabbed(imp(&dxf(Some(4), &square(0.0, 0.0, 50.0))), 4);
+        for shape in [TabShape::Rect, TabShape::Trapezoid] {
+            let t = helix(with_tabs(4, shape));
+            let g = gen_imp(&t, &common(), &d);
+            let tabs = tab_points(&t, &common(), &d);
+            assert_eq!(tabs.len(), 4);
+            let near = |p: [f32; 3], w: f64| tabs.iter().any(|(x, y)| (p[0] as f64 - x).hypot(p[1] as f64 - y) <= w);
+            let fs = feed_segs(&g);
+            let mut ups = 0;
+            let mut z_far = 0.0f64;
+            for sg in &fs {
+                for p in [sg.a, sg.b] {
+                    if near(p, 2.5) {
+                        assert!(p[2] as f64 >= -2.0 - 1e-3, "{shape:?}: under the tab top at {p:?}");
+                    }
+                }
+                if sg.b[2] > sg.a[2] + 1e-4 {
+                    ups += 1;
+                    assert!(sg.b[2] as f64 <= -2.0 + 1e-3, "{shape:?}: up to the tab top only");
+                }
+                // far from the tabs (width + Ø + ramp), Z keeps going down
+                if !near(sg.b, 5.5 + 1.0 + 0.5) {
+                    assert!(sg.b[2] as f64 <= z_far + 1e-4, "{shape:?}: goes up away from a tab at {:?}", sg.b);
+                    z_far = sg.b[2] as f64;
+                }
+            }
+            assert!(ups >= 4, "{shape:?}: climbs over the tabs ({ups})");
+            let plunges = fs.iter().filter(|s| s.a[0] == s.b[0] && s.a[1] == s.b[1] && s.b[2] < s.a[2] - 1e-6 && s.a[2] > -1e-4).count();
+            assert_eq!(plunges, 1, "{shape:?}: one plunge from the top, then one helix");
+            if shape == TabShape::Rect {
+                assert!(fs.iter().filter(|s| s.b[2] > s.a[2] + 1e-4).all(|s| s.a[0] == s.b[0] && s.a[1] == s.b[1]), "rectangular: straight up");
+            }
+            // the last turn at -3 between the tabs
+            assert!(fs.iter().any(|s| (s.a[2] + 3.0).abs() < 1e-4 && (s.b[2] + 3.0).abs() < 1e-4));
+        }
+    }
+
+    /// #47 HELIX: POCKET and ON LINE stay in passes, with a note.
+    #[test]
+    fn helice_poche_en_passes_note() {
+        let ents = [square(0.0, 0.0, 50.0), line(10.0, 20.0, 40.0, 20.0)].concat();
+        let d = imp(&dxf(Some(4), &ents));
+        let g = gen_imp(&helix(import_tpl()), &common(), &d);
+        assert!(g.warnings.iter().any(|w| w.contains("HÉLICE") && w.contains("ON LINE")), "{:?}", g.warnings);
+        let g = gen_imp(&import_tpl(), &common(), &d);
+        assert!(!g.warnings.iter().any(|w| w.contains("HÉLICE")), "{:?}", g.warnings);
     }
 
     #[test]

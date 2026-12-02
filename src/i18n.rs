@@ -48,6 +48,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Taille", "Size"),
     ("Attaches par défaut (OUTSIDE)", "Default tabs (OUTSIDE)"),
     ("Attaches", "Tabs"),
+    ("Descente", "Descent"),
+    ("HÉLICE : les contours POCKET et ON LINE restent en passes", "HELIX: the POCKET and ON LINE contours stay in passes"),
     ("Largeur d'attache", "Tab width"),
     ("Hauteur d'attache", "Tab height"),
     ("Forme d'attache", "Tab shape"),

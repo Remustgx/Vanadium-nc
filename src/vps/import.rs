@@ -133,6 +133,55 @@ fn z_at(k: &Knots, s: f64, z: f64) -> f64 {
     prev.1
 }
 
+/// Z just before and just after the path length s (a knot can be a step).
+fn z_lr(k: &Knots, s: f64, z: f64) -> (f64, f64) {
+    match k.iter().find(|q| (q.0 - s).abs() <= 1e-9) {
+        Some(&(_, zl, zr)) => (zl, zr),
+        None => (z_at(k, s, z), z_at(k, s, z)),
+    }
+}
+
+/// The highest of several Z profiles (knots, Z before the first knot) from 0 to `end`,
+/// as knots: a helix and the tabs over it (#47).
+fn envelope(profiles: &[(Knots, f64)], end: f64) -> Knots {
+    let dedup = |v: &mut Vec<f64>| {
+        v.retain(|s| (0.0..=end).contains(s));
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    };
+    let mut ss: Vec<f64> = profiles.iter().flat_map(|(k, _)| k.iter().map(|q| q.0)).chain([0.0, end]).collect();
+    dedup(&mut ss);
+    // between two knots every profile is straight: add where two of them cross
+    let mut cross = vec![];
+    for w in ss.windows(2) {
+        let v: Vec<(f64, f64)> = profiles.iter().map(|(k, z)| (z_lr(k, w[0], *z).1, z_lr(k, w[1], *z).0)).collect();
+        for i in 0..v.len() {
+            for j in i + 1..v.len() {
+                let (da, db) = (v[i].0 - v[j].0, v[i].1 - v[j].1);
+                if da * db < 0.0 {
+                    cross.push(w[0] + (w[1] - w[0]) * da / (da - db));
+                }
+            }
+        }
+    }
+    ss.extend(cross);
+    dedup(&mut ss);
+    let top = |s: f64| profiles.iter().map(|(k, z)| z_lr(k, s, *z)).fold((f64::MIN, f64::MIN), |m, v| (m.0.max(v.0), m.1.max(v.1)));
+    let all: Knots = ss.iter().map(|&s| (s, top(s).0, top(s).1)).collect();
+    // keep the knots that change something: a step, or a bend
+    let mut out: Knots = Vec::new();
+    for (i, &(s, zl, zr)) in all.iter().enumerate() {
+        let bend = match (out.last(), all.get(i + 1)) {
+            (Some(&(s0, _, z0)), Some(&(s1, z1, _))) => (z0 + (z1 - z0) * (s - s0) / (s1 - s0) - zl).abs() > 1e-9,
+            _ => true,
+        };
+        if bend || (zr - zl).abs() > 1e-9 {
+            out.push((s, zl, zr));
+        }
+    }
+    out
+}
+
 /// Writes the path at depth z, raised where the knots say (tabs).
 fn write_path(o: &mut Out, c: &Common, path: &[Seg], z: f64, knots: &Knots) {
     let eps = 1e-7;
@@ -346,7 +395,8 @@ pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
 
 /// Toolpath body of an IMPORT template.
 pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common, d: Option<&Imported>) -> Result<(), String> {
-    let Template::Import { overlap, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } = *t else { return Ok(()) };
+    let Template::Import { overlap, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } = *t else { return Ok(()) };
+    let helix = descent == Descent::Helix;
     let Some(d) = d else { return Err(tr("ouvre un fichier DXF ou SVG (OPEN FILE…)").into()) };
     let r = c.tool_dia / 2.0;
     let (cs, _) = placed(t, c, d);
@@ -513,6 +563,9 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
     if has(Role::Pocket) {
         warn.push(tr("POCKET : plongée au début de chaque anneau, il faut une fraise qui coupe au centre").into());
     }
+    if helix && (has(Role::Pocket) || has(Role::OnLine)) {
+        warn.push(tr("HÉLICE : les contours POCKET et ON LINE restent en passes").into());
+    }
 
     // order: the deepest first (a part drawn in a hole before that hole), at the same
     // depth inside work before the outside; nearest start first in each group
@@ -592,6 +645,38 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         };
         let ztab = -c.depth + tab_h;
         let half = (tab_w + c.tool_dia) / 2.0;
+        if helix && matches!(it.role, Role::Outside | Role::Inside) {
+            // one helix along the contour from the top, step_z at most per turn, one flat
+            // turn at the depth; the tabs raise it as in the passes (#47)
+            let n = levels.len();
+            let turn: f64 = path.iter().map(Seg::len).sum();
+            let end = (n + 1) as f64 * turn;
+            let low = -1e9;
+            let mut profiles: Vec<(Knots, f64)> = vec![(vec![(0.0, 0.0, 0.0), (n as f64 * turn, -it.depth, -it.depth)], 0.0)];
+            for k in 0..=n {
+                for &sc in &centers {
+                    let (a, b) = (k as f64 * turn + sc - half, k as f64 * turn + sc + half);
+                    profiles.push(match tab_shape {
+                        TabShape::Rect => (vec![(a, low, ztab), (b, ztab, low)], low),
+                        TabShape::Trapezoid => {
+                            let rise = ztab + it.depth;
+                            (vec![(a - rise, low, ztab - rise), (a, ztab, ztab), (b, ztab, ztab), (b + rise, ztab - rise, low)], low)
+                        }
+                    });
+                }
+            }
+            let knots = envelope(&profiles, end);
+            let turns: Vec<Seg> = (0..=n).flat_map(|_| path.iter().copied()).collect();
+            plunge_to(o, c, 0.0, 0.0);
+            if let Some((lin, _)) = lead {
+                write_path(o, c, &[lin], 0.0, &vec![]);
+            }
+            write_path(o, c, &turns, 0.0, &knots);
+            if let Some((_, lout)) = lead {
+                write_path(o, c, &[lout], -it.depth, &vec![]);
+            }
+            continue;
+        }
         for &z in &levels {
             let mut knots: Knots = Vec::new();
             if z < ztab - 1e-9 {
