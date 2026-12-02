@@ -126,6 +126,10 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 
 - [ ] Depuis la 0.1.7 : **UPDATE** → barre de progression (Mo téléchargés), installation, redémarrage → « ✅ Mise à jour réussie : 0.1.7 → 0.1.8 ». *Progress bar, then success message.*
 - [ ] Sans internet : UPDATE → fenêtre « ❌ Échec » avec l'explication et le lien pour installer à la main. *Failure explained.*
+- [ ] **Debian 13 (Qosmio), .deb (#50)** : avant, `which curl gh pkexec` (noter ce qui manque). Installer la 0.1.8 à la main : `sudo apt install ./vanadium-nc_0.1.8_amd64.deb` → apt installe aussi curl et pkexec. *Debian: the .deb now pulls curl and pkexec.*
+- [ ] Debian : au démarrage, la console dit « Nouvelle version … disponible » (quand il y en a une) ou « À jour » dans RÉGLAGES › UPDATES ; si la vérification rate, une ligne « [Vérification impossible : …] » avec quoi faire (plus de silence). *Check result or failure shown in the console.*
+- [ ] Debian : UPDATE → fenêtre du mot de passe (pkexec), installation, redémarrage. *Password window, install, restart.*
+- [ ] Premier démarrage d'une nouvelle version : fenêtre **NOUVEAUTÉS DE LA 0.1.8** avec les notes de la release (il faut internet) ; OK, puis relancer : elle ne revient pas. *What's new window once per version.*
 
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.

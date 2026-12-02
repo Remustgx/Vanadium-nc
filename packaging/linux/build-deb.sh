@@ -31,7 +31,7 @@ Version: $VER
 Architecture: $ARCH
 Maintainer: VANADIUM NC <https://github.com/Remustgx/Vanadium-nc>
 Installed-Size: $SIZE
-Depends: libc6 (>= 2.35), libudev1, libgl1 | libegl1
+Depends: libc6 (>= 2.35), libudev1, libgl1 | libegl1, curl, pkexec | policykit-1
 Recommends: libxkbcommon0, libwayland-client0 | libx11-6
 Section: electronics
 Priority: optional

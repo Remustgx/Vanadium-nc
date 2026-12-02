@@ -107,6 +107,8 @@ pub struct Settings {
     pub spindle_max: f64,
     /// Next serial number engraved by `G47 P1` (#26).
     pub serial: u32,
+    /// Last version started: its release notes are shown once at the first start of a new one (#50).
+    pub seen_version: String,
 }
 
 impl Default for Settings {
@@ -155,6 +157,7 @@ impl Default for Settings {
             spindle_min: 0.0,
             spindle_max: 24000.0,
             serial: 1,
+            seen_version: String::new(),
         }
     }
 }
@@ -216,7 +219,7 @@ impl Settings {
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         let b3 = |v: &[bool; 3]| format!("{},{},{}", v[0], v[1], v[2]);
         s += &format!("rot_cont={}\nrot_min={}\nrot_max={}\npx_per_mm={}\n", b3(&self.rot_cont), f3(&self.rot_min), f3(&self.rot_max), self.px_per_mm);
-        s += &format!("serial={}\n", self.serial);
+        s += &format!("serial={}\nseen_version={}\n", self.serial, self.seen_version);
         s += &self.keys.to_text();
         s
     }
@@ -272,6 +275,7 @@ impl Settings {
             spindle_min: f("spindle_min", d.spindle_min),
             spindle_max: f("spindle_max", d.spindle_max),
             serial: m.get("serial").and_then(|v| v.parse().ok()).unwrap_or(d.serial),
+            seen_version: m.get("seen_version").map(|v| v.to_string()).unwrap_or_default(),
             tcp_addr: m.get("tcp_addr").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "192.168.5.1:23".into()),
             prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {
@@ -388,6 +392,7 @@ mod tests {
         s.nav_right = true;
         s.dry_z = 12.5;
         s.serial = 42;
+        s.seen_version = "0.1.8".into();
         s.keys.set(crate::keys::Action::CycleStart, 0, crate::keys::Combo::parse("Ctrl+Enter"));
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();

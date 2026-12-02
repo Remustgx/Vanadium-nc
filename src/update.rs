@@ -19,6 +19,8 @@ pub struct Latest {
     pub asset: Option<(String, String)>,
     /// Its size in bytes (progress of the download).
     pub size: Option<u64>,
+    /// Release notes (Markdown written on GitHub), for the what's new window (#50).
+    pub notes: String,
 }
 
 /// How this copy of VANADIUM NC was installed: decides what an update downloads.
@@ -83,10 +85,20 @@ fn json_strings(json: &str, key: &str) -> Vec<String> {
         let Some(r) = r.strip_prefix('"') else { continue };
         let mut v = String::new();
         let mut esc = false;
-        for c in r.chars() {
+        let mut chars = r.chars();
+        while let Some(c) = chars.next() {
             match (esc, c) {
                 (true, c) => {
-                    v.push(c);
+                    match c {
+                        'n' => v.push('\n'),
+                        'r' => v.push('\r'),
+                        't' => v.push('\t'),
+                        'u' => {
+                            let hex: String = chars.by_ref().take(4).collect();
+                            v.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+                        }
+                        c => v.push(c),
+                    }
                     esc = false;
                 }
                 (false, '\\') => esc = true,
@@ -105,7 +117,8 @@ pub fn parse_latest(json: &str) -> Option<Latest> {
     let suffix = asset_suffix();
     let asset = json_strings(json, "browser_download_url").into_iter().find(|u| u.ends_with(suffix)).map(|u| (u.rsplit('/').next().unwrap_or("").to_string(), u));
     let size = asset.as_ref().and_then(|(_, u)| asset_size(json, u));
-    Some(Latest { version: tag.trim_start_matches('v').to_string(), tag, asset, size })
+    let notes = json_strings(json, "body").into_iter().next().unwrap_or_default().replace("\r\n", "\n");
+    Some(Latest { version: tag.trim_start_matches('v').to_string(), tag, asset, size, notes })
 }
 
 /// `"size": n` of the asset whose download address is `url`: the last size before it
@@ -125,7 +138,10 @@ pub fn releases_url() -> String {
 pub fn failure_help(err: &str) -> String {
     let e = err.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|x| e.contains(x));
-    let why = if has(&["could not resolve", "failed to connect", "timed out", "network is unreachable", "connection refused", "could not connect"]) {
+    let why = if has(&["curl: no such file"]) {
+        // #50: a fresh Debian has neither gh nor curl
+        crate::t!("Le programme curl manque : installe-le (sudo apt install curl), puis réessaie.", "The curl program is missing: install it (sudo apt install curl), then try again.")
+    } else if has(&["could not resolve", "failed to connect", "timed out", "network is unreachable", "connection refused", "could not connect"]) {
         crate::t!("Pas de connexion à GitHub : vérifie internet, puis réessaie.", "No connection to GitHub: check the internet, then try again.")
     } else if has(&["dismissed", "not authorized", "authentication", "pkexec"]) {
         crate::t!("Le mot de passe a été refusé ou la fenêtre fermée : relance UPDATE et entre ton mot de passe.", "The password was refused or the window closed: run UPDATE again and enter your password.")
@@ -373,6 +389,30 @@ mod tests {
         assert!(updated_note(Some("0.0.1")).is_some_and(|m| m.contains("0.0.1") && m.contains(VERSION)));
         assert!(updated_note(None).is_none());
         assert!(updated_note(Some(VERSION)).is_none(), "same version: nothing was updated");
+    }
+
+    /// #50: on a fresh Debian, neither gh nor curl is there (Ubuntu has curl): the check
+    /// failed and nothing said so. The .deb now pulls curl and pkexec, and a missing tool
+    /// is explained.
+    #[test]
+    fn debian_outils_manquants() {
+        let script = include_str!("../packaging/linux/build-deb.sh");
+        let dep = script.lines().find(|l| l.starts_with("Depends:")).expect("Depends");
+        assert!(dep.contains("curl") && dep.contains("pkexec"), "{dep}");
+        // what check() returns when both programs are missing
+        let e1 = run("vanadium-nc-absent-gh", &[]).unwrap_err();
+        let e2 = run("vanadium-nc-absent-curl", &[]).unwrap_err();
+        assert!(e1.contains("No such file or directory") && e2.contains("No such file or directory"), "{e1}");
+        let h = failure_help("gh: No such file or directory (os error 2) / curl: No such file or directory (os error 2)");
+        assert!(h.contains("sudo apt install curl"), "{h}");
+    }
+
+    /// Release notes of the reply (what's new window): JSON escapes decoded.
+    #[test]
+    fn notes_de_version() {
+        let l = parse_latest(r###"{"tag_name":"v0.2.0","body":"## Nouveaut\u00e9s \u26a0\r\n- **A** (#1)\n\t*B*"}"###).unwrap();
+        assert_eq!(l.notes, "## Nouveautés ⚠\n- **A** (#1)\n\t*B*");
+        assert_eq!(parse_latest(r#"{"tag_name":"v0.2.0"}"#).unwrap().notes, "");
     }
 
     /// The package an update downloads follows the installation.
