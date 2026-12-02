@@ -36,6 +36,13 @@ const RED: Color32 = theme::RESET;
 const GRAY: Color32 = Color32::from_rgb(68, 74, 84);
 const CYAN: Color32 = Color32::from_rgb(120, 220, 255);
 const MAX_CONSOLE: usize = 800;
+/// What BETA means (#44), shown under the logo and over the version.
+fn beta_hint() -> String {
+    t!(
+        "BETA : logiciel nouveau, pas encore testé sur toutes les machines. Vérifie chaque programme en simulation et avec DRY RUN avant d'usiner.",
+        "BETA: new software, not tested on every machine yet. Check each program in simulation and with DRY RUN before cutting."
+    )
+}
 /// Size the interface needs (points): the bottom bar is ~1550 wide; 5 and 6 axes
 /// need 800 high for the A B C jog row (#37).
 const UI_W: f32 = 1550.0;
@@ -4365,12 +4372,14 @@ impl App {
                     }
                     // version of the software, left of REPORT (#35), only if it stays clear
                     // of the page title drawn at the center of the bar
+                    // BETA (#44): new software, not tested on every machine yet
                     let ver = format!("v{}", update::VERSION);
                     let (title_w, ver_w) = ui.fonts(|f| {
-                        (f.layout_no_wrap(self.page_title().to_string(), FontId::proportional(24.0), TEXT).size().x, f.layout_no_wrap(ver.clone(), FontId::proportional(14.0), DIM).size().x)
+                        (f.layout_no_wrap(self.page_title().to_string(), FontId::proportional(24.0), TEXT).size().x, f.layout_no_wrap(format!("{ver} BETA"), FontId::proportional(14.0), DIM).size().x)
                     });
                     let title_right = ui.ctx().screen_rect().center().x + title_w / 2.0;
-                    if ui.available_rect_before_wrap().right() - ver_w - 12.0 > title_right {
+                    if ui.available_rect_before_wrap().right() - ver_w - 16.0 > title_right {
+                        ui.label(RichText::new("BETA").size(14.0).strong().color(tc::LAMP)).on_hover_text(beta_hint());
                         ui.label(RichText::new(ver).size(14.0).color(DIM));
                     }
                 });
@@ -4420,7 +4429,14 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.add_space((h - 560.0).max(0.0) / 2.0);
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-logo-sombre.png")).fit_to_exact_size(vec2(480.0, 480.0 * 660.0 / 1020.0)));
-                ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(16.0).color(theme::TEXTE_DOUX));
+                ui.horizontal(|ui| {
+                    let ver = format!("Version {}", env!("CARGO_PKG_VERSION"));
+                    let w = ui.fonts(|f| f.layout_no_wrap(format!("{ver}  BETA"), FontId::proportional(16.0), TEXT).size().x);
+                    ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
+                    ui.label(RichText::new(ver).size(16.0).color(theme::TEXTE_DOUX));
+                    ui.label(RichText::new("BETA").size(16.0).strong().color(tc::LAMP)).on_hover_text(beta_hint());
+                });
+                ui.label(RichText::new(beta_hint()).size(13.0).color(theme::TEXTE_DOUX));
                 ui.add_space(24.0);
                 let w = 520.0;
                 ui.horizontal(|ui| {

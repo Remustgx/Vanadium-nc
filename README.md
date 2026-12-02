@@ -5,7 +5,7 @@
 🇫🇷 [Version française](README.fr.md)
 
 > [!WARNING]
-> **VANADIUM NC moves a real cutting machine.** Software in development (version 0.x), provided **without any warranty** (GPL-3.0 license). Always test **dry** first (tool up, no part), keep a **hardware emergency stop** within reach and never leave the machine unattended. See [Safety](#safety).
+> **BETA** — **VANADIUM NC moves a real cutting machine.** New software, not tested on every machine yet (version 0.x, BETA until 1.0), provided **without any warranty** (GPL-3.0 license). Always test **dry** first (tool up, no part), keep a **hardware emergency stop** within reach and never leave the machine unattended. See [Safety](#safety).
 
 ![VANADIUM NC: all pages from POWER UP to MACHINE › CALIBRATION](docs/screenshots/tour.gif)
 
