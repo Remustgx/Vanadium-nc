@@ -1596,6 +1596,8 @@ pub struct App {
     /// CYCLE START refused (page other than MEMORY / MDI): message and when (#20).
     start_note: Option<(String, Instant)>,
     report_note: Option<ReportNote>,
+    /// Release notes of this version, shown once at its first start (#50).
+    whats_new: Option<String>,
     /// Firmware [MSG:…] lines still to read (newest last, at most 5), cleared by RESET (#36).
     fw_msgs: Vec<String>,
     /// MESSAGES window open, and where the zone is (the window opens under it).
@@ -1794,6 +1796,7 @@ impl App {
             jog_note: None,
             start_note: None,
             report_note: None,
+            whats_new: None,
             fw_msgs: Vec::new(),
             notes_open: false,
             notes_rect: Rect::NOTHING,
@@ -8747,9 +8750,20 @@ impl App {
                             if update::newer(update::VERSION, &l.version) {
                                 self.log(format!("[{}]", self.upd.status));
                             }
+                            // first start of this version: its release notes, once (#50)
+                            if l.version == update::VERSION && self.settings.seen_version != update::VERSION {
+                                self.settings.seen_version = update::VERSION.to_string();
+                                self.save_settings();
+                                self.whats_new = Some(l.notes.clone()).filter(|n| !n.trim().is_empty());
+                            }
                             self.upd.latest = Some(l);
                         }
-                        Err(e) => self.upd.status = t!("Vérification impossible : {e}", "Check failed: {e}"),
+                        Err(e) => {
+                            self.upd.status = t!("Vérification impossible : {e}", "Check failed: {e}");
+                            // in the console too, with what to do (it was silent, #50)
+                            let help = update::failure_help(&e);
+                            self.log(format!("[{}] {}", self.upd.status, help.lines().next().unwrap_or("")));
+                        }
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(300)),
@@ -8830,6 +8844,44 @@ impl App {
             });
         if ok {
             self.upd.failed = None;
+        }
+    }
+
+    /// WHAT'S NEW window: release notes of this version, at its first start (#50).
+    fn whats_new_window(&mut self, ctx: &egui::Context) {
+        let Some(notes) = &self.whats_new else { return };
+        let mut ok = false;
+        let max_h = (ctx.screen_rect().height() - 160.0).max(200.0);
+        egui::Window::new(RichText::new(t!("NOUVEAUTÉS DE LA {}", "WHAT'S NEW IN {}", update::VERSION)).size(18.0).strong())
+            .id(egui::Id::new("whats-new"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.set_width(640.0_f32.min(ctx.screen_rect().width() - 60.0));
+                egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                    // Markdown of the release, simply: titles, English lines in italics (no → in the font)
+                    for line in notes.lines() {
+                        let l = line.trim().replace("**", "").replace('`', "").replace('→', "->");
+                        if l.starts_with("Full Changelog") {
+                            continue;
+                        }
+                        if let Some(h) = l.strip_prefix("## ").or_else(|| l.strip_prefix("# ")) {
+                            ui.label(RichText::new(h).size(17.0).strong().color(TEXT));
+                        } else if let Some(en) = l.strip_prefix('*').and_then(|x| x.strip_suffix('*')) {
+                            ui.label(RichText::new(en).italics().color(DIM));
+                        } else if l.is_empty() {
+                            ui.add_space(4.0);
+                        } else {
+                            ui.label(RichText::new(l).color(TEXT));
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                ok = tc::btn(ui, "OK", vec2(120.0, 50.0), CARD_HI, true).clicked();
+            });
+        if ok {
+            self.whats_new = None;
         }
     }
 
@@ -9222,6 +9274,7 @@ impl App {
         self.notes_window(ctx, a);
         self.report_window(ctx, a);
         self.update_window(ctx);
+        self.whats_new_window(ctx);
         self.import_window(ctx, a);
         let mut close_browser = false;
         if let Some(b) = &mut self.browser {
@@ -9880,6 +9933,49 @@ mod tests {
         assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "end");
         assert_eq!(app.shop.parts, parts, "a dry run is not a part");
         assert_eq!(app.dry_run, None);
+    }
+
+    /// #50: a failed check at start-up goes to the console (it was silent on Debian
+    /// without curl), with what to do.
+    #[test]
+    fn verification_impossible_dans_la_console() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.upd.started = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.upd.checking = Some(rx);
+        tx.send(Err("gh: No such file or directory (os error 2) / curl: No such file or directory (os error 2)".into())).unwrap();
+        app.poll_update(&ctx);
+        assert!(app.console.iter().any(|l| l.contains("Vérification impossible") && l.contains("sudo apt install curl")), "{:?}", app.console);
+    }
+
+    fn latest(version: &str, notes: &str) -> update::Latest {
+        update::Latest { tag: format!("v{version}"), version: version.into(), asset: None, size: None, notes: notes.into() }
+    }
+
+    /// #50: first start of a new version: its release notes once.
+    #[test]
+    fn nouveautes_une_fois() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.upd.started = true;
+        app.settings.seen_version = "0.0.1".into();
+        let check = |app: &mut App, l: update::Latest| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.upd.checking = Some(rx);
+            tx.send(Ok(l)).unwrap();
+            app.poll_update(&ctx);
+        };
+        // a newer release on GitHub (build not released yet): not this version's notes
+        check(&mut app, latest("999.0.0", "## Plus tard"));
+        assert!(app.whats_new.is_none() && app.settings.seen_version == "0.0.1");
+        // this version's release: its notes, marked as seen
+        check(&mut app, latest(update::VERSION, "## Nouveautés\n- **G47**"));
+        assert_eq!(app.whats_new.as_deref(), Some("## Nouveautés\n- **G47**"));
+        assert_eq!(app.settings.seen_version, update::VERSION);
+        app.whats_new = None; // OK
+        check(&mut app, latest(update::VERSION, "## Nouveautés"));
+        assert!(app.whats_new.is_none(), "shown once");
     }
 
     /// Update: the steps and the download progress are shown; a failure stays on screen
