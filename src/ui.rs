@@ -9459,6 +9459,9 @@ mod tests {
         assert!(app.vps_import_err.is_none());
         let d = app.vps_drawing.as_ref().expect("drawing loaded");
         assert_eq!((d.name.as_str(), d.drawing.contours.len()), ("plaque.svg", 2));
+        // #46: the default count of the template on the OUTSIDE contour, none in the hole
+        let want: Vec<u32> = d.roles.iter().map(|r| if *r == crate::drawing::Role::Outside { 4 } else { 0 }).collect();
+        assert_eq!(d.tabs, want);
         assert!(matches!(app.vps_tpls[app.vps_kind], Template::Import { .. }), "IMPORT template shown");
         // no TOOL table in the test app: the page normally picks the tool
         app.vps_c.tool = 1;

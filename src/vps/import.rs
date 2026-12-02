@@ -1,6 +1,6 @@
 //! IMPORT DXF/SVG toolpaths (#30): the contours of the drawing, offset by the tool
 //! radius with `cavalier_contours`, written as G0/G1/G2/G3 (arcs stay arcs), with
-//! pockets around islands, on-line marking and tabs on the outside contours.
+//! pockets around islands, on-line marking and tabs on the closed contours (count per contour, #46).
 
 use super::*;
 use crate::drawing::{inside, Imported, Role};
@@ -133,6 +133,55 @@ fn z_at(k: &Knots, s: f64, z: f64) -> f64 {
     prev.1
 }
 
+/// Z just before and just after the path length s (a knot can be a step).
+fn z_lr(k: &Knots, s: f64, z: f64) -> (f64, f64) {
+    match k.iter().find(|q| (q.0 - s).abs() <= 1e-9) {
+        Some(&(_, zl, zr)) => (zl, zr),
+        None => (z_at(k, s, z), z_at(k, s, z)),
+    }
+}
+
+/// The highest of several Z profiles (knots, Z before the first knot) from 0 to `end`,
+/// as knots: a helix and the tabs over it (#47).
+fn envelope(profiles: &[(Knots, f64)], end: f64) -> Knots {
+    let dedup = |v: &mut Vec<f64>| {
+        v.retain(|s| (0.0..=end).contains(s));
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    };
+    let mut ss: Vec<f64> = profiles.iter().flat_map(|(k, _)| k.iter().map(|q| q.0)).chain([0.0, end]).collect();
+    dedup(&mut ss);
+    // between two knots every profile is straight: add where two of them cross
+    let mut cross = vec![];
+    for w in ss.windows(2) {
+        let v: Vec<(f64, f64)> = profiles.iter().map(|(k, z)| (z_lr(k, w[0], *z).1, z_lr(k, w[1], *z).0)).collect();
+        for i in 0..v.len() {
+            for j in i + 1..v.len() {
+                let (da, db) = (v[i].0 - v[j].0, v[i].1 - v[j].1);
+                if da * db < 0.0 {
+                    cross.push(w[0] + (w[1] - w[0]) * da / (da - db));
+                }
+            }
+        }
+    }
+    ss.extend(cross);
+    dedup(&mut ss);
+    let top = |s: f64| profiles.iter().map(|(k, z)| z_lr(k, s, *z)).fold((f64::MIN, f64::MIN), |m, v| (m.0.max(v.0), m.1.max(v.1)));
+    let all: Knots = ss.iter().map(|&s| (s, top(s).0, top(s).1)).collect();
+    // keep the knots that change something: a step, or a bend
+    let mut out: Knots = Vec::new();
+    for (i, &(s, zl, zr)) in all.iter().enumerate() {
+        let bend = match (out.last(), all.get(i + 1)) {
+            (Some(&(s0, _, z0)), Some(&(s1, z1, _))) => (z0 + (z1 - z0) * (s - s0) / (s1 - s0) - zl).abs() > 1e-9,
+            _ => true,
+        };
+        if bend || (zr - zl).abs() > 1e-9 {
+            out.push((s, zl, zr));
+        }
+    }
+    out
+}
+
 /// Writes the path at depth z, raised where the knots say (tabs).
 fn write_path(o: &mut Out, c: &Common, path: &[Seg], z: f64, knots: &Knots) {
     let eps = 1e-7;
@@ -141,7 +190,9 @@ fn write_path(o: &mut Out, c: &Common, path: &[Seg], z: f64, knots: &Knots) {
         if g.len() < 1e-7 {
             return;
         }
-        if g.is_arc() {
+        // an arc whose end rounds to its start would be read as a full circle (#48)
+        let full_circle = o.num(g.b.0) == o.num(o.pos[0]) && o.num(g.b.1) == o.num(o.pos[1]);
+        if g.is_arc() && !full_circle {
             let cc = g.center();
             o.arc(g.bulge > 0.0, g.b.0, g.b.1, Some(zend), cc.0 - g.a.0, cc.1 - g.a.1, c.feed);
         } else {
@@ -173,14 +224,14 @@ fn write_path(o: &mut Out, c: &Common, path: &[Seg], z: f64, knots: &Knots) {
 }
 
 /// Path lengths of the corners: offset joins (arcs of the tool radius), tangent breaks
-/// over 10°, and the start of the path.
+/// over 30° (a circle drawn with small sides is a curve, not corners), and the start.
 fn corners(path: &[Seg], r: f64) -> Vec<f64> {
     let mut out = vec![0.0];
     let mut s = 0.0;
     for (i, g) in path.iter().enumerate() {
         let prev = &path[(i + path.len() - 1) % path.len()];
         let (t0, t1) = (prev.tangent(1.0), g.tangent(0.0));
-        if (t0.0 * t1.0 + t0.1 * t1.1) < 10f64.to_radians().cos() {
+        if (t0.0 * t1.0 + t0.1 * t1.1) < 30f64.to_radians().cos() {
             out.push(s);
         }
         if g.is_arc() && g.radius() <= r * (1.0 + 1e-6) + 1e-9 {
@@ -220,6 +271,32 @@ fn place_tabs(path: &[Seg], n: u32, keep: f64, spacing: f64, r: f64) -> (Vec<f64
     (placed, missing)
 }
 
+/// Lead-in and lead-out of a closed path (#47): quarter arcs tangent to its start and
+/// its end, on the scrap side (left of the travel when `left`), of the tool radius, or
+/// smaller when that does not fit (the tool on the arc would come closer than r to one of
+/// the `walls`). None when even a quarter of r does not fit.
+fn leads(path: &[Seg], r: f64, left: bool, walls: &[&Polyline<f64>]) -> Option<(Seg, Seg)> {
+    let (first, last) = (path.first()?, path.last()?);
+    let side = |t: P| if left { (-t.1, t.0) } else { (t.1, -t.0) };
+    let bulge = if left { 1.0 } else { -1.0 } * (std::f64::consts::PI / 8.0).tan();
+    let fits = |g: &Seg| {
+        (0..=16).all(|j| {
+            let q = g.at(j as f64 / 16.0);
+            let v = cavalier_contours::core::math::Vector2::new(q.0, q.1);
+            walls.iter().all(|w| w.closest_point(v, 1e-9).is_none_or(|cp| cp.distance >= r * (1.0 - 1e-6) - 1e-9))
+        })
+    };
+    [1.0, 0.5, 0.25].into_iter().map(|k| k * r).find_map(|rho| {
+        let (t, n) = (first.tangent(0.0), side(first.tangent(0.0)));
+        let p = first.a;
+        let lin = Seg { a: (p.0 + rho * (n.0 - t.0), p.1 + rho * (n.1 - t.1)), b: p, bulge };
+        let (t, n) = (last.tangent(1.0), side(last.tangent(1.0)));
+        let q = last.b;
+        let lout = Seg { a: q, b: (q.0 + rho * (n.0 + t.0), q.1 + rho * (n.1 + t.1)), bulge };
+        (fits(&lin) && fits(&lout)).then_some((lin, lout))
+    })
+}
+
 /// One contour to machine.
 struct Item {
     n: usize,
@@ -230,6 +307,8 @@ struct Item {
     loops: Vec<Vec<Seg>>,
     closed: bool,
     depth: f64,
+    /// Number of tabs (#46).
+    tabs: u32,
 }
 
 fn role_word(r: Role) -> &'static str {
@@ -275,20 +354,29 @@ fn tab_rules(t: &Template, c: &Common) -> (f64, f64) {
     (tab_w / 2.0 + c.tool_dia + ramp, tab_w + c.tool_dia + 2.0 * ramp)
 }
 
-/// Where the tabs of the outside contours are (on the toolpath), for the sketch.
+/// Tabs wanted on contour i (#46): its own count, on closed OUTSIDE / INSIDE contours only.
+fn tab_count(d: &Imported, i: usize) -> u32 {
+    match d.roles.get(i) {
+        Some(Role::Outside | Role::Inside) => d.tabs.get(i).copied().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Where the tabs of the outside and inside contours are (on the toolpath), for the sketch.
 pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
-    let Template::Import { tabs, .. } = *t else { return vec![] };
-    if tabs == 0 {
+    if !matches!(t, Template::Import { .. }) {
         return vec![];
     }
     let r = c.tool_dia / 2.0;
     let (keep, spacing) = tab_rules(t, c);
     let mut out = Vec::new();
     for (i, p) in placed(t, c, d).0.iter().enumerate() {
-        if d.roles.get(i) != Some(&Role::Outside) || !p.is_closed() {
+        let tabs = tab_count(d, i);
+        if tabs == 0 || !p.is_closed() {
             continue;
         }
-        for q in offset(p, r, true, !c.climb) {
+        let outward = d.roles[i] == Role::Outside;
+        for q in offset(p, r, outward, outward != c.climb) {
             let path = start_mid_longest_line(segs(&q));
             for s in place_tabs(&path, tabs, keep, spacing, r).0 {
                 let mut acc = 0.0;
@@ -307,7 +395,8 @@ pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
 
 /// Toolpath body of an IMPORT template.
 pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common, d: Option<&Imported>) -> Result<(), String> {
-    let Template::Import { overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, .. } = *t else { return Ok(()) };
+    let Template::Import { overlap, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } = *t else { return Ok(()) };
+    let helix = descent == Descent::Helix;
     let Some(d) = d else { return Err(tr("ouvre un fichier DXF ou SVG (OPEN FILE…)").into()) };
     let r = c.tool_dia / 2.0;
     let (cs, _) = placed(t, c, d);
@@ -326,7 +415,7 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         return Err(tr("rien à usiner : tous les contours sont IGNORE (ou ON LINE décoché)").into());
     }
     let has = |want: Role| (0..cs.len()).any(|i| active(i) && role(i) == want);
-    let tabbed = has(Role::Outside) && tabs > 0;
+    let tabbed = (0..cs.len()).any(|i| active(i) && cs[i].is_closed() && tab_count(d, i) > 0);
     if tabbed {
         pos(tab_w, tr("la largeur des attaches"))?;
         pos(tab_h, tr("la hauteur des attaches"))?;
@@ -385,7 +474,8 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         let n = i + 1;
         let too_big = || t!("contour {n} : outil trop gros (Ø {})", "contour {n}: tool too big (Ø {})", o.num(c.tool_dia));
         let nest = nest(i);
-        let item = |role, loops, closed, depth| Item { n, nest, role, loops, closed, depth };
+        let tabs = tab_count(d, i);
+        let item = |role, loops, closed, depth| Item { n, nest, role, loops, closed, depth, tabs };
         let no_path = || t!("contour {n} : aucun parcours possible (contour trop petit ou décalage impossible)", "contour {n}: no toolpath possible (contour too small or offset failed)");
         match role(i) {
             Role::Outside => {
@@ -473,6 +563,9 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
     if has(Role::Pocket) {
         warn.push(tr("POCKET : plongée au début de chaque anneau, il faut une fraise qui coupe au centre").into());
     }
+    if helix && (has(Role::Pocket) || has(Role::OnLine)) {
+        warn.push(tr("HÉLICE : les contours POCKET et ON LINE restent en passes").into());
+    }
 
     // order: the deepest first (a part drawn in a hole before that hole), at the same
     // depth inside work before the outside; nearest start first in each group
@@ -492,9 +585,20 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
     }
 
     let (keep, spacing) = tab_rules(t, c);
+    let walls: Vec<&Polyline<f64>> = closed.iter().map(|&i| &cs[i]).collect();
     for it in order {
         let levels = z_levels(it.depth, c.step_z);
-        let start = it.loops[0][0].a;
+        // the scrap is on the left of the travel in climb, for OUTSIDE and INSIDE alike
+        let lead = if matches!(it.role, Role::Outside | Role::Inside) {
+            let l = leads(&it.loops[0], r, c.climb, &walls);
+            if l.is_none() {
+                warn.push(t!("contour {} : pas de place pour l'arc d'entrée, plongée sur le contour", "contour {}: no room for the lead-in arc, plunge on the contour", it.n));
+            }
+            l
+        } else {
+            None
+        };
+        let start = lead.map_or(it.loops[0][0].a, |l| l.0.a);
         o.g0(None, None, Some(c.safe_z));
         o.g0(Some(start.0), Some(start.1), None);
         o.raw(format!("(CONTOUR {} {})", it.n, role_word(it.role)));
@@ -526,12 +630,12 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
             }
             continue;
         }
-        let centers = if tabbed && it.role == Role::Outside {
+        let centers = if it.tabs > 0 && matches!(it.role, Role::Outside | Role::Inside) {
             let total: f64 = path.iter().map(Seg::len).sum();
-            if tabs as f64 * spacing > total {
+            if it.tabs as f64 * spacing > total {
                 return Err(t!("contour {} : trop d'attaches pour sa longueur", "contour {}: too many tabs for its length", it.n));
             }
-            let (cs, missing) = place_tabs(path, tabs, keep, spacing, r);
+            let (cs, missing) = place_tabs(path, it.tabs, keep, spacing, r);
             for k in missing {
                 warn.push(t!("contour {} : attache {k} impossible (trop près des coins)", "contour {}: tab {k} impossible (too close to the corners)", it.n));
             }
@@ -541,6 +645,38 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         };
         let ztab = -c.depth + tab_h;
         let half = (tab_w + c.tool_dia) / 2.0;
+        if helix && matches!(it.role, Role::Outside | Role::Inside) {
+            // one helix along the contour from the top, step_z at most per turn, one flat
+            // turn at the depth; the tabs raise it as in the passes (#47)
+            let n = levels.len();
+            let turn: f64 = path.iter().map(Seg::len).sum();
+            let end = (n + 1) as f64 * turn;
+            let low = -1e9;
+            let mut profiles: Vec<(Knots, f64)> = vec![(vec![(0.0, 0.0, 0.0), (n as f64 * turn, -it.depth, -it.depth)], 0.0)];
+            for k in 0..=n {
+                for &sc in &centers {
+                    let (a, b) = (k as f64 * turn + sc - half, k as f64 * turn + sc + half);
+                    profiles.push(match tab_shape {
+                        TabShape::Rect => (vec![(a, low, ztab), (b, ztab, low)], low),
+                        TabShape::Trapezoid => {
+                            let rise = ztab + it.depth;
+                            (vec![(a - rise, low, ztab - rise), (a, ztab, ztab), (b, ztab, ztab), (b + rise, ztab - rise, low)], low)
+                        }
+                    });
+                }
+            }
+            let knots = envelope(&profiles, end);
+            let turns: Vec<Seg> = (0..=n).flat_map(|_| path.iter().copied()).collect();
+            plunge_to(o, c, 0.0, 0.0);
+            if let Some((lin, _)) = lead {
+                write_path(o, c, &[lin], 0.0, &vec![]);
+            }
+            write_path(o, c, &turns, 0.0, &knots);
+            if let Some((_, lout)) = lead {
+                write_path(o, c, &[lout], -it.depth, &vec![]);
+            }
+            continue;
+        }
         for &z in &levels {
             let mut knots: Knots = Vec::new();
             if z < ztab - 1e-9 {
@@ -555,10 +691,53 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
                     }
                 }
             }
-            plunge_to(o, c, prev, z);
-            write_path(o, c, path, z, &knots);
+            if let Some((lin, lout)) = lead {
+                // each pass enters from the scrap: back up and over to the entry point
+                if o.pos[0] != lin.a.0 || o.pos[1] != lin.a.1 {
+                    o.g0(None, None, Some(clearance(c)));
+                    o.g0(Some(lin.a.0), Some(lin.a.1), None);
+                }
+                plunge_to(o, c, prev, z);
+                write_path(o, c, &[lin], z, &vec![]);
+                write_path(o, c, path, z, &knots);
+                write_path(o, c, &[lout], z, &vec![]);
+            } else {
+                plunge_to(o, c, prev, z);
+                write_path(o, c, path, z, &knots);
+            }
             prev = z;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poly(pts: &[P]) -> Vec<Seg> {
+        let mut p = Polyline::new_closed();
+        for &(x, y) in pts {
+            p.add(x, y, 0.0);
+        }
+        segs(&p)
+    }
+
+    /// A circle drawn as a 33-sided polygon (11° per vertex, like the DXF wheels) is a
+    /// curve, not 33 corners: its tabs find room. A square keeps its 4 corners.
+    #[test]
+    fn attaches_sur_cercle_a_facettes() {
+        let n = 33;
+        let circle: Vec<P> = (0..n).map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / n as f64;
+            (60.0 * a.cos(), 60.0 * a.sin())
+        }).collect();
+        let path = poly(&circle);
+        let (placed, missing) = place_tabs(&path, 2, 9.85, 13.7, 3.175);
+        assert!(missing.is_empty(), "tabs missing {missing:?}");
+        assert_eq!(placed.len(), 2);
+        let square = poly(&[(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (0.0, 50.0)]);
+        // start of the path + the 4 corners (the start is a corner here)
+        assert_eq!(corners(&square, 3.175).len(), 5);
+    }
 }

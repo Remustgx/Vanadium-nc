@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::drawing::{self, Imported, Role};
-use crate::vps::TabShape;
+use crate::vps::{Descent, TabShape};
 use cavalier_contours::polyline::PlineSource;
 
 const PART: Color32 = Color32::from_rgb(52, 60, 74);
@@ -679,7 +679,11 @@ impl App {
                 if let Some(dir) = p.parent() {
                     self.settings.last_dir = dir.to_string_lossy().to_string();
                 }
-                self.vps_drawing = Some(crate::drawing::Imported::new(name, d));
+                let mut d = crate::drawing::Imported::new(name, d);
+                if let Some(Template::Import { tabs, .. }) = self.vps_tpls.iter().find(|t| matches!(t, Template::Import { .. })) {
+                    d.set_default_tabs(*tabs);
+                }
+                self.vps_drawing = Some(d);
                 self.vps_drawing_rev += 1;
                 self.vps_import_err = None;
                 if let Some(k) = self.vps_tpls.iter().position(|t| matches!(t, Template::Import { .. })) {
@@ -839,7 +843,7 @@ impl App {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
                         }
                     }
-                    Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth } => {
+                    Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent } => {
                         ui.label(tr("Dessin"));
                         ui.horizontal(|ui| {
                             if tc::btn(ui, "OPEN FILE…", vec2(150.0, 40.0), CARD_HI, true).on_hover_text(tr("Choisir un dessin .dxf ou .svg")).clicked() {
@@ -869,14 +873,28 @@ impl App {
                             row_pct(ui, tr("Recouvrement"), overlap);
                         }
                         if has(drawing, Role::Outside) {
-                            ui.label(tr("Attaches (OUTSIDE)"));
-                            tc::int_field(ui, tabs, &NumSpec::new(tr("Attaches (OUTSIDE)"), 0).range(0.0, 100.0).width(150.0));
-                            ui.end_row();
-                            if *tabs > 0 {
-                                row_pos(ui, tr("Largeur d'attache"), tab_w, inch);
-                                row_pos(ui, tr("Hauteur d'attache"), tab_h, inch);
-                                row_choice(ui, tr("Forme d'attache"), tab_shape, &[(TabShape::Trapezoid, "TRAPEZOID"), (TabShape::Rect, "RECT")]);
+                            ui.label(tr("Attaches par défaut (OUTSIDE)"));
+                            let old = *tabs;
+                            if tc::int_field(ui, tabs, &NumSpec::new(tr("Attaches par défaut (OUTSIDE)"), 0).range(0.0, 20.0).width(150.0)) {
+                                // the OUTSIDE contours still at the old default follow it
+                                if let Some(d) = drawing.as_mut() {
+                                    for (n, r) in d.tabs.iter_mut().zip(&d.roles) {
+                                        if *r == Role::Outside && *n == old {
+                                            *n = *tabs;
+                                        }
+                                    }
+                                }
                             }
+                            ui.end_row();
+                        }
+                        if has(drawing, Role::Outside) || has(drawing, Role::Inside) {
+                            row_choice(ui, tr("Descente"), descent, &[(Descent::Passes, "PASSES"), (Descent::Helix, "HELIX")]);
+                        }
+                        // tab size and shape: the same for all the contours (#46)
+                        if drawing.as_ref().is_some_and(|d| d.tabs.iter().zip(&d.roles).any(|(n, r)| *n > 0 && matches!(r, Role::Outside | Role::Inside))) {
+                            row_pos(ui, tr("Largeur d'attache"), tab_w, inch);
+                            row_pos(ui, tr("Hauteur d'attache"), tab_h, inch);
+                            row_choice(ui, tr("Forme d'attache"), tab_shape, &[(TabShape::Trapezoid, "TRAPEZOID"), (TabShape::Rect, "RECT")]);
                         }
                         if has(drawing, Role::OnLine) {
                             ui.label("ON LINE");
@@ -895,6 +913,8 @@ impl App {
                     ui.add_space(8.0);
                     tc::section(ui, tr("CONTOURS"));
                     let k = d.unit.mm() / if inch { 25.4 } else { 1.0 };
+                    let def_tabs = if let Template::Import { tabs, .. } = *t { tabs } else { 0 };
+                    d.tabs.resize(d.drawing.contours.len(), 0);
                     for i in 0..d.drawing.contours.len() {
                         let q = &d.drawing.contours[i];
                         let closed = q.is_closed();
@@ -909,9 +929,19 @@ impl App {
                             for (role, txt) in ROLES {
                                 // an open contour has no inside: ON LINE or IGNORE only
                                 let ok = closed || matches!(role, Role::OnLine | Role::Ignore);
-                                ui.add_enabled_ui(ok, |ui| tc::choice(ui, &mut d.roles[i], role, txt, vec2(92.0, 36.0)));
+                                let changed = ui.add_enabled_ui(ok, |ui| tc::choice(ui, &mut d.roles[i], role, txt, vec2(92.0, 36.0))).inner;
+                                if changed && role == Role::Outside && d.tabs[i] == 0 {
+                                    d.tabs[i] = def_tabs;
+                                }
                             }
                         });
+                        // tabs per closed OUTSIDE / INSIDE contour (#46)
+                        if closed && matches!(d.roles[i], Role::Outside | Role::Inside) {
+                            ui.horizontal(|ui| {
+                                ui.label(tr("Attaches"));
+                                tc::int_field(ui, &mut d.tabs[i], &NumSpec::new(&t!("Attaches du contour {}", "Tabs of contour {}", i + 1), 0).range(0.0, 20.0).width(110.0));
+                            });
+                        }
                         ui.add_space(4.0);
                     }
                 }
@@ -983,7 +1013,7 @@ impl App {
         let mut key = format!("{:?}|{:?}|{}", self.vps_tpls[kind], self.vps_c, self.settings.serial);
         if let (Template::Import { .. }, Some(d)) = (&self.vps_tpls[kind], &self.vps_drawing) {
             // the drawing by its load count, not its (long) text
-            key += &format!("|{}|{:?}|{:?}", self.vps_drawing_rev, d.unit, d.roles);
+            key += &format!("|{}|{:?}|{:?}|{:?}", self.vps_drawing_rev, d.unit, d.roles, d.tabs);
         }
         if self.vps_cache.as_ref().is_none_or(|(k, _, _)| *k != key) {
             let res = vps::generate_with(&self.vps_tpls[kind], &self.vps_c, self.vps_drawing.as_ref());
