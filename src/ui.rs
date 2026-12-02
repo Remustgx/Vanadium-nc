@@ -1102,7 +1102,8 @@ enum ConfirmAct {
     PauseReturn(Vec<String>),
     ResetCounter(Counter),
     ClearHistory,
-    /// Spindle warm-up: CONFIRM = run it, SKIP = noted and the program starts, CANCEL = nothing.
+    /// Spindle warm-up: CONFIRM = run it, SKIP = noted (not asked again), CANCEL = nothing;
+    /// the program never starts by itself: CYCLE START again (#42).
     Warmup,
     /// M6 to a worn tool: OK = go on, cancel = stop the program.
     WornTool { tool: u32, line: usize },
@@ -1344,7 +1345,7 @@ enum UiAct {
     ExportHistory,
     /// Maintenance reminder done: counter from now, noted in the history.
     MaintDone(usize),
-    /// Warm-up proposal: skip it (noted), then the program starts.
+    /// Warm-up proposal: skip it (noted); CYCLE START again starts the program.
     WarmupSkip,
     WriteGrbl,
     RevertGrbl,
@@ -3968,7 +3969,8 @@ impl App {
                     self.confirm = None;
                     self.warmup_skipped = true;
                     self.hist("BROCHE", 0, t!("Réchauffement ignoré par l'opérateur", "Warm-up skipped by the operator"));
-                    self.start_memory();
+                    // like after the warm-up: CYCLE START again starts the program (#42)
+                    self.pending_dry = None;
                 }
                 UiAct::MaintDone(i) => {
                     if let Some(name) = self.shop.maint.get(i).map(|m| m.name.clone()) {
@@ -9981,7 +9983,7 @@ mod tests {
     }
 
     /// Warm-up: proposed after the delay without spindle, right steps, spindle only
-    /// (no axis move), cancel with RESET; SKIP is noted and the program starts.
+    /// (no axis move), cancel with RESET; SKIP is noted, CYCLE START again starts the program.
     #[test]
     fn rechauffement_broche() {
         let ctx = egui::Context::default();
@@ -10025,15 +10027,18 @@ mod tests {
         act(&mut app, &ctx, UiAct::AbortRoutine);
         assert!(app.routine.is_none());
         assert!(pump(&mut app, &ctx, 3, |a| a.st.spindle == 0.0), "RESET stops the spindle");
-        // SKIP: noted, the program starts
+        // SKIP: noted, nothing starts; the next CYCLE START starts the program (#42)
         app.send(Cmd::Line("$X".into()));
         assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
         app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
         app.cycle_start();
         assert!(app.confirm.is_some());
         act(&mut app, &ctx, UiAct::WarmupSkip);
-        assert!(app.streaming, "program started");
+        assert!(app.confirm.is_none() && !app.streaming && app.routine.is_none(), "SKIP doesn't start the program");
         assert!(app.history.iter().any(|h| h.kind == "BROCHE" && h.text.contains("ignor")));
+        app.cycle_start();
+        assert!(app.confirm.is_none(), "warm-up not asked again");
+        assert!(app.streaming, "program started");
         app.send(Cmd::Disconnect);
     }
 
