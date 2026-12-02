@@ -5,7 +5,7 @@
 🇬🇧 [English version](README.md)
 
 > [!WARNING]
-> **VANADIUM NC fait bouger une vraie machine qui coupe.** Logiciel en développement (version 0.x), fourni **sans aucune garantie** (licence GPL-3.0). Teste toujours **à vide** d'abord (outil levé, sans pièce), garde un **arrêt d'urgence matériel** à portée de main et ne laisse jamais la machine sans surveillance. Voir [Sécurité](#securite).
+> **BÊTA** — **VANADIUM NC fait bouger une vraie machine qui coupe.** Logiciel nouveau, pas encore testé sur toutes les machines (version 0.x, BÊTA jusqu'à la 1.0), fourni **sans aucune garantie** (licence GPL-3.0). Teste toujours **à vide** d'abord (outil levé, sans pièce), garde un **arrêt d'urgence matériel** à portée de main et ne laisse jamais la machine sans surveillance. Voir [Sécurité](#securite).
 
 ![VANADIUM NC : toutes les pages, de POWER UP à MACHINE › CALIBRATION](docs/screenshots/tour.gif)
 
