@@ -5756,7 +5756,7 @@ impl App {
                 // PROGRAM CHECK: program + distance to go on the left, graphic on the right
                 let gap = 10.0;
                 let lw = (rest.width() * 0.5).floor();
-                let dtg_h = 205.0;
+                let dtg_h = 205.0 + 46.0;
                 let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
                 let list_r = Rect::from_min_size(left.min, vec2(lw, (left.height() - dtg_h - gap).max(120.0)));
                 let dtg_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
@@ -5766,7 +5766,19 @@ impl App {
                 if let Some(r) = sub_r {
                     ui.allocate_new_ui(UiBuilder::new().max_rect(r), |ui| self.sub_panel(ui));
                 }
+                // #38: the real feed of the machine under the distance to go
+                let feed_r = Rect::from_min_max(pos2(dtg_r.min.x, dtg_r.max.y - 40.0), dtg_r.max);
+                let dtg_r = Rect::from_min_max(dtg_r.min, pos2(dtg_r.max.x, feed_r.min.y - 6.0));
                 ui.allocate_new_ui(UiBuilder::new().max_rect(dtg_r), |ui| self.dtg_card(ui));
+                let (real, rest_txt) = self.feed_line();
+                ui.allocate_new_ui(UiBuilder::new().max_rect(feed_r), |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(12.0);
+                        ui.label(head(tr("AVANCE")));
+                        ui.label(RichText::new(real).monospace().size(24.0).color(if self.st.feed > 0.0 { CYAN } else { DIM }));
+                        ui.label(RichText::new(rest_txt).size(15.0).color(DIM));
+                    });
+                });
                 ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -6104,6 +6116,19 @@ impl App {
                 });
             }
         });
+    }
+
+    /// Real feed of the machine (status report) and, after it, the F programmed on the
+    /// active line and the feed override (#38).
+    fn feed_line(&mut self) -> (String, String) {
+        let inch = self.settings.inch;
+        let u = unit_f(inch);
+        let line = if self.streaming { self.active_line() } else { self.restart_line };
+        let pf = self.mem_info(line).map_or(0.0, |i| i.feed_mm);
+        let unit = if inch { tr("po/min") } else { "mm/min" };
+        let real = if inch { format!("{:.1} {unit}", self.st.feed / u) } else { format!("{:.0} {unit}", self.st.feed) };
+        let f = if inch { format!("{:.1}", pf / u) } else { format!("{pf:.0}") };
+        (real, t!("F{f} programmé  ·  corr. {} %", "F{f} programmed  ·  ovr. {} %", self.st.ov[0]))
     }
 
     /// Spindle, feed, tool, time and active code tiles.
@@ -10177,6 +10202,21 @@ mod tests {
         assert!(app.confirm.is_some(), "confirmation before losing the EDIT changes");
         assert_ne!(app.prog.as_ref().unwrap().path.as_deref(), Some(g.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #38: PROGRAM CHECK shows the real feed of the machine, then the F programmed
+    /// on the active line and the override.
+    #[test]
+    fn program_check_avance_reelle() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21G90G0X0Y0Z5\nG1X200F600\nM30");
+        app.cycle_start();
+        assert!(pump(&mut app, &ctx, 20, |a| a.st.feed > 0.0 && a.active_line() == 1), "feed {}", app.st.feed);
+        let (real, rest) = app.feed_line();
+        assert_eq!(real, format!("{:.0} mm/min", app.st.feed));
+        assert!(rest.starts_with("F600 programmé"), "{rest}");
+        assert!(rest.ends_with("corr. 100 %"), "{rest}");
+        act(&mut app, &ctx, UiAct::Reset);
     }
 
     /// #43: during a G47, DISTANCE TO GO follows the stroke being engraved,
