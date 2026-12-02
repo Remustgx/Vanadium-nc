@@ -112,6 +112,16 @@ Avec un dessin simple (plaque avec 2 trous et une poche), d'abord à vide :
 - [ ] Traits ouverts (ON LINE) : case cochée → gravés à leur petite profondeur ; décochée → pas faits. *Open lines optional, own depth.*
 - [ ] Un arc du DXF sort en **G2/G3** dans le programme (pas en petits segments). *Arcs as G2/G3.*
 
+Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un trou carré et un trou rond assez grands (ex. vitres du tracteur) :
+- [ ] À l'ouverture : chaque contour OUTSIDE a le nombre « Attaches par défaut (OUTSIDE) », chaque INSIDE a 0. Changer le défaut change les OUTSIDE restés au défaut. Passer un contour en OUTSIDE (avec 0) lui donne le défaut. *Default tabs on OUTSIDE, 0 on INSIDE.*
+- [ ] Mettre **2 attaches** sur un trou (INSIDE) : les carrés rouges apparaissent sur le trou dans le schéma ; à l'usinage, la chute du trou **reste tenue** par 2 attaches à la même hauteur que celles de l'extérieur. POCKET / ON LINE / IGNORE : pas de champ ATTACHES. *Tabs on an inside contour hold the slug.*
+- [ ] Trop d'attaches pour un petit trou : erreur qui donne le **numéro du contour**. *Too many tabs: error names the contour.*
+- [ ] **Entrée / sortie** : l'outil plonge **dans la chute** (à côté du contour, pas dessus), entre en quart de cercle tangent et ressort pareil ; **aucune marque** sur la pièce ni sur la paroi du trou au point de départ. *Tangent lead in/out, no mark.*
+- [ ] Un trou à peine plus grand que l'outil : arc d'entrée plus petit, ou plongée sur le contour avec la note « pas de place pour l'arc d'entrée ». *Small hole: smaller arc or a note.*
+- [ ] **Descente HELIX** (APERÇU en ISO) : une seule plongée en haut, l'outil descend en continu le long du contour (au plus une passe en Z par tour), un tour à plat au fond, puis la sortie. Les attaches sont **respectées** (même hauteur qu'en PASSES). *Helix: one plunge, continuous descent, flat last turn, tabs kept.*
+- [ ] HELIX avec une poche ou un trait ON LINE : ils restent en passes, note « HÉLICE : … restent en passes ». *Pockets and ON LINE stay in passes.*
+- [ ] Ordre inchangé : les trous d'abord, l'extérieur en dernier, chaque contour fini avant le suivant. *Same cutting order.*
+
 ## 14. Mise à jour (à faire quand la 0.1.8 sortira)
 
 - [ ] Depuis la 0.1.7 : **UPDATE** → barre de progression (Mo téléchargés), installation, redémarrage → « ✅ Mise à jour réussie : 0.1.7 → 0.1.8 ». *Progress bar, then success message.*
