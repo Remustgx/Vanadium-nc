@@ -796,10 +796,14 @@ struct Browser {
     purpose: BrowseFor,
     name: String,
     src: Option<PathBuf>,
+    /// Folders visited before, for BACK (#45).
+    back: Vec<PathBuf>,
 }
 
 impl Browser {
     fn new(dir: PathBuf, purpose: BrowseFor, name: String) -> Self {
+        // absolute, so PARENT never ends on "" (#45)
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
         let gcode = [".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci"];
         let params = [".vanadium"];
         let drawings = [".dxf", ".svg"];
@@ -824,7 +828,30 @@ impl Browser {
             })
             .unwrap_or_default();
         entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-        Self { dir, entries, purpose, name, src: None }
+        Self { dir, entries, purpose, name, src: None, back: vec![] }
+    }
+
+    /// Opens `dir`, the current folder goes on the BACK history.
+    fn go(&mut self, dir: PathBuf) {
+        let mut back = std::mem::take(&mut self.back);
+        back.push(self.dir.clone());
+        self.open(dir, back);
+    }
+
+    /// Returns to the previous folder (does not stack).
+    fn go_back(&mut self) {
+        let mut back = std::mem::take(&mut self.back);
+        match back.pop() {
+            Some(d) => self.open(d, back),
+            None => self.back = back,
+        }
+    }
+
+    fn open(&mut self, dir: PathBuf, back: Vec<PathBuf>) {
+        let src = self.src.take();
+        *self = Browser::new(dir, self.purpose, std::mem::take(&mut self.name));
+        self.src = src;
+        self.back = back;
     }
 }
 
@@ -9148,6 +9175,7 @@ impl App {
         if let Some(b) = &mut self.browser {
             let mut open = true;
             let mut nav: Option<PathBuf> = None;
+            let mut go_back = false;
             let title = match b.purpose {
                 BrowseFor::Import => tr("COPY IN : copier un programme dans la machine").to_string(),
                 BrowseFor::Export => t!("COPY OUT : {}", "COPY OUT: {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
@@ -9170,6 +9198,9 @@ impl App {
                     ui.label(RichText::new(&title).size(18.0).strong().color(TEXT));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
+                        if tc::btn(ui, "⬅ BACK", vec2(110.0, 44.0), CARD_HI, !b.back.is_empty()).on_hover_text(tr("Dossier précédent")).clicked() {
+                            go_back = true;
+                        }
                         if tc::btn(ui, "⬆ PARENT", vec2(120.0, 44.0), CARD_HI, b.dir.parent().is_some()).clicked() {
                             if let Some(p) = b.dir.parent() {
                                 nav = Some(p.to_path_buf());
@@ -9248,9 +9279,9 @@ impl App {
                     });
                 });
             if let Some(n) = nav {
-                let src = b.src.take();
-                *b = Browser::new(n, b.purpose, std::mem::take(&mut b.name));
-                b.src = src;
+                b.go(n);
+            } else if go_back {
+                b.go_back();
             }
             close_browser = !open;
         }
@@ -10445,6 +10476,38 @@ mod tests {
         let d = std::env::temp_dir().join(format!("vanadium-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// #45: BACK returns to the folders visited before, in reverse order; BACK does not stack.
+    #[test]
+    fn navigateur_retour_dossier_precedent() {
+        let root = temp_dir("browser-back");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        let mut b = Browser::new(root.clone(), BrowseFor::Import, String::new());
+        assert!(b.back.is_empty());
+        b.go(root.join("a"));
+        b.go(root.join("a/b"));
+        b.go(root.clone()); // like HOME
+        assert_eq!(b.back.len(), 3);
+        b.go_back();
+        assert_eq!(b.dir, root.join("a/b"));
+        b.go_back();
+        assert_eq!(b.dir, root.join("a"));
+        assert!(b.entries.iter().any(|(n, d)| n == "b" && *d), "{:?}", b.entries);
+        b.go_back();
+        assert_eq!(b.dir, root);
+        assert!(b.back.is_empty());
+        b.go_back(); // nothing left: stays
+        assert_eq!(b.dir, root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #45: a relative folder becomes absolute, so PARENT never ends on "".
+    #[test]
+    fn navigateur_dossier_relatif_absolu() {
+        let b = Browser::new(PathBuf::from("src"), BrowseFor::Import, String::new());
+        assert!(b.dir.is_absolute(), "{}", b.dir.display());
+        assert!(b.dir.parent().is_some_and(|p| p.is_dir()));
     }
 
     /// Export on one computer, import on another: same settings, tools, macros and

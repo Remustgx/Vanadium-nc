@@ -193,6 +193,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Choisis un programme dans la liste (double-toucher : LOAD MEMORY).", "Pick a program in the list (double tap: LOAD MEMORY)."),
     ("Cible invalide (arc impossible ou palpage sur place).", "Invalid target (impossible arc or probe in place)."),
     ("Clés USB montées dans /media", "USB keys mounted in /media"),
+    ("Dossier précédent", "Previous folder"),
     ("Commande $ inconnue.", "Unknown $ command."),
     ("Commande $ permise seulement à l'arrêt (Idle).", "$ command only allowed when Idle."),
     ("Commande G-code non supportée par GRBL.", "G-code command not supported by GRBL."),
