@@ -1650,6 +1650,11 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         style_ctx(&cc.egui_ctx);
         let (settings, tools) = config::load();
+        // test files (G-code, DXF, SVG), also brought by each update
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(e) = crate::exemples::install(std::path::Path::new(&settings.prog_dir)) {
+            eprintln!("exemples : {e}");
+        }
         Self::build(settings, tools)
     }
 
@@ -9898,6 +9903,18 @@ mod tests {
         assert!(pump(&mut app, ctx, 5, |a| a.st.state == "Idle"));
         app.load_text("piece.nc".into(), None, prog);
         app
+    }
+
+    /// The shipped test program loads without any blocked line on GRBL 1.1 (the
+    /// emulated codes: M6, G47, drilling cycles, M01, block delete).
+    #[test]
+    fn exemple_programme_sans_blocage() {
+        let ctx = egui::Context::default();
+        let src = String::from_utf8_lossy(crate::exemples::FILES[0].1).to_string();
+        let app = sim_app(&ctx, &src);
+        assert_eq!(app.blocked(), None);
+        let p = app.prog.as_ref().expect("program");
+        assert!(p.an.segs.len() > 100, "{} segments", p.an.segs.len());
     }
 
     /// M30 reached = one part (program and total); RESET while running = no part;

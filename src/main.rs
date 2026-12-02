@@ -10,6 +10,8 @@ mod config;
 mod core;
 mod drawing;
 mod engrave;
+#[cfg(not(target_arch = "wasm32"))]
+mod exemples;
 mod gcode;
 mod keys;
 mod link;
