@@ -308,6 +308,61 @@ pub fn probe_end_default() -> String {
     t!("(PROBE END : après chaque palpage)\n(exemple : PROMPT Retire le palpeur, puis CYCLE START)\n", "(PROBE END: after each probing cycle)\n(example: PROMPT Remove the probe, then CYCLE START)\n")
 }
 
+/// Default WARM-UP macro (#51): the spindle at 25, 50, 75 and 100 % of the max speed,
+/// {STEP_S} seconds each, then M5. No axis move: the operator may add some (ZERO RET needed).
+pub fn warmup_default() -> String {
+    t!(
+        "(WARM-UP : réchauffement machine)\n(mouvements d'axes permis : ils exigent ZERO RET ($H) depuis la mise sous tension)\nS{{S25}} M3\nG4 P{{STEP_S}}\nS{{S50}} M3\nG4 P{{STEP_S}}\nS{{S75}} M3\nG4 P{{STEP_S}}\nS{{S100}} M3\nG4 P{{STEP_S}}\nM5\nSYNC\nMSG Réchauffement machine terminé\n",
+        "(WARM-UP: machine warm-up)\n(axis moves allowed: they need ZERO RET ($H) since power-up)\nS{{S25}} M3\nG4 P{{STEP_S}}\nS{{S50}} M3\nG4 P{{STEP_S}}\nS{{S75}} M3\nG4 P{{STEP_S}}\nS{{S100}} M3\nG4 P{{STEP_S}}\nM5\nSYNC\nMSG Machine warm-up finished\n"
+    )
+}
+
+/// Variables of the WARM-UP macro: max spindle speed, seconds per step, safe Z (machine mm).
+pub struct WarmupVars {
+    pub smax: f64,
+    pub step_s: f64,
+    pub safe_z: f64,
+}
+
+/// Steps of a WARM-UP macro: {S25} {S50} {S75} {S100} {SMAX} (rpm, rounded), {STEP_S}, {SAFE_Z}.
+pub fn warmup_macro(tpl: &str, v: &WarmupVars) -> Vec<Step> {
+    let s = |p: f64| format!("{:.0}", (v.smax * p).round());
+    let sub = |l: &str| {
+        l.replace("{S25}", &s(0.25))
+            .replace("{S50}", &s(0.5))
+            .replace("{S75}", &s(0.75))
+            .replace("{S100}", &s(1.0))
+            .replace("{SMAX}", &s(1.0))
+            .replace("{STEP_S}", &format!("{:.1}", v.step_s))
+            .replace("{SAFE_Z}", &f4(v.safe_z))
+    };
+    macro_steps(tpl, &sub)
+}
+
+/// True when a G-code step has an axis word (X Y Z A B C): the machine moves.
+pub fn has_axis_move(steps: &[Step]) -> bool {
+    steps.iter().any(|s| match s {
+        Step::G(l) | Step::Probe { gcode: l, .. } => {
+            !l.starts_with('$') && crate::gcode::words(&crate::gcode::clean_line(l)).iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C'))
+        }
+        _ => false,
+    })
+}
+
+/// Sum of the G4 P dwells (s): the known part of the duration of a macro.
+pub fn dwell_total(steps: &[Step]) -> f64 {
+    steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::G(l) => {
+                let w = crate::gcode::words(&crate::gcode::clean_line(l));
+                w.iter().any(|(c, v)| *c == 'G' && (*v - 4.0).abs() < 1e-6).then(|| w.iter().find(|(c, _)| *c == 'P').map_or(0.0, |p| p.1))
+            }
+            _ => None,
+        })
+        .sum()
+}
+
 /// Probing wrapped in the PROBE START and PROBE END macros. Variables: {WCS} (1 = G54...),
 /// {TIP_D} ball diameter, {CLEAR} Z clearance (mm).
 pub fn probe_with_macros(start: &str, end: &str, steps: Vec<Step>, p: &ProbeParams) -> Vec<Step> {
@@ -437,6 +492,24 @@ mod tests {
         let d: Vec<String> = tool_change(2, None, "", [0.0; 3], false).iter().map(step_text).collect();
         assert_eq!(&d[..4], &["M5", "M9", "G53G0Z0.0000", "G53G0X0.0000Y0.0000"]);
         assert!(d.contains(&"G49".to_string()));
+    }
+
+    /// Default WARM-UP macro: the same lines as the old fixed warm-up, spindle only.
+    #[test]
+    fn macro_rechauffement_defaut() {
+        let v = WarmupVars { smax: 24000.0, step_s: 120.0, safe_z: -2.0 };
+        let s: Vec<String> = warmup_macro(&warmup_default(), &v).iter().map(step_text).collect();
+        let g: Vec<&str> = s.iter().map(|x| x.as_str()).filter(|x| !x.starts_with("MSG") && *x != "SYNC").collect();
+        assert_eq!(g, ["S6000M3", "G4P120.0", "S12000M3", "G4P120.0", "S18000M3", "G4P120.0", "S24000M3", "G4P120.0", "M5"]);
+        assert!(s.last().unwrap().starts_with("MSG"));
+        assert!(!has_axis_move(&warmup_macro(&warmup_default(), &v)), "no axis move by default");
+        assert!((dwell_total(&warmup_macro(&warmup_default(), &v)) - 480.0).abs() < 1e-9);
+        // edited macro: variables and axis words
+        let e = warmup_macro("S{SMAX} M3\nG0 X10 (graisse)\nG53 G0 Z{SAFE_Z}\nG4 P{STEP_S}\n", &v);
+        let t: Vec<String> = e.iter().map(step_text).collect();
+        assert_eq!(t, ["S24000M3", "G0X10(graisse)", "G53G0Z-2.0000", "G4P120.0"]);
+        assert!(has_axis_move(&e));
+        assert!(!has_axis_move(&warmup_macro("S1000 M3 (X axis note)\nG4 P2\n", &v)), "words in comments ignored");
     }
 
     #[test]

@@ -90,7 +90,7 @@ Chaque rapport « ça fonctionne » ajoute une ligne à ce tableau.
 - Vérification du programme selon ce que le contrôleur sait faire ; cycles de perçage G73/G81–G89 émulés sur GRBL 1.1.
 - Fenêtre POWER UP (homing), page JOG avec positions OPERATOR / WORK / MACHINE, manivelle et GO TO aux coins.
 - VPS : cycles de palpage et gabarits de parcours (poches, contours, surfaçage, perçage) avec schéma et aperçu 3D.
-- Table d'outils, macros M6 et palpage, calibration pas/mm et équerrage, raccourcis modifiables.
+- Table d'outils, macros M6, palpage et réchauffement machine, calibration pas/mm et équerrage, raccourcis modifiables.
 - Fenêtre REPORT : bugs et demandes de fonction envoyés directement sur GitHub avec captures.
 
 Programme pour piloter une fraiseuse CNC sous GRBL 1.1 ou grblHAL depuis Linux, avec une interface inspirée des commandes de centres d'usinage industriels, pensée pour un **écran tactile** (cibles de 40 px et plus, pavé numérique à l'écran, aucune touche F).
@@ -159,7 +159,7 @@ Bouton **🐞 REPORT** dans le bandeau : un **BUG** ou une demande de fonction (
 | TOOL | Ctrl+6 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
 | VPS | Ctrl+7 | a) Probing (cycles de palpage en 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI ; TO LIST PROG qui l'enregistre dans le dossier machine ; INSERT AT Ln (ligne du curseur) / INSERT BEFORE M30 qui l'ajoute au programme de MEMORY dans EDIT, sans son M30, puis SAVE) |
 | LIST PROG | Ctrl+8 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
-| MACHINE | Ctrl+9 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START et PROBE END modifiables ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
+| MACHINE | Ctrl+9 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START, PROBE END et WARM-UP modifiables (réchauffement machine proposé au CYCLE START après quelques heures sans broche, ON/OFF dans SETTING ; paliers de broche par défaut, mouvements d'axes permis une fois le ZERO RET fait) ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
 
 ## VPS : parcours
 Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de coin), poche circulaire (entrée en hélice), contour rectangle et cercle (intérieur / extérieur), rainure A → B, perçage en grille et cercle de trous (simple ou débourrage).

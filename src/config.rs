@@ -75,8 +75,9 @@ pub struct Settings {
     /// M6 left to the controller when it has its own tool change (grblHAL TC);
     /// off: VANADIUM pauses the program and runs its tool change.
     pub m6_native: bool,
-    /// Spindle warm-up proposed after this many hours without spindle (0 = never),
-    /// minutes per step (25, 50, 75, 100 % of the max speed).
+    /// Machine warm-up (WARM-UP macro) proposed at CYCLE START when on (#51),
+    /// after this many hours without spindle; minutes per step ({STEP_S} of the macro).
+    pub warmup_on: bool,
     pub warmup_after_h: f64,
     pub warmup_step_min: f64,
     pub probe: ProbeParams,
@@ -137,6 +138,7 @@ impl Default for Settings {
             last_dir: home().to_string_lossy().to_string(),
             current_tool: 0,
             m6_native: false,
+            warmup_on: true,
             warmup_after_h: 4.0,
             warmup_step_min: 2.0,
             probe: ProbeParams::default(),
@@ -211,7 +213,7 @@ impl Settings {
         );
         s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right);
         s += &format!("handle_stop_ms={}\nm6_native={}\ndata_dir={}\n", self.handle_stop_ms, self.m6_native, self.data_dir);
-        s += &format!("warmup_after_h={}\nwarmup_step_min={}\n", self.warmup_after_h, self.warmup_step_min);
+        s += &format!("warmup_on={}\nwarmup_after_h={}\nwarmup_step_min={}\n", self.warmup_on, self.warmup_after_h, self.warmup_step_min);
         s += &format!("pause_clear={}\npause_slow={}\npause_dwell={}\ndry_z={}\n", self.pause_clear, self.pause_slow, self.pause_dwell, self.dry_z);
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         let b3 = |v: &[bool; 3]| format!("{},{},{}", v[0], v[1], v[2]);
@@ -258,7 +260,9 @@ impl Settings {
             current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
             m6_native: m.get("m6_native").is_some_and(|v| *v == "true"),
             data_dir: m.get("data_dir").map(|v| v.to_string()).unwrap_or_default(),
-            warmup_after_h: f("warmup_after_h", d.warmup_after_h).max(0.0),
+            // older files: warmup_after_h=0 meant "never" (#51)
+            warmup_on: m.get("warmup_on").map_or(f("warmup_after_h", 1.0) > 0.0, |v| *v != "false"),
+            warmup_after_h: Some(f("warmup_after_h", d.warmup_after_h)).filter(|h| *h > 0.0).unwrap_or(d.warmup_after_h),
             warmup_step_min: f("warmup_step_min", d.warmup_step_min).max(0.05),
             english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
@@ -388,10 +392,21 @@ mod tests {
         s.nav_right = true;
         s.dry_z = 12.5;
         s.serial = 42;
+        s.warmup_on = false;
         s.keys.set(crate::keys::Action::CycleStart, 0, crate::keys::Combo::parse("Ctrl+Enter"));
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();
         assert_eq!(tools_from_text(&tools_to_text(&t)), t);
+    }
+
+    /// Old settings with warmup_after_h=0 ("never") load as OFF (#51).
+    #[test]
+    fn ancien_rechauffement_zero() {
+        let s = Settings::from_text("warmup_after_h=0\nwarmup_step_min=2\n");
+        assert!(!s.warmup_on);
+        assert!(s.warmup_after_h > 0.0, "back to the default delay for when it is turned on");
+        assert!(Settings::from_text("warmup_after_h=6\n").warmup_on);
+        assert!(Settings::from_text("").warmup_on, "on by default");
     }
 
     #[test]

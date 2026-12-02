@@ -127,6 +127,15 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] Depuis la 0.1.7 : **UPDATE** → barre de progression (Mo téléchargés), installation, redémarrage → « ✅ Mise à jour réussie : 0.1.7 → 0.1.8 ». *Progress bar, then success message.*
 - [ ] Sans internet : UPDATE → fenêtre « ❌ Échec » avec l'explication et le lien pour installer à la main. *Failure explained.*
 
+## 15. Réchauffement machine (#51) / *Machine warm-up*
+
+- [ ] SETTING : case **Proposer le réchauffement machine** cochée, délai en heures, durée par palier. Décochée → CYCLE START démarre le programme sans rien proposer, même après une longue pause. *OFF: never offered.*
+- [ ] MACHINE › MACROS → **WARM-UP** : la macro d'origine = S… M3 / G4 P… à 25, 50, 75, 100 % de la vitesse max, puis M5 ; **aucun mouvement d'axe**. L'aperçu des étapes montre les vitesses en tr/min. *Default: spindle steps only.*
+- [ ] Broche arrêtée plus longtemps que le délai (ou mettre un délai court) → CYCLE START → fenêtre « Réchauffement machine » avec les lignes de la macro. CONFIRM : la broche monte palier par palier, les axes ne bougent pas, M5 à la fin, message « Réchauffement machine terminé ». Le programme **ne démarre pas** : réappuyer CYCLE START. *Runs, then CYCLE START again.*
+- [ ] SKIP : noté dans l'historique (MACHINE), rien ne démarre, le CYCLE START suivant lance le programme. *SKIP noted.*
+- [ ] Modifier la macro avec un petit mouvement d'axe (ex. `G91 G0 X10` puis `G0 X-10`, `G90`), SAVE. Après la mise sous tension **sans** ZERO RET : la fenêtre donne la raison (« fais ZERO RET ($H) d'abord »), CONFIRM est grisé, SKIP marche. Après ZERO RET : CONFIRM fait le mouvement. *Axis move needs ZERO RET.*
+- [ ] DEFAULT remet la macro d'origine. EXPORT / IMPORT `.vanadium` : la macro WARM-UP modifiée et la case ON/OFF suivent. *Default and export/import.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*
