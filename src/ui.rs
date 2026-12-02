@@ -36,6 +36,20 @@ const RED: Color32 = theme::RESET;
 const GRAY: Color32 = Color32::from_rgb(68, 74, 84);
 const CYAN: Color32 = Color32::from_rgb(120, 220, 255);
 const MAX_CONSOLE: usize = 800;
+/// Markdown links `[text](url)` shown as their text only (release notes, #50).
+fn md_links(l: &str) -> String {
+    let mut out = String::new();
+    let mut rest = l;
+    while let Some(a) = rest.find('[') {
+        let Some(b) = rest[a..].find("](").map(|b| a + b) else { break };
+        let Some(c) = rest[b..].find(')').map(|c| b + c) else { break };
+        out += &rest[..a];
+        out += &rest[a + 1..b];
+        rest = &rest[c + 1..];
+    }
+    out + rest
+}
+
 /// What BETA means (#44), shown under the logo and over the version.
 fn beta_hint() -> String {
     t!(
@@ -8901,7 +8915,7 @@ impl App {
                 egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
                     // Markdown of the release, simply: titles, English lines in italics (no → in the font)
                     for line in notes.lines() {
-                        let l = line.trim().replace("**", "").replace('`', "").replace('→', "->");
+                        let l = md_links(&line.trim().replace("**", "").replace('`', "").replace('→', "->"));
                         if l.starts_with("Full Changelog") {
                             continue;
                         }
@@ -10395,6 +10409,13 @@ mod tests {
         assert!(rest.starts_with("F600 programmé"), "{rest}");
         assert!(rest.ends_with("corr. 100 %"), "{rest}");
         act(&mut app, &ctx, UiAct::Reset);
+    }
+
+    #[test]
+    fn notes_liens_markdown() {
+        assert_eq!(md_links("Plan : [docs/ESSAIS.md](https://x.y/z) ici."), "Plan : docs/ESSAIS.md ici.");
+        assert_eq!(md_links("[a](b) et [c](d)"), "a et c");
+        assert_eq!(md_links("pas de lien [ici"), "pas de lien [ici");
     }
 
     /// #43: during a G47, DISTANCE TO GO follows the stroke being engraved,
