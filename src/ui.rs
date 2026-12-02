@@ -3447,6 +3447,10 @@ impl App {
         if segs[i].line != line {
             return None;
         }
+        // G47 (#43): one line = many strokes, the active move is the stroke itself
+        if p.clean.get(line as usize).is_some_and(|l| gcode::words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470)) {
+            return Some((segs[i].a.map(|v| v as f64), segs[i].b.map(|v| v as f64)));
+        }
         while i > 0 && segs[i - 1].line == line {
             i -= 1;
         }
@@ -10122,6 +10126,28 @@ mod tests {
         assert!(app.confirm.is_some(), "confirmation before losing the EDIT changes");
         assert_ne!(app.prog.as_ref().unwrap().path.as_deref(), Some(g.as_path()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #43: during a G47, DISTANCE TO GO follows the stroke being engraved,
+    /// not the whole engraving (first stroke start -> last stroke end).
+    #[test]
+    fn g47_distance_restante_suit_le_trait() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21G90G0X0Y0Z5\nG47P0(AB)X0Y0J5R2Z-0.2F300\nM30");
+        app.cycle_start();
+        let segs = app.prog.as_ref().unwrap().an.segs.clone();
+        let last = segs.iter().rposition(|s| s.line == 1).unwrap();
+        let mut seen = 0;
+        pump(&mut app, &ctx, 20, |a| {
+            if a.exec_line == Some(1) && a.exec_seg < last {
+                let (_, e) = a.active_move().expect("active move");
+                assert_eq!(e, segs[a.exec_seg].b.map(|v| v as f64), "seg {}", a.exec_seg);
+                seen += 1;
+            }
+            seen > 20 || !a.streaming
+        });
+        assert!(seen > 0, "G47 strokes never tracked");
+        act(&mut app, &ctx, UiAct::Reset);
     }
 
     /// G47 while a drilling cycle is active (#26): runs (G80 added), and the operator
