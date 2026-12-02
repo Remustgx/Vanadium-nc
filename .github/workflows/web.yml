@@ -1,15 +1,13 @@
-# Web test version (simulators only), built with trunk:
-# - attached to the release of the tag as vanadium-nc-<version>-web.zip
-# - published on GitHub Pages when the repository is public
+# Web preview (basic functions, frozen): no longer built on each release.
+# Manual run only; "tag" can be a tag or a branch (main). Published on GitHub Pages;
+# attached to the release only when "tag" is a version tag (v...).
 name: Web version
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build (e.g. v0.1.2)"
+        description: "Tag or branch to build (e.g. main)"
         required: true
 
 permissions:
@@ -36,6 +34,7 @@ jobs:
       - name: Build
         run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
       - name: Attach to the release
+        if: ${{ startsWith(env.TAG, 'v') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
