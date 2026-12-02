@@ -3,12 +3,20 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VANADIUM NC — aperçu web / web preview</title>
+  <title>VANADIUM NC — commande CNC open source pour GRBL (Rust) · aperçu web</title>
+  <meta name="description" content="Logiciel gratuit et open source de commande CNC pour fraiseuse GRBL : interface style industriel, G-code, simulateur, Linux, Windows et macOS. Free open-source CNC control software for GRBL." />
+  <link rel="canonical" href="https://remustgx.github.io/Vanadium-nc/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://remustgx.github.io/Vanadium-nc/" />
+  <meta property="og:title" content="VANADIUM NC — commande CNC open source pour GRBL" />
+  <meta property="og:description" content="Logiciel gratuit et open source de commande CNC pour fraiseuse GRBL : interface style industriel, G-code, simulateur, Linux, Windows et macOS. Free open-source CNC control software for GRBL." />
+  <meta property="og:image" content="https://remustgx.github.io/Vanadium-nc/vanadium-bandeau-sombre.png" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="google-site-verification" content="Aw7R_IfJwS1S9dZky1r43P5aB6F8Fzd89zZzLtEmyJI" />
-  <meta name="google-site-verification" content="Apib7-x98H0j5cPqHWwSMm6dNU4GmODRoqxLiDzdx9I" />
   <link data-trunk rel="rust" data-wasm-opt="z" />
   <link data-trunk rel="icon" href="assets/vanadium-icone-sombre.png" />
   <link data-trunk rel="copy-file" href="google4b66e9370172b5ae.html" />
+  <link data-trunk rel="copy-file" href="assets/vanadium-bandeau-sombre.png" />
   <style>
     html, body { margin: 0; height: 100%; background: #121A20; overflow: hidden; }
     canvas#vanadium { width: 100%; height: calc(100% - 34px); display: block; }
@@ -16,7 +24,11 @@
       background: #7A5A14; color: #FFF; font: 14px sans-serif; white-space: nowrap; overflow: hidden; }
     #apercu a { color: #FFF; font-weight: bold; }
     #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-      color: #C9CDD1; font: 18px sans-serif; }
+      flex-direction: column; text-align: center; padding: 20px; box-sizing: border-box;
+      color: #C9CDD1; font: 16px sans-serif; }
+    #loading h1 { font-size: 26px; margin: 0 0 12px; color: #FFF; }
+    #loading p { max-width: 720px; margin: 6px 0; line-height: 1.4; }
+    #loading a { color: #E8B84A; }
   </style>
 </head>
 <body>
@@ -27,6 +39,14 @@
     <a href="https://github.com/Remustgx/Vanadium-nc/releases/latest" target="_blank" rel="noopener">download and install</a>
   </div>
   <canvas id="vanadium"></canvas>
-  <div id="loading">VANADIUM NC — loading… (aperçu web / web preview)</div>
+  <div id="loading">
+    <h1>VANADIUM NC — commande CNC open source</h1>
+    <p>Chargement… / Loading…</p>
+    <p>VANADIUM NC est un logiciel gratuit et open source de commande CNC pour fraiseuse GRBL, écrit en Rust :
+      interface style industriel, édition et exécution de G-code, simulateur, pour Linux, Windows et macOS.</p>
+    <p>VANADIUM NC is free, open-source CNC control software for GRBL milling machines, written in Rust:
+      industrial-style interface, G-code editing and running, simulator, for Linux, Windows and macOS.</p>
+    <p><a href="https://github.com/Remustgx/Vanadium-nc/releases/latest">Télécharger / Download</a></p>
+  </div>
 </body>
 </html>
