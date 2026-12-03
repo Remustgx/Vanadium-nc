@@ -730,7 +730,8 @@ impl App {
         ui.add_space(4.0);
 
         let rest = ui.available_rect_before_wrap();
-        let lw = (rest.width() * 0.42).floor().max(420.0);
+        // the form as wide as its widest rows (3 choices), the rest for the drawings (#52)
+        let lw = (rest.width() * 0.42).floor().clamp(420.0, 580.0);
         let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
         let right = Rect::from_min_max(pos2(left.max.x + 10.0, rest.min.y), rest.max);
         let mut new_inch = self.vps_c.inch;
@@ -1032,29 +1033,35 @@ impl App {
             ui.set_max_width(right.width());
             ui.set_clip_rect(right.intersect(ui.clip_rect()));
             let Some((_, res, an)) = &self.vps_cache else { return };
-            // bottom of the column: notes + 2 rows of buttons + the "into …" line
+            // bottom of the column (#52): lines · time, the notes (3 rows at most, they
+            // scroll), one thin row of buttons
             let nwarn = match res {
                 Ok(g) => g.warnings.len(),
                 Err(_) => 1,
             };
-            let foot = 2.0 * 56.0 + 30.0 + 24.0 * nwarn as f32 + 16.0 + 26.0;
+            const NOTE_H: f32 = 24.0;
+            let notes_h = NOTE_H * nwarn.min(3) as f32;
+            let foot = 26.0 + notes_h + 46.0 + 24.0 + if run { 24.0 } else { 0.0 };
             // sketch and preview side by side: each gets the full height of the column
             let h = (ui.available_height() - foot).max(220.0);
             let w = ui.available_width();
-            let half = ((w - 8.0) / 2.0).floor();
+            // the toolpath preview gets more room than the sketch (#52)
+            let sk_w = ((w - 8.0) * 0.42).floor();
+            let pv_w = w - 8.0 - sk_w;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                schematic(ui, vec2(half, h), &self.vps_tpls[kind], &self.vps_c, self.settings.serial, self.vps_drawing.as_ref());
+                schematic(ui, vec2(sk_w, h), &self.vps_tpls[kind], &self.vps_c, self.settings.serial, self.vps_drawing.as_ref());
                 ui.vertical(|ui| {
-                    ui.set_width(half);
-                    // the view buttons go on 2 rows when the column is narrow
+                    ui.set_width(pv_w);
+                    // the 7 view buttons on one row down to ~380 px (2 rows below)
+                    let bw = ((pv_w - 112.0) / 5.25).clamp(50.0, 58.0);
                     let top = ui.cursor().min.y;
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        App::view_buttons(ui, &mut self.vps_gfx, vec2(58.0, 32.0));
+                        App::view_buttons(ui, &mut self.vps_gfx, vec2(bw, 32.0));
                     });
                     let used = ui.cursor().min.y - top;
-                    preview(ui, vec2(half, (h - used).max(120.0)), an.as_ref(), &mut self.vps_gfx, env);
+                    preview(ui, vec2(pv_w, (h - used).max(120.0)), an.as_ref(), &mut self.vps_gfx, env);
                 });
             });
             if let Some(an) = an {
@@ -1064,16 +1071,19 @@ impl App {
                 Err(e) => {
                     ui.label(RichText::new(format!("⚠ {e}")).strong().size(17.0).color(Color32::from_rgb(255, 110, 90)));
                 }
-                Ok(g) => {
-                    for wn in &g.warnings {
-                        ui.label(RichText::new(format!("• {wn}")).color(AMBER));
-                    }
+                Ok(g) if !g.warnings.is_empty() => {
+                    egui::ScrollArea::vertical().id_salt("vps-notes").max_height(notes_h).auto_shrink([false, true]).show(ui, |ui| {
+                        for wn in &g.warnings {
+                            ui.label(RichText::new(format!("• {wn}")).color(AMBER));
+                        }
+                    });
                 }
+                Ok(_) => {}
             }
             let ok = res.is_ok() && !run;
-            // 2 buttons per row, width from the column (nothing goes off screen)
-            let bw = ((ui.available_width() - 8.0) / 2.0).floor().max(100.0);
-            let bs = vec2(bw, 52.0);
+            // the 3 buttons on one thin row, width from the column (nothing goes off screen)
+            let bw = ((ui.available_width() - 16.0) / 3.0).floor().max(100.0);
+            let bs = vec2(bw, 44.0);
             let (title, name) = self.vps_names(kind);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1093,15 +1103,15 @@ impl App {
                         a.ui.push(UiAct::VpsPlace(super::PlaceIn::Mdi, title.clone(), g.lines.clone()));
                     }
                 }
-            });
-            if tc::big(ui, "TO LIST PROG", bs, GREEN, ok)
-                .on_hover_text(t!("Enregistrer le programme dans le dossier machine (LIST PROG), puis le charger de là", "Save the program to the machine folder (LIST PROG), then load it from there"))
-                .clicked()
-            {
-                if let Ok(g) = res {
-                    a.ui.push(UiAct::VpsToListProg(name, g.text()));
+                if tc::big(ui, "TO LIST PROG", bs, GREEN, ok)
+                    .on_hover_text(t!("Enregistrer le programme dans le dossier machine (LIST PROG), puis le charger de là", "Save the program to the machine folder (LIST PROG), then load it from there"))
+                    .clicked()
+                {
+                    if let Ok(g) = res {
+                        a.ui.push(UiAct::VpsToListProg(name, g.text()));
+                    }
                 }
-            }
+            });
             if run {
                 ui.label(RichText::new(tr("Programme en cours")).color(AMBER));
             }
