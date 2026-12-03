@@ -42,6 +42,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Entrée / sortie (arc)", "Lead in / out (arc)"),
     ("Rayon de l'arc", "Arc radius"),
     ("pas d'arc en HÉLICE : l'hélice entre déjà le long du contour", "no arc in HELIX: the helix already enters along the contour"),
+    // search a code (#54)
+    ("Chercher (M01, T6…)", "Find (M01, T6…)"),
+    ("Précédent (↑ dans le champ)", "Previous (↑ in the field)"),
+    ("Suivant (↓ dans le champ)", "Next (↓ in the field)"),
     // import DXF / SVG (#30)
     ("Import DXF/SVG", "DXF/SVG import"),
     ("OPEN FILE… : choisir un dessin .dxf ou .svg", "OPEN FILE…: choose a .dxf or .svg drawing"),
