@@ -516,7 +516,8 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
 // ---------------------------------------------------------------------------
 
 /// `env`: machine travel in work coordinates (framed on it unless PART, drawn dashed).
-pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx, env: Option<([f32; 3], [f32; 3])>) {
+/// `hole_r`: radius (mm) of the drilled holes drawn as cylinders (#53).
+pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx, env: Option<([f32; 3], [f32; 3])>, hole_r: f32) {
     let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = resp.rect;
     painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
@@ -600,6 +601,7 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
             p.line_segment([a, b], Stroke::new(1.5_f32, col));
         }
     }
+    super::draw_holes(&p, &crate::gcode::holes(&an.segs), hole_r, &to_s, &|_| Color32::from_rgb(120, 220, 255));
     let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(1.0) * 0.12;
     let o = to_s([0.0; 3]);
     for k in 0..3 {
@@ -1054,7 +1056,8 @@ impl App {
                         App::view_buttons(ui, &mut self.vps_gfx, vec2(58.0, 32.0));
                     });
                     let used = ui.cursor().min.y - top;
-                    preview(ui, vec2(half, (h - used).max(120.0)), an.as_ref(), &mut self.vps_gfx, env);
+                    let hole_r = (self.vps_c.tool_dia * if self.vps_c.inch { 25.4 } else { 1.0 } / 2.0) as f32;
+                    preview(ui, vec2(half, (h - used).max(120.0)), an.as_ref(), &mut self.vps_gfx, env, hole_r.max(0.05));
                 });
             });
             if let Some(an) = an {

@@ -667,6 +667,26 @@ fn box_corners(lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]; 8] {
     std::array::from_fn(|i| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }])
 }
 
+/// Drilled holes drawn as cylinders of radius `r` mm (#53): a ring at the top, a ring at
+/// the bottom and 4 walls, never smaller than 4 px on screen (MACHINE view of a small part).
+fn draw_holes(p: &egui::Painter, holes: &[gcode::Hole], r: f32, to_s: &dyn Fn([f32; 3]) -> egui::Pos2, col: &dyn Fn(&gcode::Hole) -> Color32) {
+    const N: usize = 24;
+    for h in holes {
+        let c = to_s([h.x, h.y, h.bottom]);
+        let edge = to_s([h.x + r, h.y, h.bottom]).distance(c).max(to_s([h.x, h.y + r, h.bottom]).distance(c));
+        let rr = if edge < 4.0 { r * 4.0 / edge.max(1e-3) } else { r };
+        let ring = |z: f32| -> Vec<egui::Pos2> { (0..=N).map(|k| k as f32 * std::f32::consts::TAU / N as f32).map(|a| to_s([h.x + rr * a.cos(), h.y + rr * a.sin(), z])).collect() };
+        let st = Stroke::new(1.5_f32, col(h));
+        p.add(egui::Shape::line(ring(h.bottom), st));
+        p.add(egui::Shape::line(ring(h.top), Stroke::new(1.0_f32, col(h).gamma_multiply(0.6))));
+        for k in 0..4 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_2;
+            let (dx, dy) = (rr * a.cos(), rr * a.sin());
+            p.line_segment([to_s([h.x + dx, h.y + dy, h.top]), to_s([h.x + dx, h.y + dy, h.bottom])], Stroke::new(1.0_f32, col(h).gamma_multiply(0.6)));
+        }
+    }
+}
+
 /// What the file window is used for.
 #[derive(Clone, Copy, PartialEq)]
 enum BrowseFor {
@@ -6439,6 +6459,10 @@ impl App {
                 painter.line_segment([a, b], Stroke::new(1.5_f32, col));
             }
         }
+        // drilled holes (#53): Ø of the first tool of the program, 3 mm if unknown
+        let hole_r = an.tools.first().and_then(|n| self.tools.iter().find(|t| t.num == *n)).map_or(1.5, |t| t.dia as f32 / 2.0).max(0.05);
+        let col = |h: &gcode::Hole| if progress && h.line < done { Color32::from_rgb(60, 200, 90) } else { Color32::from_rgb(90, 170, 255) };
+        draw_holes(&painter, &gcode::holes(&an.segs), hole_r, &to_s, &col);
         // Tool: point + shank pointing up
         let wp = self.st.wpos.map(|v| v as f32);
         let t = to_s(wp);
