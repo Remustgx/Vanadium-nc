@@ -136,6 +136,28 @@ fn row_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, v: &mut T, op
     ui.end_row();
 }
 
+/// Lead-in / lead-out arcs (#55): ON / OFF and radius (0 = the tool radius); greyed out
+/// in HELIX descent, where there are none.
+fn row_lead(ui: &mut egui::Ui, c: &mut vps::Common, inch: bool, helix: bool) {
+    let label = tr("Entrée / sortie (arc)");
+    if helix {
+        ui.label(RichText::new(label).color(DIM));
+        ui.label(RichText::new(tr("pas d'arc en HÉLICE : l'hélice entre déjà le long du contour")).color(DIM));
+        ui.end_row();
+        return;
+    }
+    row_choice(ui, label, &mut c.lead, &[(true, "ON"), (false, "OFF")]);
+    if c.lead {
+        let rl = tr("Rayon de l'arc");
+        ui.label(rl);
+        ui.horizontal(|ui| {
+            tc::num_field(ui, &mut c.lead_r, &NumSpec::new(rl, if inch { 4 } else { 3 }).suffix(ulabel(inch)).range(0.0, 1e6).width(150.0));
+            ui.label(RichText::new(t!("0 = rayon d'outil ({} {})", "0 = tool radius ({} {})", vnum(c.tool_dia / 2.0, inch), ulabel(inch))).color(DIM));
+        });
+        ui.end_row();
+    }
+}
+
 /// X Y reference of a rectangle (#27): 9 buttons laid out like the rectangle.
 fn row_anchor(ui: &mut egui::Ui, v: &mut Anchor) {
     ui.label(tr("Référence X Y"));
@@ -784,12 +806,18 @@ impl App {
                         row_pos(ui, tr("Largeur (Y)"), wid, inch);
                         row_pos(ui, tr("Rayon de coin"), corner_r, inch);
                         row_choice(ui, tr("Outil"), side, &[(Side::Outside, "OUTSIDE"), (Side::Inside, "INSIDE"), (Side::OnLine, "ON LINE")]);
+                        if *side != Side::OnLine {
+                            row_lead(ui, c, inch, false);
+                        }
                     }
                     Template::CircContour { x, y, dia, side } => {
                         row_len(ui, tr("X du centre"), x, inch);
                         row_len(ui, tr("Y du centre"), y, inch);
                         row_pos(ui, tr("Diamètre"), dia, inch);
                         row_choice(ui, tr("Outil"), side, &[(Side::Outside, "OUTSIDE"), (Side::Inside, "INSIDE"), (Side::OnLine, "ON LINE")]);
+                        if *side != Side::OnLine {
+                            row_lead(ui, c, inch, false);
+                        }
                     }
                     Template::Slot { ax, ay, bx, by } => {
                         row_len(ui, tr("Point A : X"), ax, inch);
@@ -891,6 +919,7 @@ impl App {
                         }
                         if has(drawing, Role::Outside) || has(drawing, Role::Inside) {
                             row_choice(ui, tr("Descente"), descent, &[(Descent::Passes, "PASSES"), (Descent::Helix, "HELIX")]);
+                            row_lead(ui, c, inch, *descent == Descent::Helix);
                         }
                         // tab size and shape: the same for all the contours (#46)
                         if drawing.as_ref().is_some_and(|d| d.tabs.iter().zip(&d.roles).any(|(n, r)| *n > 0 && matches!(r, Role::Outside | Role::Inside))) {

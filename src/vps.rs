@@ -45,6 +45,10 @@ pub struct Common {
     /// Top of the machine Z (G53, program units, homed position = -$27): the tool goes
     /// up there before the first X Y move and at the end (#24). None: no homing.
     pub z_top: Option<f64>,
+    /// Lead-in / lead-out arcs on the OUTSIDE / INSIDE contours (#55).
+    pub lead: bool,
+    /// Radius of those arcs; 0 = the tool radius.
+    pub lead_r: f64,
 }
 
 impl Default for Common {
@@ -63,6 +67,8 @@ impl Default for Common {
             climb: true,
             inch: false,
             z_top: Some(-1.0),
+            lead: true,
+            lead_r: 0.0,
         }
     }
 }
@@ -253,8 +259,14 @@ impl Common {
             step_z: self.step_z * k,
             safe_z: self.safe_z * k,
             z_top: self.z_top.map(|z| z * k),
+            lead_r: self.lead_r * k,
             ..self.clone()
         }
+    }
+
+    /// Radius of the lead-in / lead-out arcs (#55): the one set, otherwise the tool radius.
+    pub fn lead_radius(&self) -> f64 {
+        if self.lead_r > 1e-9 { self.lead_r } else { self.tool_dia / 2.0 }
     }
 }
 
@@ -481,6 +493,70 @@ fn plunge_to(o: &mut Out, c: &Common, from: f64, z: f64) {
         o.g0(None, None, Some(approach));
     }
     o.g1(None, None, Some(z), c.plunge);
+}
+
+/// Lead-in / lead-out quarter arcs of a contour (#55): tangent to the path at `s`
+/// (travel direction `t`), on the scrap side `n`, of radius `rho`.
+#[derive(Clone, Copy)]
+struct Lead {
+    s: (f64, f64),
+    t: (f64, f64),
+    n: (f64, f64),
+    rho: f64,
+}
+
+impl Lead {
+    fn start(&self) -> (f64, f64) {
+        (self.s.0 + self.rho * (self.n.0 - self.t.0), self.s.1 + self.rho * (self.n.1 - self.t.1))
+    }
+    fn ccw(&self) -> bool {
+        self.t.0 * self.n.1 - self.t.1 * self.n.0 > 0.0
+    }
+    fn arc_in(&self, o: &mut Out, f: f64) {
+        o.arc(self.ccw(), self.s.0, self.s.1, None, self.rho * self.t.0, self.rho * self.t.1, f);
+    }
+    fn arc_out(&self, o: &mut Out, f: f64) {
+        let e = (self.s.0 + self.rho * (self.n.0 + self.t.0), self.s.1 + self.rho * (self.n.1 + self.t.1));
+        o.arc(self.ccw(), e.0, e.1, None, self.rho * self.n.0, self.rho * self.n.1, f);
+    }
+}
+
+/// The lead arcs of a RECT / CIRC CONTOUR (#55), `at` without its radius: none ON LINE (they would cut across)
+/// or when turned off; smaller than asked when `room` (INSIDE) is short.
+fn lead_for(c: &Common, side: Side, at: Lead, room: f64, o: &Out, warn: &mut Vec<String>) -> Option<Lead> {
+    if !c.lead || side == Side::OnLine {
+        return None;
+    }
+    let want = c.lead_radius();
+    let rho = want.min(room);
+    if rho < 1e-6 {
+        warn.push(tr("pas de place pour l'arc d'entrée : plongée sur le contour").into());
+        return None;
+    }
+    if rho < want - 1e-9 {
+        warn.push(t!("arc d'entrée réduit à R {} (pas de place pour R {})", "lead-in arc reduced to R {} (no room for R {})", o.num(rho), o.num(want)));
+    }
+    Some(Lead { rho, ..at })
+}
+
+/// Passes of a closed contour starting and ending at `s`: plunge (at the lead-in start
+/// when there is one), lead-in, the contour, lead-out, back to the plunge point.
+fn contour_passes(o: &mut Out, c: &Common, levels: &[f64], s: (f64, f64), lead: Option<Lead>, path: impl Fn(&mut Out)) {
+    let entry = lead.map_or(s, |l| l.start());
+    o.g0(Some(entry.0), Some(entry.1), None);
+    let mut prev = 0.0;
+    for &z in levels {
+        plunge_to(o, c, prev, z);
+        if let Some(l) = lead {
+            l.arc_in(o, c.feed);
+        }
+        path(o);
+        if let Some(l) = lead {
+            l.arc_out(o, c.feed);
+            o.g1(Some(entry.0), Some(entry.1), None, c.feed);
+        }
+        prev = z;
+    }
 }
 
 /// Rectangle with rounded corners (radius rc), starting and ending in the middle of the bottom side (Y = ay).
@@ -802,10 +878,9 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                 return Err(t!("le rayon de coin doit être entre 0 et {} {u}", "the corner radius must be between 0 and {} {u}", o.num(half)));
             }
             let (x0, y0) = rect_origin(anchor, x, y, len, wid);
-            let (ax, ay, bx, by, rc, lead, ccw) = match side {
-                Side::Outside => (x0 - r, y0 - r, x0 + len + r, y0 + wid + r, corner_r + r, -r, !c.climb),
-                // on the line: plunge on the line itself, no lead (it would cut across)
-                Side::OnLine => (x0, y0, x0 + len, y0 + wid, corner_r, 0.0, !c.climb),
+            let (ax, ay, bx, by, rc, ccw) = match side {
+                Side::Outside => (x0 - r, y0 - r, x0 + len + r, y0 + wid + r, corner_r + r, !c.climb),
+                Side::OnLine => (x0, y0, x0 + len, y0 + wid, corner_r, !c.climb),
                 Side::Inside => {
                     if r > half + 1e-9 {
                         return Err(t!("outil trop gros pour l'intérieur : Ø {} > {}", "tool too big for the inside: Ø {} > {}", o.num(c.tool_dia), o.num(2.0 * half)));
@@ -813,20 +888,18 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                     if corner_r + 1e-9 < r {
                         warn.push(t!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", "corner radius {} < tool radius {}: corners will have the tool radius", o.num(corner_r), o.num(r)));
                     }
-                    let (ay, by) = (y0 + r, y0 + wid - r);
-                    (x0 + r, ay, x0 + len - r, by, (corner_r - r).max(0.0), r.min((by - ay) / 2.0), c.climb)
+                    (x0 + r, y0 + r, x0 + len - r, y0 + wid - r, (corner_r - r).max(0.0), c.climb)
                 }
             };
-            let xm = (ax + bx) / 2.0;
-            let entry = (xm, ay + lead);
-            body.g0(Some(entry.0), Some(entry.1), None);
-            let mut prev = 0.0;
-            for &z in &levels {
-                plunge_to(&mut body, c, prev, z);
-                rounded_rect(&mut body, ax, ay, bx, by, rc, ccw, c.feed);
-                body.g1(Some(entry.0), Some(entry.1), None, c.feed);
-                prev = z;
-            }
+            // the path starts in the middle of the bottom side; the scrap is below
+            // (OUTSIDE) or above (INSIDE) it
+            let rc_ = rc.max(0.0).min((bx - ax) / 2.0).min((by - ay) / 2.0);
+            let room = if side == Side::Inside { (by - ay).min((bx - ax) / 2.0 - rc_) } else { f64::MAX };
+            let s = ((ax + bx) / 2.0, ay);
+            let t = if ccw { (1.0, 0.0) } else { (-1.0, 0.0) };
+            let n = if side == Side::Inside { (0.0, 1.0) } else { (0.0, -1.0) };
+            let lead = lead_for(c, side, Lead { s, t, n, rho: 0.0 }, room, &o, &mut warn);
+            contour_passes(&mut body, c, &levels, s, lead, |b| rounded_rect(b, ax, ay, bx, by, rc, ccw, c.feed));
         }
         Template::CircContour { x, y, dia, side } => {
             pos(dia, tr("le diamètre"))?;
@@ -838,21 +911,15 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
             if rp <= 1e-6 {
                 return Err(t!("outil trop gros pour l'intérieur : Ø {} ≥ Ø {}", "tool too big for the inside: Ø {} ≥ Ø {}", o.num(c.tool_dia), o.num(dia)));
             }
-            let (lead, ccw) = match side {
-                Side::Outside => (r, !c.climb),
-                Side::OnLine => (0.0, !c.climb),
-                Side::Inside => (-r.min(rp), c.climb),
-            };
-            let entry = (x + rp + lead, y);
-            body.g0(Some(entry.0), Some(entry.1), None);
-            let mut prev = 0.0;
-            for &z in &levels {
-                plunge_to(&mut body, c, prev, z);
-                body.g1(Some(x + rp), Some(y), None, c.feed);
-                full_circle(&mut body, x, y, rp, ccw, None, c.feed);
-                body.g1(Some(entry.0), Some(entry.1), None, c.feed);
-                prev = z;
-            }
+            let ccw = if side == Side::Inside { c.climb } else { !c.climb };
+            // the path starts at the right of the circle; the scrap is outside (OUTSIDE)
+            // or towards the center (INSIDE)
+            let s = (x + rp, y);
+            let t = if ccw { (0.0, 1.0) } else { (0.0, -1.0) };
+            let n = if side == Side::Inside { (-1.0, 0.0) } else { (1.0, 0.0) };
+            let room = if side == Side::Inside { rp } else { f64::MAX };
+            let lead = lead_for(c, side, Lead { s, t, n, rho: 0.0 }, room, &o, &mut warn);
+            contour_passes(&mut body, c, &levels, s, lead, |b| full_circle(b, x, y, rp, ccw, None, c.feed));
         }
         Template::Slot { ax, ay, bx, by } => {
             if ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt() < 1e-6 {
@@ -1208,7 +1275,44 @@ mod tests {
         let g = generate(&t(Side::Inside), &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
         assert!(close(mn[0], 3.0) && close(mx[0], 77.0) && close(mn[1], 3.0) && close(mx[1], 47.0), "{mn:?} {mx:?}");
-        assert!(!g.lines.iter().any(|l| l.starts_with("G2") || l.starts_with("G3")), "intérieur coins vifs : pas d'arc");
+        // sharp inside corners: the only arcs are the lead-in / lead-out (#55), at the
+        // middle of the bottom side, on the scrap side
+        for m in moves(&g).iter().filter(|m| m.g >= 2) {
+            assert!((m.a[0] - 40.0).abs() <= 3.0 + 1e-6 && m.a[1] >= 3.0 - 1e-6 && m.a[1] <= 6.0 + 1e-6, "{m:?}");
+        }
+        let g = generate(&t(Side::Inside), &Common { lead: false, ..common() }).unwrap();
+        assert!(!g.lines.iter().any(|l| l.starts_with("G2") || l.starts_with("G3")), "lead OFF, sharp corners: no arc");
+    }
+
+    /// #55: RECT / CIRC CONTOUR enter and leave on quarter arcs tangent to the contour,
+    /// on the scrap side, of the radius set (0 = tool radius); OFF: plunge on the contour.
+    #[test]
+    fn contours_arcs_entree_sortie() {
+        let rect = Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::Outside };
+        let circ = Template::CircContour { x: 0.0, y: 0.0, dia: 40.0, side: Side::Outside };
+        for (t, s, out) in [(&rect, (40.0, -3.0), (0.0, -1.0)), (&circ, (23.0, 0.0), (1.0, 0.0))] {
+            for (lr, rho) in [(0.0, 3.0), (5.0, 5.0)] {
+                let g = generate(t, &Common { lead_r: lr, ..common() }).unwrap();
+                let mv = moves(&g);
+                let p = mv.iter().position(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2]).unwrap();
+                let lin = mv[p + 1];
+                assert!(lin.g >= 2, "a lead-in arc after the plunge: {lin:?}");
+                assert!((lin.b[0] - s.0).hypot(lin.b[1] - s.1) < 1e-3, "ends on the contour start {lin:?}");
+                // starts rho on the scrap side and rho before the start
+                let d = ((lin.a[0] - s.0) * out.0 + (lin.a[1] - s.1) * out.1, (lin.a[0] - s.0).hypot(lin.a[1] - s.1));
+                assert!((d.0 - rho).abs() < 1e-3 && (d.1 - rho * 2f64.sqrt()).abs() < 1e-3, "{lr}: {lin:?}");
+                let lout = mv.iter().skip(p + 2).find(|m| m.g >= 2 && (m.a[0] - s.0).hypot(m.a[1] - s.1) < 1e-3 && m.b[2] == m.a[2] && (m.b[0] - s.0) * out.0 + (m.b[1] - s.1) * out.1 > rho - 1e-3);
+                assert!(lout.is_some(), "a lead-out arc to the scrap side: {}", g.text());
+            }
+            let g = generate(t, &Common { lead: false, ..common() }).unwrap();
+            let mv = moves(&g);
+            let p = mv.iter().position(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2]).unwrap();
+            assert!((mv[p].b[0] - s.0).hypot(mv[p].b[1] - s.1) < 1e-3, "OFF: plunge on the contour {:?}", mv[p]);
+        }
+        // INSIDE with no room for R 20 in a 30 wide pocket: reduced, with a note
+        let t = Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 30.0, corner_r: 0.0, side: Side::Inside };
+        let g = generate(&t, &Common { lead_r: 40.0, ..common() }).unwrap();
+        assert!(g.warnings.iter().any(|w| w.contains("arc d'entrée réduit")), "{:?}", g.warnings);
     }
 
     #[test]
@@ -2126,7 +2230,7 @@ mod tests {
         let mv = moves(&g);
         let plunges: Vec<&Mv> = mv.iter().filter(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2]).collect();
         assert_eq!(plunges.len(), 1, "one plunge: {}", g.text());
-        assert!(plunges[0].b[2].abs() < 1e-9 && sq_dist(plunges[0].b[0], plunges[0].b[1], 0.0, 50.0) > 5.9, "to the top, at the entry");
+        assert!(plunges[0].b[2].abs() < 1e-9 && (sq_dist(plunges[0].b[0], plunges[0].b[1], 0.0, 50.0) - 3.0).abs() < 1e-3, "to the top, on the contour: no lead arc in HELIX (#55)");
         let fs = feed_segs(&g);
         let (mut z, mut flat) = (0.0f64, 0.0);
         for sg in &fs {
@@ -2144,10 +2248,10 @@ mod tests {
             z = zb;
         }
         assert!((z + 3.0).abs() < 1e-6, "ends at the depth");
-        // the flat turn, plus the lead-out
-        assert!(flat >= turn - 1e-2 && flat < turn + 6.0, "flat {flat} turn {turn}");
+        // the flat turn, no lead-out (#55)
+        assert!((flat - turn).abs() < 0.1, "flat {flat} turn {turn}");
         let last = mv.iter().rposition(|m| m.g != 0).unwrap();
-        assert!(mv[last].g >= 2 && (mv[last].b[2] + 3.0).abs() < 1e-9, "lead-out at the bottom");
+        assert!((mv[last].b[2] + 3.0).abs() < 1e-9, "ends at the bottom");
         for (x, y) in cut_points(&g, "(CONTOUR") {
             assert!(sq_dist(x, y, 0.0, 50.0) >= 3.0 - 1e-3, "cuts the part at ({x}, {y})");
         }

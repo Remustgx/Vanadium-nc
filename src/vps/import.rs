@@ -272,10 +272,10 @@ fn place_tabs(path: &[Seg], n: u32, keep: f64, spacing: f64, r: f64) -> (Vec<f64
 }
 
 /// Lead-in and lead-out of a closed path (#47): quarter arcs tangent to its start and
-/// its end, on the scrap side (left of the travel when `left`), of the tool radius, or
-/// smaller when that does not fit (the tool on the arc would come closer than r to one of
-/// the `walls`). None when even a quarter of r does not fit.
-fn leads(path: &[Seg], r: f64, left: bool, walls: &[&Polyline<f64>]) -> Option<(Seg, Seg)> {
+/// its end, on the scrap side (left of the travel when `left`), of radius `lr` (#55), or
+/// smaller when that does not fit (the tool of radius r on the arc would come closer
+/// than r to one of the `walls`). None when even a quarter of lr does not fit.
+fn leads(path: &[Seg], r: f64, lr: f64, left: bool, walls: &[&Polyline<f64>]) -> Option<(Seg, Seg)> {
     let (first, last) = (path.first()?, path.last()?);
     let side = |t: P| if left { (-t.1, t.0) } else { (t.1, -t.0) };
     let bulge = if left { 1.0 } else { -1.0 } * (std::f64::consts::PI / 8.0).tan();
@@ -286,7 +286,7 @@ fn leads(path: &[Seg], r: f64, left: bool, walls: &[&Polyline<f64>]) -> Option<(
             walls.iter().all(|w| w.closest_point(v, 1e-9).is_none_or(|cp| cp.distance >= r * (1.0 - 1e-6) - 1e-9))
         })
     };
-    [1.0, 0.5, 0.25].into_iter().map(|k| k * r).find_map(|rho| {
+    [1.0, 0.5, 0.25].into_iter().map(|k| k * lr).find_map(|rho| {
         let (t, n) = (first.tangent(0.0), side(first.tangent(0.0)));
         let p = first.a;
         let lin = Seg { a: (p.0 + rho * (n.0 - t.0), p.1 + rho * (n.1 - t.1)), b: p, bulge };
@@ -589,8 +589,9 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
     for it in order {
         let levels = z_levels(it.depth, c.step_z);
         // the scrap is on the left of the travel in climb, for OUTSIDE and INSIDE alike
-        let lead = if matches!(it.role, Role::Outside | Role::Inside) {
-            let l = leads(&it.loops[0], r, c.climb, &walls);
+        // no lead arcs in HELIX (#55): the helix already enters along the contour
+        let lead = if c.lead && !helix && matches!(it.role, Role::Outside | Role::Inside) {
+            let l = leads(&it.loops[0], r, c.lead_radius(), c.climb, &walls);
             if l.is_none() {
                 warn.push(t!("contour {} : pas de place pour l'arc d'entrée, plongée sur le contour", "contour {}: no room for the lead-in arc, plunge on the contour", it.n));
             }

@@ -37,6 +37,11 @@ macro_rules! t {
 }
 
 const TABLE: &[(&str, &str)] = &[
+    // lead-in / lead-out (#55)
+    ("pas de place pour l'arc d'entrée : plongée sur le contour", "no room for the lead-in arc: plunge on the contour"),
+    ("Entrée / sortie (arc)", "Lead in / out (arc)"),
+    ("Rayon de l'arc", "Arc radius"),
+    ("pas d'arc en HÉLICE : l'hélice entre déjà le long du contour", "no arc in HELIX: the helix already enters along the contour"),
     // import DXF / SVG (#30)
     ("Import DXF/SVG", "DXF/SVG import"),
     ("OPEN FILE… : choisir un dessin .dxf ou .svg", "OPEN FILE…: choose a .dxf or .svg drawing"),
