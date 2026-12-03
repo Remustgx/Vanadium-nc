@@ -3,6 +3,7 @@
 
 pub mod axes;
 pub mod caps;
+pub mod comp;
 pub mod cycles;
 pub mod translate;
 pub mod usermacro;

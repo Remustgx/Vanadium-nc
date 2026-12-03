@@ -549,7 +549,7 @@ const TABLE: &[(&str, &str)] = &[
     ("mesure Y- manquante", "Y- measurement missing"),
     ("mesure Z manquante", "Z measurement missing"),
     ("mise à l'échelle (G50/G51) non supportée par GRBL", "scaling (G50/G51) not supported by GRBL"),
-    ("mot D (correcteur de rayon) non supporté par GRBL", "D word (radius offset) not supported by GRBL"),
+    ("mot D (numéro d'outil de la compensation) seulement avec G41 / G42", "D word (tool number of the compensation) only with G41 / G42"),
     ("mot H non supporté : la longueur d'outil vient de la table TOOL", "H word not supported: the tool length comes from the TOOL table"),
     ("mot Q (débourrage des cycles fixes) non supporté par GRBL", "Q word (canned cycle peck) not supported by GRBL"),
     ("non", "no"),

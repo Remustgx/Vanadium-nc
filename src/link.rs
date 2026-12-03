@@ -146,7 +146,8 @@ pub enum Cmd {
     Sync(u64),
     /// `z_shift`: DRY RUN, absolute Z raised by this (mm, 0 = normal run) (#31).
     /// `serial`: next serial number of `G47 P1` (#26).
-    StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, z_shift: f64, serial: u32 },
+    /// `tools`: TOOL table diameters for G41 / G42 (#32).
+    StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, z_shift: f64, serial: u32, tools: crate::core::comp::ToolRadii },
     ResumeFile,
     /// Pause at the end of the current block: no more lines sent, the controller
     /// buffer empties, then `Event::Paused(Pause::Operator)`. An arc or an emulated
@@ -353,11 +354,13 @@ impl Stream {
     /// Z, G98/G99, F) is rebuilt by replaying the previous lines; `pos` is the
     /// machine position (last status report), tracked through the preamble.
     fn new(lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, mut tr: Translator, pos: Option<[f64; 3]>) -> Self {
+        // G41 / G42 need the whole program (#32)
+        tr.prepare(&lines);
         tr.replay(&lines[..start.min(lines.len())]);
         if let Some(p) = pos {
             tr.set_pos(p);
         }
-        tr.replay(&preamble);
+        tr.replay_extra(&preamble);
         Self {
             lines,
             next: start,
@@ -695,8 +698,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     bd = c;
                     m6_native = m;
                 }
-                Ok(Cmd::StartFile { lines, start, preamble, tool, z_shift, serial }) => {
-                    let mut s = Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()), last_wpos);
+                Ok(Cmd::StartFile { lines, start, preamble, tool, z_shift, serial, tools }) => {
+                    let mut s = Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()).with_tools(tools), last_wpos);
                     s.set_serial(serial);
                     s.z_shift = z_shift;
                     s.z_state.inch = modal_inch;
@@ -1031,7 +1034,7 @@ mod tests {
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
         tc.send(Cmd::Line("$X".into())).unwrap();
         tc.send(Cmd::SlowRapid(Some(120.0))).unwrap();
-        tc.send(Cmd::StartFile { lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()], start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0 }).unwrap();
+        tc.send(Cmd::StartFile { lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()], start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0, tools: Default::default() }).unwrap();
         let f = wait(&re, 10, |e| match e {
             Event::Status(st) if st.state == "Run" && st.feed > 0.0 => Some(st.feed),
             _ => None,
@@ -1061,7 +1064,7 @@ mod tests {
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
         tc.send(Cmd::Line("$X".into())).unwrap();
         let lines = vec!["G21G90G0X0Y0Z5".to_string(), crate::gcode::clean_line("G47 P1 (#) X0 Y0 J2 R1 Z-0.1 F3000"), "M30".into()];
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 5 }).unwrap();
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 5, tools: Default::default() }).unwrap();
         let mut serial = None;
         let end = wait(&re, 30, |e| match e {
             Event::Serial(n) => {
@@ -1083,7 +1086,7 @@ mod tests {
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
         tc.send(Cmd::Line("$X".into())).unwrap();
         let lines = vec!["G21G90G0X0Y0Z5".to_string(), crate::gcode::clean_line("G47 P1 (########) X0 Y0 J5 R1 Z-0.1 F60"), "M30".into()];
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 5 }).unwrap();
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 5, tools: Default::default() }).unwrap();
         let mid = wait(&re, 20, |e| match e {
             Event::Serial(n) => panic!("number used before the end: {n}"),
             Event::Progress { at, .. } if at.source == 1 && at.sub >= 3 => Some(()),
@@ -1111,7 +1114,7 @@ mod tests {
             lines.push("G0X-5".into());
         }
         lines.push("G90".into());
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0 }).unwrap();
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0, tools: Default::default() }).unwrap();
         wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Run").then_some(()));
         tc.send(Cmd::SlowRapid(Some(300.0))).unwrap();
         let f = wait(&re, 20, |e| match e {
@@ -1239,7 +1242,7 @@ mod tests {
         tc.send(Cmd::Line("$X".into())).unwrap();
         wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Idle").then_some(())).expect("Idle");
         let lines = ["G21 G90", "G0 Z5", "G1 Z0 F600", "M30"].map(String::from).to_vec();
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 10.0, serial: 0 }).unwrap();
+        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 10.0, serial: 0, tools: Default::default() }).unwrap();
         let (mut up, mut low, mut end_z) = (false, f64::MAX, f64::NAN);
         let done = wait(&re, 15, |e| match e {
             Event::Status(st) => {
@@ -1366,7 +1369,7 @@ mod tests {
             let caps = wait(&re, 10, |e| if let Event::Caps(c) = e { Some(c.clone()) } else { None }).expect("caps");
             assert_eq!(caps.rx_buffer, rx, "{}", caps.summary());
             tc.send(Cmd::Line("$X".into())).unwrap();
-            tc.send(Cmd::StartFile { lines: prog.clone(), start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0 }).unwrap();
+            tc.send(Cmd::StartFile { lines: prog.clone(), start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0, tools: Default::default() }).unwrap();
             let mut errors = 0;
             let end = wait(&re, 30, |e| match e {
                 Event::GrblError { .. } => {

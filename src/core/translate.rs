@@ -10,8 +10,10 @@
 //! registry (codes beyond GRBL 1.1) and the basic GRBL check.
 
 use super::caps::Capabilities;
+use super::comp::{self, Prepared, ToolRadii};
 use super::cycles::{self, Modal};
 use super::usermacro::{self, UserMacros};
+use std::sync::Arc;
 use crate::gcode::{self, Level};
 
 fn has(w: &[(char, f64)], c: char, code10: i32) -> bool {
@@ -55,6 +57,8 @@ pub enum Emu {
     Drill,
     /// G47 engraving (engrave.rs): needs the serial number and the modal state.
     Engrave,
+    /// G41 / G42 cutter compensation (comp.rs): computed on the whole program.
+    Comp,
 }
 
 impl Emu {
@@ -104,6 +108,15 @@ pub static FEATURES: &[Feature] = &[
         native: |_| false,
         requires: ("", ""),
         emulate: Emu::Engrave,
+    },
+    Feature {
+        code: "G41/G42",
+        description: ("compensation de rayon d'outil", "cutter radius compensation"),
+        matches: comp::turns_on,
+        consumes: |c, v| (c == 'G' && matches!(v, 400 | 410 | 411 | 420 | 421)) || c == 'D',
+        native: |c| c.cutter_comp,
+        requires: ("", ""),
+        emulate: Emu::Comp,
     },
     Feature {
         code: "G84",
@@ -245,6 +258,12 @@ pub struct Translator {
     warned: Vec<Problem>,
     /// Custom macros M100-M199 (#19).
     macros: UserMacros,
+    /// TOOL table diameters for G41 / G42.
+    tools: Arc<ToolRadii>,
+    /// G41 / G42 of the program, computed by `prepare` (None: the program has none).
+    comp: Option<Arc<Prepared>>,
+    /// Between G41 / G42 and G40 (to refuse lines of a program not prepared).
+    comp_on: bool,
 }
 
 /// Extended feature used by a line, and how it will run.
@@ -260,12 +279,24 @@ impl Translator {
     }
 
     pub fn with_features(caps: Capabilities, features: &'static [Feature]) -> Self {
-        Self { caps, features, stack: Vec::new(), m: Modal::default(), serial: 0, warned: Vec::new(), macros: usermacro::global() }
+        Self { caps, features, stack: Vec::new(), m: Modal::default(), serial: 0, warned: Vec::new(), macros: usermacro::global(), tools: Arc::default(), comp: None, comp_on: false }
     }
 
-    /// Same controller, serial number and macros, fresh modal state (to check or replay a program).
+    /// TOOL table diameters (Ø + Ø wear) and the tool in the spindle, for G41 / G42.
+    pub fn with_tools(mut self, tools: ToolRadii) -> Self {
+        self.tools = Arc::new(tools);
+        self
+    }
+
+    /// Reads the whole program for G41 / G42 (the compensation needs the next move):
+    /// call it before `translate` / `replay` on a program.
+    pub fn prepare<S: AsRef<str>>(&mut self, lines: &[S]) {
+        self.comp = comp::needed(lines).then(|| Arc::new(comp::compensate(lines, &self.tools, self.caps.cutter_comp)));
+    }
+
+    /// Same controller, tools, serial number and macros, fresh modal state (to check or replay a program).
     fn fresh(&self) -> Self {
-        Self { serial: self.serial, macros: self.macros.clone(), ..Self::with_features(self.caps.clone(), self.features) }
+        Self { serial: self.serial, macros: self.macros.clone(), tools: self.tools.clone(), ..Self::with_features(self.caps.clone(), self.features) }
     }
 
     /// Custom macros M100-M199 (#19); a new translator takes the global ones.
@@ -288,6 +319,7 @@ impl Translator {
     /// before starting (G80 before a G47).
     pub fn warnings<S: AsRef<str>>(&self, lines: &[S]) -> Vec<Problem> {
         let mut t = self.fresh();
+        t.prepare(lines);
         t.replay(lines);
         t.warned
     }
@@ -304,9 +336,18 @@ impl Translator {
         }
     }
 
+    /// Replays lines that are not program lines (RESTART preamble): the G41 / G42 of the
+    /// program, indexed by program line, must not apply to them.
+    pub fn replay_extra<S: AsRef<str>>(&mut self, lines: &[S]) {
+        let c = self.comp.take();
+        self.replay(lines);
+        self.comp = c;
+    }
+
     /// Expansion of line `n` of a program, modal state rebuilt from the start.
     pub fn expansion_at<S: AsRef<str>>(&self, lines: &[S], n: usize) -> Option<Result<Expansion, Problem>> {
         let mut t = self.fresh();
+        t.prepare(lines);
         t.replay(&lines[..n.min(lines.len())]);
         Some(t.translate(n, lines.get(n)?.as_ref()))
     }
@@ -395,6 +436,7 @@ impl Translator {
     /// (with the modal state: active cycles, validation of R, Z, Q, F, plane).
     pub fn check<S: AsRef<str>>(&self, lines: &[S]) -> Vec<Problem> {
         let mut t = self.fresh();
+        t.prepare(lines);
         lines.iter().enumerate().filter_map(|(n, l)| t.translate(n, l.as_ref()).err()).collect()
     }
 
@@ -410,6 +452,9 @@ impl Translator {
         let w = gcode::words(&cl);
         if let Some(n) = usermacro::number_of(&w) {
             return self.user_macro(source, n, &w);
+        }
+        if let Some(r) = self.compensated(source, &cl, &w) {
+            return r;
         }
         let g47 = has(&w, 'G', 470);
         let in_cycle = !g47 && (self.m.cycle_active() || drill(&w));
@@ -472,6 +517,48 @@ impl Translator {
         }
         let description = if m.title.is_empty() { code.clone() } else { format!("{code} {}", m.title) };
         Ok(Expansion { source, description, mode: Mode::Emulated, lines, stops: vec![], serial_next: None })
+    }
+
+    /// G41 / G42 (#32): the line replaced by its compensated moves (computed by `prepare`),
+    /// or refused (problem of the compensation, program not prepared). None: not concerned.
+    fn compensated(&mut self, source: usize, cl: &str, w: &[(char, f64)]) -> Option<Result<Expansion, Problem>> {
+        let on = comp::turns_on(w);
+        let off = has(w, 'G', 400);
+        let was = self.comp_on;
+        if on {
+            self.comp_on = true;
+        }
+        if off {
+            self.comp_on = false;
+        }
+        let emulate = !self.caps.drill_cycles;
+        if let Some(c) = self.comp.clone() {
+            if let Some(p) = c.problem(source) {
+                let _ = self.m.line(w, cl, emulate);
+                return Some(Err(p.clone()));
+            }
+            if let Some(lines) = c.lines(source) {
+                for l in lines {
+                    if let Some(p) = self.check_line(source, l, false).into_iter().next() {
+                        return Some(Err(p));
+                    }
+                }
+                for l in lines {
+                    let _ = self.m.line(&gcode::words(l), l, emulate);
+                }
+                let native = self.caps.cutter_comp;
+                let description = if native { txt("G41/G42 compensation (contrôleur)", "G41/G42 compensation (controller)") } else { txt("G41/G42 compensation calculée par le logiciel", "G41/G42 compensation computed by the software") };
+                return Some(Ok(Expansion { source, description: description.into(), mode: if native { Mode::Native } else { Mode::Emulated }, lines: lines.clone(), stops: vec![], serial_next: None }));
+            }
+            return None;
+        }
+        // not prepared: never send a G41 / G42 block uncompensated
+        let moves = w.iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'I' | 'J' | 'R'));
+        if !self.caps.cutter_comp && (on || (was && moves && !off)) {
+            let _ = self.m.line(w, cl, emulate);
+            return Some(Err(Problem { line: source, code: "G41/G42".into(), reason: txt("G41/G42 : programme non préparé pour la compensation", "G41/G42: program not prepared for the compensation").into() }));
+        }
+        None
     }
 
     /// G47 developed into strokes (engrave.rs), with a G80 first if a drilling cycle is
@@ -810,5 +897,39 @@ mod tests {
         let mut none = Translator::new(Capabilities::default());
         none.set_macros(Default::default());
         assert_eq!(none.check(&["M101"]).len(), 1);
+    }
+
+    /// G41 / G42 (#32): the compensated moves replace the lines (emulated), checked like
+    /// the rest; a problem blocks the line; with grblHAL CCMP: G41.1 with the diameter.
+    #[test]
+    fn compensation_g41() {
+        let tools = ToolRadii { dia: [(1, 6.0)].into_iter().collect(), current: 1 };
+        let p = ["G21 G90", "G0 X-10 Y-10", "G41 D1 G1 X0 Y-5 F100", "Y20", "X20", "G40 G1 X30 Y30", "M30"];
+        let t = Translator::new(Capabilities::default()).with_tools(tools.clone());
+        assert!(t.check(&p).is_empty(), "{:?}", t.check(&p));
+        let mut t = Translator::new(Capabilities::default()).with_tools(tools.clone());
+        t.prepare(&p);
+        let e = t.translate(2, p[2]).unwrap();
+        assert_eq!(e.mode, Mode::Emulated);
+        assert!(e.lines[0].starts_with("F100G1X-3Y-5"), "{:?}", e.lines);
+        let e = t.translate(4, p[4]).unwrap();
+        assert_eq!(e.lines.len(), 2, "corner arc + side: {:?}", e.lines);
+        assert!(e.lines[0].starts_with("G2"));
+        // not prepared (or no tool): never sent uncompensated
+        let mut raw = Translator::new(Capabilities::default());
+        assert!(raw.translate(2, p[2]).is_err());
+        let pb = Translator::new(Capabilities::default()).check(&p);
+        assert!(pb.iter().any(|x| x.reason.contains("T1")), "{pb:?}");
+        // an expansion shows the compensated lines
+        let x = Translator::new(Capabilities::default()).with_tools(tools.clone()).expansion_at(&p, 3).unwrap().unwrap();
+        assert!(x.lines.iter().any(|l| l.starts_with("G1X-3Y20")), "{:?}", x.lines);
+        // grblHAL CCMP: the controller compensates
+        let hal = Capabilities::from_lines(["[VER:1.1f.20240101:]", "[NEWOPT:ENUMS,CCMP]", "[FIRMWARE:grblHAL]"]);
+        assert!(hal.cutter_comp);
+        let mut t = Translator::new(hal).with_tools(tools);
+        t.prepare(&p);
+        let e = t.translate(2, p[2]).unwrap();
+        assert_eq!((e.mode, e.lines[0].as_str()), (Mode::Native, "G1X0Y-5F100G41.1D6"));
+        assert_eq!(t.translate(3, p[3]).unwrap().lines, vec!["Y20".to_string()]);
     }
 }

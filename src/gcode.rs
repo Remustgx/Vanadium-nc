@@ -277,8 +277,16 @@ pub fn arc(start: [f64; 3], end: [f64; 3], ijk: [Option<f64>; 3], r: Option<f64>
 /// Analyzes a cleaned program. `rapid` = rapid speed in mm/min.
 /// Analysis with the controller kinematics, if known, for the estimated time.
 /// `serial`: next serial number, for the `G47 P1` lines (#26).
+#[cfg(test)]
 pub fn analyze_kin(lines: &[String], rapid: f64, kin: Option<Kin>, serial: u32) -> Analysis {
-    let mut an = analyze_serial(lines, rapid, serial);
+    analyze_tools(lines, rapid, kin, serial, None)
+}
+
+/// Same, with the TOOL table: G41 / G42 drawn as the compensated path (#32), the
+/// same computation as the moves sent (core/comp.rs).
+pub fn analyze_tools(lines: &[String], rapid: f64, kin: Option<Kin>, serial: u32, tools: Option<&crate::core::comp::ToolRadii>) -> Analysis {
+    let comp = tools.filter(|_| crate::core::comp::needed(lines)).map(|t| crate::core::comp::compensate(lines, t, false));
+    let mut an = analyze_comp(lines, rapid, serial, comp.as_ref());
     if let Some(k) = kin {
         plan_time(&mut an, lines.len(), &k);
     }
@@ -382,7 +390,12 @@ pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
 }
 
 /// `serial`: next serial number, for the `G47 P1` lines drawn (#26).
-pub fn analyze_serial(lines: &[String], rapid: f64, mut serial: u32) -> Analysis {
+#[cfg(test)]
+pub fn analyze_serial(lines: &[String], rapid: f64, serial: u32) -> Analysis {
+    analyze_comp(lines, rapid, serial, None)
+}
+
+fn analyze_comp(lines: &[String], rapid: f64, mut serial: u32, comp: Option<&crate::core::comp::Prepared>) -> Analysis {
     let mut an = Analysis { min: [f64::MAX; 3], max: [f64::MIN; 3], ..Default::default() };
     let rapid = rapid.max(1.0);
     let mut pos = [0.0f64; 3];
@@ -401,7 +414,13 @@ pub fn analyze_serial(lines: &[String], rapid: f64, mut serial: u32) -> Analysis
             None => vec![l.to_string()],
         };
         let mut subs: Vec<String> = Vec::new();
-        for l in &srcs {
+        // G41 / G42 (#32): the compensated moves computed for this line
+        let compensated = comp.and_then(|c| c.lines(i));
+        if let Some(v) = compensated {
+            let _ = cyc.line(&words(l), l, true);
+            subs = v.clone();
+        }
+        for l in srcs.iter().filter(|_| compensated.is_none()) {
             let l = l.as_str();
             let drilled = match cyc.line(&words(l), l, true) {
                 Ok(Some(v)) => Some(v),
@@ -748,9 +767,15 @@ pub(crate) fn g_issue(code: i32, line: &str) -> Option<(Level, String)> {
                 None => e(tr("G10 sans L : GRBL exige G10 L2 ou G10 L20").into()),
             }
         }
-        410 | 420 => e(t!(
-            "G{} (compensation de rayon d'outil) non supporté par GRBL : compense dans la FAO, ou génère le contour dans VPS (le logiciel calcule la compensation)", "G{} (cutter radius compensation) not supported by GRBL: compensate in CAM, or generate the contour in VPS (the software computes the compensation)",
-            code / 10
+        // computed by the software (core/comp.rs), or by grblHAL with CCMP
+        410 | 420 | 411 | 421 => Some((
+            Level::Info,
+            t!(
+                "G{}{} : compensation de rayon calculée par le logiciel (Ø + usure Ø de la table TOOL ; sur grblHAL avec CCMP : par le contrôleur)",
+                "G{}{}: radius compensation computed by the software (Ø + Ø wear of the TOOL table; on grblHAL with CCMP: by the controller)",
+                code / 10,
+                if code % 10 == 1 { ".1" } else { "" }
+            ),
         )),
         430 => e(tr("G43 non supporté : GRBL n'accepte que G43.1 ; la longueur H de la table TOOL est appliquée par le logiciel au M6").into()),
         // drilling cycles emulated by the translator (core/cycles.rs)
@@ -795,7 +820,7 @@ pub(crate) fn letter_issue(c: char) -> Option<String> {
         'F' | 'G' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'P' | 'R' | 'S' | 'T' | 'X' | 'Y' | 'Z' => None,
         'O' => Some(tr("numéro de programme O non supporté par GRBL : retire-le").into()),
         'H' => Some(tr("mot H non supporté : la longueur d'outil vient de la table TOOL").into()),
-        'D' => Some(tr("mot D (correcteur de rayon) non supporté par GRBL").into()),
+        'D' => Some(tr("mot D (numéro d'outil de la compensation) seulement avec G41 / G42").into()),
         'Q' => Some(tr("mot Q (débourrage des cycles fixes) non supporté par GRBL").into()),
         'A' | 'B' | 'C' | 'U' | 'V' | 'W' => Some(t!("axe {c} non supporté (GRBL 3 axes X Y Z)", "axis {c} not supported (GRBL 3 axes X Y Z)")),
         c => Some(t!("mot {c} non supporté par GRBL", "word {c} not supported by GRBL")),
@@ -851,12 +876,17 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
         // drilling cycle words (R, Q, P, L): handled by the emulation
         let drill = words(&cl).iter().any(|(c, v)| *c == 'G' && matches!((v * 10.0).round() as i32, 730 | 810 | 820 | 830 | 850 | 860 | 890));
         let g47 = words(&cl).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470);
+        // G41 / G42 D: the tool number (core/comp.rs)
+        let comp = crate::core::comp::turns_on(&words(&cl));
         for (c, v) in words(&cl) {
             let code = (v * 10.0).round() as i32;
             if drill && matches!(c, 'Q' | 'R' | 'P' | 'L') {
                 continue;
             }
             if g47 && matches!(c, 'P' | 'I' | 'J' | 'R' | 'E') {
+                continue;
+            }
+            if comp && c == 'D' {
                 continue;
             }
             let issue = match c {
@@ -1121,6 +1151,19 @@ mod tests {
         let an = analyze(&l, 3000.0);
         assert_eq!(an.time_end.len(), 3);
         assert!(an.segs.iter().any(|s| !s.rapid && s.line == 1 && s.b == [5.0, 5.0, -1.0]), "the macro moves, on line 2");
+    }
+
+    /// G41 / G42 drawn as the compensated path (#32), not the program line.
+    #[test]
+    fn compensation_dessinee() {
+        let p: Vec<String> = ["G0X-10Y-10", "G41D1G1X0Y-5F100", "Y20", "G40G1X-10Y30"].iter().map(|s| s.to_string()).collect();
+        let tools = crate::core::comp::ToolRadii { dia: [(1, 6.0)].into_iter().collect(), current: 1 };
+        let an = analyze_tools(&p, 3000.0, None, 0, Some(&tools));
+        assert!(an.segs.iter().any(|s| s.line == 2 && (s.b[0] + 3.0).abs() < 1e-3 && (s.b[1] - 20.0).abs() < 1e-3), "{:?}", an.segs.iter().map(|s| (s.line, s.b)).collect::<Vec<_>>());
+        let raw = analyze(&p, 3000.0);
+        assert!(raw.segs.iter().any(|s| s.line == 2 && s.b[0].abs() < 1e-3));
+        // G41 is handled: no error any more
+        assert!(check(&p).iter().all(|i| i.level != Level::Error || !i.msg.contains("G41")), "{:?}", check(&p));
     }
 }
 

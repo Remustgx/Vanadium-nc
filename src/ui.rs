@@ -1471,6 +1471,8 @@ enum UiAct {
     Measure(usize),
     AddTool,
     RemoveTool(usize),
+    /// Diameter or Ø wear changed: G41 / G42 computed again (#32).
+    ToolsChanged,
     RunProbe,
     AbortRoutine,
     ReadEnvelope,
@@ -2134,8 +2136,14 @@ impl App {
         self.sync_id
     }
 
+    /// Length applied with G43.1: H + length wear (#32).
     fn tool_h(&self, t: u32) -> Option<f64> {
-        self.tools.iter().find(|x| x.num == t).map(|x| x.h)
+        self.tools.iter().find(|x| x.num == t).map(|x| x.length())
+    }
+
+    /// TOOL table diameters (Ø + Ø wear) and the tool in the spindle, for G41 / G42 (#32).
+    fn tool_radii(&self) -> crate::core::comp::ToolRadii {
+        crate::core::comp::ToolRadii { dia: self.tools.iter().map(|t| (t.num, t.dia + t.dia_wear)).collect(), current: self.settings.current_tool }
     }
 
     fn can_move(&self) -> bool {
@@ -2211,7 +2219,7 @@ impl App {
         }
         let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-        let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin(), self.settings.serial);
+        let an = gcode::analyze_tools(&clean, self.settings.rapid, self.kin(), self.settings.serial, Some(&self.tool_radii()));
         let how = if an.with_accel { t!(" (vitesses et accélérations du contrôleur)", " (controller speeds and accelerations)") } else { String::new() };
         self.log(t!("[MEMORY : {name}, {} lignes, durée estimée {}{how}]", "[MEMORY: {name}, {} lines, estimated time {}{how}]", raw.len(), fmt_secs(an.total)));
         self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
@@ -2254,7 +2262,7 @@ impl App {
             return;
         }
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-        let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin(), self.settings.serial);
+        let an = gcode::analyze_tools(&clean, self.settings.rapid, self.kin(), self.settings.serial, Some(&self.tool_radii()));
         let n = raw.len();
         let dry_no = dry_block_of(&clean);
         self.prog = Some(Prog { name: e.name.clone(), path: e.path.clone(), raw, clean, an, dry_no });
@@ -2420,7 +2428,7 @@ impl App {
 
     /// Checks the MEMORY program against the controller capabilities.
     fn recheck_mem(&mut self) {
-        let t = Translator::new(self.caps.clone());
+        let t = Translator::new(self.caps.clone()).with_tools(self.tool_radii());
         (self.problems, self.warnings) = match &self.prog {
             Some(p) => (t.check(&p.raw), t.warnings(&p.raw)),
             None => (vec![], vec![]),
@@ -2435,7 +2443,7 @@ impl App {
         let typing = self.edit.last_change.elapsed() < Duration::from_millis(300) && self.edit_checked.is_some_and(|(_, g)| g == self.caps_gen);
         if self.edit_checked != Some(key) && !typing {
             let lines: Vec<String> = self.edit.text.split('\n').map(str::to_string).collect();
-            self.edit_problems = Translator::new(self.caps.clone()).check(&lines);
+            self.edit_problems = Translator::new(self.caps.clone()).with_tools(self.tool_radii()).check(&lines);
             self.edit_checked = Some(key);
         }
     }
@@ -2496,7 +2504,7 @@ impl App {
         self.send_opts();
         // DRY RUN asked (#31): only for a start of the MEMORY program
         let dz = self.pending_dry.take().filter(|_| start == 0 && preamble.is_empty()).unwrap_or(0.0);
-        self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: dz, serial: self.settings.serial });
+        self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: dz, serial: self.settings.serial, tools: self.tool_radii() });
         self.run_serial = self.settings.serial;
         self.sub_tr = None;
         self.sub_cache = None;
@@ -2877,6 +2885,7 @@ impl App {
         self.tools[i].h = h;
         self.log(format!("[TOOL OFFSET MEASURE : T{num} H = {h:.4} mm]"));
         if num == self.settings.current_tool {
+            let h = self.tools[i].length();
             self.send_mm(format!("G43.1Z{h:.4}"));
             self.send(Cmd::Hidden("$#".into()));
         }
@@ -2920,7 +2929,7 @@ impl App {
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
-        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0, serial: self.settings.serial });
+        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0, serial: self.settings.serial, tools: self.tool_radii() });
         self.streaming = true;
         self.paused = false;
         self.mdi_running = true;
@@ -3785,7 +3794,7 @@ impl App {
                     let e = &self.edit;
                     let n = line_of_char(&e.text, e.cursor.1);
                     let lines: Vec<&str> = e.text.split('\n').collect();
-                    let mut t = Translator::new(self.caps.clone());
+                    let mut t = Translator::new(self.caps.clone()).with_tools(self.tool_radii());
                     t.set_serial(self.settings.serial);
                     if let Some(r) = t.expansion_at(&lines, n) {
                         self.emu_view = Some((n, r));
@@ -4106,9 +4115,22 @@ impl App {
                     }
                 }
                 UiAct::Measure(i) => self.measure_tool(i),
+                UiAct::ToolsChanged => {
+                    self.recheck_mem();
+                    self.edit_checked = None;
+                    self.sub_cache = None;
+                    self.sub_tr = None;
+                    let (rapid, serial, k, tools) = (self.settings.rapid, self.settings.serial, self.kin(), self.tool_radii());
+                    if let Some(p) = self.prog.as_mut() {
+                        p.an = gcode::analyze_tools(&p.clean, rapid, k, serial, Some(&tools));
+                    }
+                    self.mem_cache = None;
+                    self.mdi_an = None;
+                    self.vps_cache = None;
+                }
                 UiAct::AddTool => {
                     let n = self.tools.iter().map(|t| t.num).max().unwrap_or(0) + 1;
-                    self.tools.push(Tool { num: n, desc: String::new(), dia: 6.0, h: 0.0, flutes: 2, material: "Carbure".into() });
+                    self.tools.push(Tool { num: n, desc: String::new(), dia: 6.0, h: 0.0, flutes: 2, material: "Carbure".into(), dia_wear: 0.0, h_wear: 0.0 });
                 }
                 UiAct::RemoveTool(i) => {
                     if i < self.tools.len() {
@@ -4355,9 +4377,9 @@ impl App {
         if self.reanalyze && self.kin().is_some() {
             self.reanalyze = false;
             let k = self.kin();
-            let (rapid, serial) = (self.settings.rapid, self.settings.serial);
+            let (rapid, serial, tools) = (self.settings.rapid, self.settings.serial, self.tool_radii());
             if let Some(p) = self.prog.as_mut() {
-                p.an = gcode::analyze_kin(&p.clean, rapid, k, serial);
+                p.an = gcode::analyze_tools(&p.clean, rapid, k, serial, Some(&tools));
                 self.mem_cache = None;
             }
             self.mdi_an = None;
@@ -6022,7 +6044,8 @@ impl App {
         let mut st = match self.sub_tr.take() {
             Some((next, g, t)) if g == self.caps_gen && next <= line => (next, t),
             _ => {
-                let mut t = Translator::new(self.caps.clone());
+                let mut t = Translator::new(self.caps.clone()).with_tools(self.tool_radii());
+                t.prepare(&p.clean);
                 t.set_serial(self.run_serial);
                 (0, t)
             }
@@ -7038,8 +7061,9 @@ impl App {
         ui.separator();
         let cur = self.settings.current_tool;
         egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
-            egui::Grid::new("tools").striped(true).num_columns(10).spacing([8.0, 8.0]).show(ui, |ui| {
-                for t in ["T", tr("Description"), tr("Diamètre"), tr("Dents"), tr("Matériau"), tr("Longueur H"), "", "", "", ""] {
+            let mut changed = false;
+            egui::Grid::new("tools").striped(true).num_columns(12).spacing([8.0, 8.0]).show(ui, |ui| {
+                for t in ["T", tr("Description"), tr("Diamètre"), &t!("Usure Ø", "Ø wear"), tr("Dents"), tr("Matériau"), tr("Longueur H"), &t!("Usure longueur", "Length wear"), "", "", "", ""] {
                     ui.label(head(t));
                 }
                 ui.end_row();
@@ -7048,7 +7072,8 @@ impl App {
                     tc::int_field(ui, &mut t.num, &NumSpec::new(tr("Numéro d'outil"), 0).range(1.0, 99.0).width(56.0));
                     ui.add_sized([170.0, 40.0], egui::TextEdit::singleline(&mut t.desc).vertical_align(egui::Align::Center));
                     let num = t.num;
-                    len_edit(ui, &t!("T{num} : diamètre", "T{num}: diameter"), &mut t.dia, inch);
+                    changed |= len_edit(ui, &t!("T{num} : diamètre", "T{num}: diameter"), &mut t.dia, inch);
+                    changed |= len_edit(ui, &t!("T{num} : usure du diamètre (G41 / G42)", "T{num}: diameter wear (G41 / G42)"), &mut t.dia_wear, inch);
                     tc::int_field(ui, &mut t.flutes, &NumSpec::new(t!("T{num} : nombre de dents", "T{num}: number of flutes"), 0).range(1.0, 12.0).width(56.0));
                     egui::ComboBox::from_id_salt(("tool-mat", i)).width(150.0).selected_text(RichText::new(tr(&t.material)).size(15.0)).show_ui(ui, |ui| {
                         for m in config::TOOL_MATERIALS {
@@ -7056,6 +7081,7 @@ impl App {
                         }
                     });
                     len_edit(ui, &t!("T{num} : longueur H", "T{num}: length H"), &mut t.h, inch);
+                    len_edit(ui, &t!("T{num} : usure de longueur (ajoutée à H)", "T{num}: length wear (added to H)"), &mut t.h_wear, inch);
                     if tc::btn(ui, "MEASURE", vec2(92.0, 42.0), Color32::from_rgb(30, 80, 110), c && !self.streaming).on_hover_text("TOOL OFFSET MEASURE").clicked() {
                         a.ui.push(UiAct::Measure(i));
                     }
@@ -7069,6 +7095,9 @@ impl App {
                     ui.end_row();
                 }
             });
+            if changed {
+                a.ui.push(UiAct::ToolsChanged);
+            }
             if tc::btn(ui, "+ ADD TOOL", vec2(200.0, 44.0), tc::ACCENT_BG, true).clicked() {
                 a.ui.push(UiAct::AddTool);
             }
@@ -7814,7 +7843,7 @@ impl App {
                 // MDI program toolpath (recomputed when the text changes)
                 if self.mdi_an.as_ref().is_none_or(|(t, _)| *t != self.mdi) {
                     let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
-                    let an = gcode::analyze_kin(&clean, self.settings.rapid, self.kin(), self.settings.serial);
+                    let an = gcode::analyze_tools(&clean, self.settings.rapid, self.kin(), self.settings.serial, Some(&self.tool_radii()));
                     self.mdi_an = Some((self.mdi.clone(), an));
                 }
                 ui.horizontal(|ui| {
@@ -8535,9 +8564,9 @@ impl App {
         if !cfg!(test) {
             usermacro::set_global(self.umacros.clone());
         }
-        let (rapid, serial, k) = (self.settings.rapid, self.settings.serial, self.kin());
+        let (rapid, serial, k, tools) = (self.settings.rapid, self.settings.serial, self.kin(), self.tool_radii());
         if let Some(p) = self.prog.as_mut() {
-            p.an = gcode::analyze_kin(&p.clean, rapid, k, serial);
+            p.an = gcode::analyze_tools(&p.clean, rapid, k, serial, Some(&tools));
         }
         self.mem_cache = None;
         self.mdi_an = None;
@@ -8627,7 +8656,7 @@ impl App {
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
-        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0, serial: self.settings.serial });
+        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0, serial: self.settings.serial, tools: self.tool_radii() });
         self.streaming = true;
         self.paused = false;
         self.mdi_running = true;
