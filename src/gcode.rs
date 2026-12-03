@@ -389,11 +389,19 @@ pub fn analyze_serial(lines: &[String], rapid: f64, mut serial: u32) -> Analysis
     let (mut inch, mut abs, mut motion, mut feed, mut plane) = (false, true, 0i32, 0.0f64, 17i32);
     let mut t = 0.0f64;
     let mut rot_now: [Option<f64>; 3] = [None; 3];
+    // drilling cycles (G73 G81 … G89): drawn as their emulation in G0 / G1 / G4 (#53)
+    let mut cyc = crate::core::cycles::Modal::default();
 
     for (i, l) in lines.iter().enumerate() {
         let l = l.trim_start_matches('/');
+        let drilled = match cyc.line(&words(l), l, true) {
+            Ok(Some(v)) => Some(v),
+            _ => None,
+        };
         // G47: drawn as the strokes sent to the machine (engrave.rs)
-        let subs: Vec<String> = if words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
+        let subs: Vec<String> = if let Some(v) = drilled {
+            v
+        } else if words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
             let u = if inch { 25.4 } else { 1.0 };
             match crate::engrave::develop(l, &crate::engrave::Ctx { serial, feed: (feed > 0.0).then_some(feed / u), inch, g91: !abs, motion: if motion == 10 { 10 } else { 0 }, z: Some(pos[2] / u) }) {
                 Ok(d) => {
@@ -1079,5 +1087,17 @@ mod tests {
         assert_eq!(h.len(), 2, "{h:?}");
         assert_eq!((h[0].x, h[0].y, h[0].top, h[0].bottom, h[0].line), (10.0, 10.0, 1.0, -3.0, 2));
         assert_eq!((h[1].x, h[1].bottom), (25.0, -3.0));
+    }
+
+    /// #53: drilling cycles are drawn as the holes they drill (feed down to Z, back
+    /// up), not as one rapid to the bottom of the first hole.
+    #[test]
+    fn cycles_de_percage_dessines() {
+        let l: Vec<String> = ["G90 G21 G54", "G0 X0 Y0 Z5", "G81 R2 Z-10 F100 X10 Y10", "X20", "G80", "G0 Z5", "G83 R2 Z-12 Q3 X40", "G80"].iter().map(|s| s.to_string()).collect();
+        let an = analyze(&l, 3000.0);
+        assert!(!an.segs.iter().any(|s| s.rapid && s.b[2] < 0.0 && (s.a[0] != s.b[0] || s.a[1] != s.b[1])), "no rapid across below Z0");
+        let h = holes(&an.segs);
+        assert_eq!(h.iter().map(|h| (h.x, h.y, h.bottom)).collect::<Vec<_>>(), vec![(10.0, 10.0, -10.0), (20.0, 10.0, -10.0), (40.0, 10.0, -12.0)]);
+        assert!(an.segs.iter().filter(|s| !s.rapid && (s.a[0] - 40.0).abs() < 1e-6).count() >= 4, "G83: pecks of 3");
     }
 }
