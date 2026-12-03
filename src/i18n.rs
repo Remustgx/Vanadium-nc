@@ -37,6 +37,10 @@ macro_rules! t {
 }
 
 const TABLE: &[(&str, &str)] = &[
+    // search a code (#54)
+    ("Chercher (M01, T6…)", "Find (M01, T6…)"),
+    ("Précédent (↑ dans le champ)", "Previous (↑ in the field)"),
+    ("Suivant (↓ dans le champ)", "Next (↓ in the field)"),
     // import DXF / SVG (#30)
     ("Import DXF/SVG", "DXF/SVG import"),
     ("OPEN FILE… : choisir un dessin .dxf ou .svg", "OPEN FILE…: choose a .dxf or .svg drawing"),

@@ -911,6 +911,10 @@ struct Editor {
     /// Current selection (characters, start <= end).
     cursor: (usize, usize),
     pending_sel: Option<(usize, usize)>,
+    /// The search came from the find field (↑ ↓, #54): the field keeps the keyboard.
+    keep_focus: bool,
+    /// Line of the last occurrence found, highlighted (#54).
+    hit: Option<usize>,
     scroll_to: Option<usize>,
     issues: Option<Vec<gcode::Issue>>,
     status: String,
@@ -935,6 +939,8 @@ impl Editor {
             goto: 1,
             cursor: (0, 0),
             pending_sel: None,
+            keep_focus: false,
+            hit: None,
             scroll_to: None,
             issues: None,
             status: String::new(),
@@ -982,6 +988,7 @@ impl Editor {
 
     /// Typing: changes close together form a single undo step.
     fn typed(&mut self) {
+        self.hit = None;
         if self.undo.is_empty() || self.last_change.elapsed() > Duration::from_millis(900) {
             self.undo.push(self.shadow.clone());
             if self.undo.len() > UNDO_MAX {
@@ -1015,6 +1022,7 @@ impl Editor {
     fn select(&mut self, a: usize, b: usize) {
         self.pending_sel = Some((a, b));
         self.scroll_to = Some(line_of_char(&self.text, a));
+        self.hit = self.scroll_to;
     }
 
     /// Next occurrence (case-insensitive), wrapping to the start.
@@ -1023,6 +1031,25 @@ impl Editor {
             return false;
         }
         match find_ci(&self.text, &self.find, self.cursor.1).or_else(|| find_ci(&self.text, &self.find, 0)) {
+            Some((a, b)) => {
+                self.select(a, b);
+                self.status = t!("Trouvé ligne {}", "Found at line {}", line_of_char(&self.text, a) + 1);
+                true
+            }
+            None => {
+                self.status = t!("« {} » introuvable", "“{}” not found", self.find);
+                false
+            }
+        }
+    }
+
+    /// Previous occurrence (#54), wrapping to the end.
+    fn find_prev(&mut self) -> bool {
+        if self.find.is_empty() {
+            return false;
+        }
+        let end = self.text.chars().count();
+        match rfind_ci(&self.text, &self.find, self.cursor.0).or_else(|| rfind_ci(&self.text, &self.find, end)) {
             Some((a, b)) => {
                 self.select(a, b);
                 self.status = t!("Trouvé ligne {}", "Found at line {}", line_of_char(&self.text, a) + 1);
@@ -1096,34 +1123,61 @@ fn line_start_char(s: &str, n: usize) -> usize {
 
 /// Case-insensitive (ASCII) search, starting at character `from`.
 /// Returns (start, end) in characters.
-fn find_ci(s: &str, pat: &str, from: usize) -> Option<(usize, usize)> {
+/// Byte positions of `pat` in `s`, case-insensitive (#54). A code ending with a digit is
+/// a whole word: T6 finds "T6" and "T6 M6", not "T60" nor "T6.5"; a code starting with a
+/// letter is not found inside another word (M01 is not in "XM01").
+fn word_hits(s: &str, pat: &str) -> Vec<usize> {
     if pat.is_empty() {
-        return None;
+        return vec![];
     }
     let hay = s.to_ascii_lowercase();
+    let p = pat.to_ascii_lowercase();
+    let num_end = p.ends_with(|c: char| c.is_ascii_digit() || c == '.');
+    let alpha_start = p.starts_with(|c: char| c.is_ascii_alphabetic());
+    hay.match_indices(&p)
+        .map(|(i, _)| i)
+        .filter(|&i| !num_end || !hay[i + p.len()..].starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+        .filter(|&i| !alpha_start || !hay[..i].ends_with(|c: char| c.is_ascii_alphabetic()))
+        .collect()
+}
+
+/// Next occurrence of `pat` from char `from` (see `word_hits`), as a char range.
+fn find_ci(s: &str, pat: &str, from: usize) -> Option<(usize, usize)> {
     let start = char_to_byte(s, from);
-    let b = hay[start..].find(&pat.to_ascii_lowercase())? + start;
+    let b = word_hits(s, pat).into_iter().find(|&b| b >= start)?;
     let a = byte_to_char(s, b);
     Some((a, a + pat.chars().count()))
 }
 
-fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
-    if pat.is_empty() {
-        return (s.to_string(), 0);
+/// Previous occurrence of `pat` starting before char `before`, as a char range.
+fn rfind_ci(s: &str, pat: &str, before: usize) -> Option<(usize, usize)> {
+    let end = char_to_byte(s, before);
+    let b = word_hits(s, pat).into_iter().rev().find(|&b| b < end)?;
+    let a = byte_to_char(s, b);
+    Some((a, a + pat.chars().count()))
+}
+
+/// Line of the next (`down`) or previous occurrence of `pat` after / before line `from`,
+/// wrapping around (#54, MEMORY).
+fn find_line(lines: &[String], pat: &str, from: usize, down: bool) -> Option<usize> {
+    let n = lines.len();
+    if pat.is_empty() || n == 0 {
+        return None;
     }
-    let hay = s.to_ascii_lowercase();
-    let p = pat.to_ascii_lowercase();
+    (1..=n).map(|k| if down { (from + k) % n } else { (from + n * 2 - k) % n }).find(|&i| !word_hits(&lines[i], pat).is_empty())
+}
+
+fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
+    let hits = word_hits(s, pat);
     let mut out = String::with_capacity(s.len());
     let mut last = 0;
-    let mut n = 0;
-    for (i, _) in hay.match_indices(&p) {
+    for &i in &hits {
         out.push_str(&s[last..i]);
         out.push_str(repl);
-        last = i + p.len();
-        n += 1;
+        last = i + pat.len();
     }
     out.push_str(&s[last..]);
-    (out, n)
+    (out, hits.len())
 }
 
 enum ConfirmAct {
@@ -1568,6 +1622,11 @@ pub struct App {
     acked: usize,
     follow: bool,
     restart_line: usize,
+    /// MEMORY search (#54): code typed, line to scroll to.
+    mem_find: String,
+    mem_scroll: Option<usize>,
+    /// The last MEMORY search found nothing.
+    mem_miss: bool,
     cycle_t: Option<Instant>,
     last_cycle: Option<Duration>,
 
@@ -1779,6 +1838,9 @@ impl App {
             acked: 0,
             follow: true,
             restart_line: 0,
+            mem_find: String::new(),
+            mem_scroll: None,
+            mem_miss: false,
             cycle_t: None,
             last_cycle: None,
             sb: false,
@@ -5951,18 +6013,44 @@ impl App {
         let restart = self.restart_line;
         let mut clicked: Option<usize> = None;
         let follow = self.follow;
+        let mut find = std::mem::take(&mut self.mem_find);
+        let mut go: Option<bool> = None;
+        let scroll = self.mem_scroll.take();
+        let miss = self.mem_miss;
         egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.horizontal(|ui| {
                 ui.label(head(tr("PROGRAMME")));
+                // search a code (#54): ↓ next, ↑ previous, ENTER = next
+                ui.add_space(12.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut find).hint_text(tr("Chercher (M01, T6…)")).font(FontId::monospace(15.0)).desired_width(150.0));
+                if r.has_focus() {
+                    let (dn, up) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)));
+                    go = if dn { Some(true) } else if up { Some(false) } else { None };
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    go = Some(true);
+                    r.request_focus();
+                }
+                if tc::btn(ui, "PREV", vec2(66.0, 30.0), CARD_HI, !find.is_empty()).on_hover_text(tr("Précédent (↑ dans le champ)")).clicked() {
+                    go = Some(false);
+                }
+                if tc::btn(ui, "NEXT", vec2(66.0, 30.0), CARD_HI, !find.is_empty()).on_hover_text(tr("Suivant (↓ dans le champ)")).clicked() {
+                    go = Some(true);
+                }
+                if miss {
+                    ui.label(RichText::new(t!("« {} » introuvable", "“{}” not found", find)).color(AMBER));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(head(if run { tr("bloc en cours d'exécution") } else { tr("toucher une ligne = départ (ligne N)") }));
                 });
             });
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut sa = egui::ScrollArea::vertical().auto_shrink([false; 2]);
-            if follow && run {
-                let visible = (ui.available_height() / row_h).floor().max(3.0);
+            let visible = (ui.available_height() / row_h).floor().max(3.0);
+            if let Some(l) = scroll {
+                sa = sa.vertical_scroll_offset((l as f32 - (visible / 3.0).floor()).max(0.0) * row_h);
+            } else if follow && run {
                 let top = (cur as f32 - (visible / 3.0).floor()).max(0.0);
                 sa = sa.vertical_scroll_offset(top * row_h);
             }
@@ -5995,6 +6083,24 @@ impl App {
         if let Some(i) = clicked {
             self.restart_line = i;
         }
+        if let Some(down) = go {
+            // from the start line (stopped) or the running block
+            let from = if run { cur } else { restart };
+            match find_line(&p.raw, &find, from, down) {
+                Some(l) => {
+                    if !run {
+                        self.restart_line = l;
+                    }
+                    self.mem_scroll = Some(l);
+                    self.mem_miss = false;
+                }
+                None => self.mem_miss = true,
+            }
+        }
+        if find.is_empty() {
+            self.mem_miss = false;
+        }
+        self.mem_find = find;
     }
 
     /// Preset graphic views.
@@ -7061,11 +7167,22 @@ impl App {
             let field = |ui: &mut egui::Ui, v: &mut String, hint: &str| {
                 ui.add(egui::TextEdit::singleline(v).hint_text(hint).font(FontId::monospace(16.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(170.0))
             };
-            let r = field(ui, &mut e.find, tr("Chercher"));
+            let r = field(ui, &mut e.find, tr("Chercher (M01, T6…)"));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 e.find_next();
             }
-            if tc::btn(ui, "FIND NEXT", vec2(100.0, 40.0), CARD_HI, !e.find.is_empty()).clicked() {
+            // ↓ next, ↑ previous, the field keeps the keyboard (#54)
+            if r.has_focus() {
+                let (dn, up) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)));
+                if dn || up {
+                    if dn { e.find_next() } else { e.find_prev() };
+                    e.keep_focus = true;
+                }
+            }
+            if tc::btn(ui, "PREV", vec2(80.0, 40.0), CARD_HI, !e.find.is_empty()).on_hover_text(tr("Précédent (↑ dans le champ)")).clicked() {
+                e.find_prev();
+            }
+            if tc::btn(ui, "NEXT", vec2(80.0, 40.0), CARD_HI, !e.find.is_empty()).on_hover_text(tr("Suivant (↓ dans le champ)")).clicked() {
                 e.find_next();
             }
             field(ui, &mut e.repl, tr("Remplacer par"));
@@ -7165,9 +7282,10 @@ impl App {
                 st.store(ui.ctx(), id);
             }
             e.cursor = (s0, s1);
-            if can {
+            if can && !e.keep_focus {
                 ui.ctx().memory_mut(|m| m.request_focus(id));
             }
+            e.keep_focus = false;
         }
         let mut marks: HashMap<usize, gcode::Level> = HashMap::new();
         for l in &bad {
@@ -7179,6 +7297,7 @@ impl App {
                 *l = (*l).min(i.level);
             }
         }
+        let hit = e.hit;
         let mut sa = egui::ScrollArea::both().id_salt("edit-scroll").auto_shrink([false; 2]);
         if let Some(l) = e.scroll_to.take() {
             sa = sa.vertical_scroll_offset((l as f32 - 5.0).max(0.0) * row_h);
@@ -7212,6 +7331,9 @@ impl App {
                     let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| {
                         let mut job = tc::gcode_text_job(text, font.clone());
                         mark_lines(&mut job, text, &bad, Color32::from_rgb(105, 22, 22));
+                        if let Some(h) = hit {
+                            mark_lines(&mut job, text, &HashSet::from([h]), Color32::from_rgb(78, 60, 16));
+                        }
                         ui.fonts(|f| f.layout_job(job))
                     };
                     let out = egui::TextEdit::multiline(&mut e.text)
@@ -10604,6 +10726,36 @@ mod tests {
         assert_eq!(line_start_char(t, 2), 18);
         assert_eq!(line_of_char(t, 19), 2);
         assert_eq!(line_start_char(t, 9), t.chars().count());
+    }
+
+    /// #54: a code is a whole word (T6 is not T60 nor T6.5, M01 not in XM01), any case;
+    /// ↑ goes back, both wrap around; MEMORY finds the line.
+    #[test]
+    fn recherche_code_mot_entier() {
+        let t = "T60 M6\nG0 X1\nT6 M6\nm01\nXM01\nT6.5\nT6";
+        assert_eq!(find_ci(t, "t6", 0), Some((13, 15)));
+        assert_eq!(find_ci(t, "T6", 14), Some((33, 35)));
+        assert_eq!(rfind_ci(t, "T6", 33), Some((13, 15)));
+        assert_eq!(rfind_ci(t, "M01", t.chars().count()), Some((19, 22)));
+        assert_eq!(replace_all_ci(t, "T6", "T7").1, 2);
+        let mut e = Editor::new();
+        e.set_doc("a.nc".into(), None, t.into(), true);
+        e.find = "T6".into();
+        assert!(e.find_next());
+        assert_eq!(e.pending_sel, Some((13, 15)));
+        assert_eq!(e.hit, Some(2));
+        e.cursor = (13, 15);
+        // ↑ before the first: wraps to the last
+        assert!(e.find_prev());
+        assert_eq!(e.pending_sel, Some((33, 35)));
+        e.find = "T9".into();
+        assert!(!e.find_prev());
+        let lines: Vec<String> = t.split('\n').map(String::from).collect();
+        assert_eq!(find_line(&lines, "M01", 0, true), Some(3));
+        assert_eq!(find_line(&lines, "M01", 3, true), Some(3), "only one: wraps onto itself");
+        assert_eq!(find_line(&lines, "T6", 2, false), Some(6));
+        assert_eq!(find_line(&lines, "T6", 6, true), Some(2));
+        assert_eq!(find_line(&lines, "G99", 0, true), None);
     }
 
     #[test]
