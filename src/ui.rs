@@ -8687,13 +8687,7 @@ impl App {
             // the list scrolls (small screens); the steps keep the rest of the column
             let list_h = (ui.available_height() * 0.62).max(160.0);
             egui::ScrollArea::vertical().id_salt("macro-list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-                for (m, name) in &list {
-                    let custom = matches!(m, MacroSel::Edit(id) if self.macros.get(id).is_some_and(|x| x.1.is_some()));
-                    let label = if custom { format!("{name}  *") } else { name.clone() };
-                    tc::choice(ui, &mut self.macro_sel, *m, &label, vec2(320.0, 40.0));
-                }
-                // custom macros M100-M199 (#19)
-                ui.add_space(6.0);
+                // custom macros M100-M199 (#19), first: they are the ones the operator edits
                 ui.label(RichText::new(t!("MACROS PERSO : appel par M101… dans un programme ou en MDI", "CUSTOM MACROS: called by M101… in a program or MDI")).strong().color(DIM));
                 let users: Vec<(u32, String)> = self.umacros.values().map(|m| (m.num, format!("M{}  {}", m.num, m.title))).collect();
                 for (n, label) in users {
@@ -8703,6 +8697,13 @@ impl App {
                 if tc::btn(ui, &t!("+ NOUVELLE MACRO", "+ NEW MACRO"), vec2(320.0, 40.0), tc::ACCENT_BG, !run && !full).clicked() {
                     self.udraft = None;
                     self.macro_sel = MacroSel::User(0);
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(t!("MACROS DU LOGICIEL", "SOFTWARE MACROS")).strong().color(DIM));
+                for (m, name) in &list {
+                    let custom = matches!(m, MacroSel::Edit(id) if self.macros.get(id).is_some_and(|x| x.1.is_some()));
+                    let label = if custom { format!("{name}  *") } else { name.clone() };
+                    tc::choice(ui, &mut self.macro_sel, *m, &label, vec2(320.0, 40.0));
                 }
             });
             ui.add_space(8.0);
