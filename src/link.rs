@@ -1012,12 +1012,12 @@ mod tests {
     use super::*;
     use crate::core::translate::{Emu, Feature, Mode, FEATURES};
 
-    /// Test emulation: M100 → 3 lines.
+    /// Test emulation: M300 → 3 lines (outside the custom macros M100-M199, #19).
     static TEST_FEATURES: &[Feature] = &[Feature {
-        code: "M100",
+        code: "M300",
         description: ("test", "test"),
-        matches: |w| w.iter().any(|(c, v)| *c == 'M' && *v == 100.0),
-        consumes: |c, v| c == 'M' && v == 1000,
+        matches: |w| w.iter().any(|(c, v)| *c == 'M' && *v == 300.0),
+        consumes: |c, v| c == 'M' && v == 3000,
         native: |_| false,
         requires: ("", ""),
         emulate: Emu::Lines(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
@@ -1469,7 +1469,7 @@ mod tests {
 
     #[test]
     fn index_pendant_une_expansion() {
-        let mut s = stream(&["G0X0", "M100", "G1X5"], 0, TEST_FEATURES);
+        let mut s = stream(&["G0X0", "M300", "G1X5"], 0, TEST_FEATURES);
         let v = drain(&mut s, false);
         assert_eq!(files(&v), vec![(0, 0, 1), (1, 0, 3), (1, 1, 3), (1, 2, 3), (2, 0, 1)]);
         let sent: Vec<&str> = v.iter().filter(|(k, _)| matches!(k, Kind::File(_))).map(|(_, l)| l.as_str()).collect();
@@ -1482,7 +1482,7 @@ mod tests {
 
     #[test]
     fn single_block_dans_une_expansion() {
-        let mut s = stream(&["M100", "G0X1"], 0, TEST_FEATURES);
+        let mut s = stream(&["M300", "G0X1"], 0, TEST_FEATURES);
         // each CYCLE START: a single line sent, then a sync and a pause
         let mut steps = vec![];
         for _ in 0..4 {
@@ -1500,7 +1500,7 @@ mod tests {
     #[test]
     fn reprise_au_debut_de_la_ligne_source() {
         // the restart gives a source line: the expansion restarts at its 1st sub-line
-        let mut s = stream(&["G0X0", "M100", "G1X5"], 1, TEST_FEATURES);
+        let mut s = stream(&["G0X0", "M300", "G1X5"], 1, TEST_FEATURES);
         let v = drain(&mut s, false);
         assert_eq!(files(&v)[0], (1, 0, 3));
         assert_eq!(files(&v).len(), 4);

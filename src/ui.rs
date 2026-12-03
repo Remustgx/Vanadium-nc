@@ -14,6 +14,7 @@ use crate::update;
 use crate::theme;
 use crate::core::translate::{Expansion, Mode, Pos, Problem, Translator};
 use crate::core::Capabilities;
+use crate::core::usermacro::{self, UserMacro};
 use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT, TCP_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::routines::{self, PCtx, Routine, Step, Wait};
@@ -420,6 +421,18 @@ enum MacroSel {
     /// Editable text macro: "m6", "probe_start", "probe_end", "warmup".
     Edit(&'static str),
     Probe(ProbeKind),
+    /// Custom macro M100-M199 (#19); 0 = new, not saved yet.
+    User(u32),
+}
+
+/// Custom macro being edited (#19).
+#[derive(Clone)]
+struct MacroDraft {
+    /// Number it was saved under (None: new).
+    orig: Option<u32>,
+    m: UserMacro,
+    /// Why SAVE was refused, or what CHECK found.
+    note: Option<(bool, String)>,
 }
 
 /// Editable text macros: (id = file name, title, default text).
@@ -1225,6 +1238,10 @@ enum ConfirmAct {
     PauseReturn(Vec<String>),
     ResetCounter(Counter),
     ClearHistory,
+    /// RUN of custom macro M1xx (#19).
+    RunMacro(u32),
+    /// DELETE of custom macro M1xx (#19).
+    DeleteMacro(u32),
     /// Machine warm-up (WARM-UP macro): CONFIRM = run it, SKIP = noted (not asked again), CANCEL = nothing;
     /// the program never starts by itself: CYCLE START again (#42).
     Warmup,
@@ -1590,6 +1607,9 @@ pub struct App {
     /// Text macros: id → (text being edited, saved version; None = default).
     macros: BTreeMap<&'static str, (String, Option<String>)>,
     macro_sel: MacroSel,
+    /// Custom macros M100-M199 as saved (#19), and the one being edited.
+    umacros: BTreeMap<u32, UserMacro>,
+    udraft: Option<MacroDraft>,
     calib: Calib,
     /// What the connected controller can do (reply to $I).
     caps: Capabilities,
@@ -1824,6 +1844,9 @@ impl App {
                 })
                 .collect(),
             macro_sel: MacroSel::Edit("m6"),
+            // the tests never read the operator's macros (and the set is global)
+            umacros: if cfg!(test) { BTreeMap::new() } else { config::load_user_macros() },
+            udraft: None,
             calib: Calib::default(),
             caps: Capabilities::default(),
             problems: vec![],
@@ -1980,6 +2003,9 @@ impl App {
             if !due.is_empty() {
                 app.log(t!("[Entretien dû : {}]", "[Maintenance due: {}]", due.join(", ")));
             }
+        }
+        if !cfg!(test) {
+            usermacro::set_global(app.umacros.clone());
         }
         app.refresh_ports();
         app.log(tr("Bienvenue. Branche la carte : elle apparaît dans la liste. CONNECT pour te connecter (MORE… : réseau et simulateurs)."));
@@ -2457,6 +2483,11 @@ impl App {
             self.hist("PROGRAMME", 0, w);
             return;
         }
+        if let Some(w) = self.prog.as_ref().and_then(|p| self.macro_home_block(&p.clean[start.min(p.clean.len())..])) {
+            self.log(format!("[{w}]"));
+            self.hist("PROGRAMME", 0, w);
+            return;
+        }
         self.sub_at = None;
         self.fault = None;
         let Some(p) = &self.prog else { return };
@@ -2882,6 +2913,10 @@ impl App {
             return;
         }
         let lines: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+        if let Some(w) = self.macro_home_block(&lines) {
+            self.log(format!("[MDI : {w}]"));
+            return;
+        }
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
@@ -3980,6 +4015,8 @@ impl App {
                                     self.shop_dirty = true;
                                     self.hist("OUTIL", t, t!("Usure de T{t} remise à zéro", "Wear of T{t} reset"));
                                 }
+                                ConfirmAct::RunMacro(n) => self.run_user_macro(n),
+                                ConfirmAct::DeleteMacro(n) => self.delete_user_macro(n),
                                 ConfirmAct::ClearHistory => {
                                     self.history.clear();
                                     self.hist_sel = None;
@@ -8492,6 +8529,111 @@ impl App {
         routines::probe_with_macros(&self.macro_text("probe_start"), &self.macro_text("probe_end"), steps, &p)
     }
 
+    /// The custom macros changed (#19): translators, checks and graphics follow.
+    fn macros_changed(&mut self) {
+        // the tests keep the global set to themselves (it is shared by all of them)
+        if !cfg!(test) {
+            usermacro::set_global(self.umacros.clone());
+        }
+        let (rapid, serial, k) = (self.settings.rapid, self.settings.serial, self.kin());
+        if let Some(p) = self.prog.as_mut() {
+            p.an = gcode::analyze_kin(&p.clean, rapid, k, serial);
+        }
+        self.mem_cache = None;
+        self.mdi_an = None;
+        self.recheck_mem();
+    }
+
+    /// Draft of the macro selected in MACHINE > MACROS (created from the saved one).
+    fn user_draft(&mut self, n: u32) -> &mut MacroDraft {
+        if self.udraft.as_ref().is_none_or(|d| d.orig.unwrap_or(0) != n) {
+            let m = self.umacros.get(&n).cloned().unwrap_or_else(|| {
+                let free = (usermacro::FIRST..=usermacro::LAST).find(|k| !self.umacros.contains_key(k)).unwrap_or(usermacro::LAST);
+                UserMacro { num: free, title: String::new(), body: "(une ligne par bloc)\nM8\nG4 P5\nM9\n".into() }
+            });
+            self.udraft = Some(MacroDraft { orig: self.umacros.contains_key(&n).then_some(n), m, note: None });
+        }
+        self.udraft.as_mut().expect("draft")
+    }
+
+    /// SAVE of a custom macro: number free and in M100-M199, no nesting, no M6.
+    fn save_user_macro(&mut self) -> Result<u32, String> {
+        let Some(d) = self.udraft.clone() else { return Err(String::new()) };
+        let n = d.m.num;
+        if !(usermacro::FIRST..=usermacro::LAST).contains(&n) {
+            return Err(t!("numéro entre M{} et M{}", "number between M{} and M{}", usermacro::FIRST, usermacro::LAST));
+        }
+        if d.orig != Some(n) && self.umacros.contains_key(&n) {
+            return Err(t!("M{n} existe déjà", "M{n} already exists"));
+        }
+        usermacro::validate(&d.m.body)?;
+        if !cfg!(test) && !self.dry {
+            config::save_macro(&usermacro::file_id(n), &usermacro::to_file(&d.m)).map_err(|e| e.to_string())?;
+            if let Some(o) = d.orig.filter(|o| *o != n) {
+                let _ = config::delete_macro(&usermacro::file_id(o));
+            }
+        }
+        if let Some(o) = d.orig {
+            self.umacros.remove(&o);
+        }
+        self.umacros.insert(n, d.m.clone());
+        self.macro_sel = MacroSel::User(n);
+        self.udraft = Some(MacroDraft { orig: Some(n), m: d.m, note: None });
+        self.macros_changed();
+        Ok(n)
+    }
+
+    fn delete_user_macro(&mut self, n: u32) {
+        if !cfg!(test) && !self.dry {
+            let _ = config::delete_macro(&usermacro::file_id(n));
+        }
+        self.umacros.remove(&n);
+        self.udraft = None;
+        self.macro_sel = MacroSel::Edit("m6");
+        self.macros_changed();
+        self.log(t!("[Macro M{n} supprimée]", "[Macro M{n} deleted]"));
+    }
+
+    /// A custom macro of these lines moves the axes while the machine position is
+    /// unknown: refused, like WARM-UP (#19).
+    fn macro_home_block(&self, lines: &[String]) -> Option<String> {
+        if self.homed {
+            return None;
+        }
+        lines.iter().filter_map(|l| usermacro::number_of(&gcode::words(&gcode::clean_line(l)))).find(|n| self.umacros.get(n).is_some_and(|m| usermacro::moves_axes(&m.body))).map(|n| {
+            t!(
+                "La macro M{n} déplace les axes : fais ZERO RET ($H) d'abord (position machine inconnue)",
+                "Macro M{n} moves the axes: do ZERO RET ($H) first (machine position unknown)"
+            )
+        })
+    }
+
+    /// RUN in MACHINE > MACROS: the macro sent like an MDI line "M101" (#19).
+    fn run_user_macro(&mut self, n: u32) {
+        let lines = vec![format!("M{n}")];
+        let why = if !self.connected() {
+            Some(t!("[Macro M{n} : pas connecté]", "[Macro M{n}: not connected]"))
+        } else if self.streaming || self.routine.is_some() {
+            Some(t!("[Macro M{n} : un programme est en cours]", "[Macro M{n}: a program is running]"))
+        } else if self.st.state != "Idle" {
+            Some(t!("[Macro M{n} : la machine doit être au repos (Idle), état actuel : {}]", "[Macro M{n}: the machine must be Idle, current state: {}]", self.st.state))
+        } else {
+            self.macro_home_block(&lines).map(|w| format!("[{w}]"))
+        };
+        if let Some(w) = why {
+            self.log(w);
+            return;
+        }
+        self.mdi_lines = lines.clone();
+        self.send_opts();
+        let tool = self.settings.current_tool;
+        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0, serial: self.settings.serial });
+        self.streaming = true;
+        self.paused = false;
+        self.mdi_running = true;
+        self.hist("MACHINE", 0, t!("Macro M{n} lancée", "Macro M{n} started"));
+    }
+
     /// Saved text of a macro (or the default one).
     fn macro_text(&self, id: &str) -> String {
         self.macros.get(id).and_then(|m| m.1.clone()).unwrap_or_else(|| macro_default(id))
@@ -8513,11 +8655,27 @@ impl App {
             let ui = &mut c[0];
             tc::section(ui, "MACROS");
             ui.label(RichText::new(t!("Programmes internes du logiciel, comme les macros d'une commande industrielle. * = modifiée. Les cycles de palpage se règlent dans VPS > PROBING ; PROBE START / PROBE END tournent avant / après chacun.", "Built-in programs of the software, like the macros of an industrial control. * = edited. Probing cycles are set in VPS > PROBING; PROBE START / PROBE END run before / after each one.")).color(DIM));
-            for (m, name) in &list {
-                let custom = matches!(m, MacroSel::Edit(id) if self.macros.get(id).is_some_and(|x| x.1.is_some()));
-                let label = if custom { format!("{name}  *") } else { name.clone() };
-                tc::choice(ui, &mut self.macro_sel, *m, &label, vec2(320.0, 40.0));
-            }
+            // the list scrolls (small screens); the steps keep the rest of the column
+            let list_h = (ui.available_height() * 0.62).max(160.0);
+            egui::ScrollArea::vertical().id_salt("macro-list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                for (m, name) in &list {
+                    let custom = matches!(m, MacroSel::Edit(id) if self.macros.get(id).is_some_and(|x| x.1.is_some()));
+                    let label = if custom { format!("{name}  *") } else { name.clone() };
+                    tc::choice(ui, &mut self.macro_sel, *m, &label, vec2(320.0, 40.0));
+                }
+                // custom macros M100-M199 (#19)
+                ui.add_space(6.0);
+                ui.label(RichText::new(t!("MACROS PERSO : appel par M101… dans un programme ou en MDI", "CUSTOM MACROS: called by M101… in a program or MDI")).strong().color(DIM));
+                let users: Vec<(u32, String)> = self.umacros.values().map(|m| (m.num, format!("M{}  {}", m.num, m.title))).collect();
+                for (n, label) in users {
+                    tc::choice(ui, &mut self.macro_sel, MacroSel::User(n), &label, vec2(320.0, 40.0));
+                }
+                let full = self.umacros.len() > (usermacro::LAST - usermacro::FIRST) as usize;
+                if tc::btn(ui, &t!("+ NOUVELLE MACRO", "+ NEW MACRO"), vec2(320.0, 40.0), tc::ACCENT_BG, !run && !full).clicked() {
+                    self.udraft = None;
+                    self.macro_sel = MacroSel::User(0);
+                }
+            });
             ui.add_space(8.0);
             ui.label(RichText::new(t!("Étapes qui seront exécutées :", "Steps that will run:")).strong());
             let steps = match self.macro_sel {
@@ -8537,6 +8695,7 @@ impl App {
                     routines::probe_with_macros(&self.macros[id].0, "", vec![], &p)
                 }
                 MacroSel::Probe(k) => self.probe_steps(k),
+                MacroSel::User(n) => usermacro::lines(&self.user_draft(n).m.body).into_iter().map(Step::G).collect(),
             };
             egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("macro-steps").max_height((ui.available_height() - 20.0).max(80.0)).auto_shrink([false; 2]).show(ui, |ui| {
@@ -8607,6 +8766,7 @@ impl App {
                         self.log(l);
                     }
                 }
+                MacroSel::User(n) => self.user_macro_panel(ui, n, run),
                 MacroSel::Probe(_) => {
                     tc::section(ui, "PROBE CYCLE");
                     ui.label(RichText::new(t!(
@@ -8632,6 +8792,102 @@ impl App {
                 }
             }
         });
+    }
+
+    /// MACHINE > MACROS, custom macro M1xx (#19): number, title, G-code, SAVE / CANCEL /
+    /// DELETE / RUN.
+    fn user_macro_panel(&mut self, ui: &mut egui::Ui, n: u32, run: bool) {
+        #[derive(PartialEq)]
+        enum Do {
+            Save,
+            Cancel,
+            Delete,
+            Run,
+        }
+        self.user_draft(n);
+        let saved = self.umacros.get(&n).cloned();
+        let Some(d) = self.udraft.as_mut() else { return };
+        let mut act = None;
+        tc::section(ui, &t!("MACRO PERSO M{}", "CUSTOM MACRO M{}", d.m.num));
+        ui.label(RichText::new(t!(
+            "G-code fixe, une ligne par bloc. « M{} » dans un programme ou en MDI exécute ces lignes (cycles de perçage émulés comme dans un programme) ; RUN la lance d'ici. Mouvements d'axes permis : ils exigent ZERO RET ($H). Interdit : une autre macro M100–M199, M6, M2, M30, M98, M99.",
+            "Fixed G-code, one block per line. “M{}” in a program or in MDI runs these lines (drilling cycles emulated as in a program); RUN starts it from here. Axis moves allowed: they need ZERO RET ($H). Not allowed: another macro M100–M199, M6, M2, M30, M98, M99.",
+            d.m.num
+        )).color(DIM));
+        egui::Grid::new("umacro").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(t!("Numéro (M)", "Number (M)"));
+            ui.add_enabled_ui(!run, |ui| tc::int_field(ui, &mut d.m.num, &NumSpec::new(&t!("Numéro de la macro", "Macro number"), 0).range(usermacro::FIRST as f64, usermacro::LAST as f64).width(110.0)));
+            ui.end_row();
+            ui.label(t!("Titre", "Title"));
+            ui.add_enabled(!run, egui::TextEdit::singleline(&mut d.m.title).font(FontId::proportional(16.0)).min_size(vec2(0.0, 36.0)).desired_width(320.0));
+            ui.end_row();
+        });
+        let h = (ui.available_height() - 110.0).max(140.0);
+        egui::Frame::none().fill(FIELD).rounding(6.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+            ui.add_enabled_ui(!run, |ui| {
+                ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(&mut d.m.body).code_editor().font(FontId::monospace(15.0)).frame(false));
+            });
+        });
+        let dirty = saved.as_ref() != Some(&d.m);
+        if let Some((bad, msg)) = &d.note {
+            ui.label(RichText::new(msg).color(if *bad { Color32::from_rgb(255, 110, 90) } else { AMBER }));
+        }
+        ui.horizontal(|ui| {
+            if tc::btn(ui, "SAVE", vec2(120.0, 44.0), if dirty { GREEN } else { CARD_HI }, dirty && !run).clicked() {
+                act = Some(Do::Save);
+            }
+            if tc::btn(ui, "CANCEL", vec2(120.0, 44.0), CARD_HI, dirty).clicked() {
+                act = Some(Do::Cancel);
+            }
+            if tc::btn(ui, "DELETE", vec2(120.0, 44.0), CARD_HI, saved.is_some() && !run).clicked() {
+                act = Some(Do::Delete);
+            }
+            let r = tc::btn(ui, "▶ RUN", vec2(120.0, 44.0), tc::ACCENT_BG, saved.is_some() && !dirty && !run);
+            if r.on_disabled_hover_text(t!("Enregistrer d'abord (SAVE)", "Save it first (SAVE)")).clicked() {
+                act = Some(Do::Run);
+            }
+        });
+        match act {
+            Some(Do::Save) => match self.save_user_macro() {
+                Ok(n) => {
+                    // what the controller cannot run: noted, the macro is kept
+                    let lines = usermacro::lines(&self.umacros[&n].body);
+                    let p = Translator::new(self.caps.clone()).check(&lines);
+                    let note = p.first().map(|p| (false, t!("⚠ ligne {} : {} (refusé à l'exécution sur ce contrôleur)", "⚠ line {}: {} (refused when run on this controller)", p.line + 1, p.reason)));
+                    if let Some(d) = self.udraft.as_mut() {
+                        d.note = note;
+                    }
+                    self.log(t!("[Macro M{n} enregistrée]", "[Macro M{n} saved]"));
+                }
+                Err(e) => {
+                    if let Some(d) = self.udraft.as_mut() {
+                        d.note = Some((true, e));
+                    }
+                }
+            },
+            Some(Do::Cancel) => {
+                self.udraft = None;
+                if saved.is_none() {
+                    self.macro_sel = MacroSel::Edit("m6");
+                }
+            }
+            Some(Do::Delete) => {
+                self.confirm = Some(Confirm { title: t!("Supprimer M{n}", "Delete M{n}"), text: t!("La macro M{n} sera supprimée.\nLes programmes qui l'appellent seront bloqués.", "Macro M{n} will be deleted.\nPrograms calling it will be blocked."), action: ConfirmAct::DeleteMacro(n) });
+            }
+            Some(Do::Run) => {
+                if let Some(m) = saved {
+                    let mut text = t!("Lancer la macro M{} {} :\n\n", "Run macro M{} {}:\n\n", m.num, m.title);
+                    for l in usermacro::lines(&m.body).iter().take(14) {
+                        text += &format!("  {l}\n");
+                    }
+                    if usermacro::moves_axes(&m.body) {
+                        text += &t!("\n⚠ La macro déplace les axes : zone dégagée, porte fermée.", "\n⚠ The macro moves the axes: area clear, door closed.");
+                    }
+                    self.confirm = Some(Confirm { title: format!("M{}", m.num), text, action: ConfirmAct::RunMacro(m.num) });
+                }
+            }
+            None => {}
+        }
     }
 
     /// MACHINE > CALIBRATION: steps per mm of each motor (axes with 1 or 2 motors) and
@@ -9281,7 +9537,13 @@ impl App {
             tools: Some(config::tools_to_text(&self.tools)),
             shop: Some(self.shop.to_text()),
             // only the macros edited in MACHINE > MACROS (the others are the defaults)
-            macros: self.macros.iter().filter_map(|(id, (_, saved))| saved.clone().map(|t| (id.to_string(), t))).collect(),
+            // plus the custom macros M100-M199 (#19)
+            macros: self
+                .macros
+                .iter()
+                .filter_map(|(id, (_, saved))| saved.clone().map(|t| (id.to_string(), t)))
+                .chain(self.umacros.values().map(|m| (usermacro::file_id(m.num), usermacro::to_file(m))))
+                .collect(),
             // the offsets read from the controller ($#), if it was connected
             offsets: order
                 .iter()
@@ -9334,7 +9596,20 @@ impl App {
         }
         if plan.take[2] {
             let mut n = 0;
+            let mut users = false;
             for (id, text) in &b.macros {
+                if let Some(k) = usermacro::num_of_id(id) {
+                    if !cfg!(test) && !self.dry {
+                        if let Err(e) = config::save_macro(id, text) {
+                            done.push(t!("macro {id} : {e}", "macro {id}: {e}"));
+                            continue;
+                        }
+                    }
+                    self.umacros.insert(k, usermacro::from_file(k, text));
+                    users = true;
+                    n += 1;
+                    continue;
+                }
                 // only the macros this version knows
                 let Some((_, entry)) = self.macros.iter_mut().find(|(k, _)| **k == id.as_str()) else { continue };
                 if !cfg!(test) && !self.dry {
@@ -9345,6 +9620,9 @@ impl App {
                 }
                 *entry = (text.clone(), Some(text.clone()));
                 n += 1;
+            }
+            if users {
+                self.macros_changed();
             }
             done.push(t!("{n} macro(s)", "{n} macro(s)"));
         }
@@ -11000,6 +11278,57 @@ mod tests {
         let b = Browser::new(PathBuf::from("src"), BrowseFor::Import, String::new());
         assert!(b.dir.is_absolute(), "{}", b.dir.display());
         assert!(b.dir.parent().is_some_and(|p| p.is_dir()));
+    }
+
+    /// #19: a custom macro is created in MACHINE > MACROS (number free, M100-M199, no
+    /// nesting, no M6), unblocks the program calling it, needs $H when it moves the
+    /// axes, runs from the program and with RUN, and goes away with DELETE.
+    #[test]
+    fn macro_perso_creer_lancer_supprimer() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21 G90\nM188\nG0 X0");
+        assert!(app.blocked().is_some(), "M188 unknown: blocked");
+        app.macro_sel = MacroSel::User(0);
+        let d = app.user_draft(0);
+        assert_eq!(d.m.num, 100, "first free number");
+        d.m.num = 188;
+        d.m.title = "Aller-retour".into();
+        d.m.body = "G21 G91\nG1 X1 F3000\nG1 X-1\nG90\n".into();
+        assert_eq!(app.save_user_macro(), Ok(188));
+        assert!(app.macro_sel == MacroSel::User(188));
+        // the set is global: the test publishes its own macro (the others are not touched)
+        usermacro::insert_global(app.umacros[&188].clone());
+        app.macros_changed();
+        assert_eq!(app.blocked(), None, "{:?}", app.problems);
+        // refusals: same number, nested macro, M6, out of range
+        for (num, body, why) in [(188, "M8", "existe"), (189, "M188", "appeler"), (189, "T2 M6", "M6"), (99, "M8", "M100")] {
+            app.udraft = Some(MacroDraft { orig: None, m: UserMacro { num, title: String::new(), body: body.into() }, note: None });
+            let e = app.save_user_macro().unwrap_err();
+            assert!(e.contains(why), "{num} {body}: {e}");
+        }
+        app.udraft = None;
+        // it moves the axes: refused before ZERO RET ($H)
+        app.homed = false;
+        app.cycle_start();
+        assert!(!app.streaming, "no $H: refused");
+        assert!(app.macro_home_block(&["M188".into()]).is_some());
+        app.homed = true;
+        app.cycle_start();
+        assert!(app.streaming, "{:?}", app.console);
+        assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "program with the macro finished");
+        // RUN (confirmed)
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+        app.confirm = Some(Confirm { title: String::new(), text: String::new(), action: ConfirmAct::RunMacro(188) });
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(app.streaming && app.mdi_running, "{:?}", app.console.iter().rev().take(4).collect::<Vec<_>>());
+        assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "RUN finished");
+        // export: the custom macro goes with the parameters
+        assert!(app.params_bundle().macros.iter().any(|(id, t)| id == "m188" && t.starts_with("(Aller-retour)")));
+        // DELETE (confirmed): gone, the program is blocked again
+        app.confirm = Some(Confirm { title: String::new(), text: String::new(), action: ConfirmAct::DeleteMacro(188) });
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(app.umacros.is_empty());
+        app.send(Cmd::Disconnect);
     }
 
     /// Export on one computer, import on another: same settings, tools, macros and

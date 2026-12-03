@@ -392,27 +392,37 @@ pub fn analyze_serial(lines: &[String], rapid: f64, mut serial: u32) -> Analysis
     // drilling cycles (G73 G81 … G89): drawn as their emulation in G0 / G1 / G4 (#53)
     let mut cyc = crate::core::cycles::Modal::default();
 
+    // custom macros M100-M199 (#19): drawn as their lines
+    let macros = crate::core::usermacro::global();
     for (i, l) in lines.iter().enumerate() {
         let l = l.trim_start_matches('/');
-        let drilled = match cyc.line(&words(l), l, true) {
-            Ok(Some(v)) => Some(v),
-            _ => None,
+        let srcs = match crate::core::usermacro::number_of(&words(l)).and_then(|n| macros.get(&n)) {
+            Some(m) => crate::core::usermacro::lines(&m.body),
+            None => vec![l.to_string()],
         };
-        // G47: drawn as the strokes sent to the machine (engrave.rs)
-        let subs: Vec<String> = if let Some(v) = drilled {
-            v
-        } else if words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
-            let u = if inch { 25.4 } else { 1.0 };
-            match crate::engrave::develop(l, &crate::engrave::Ctx { serial, feed: (feed > 0.0).then_some(feed / u), inch, g91: !abs, motion: if motion == 10 { 10 } else { 0 }, z: Some(pos[2] / u) }) {
-                Ok(d) => {
-                    serial += d.serial as u32;
-                    d.lines
+        let mut subs: Vec<String> = Vec::new();
+        for l in &srcs {
+            let l = l.as_str();
+            let drilled = match cyc.line(&words(l), l, true) {
+                Ok(Some(v)) => Some(v),
+                _ => None,
+            };
+            // G47: drawn as the strokes sent to the machine (engrave.rs)
+            subs.extend(if let Some(v) = drilled {
+                v
+            } else if words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
+                let u = if inch { 25.4 } else { 1.0 };
+                match crate::engrave::develop(l, &crate::engrave::Ctx { serial, feed: (feed > 0.0).then_some(feed / u), inch, g91: !abs, motion: if motion == 10 { 10 } else { 0 }, z: Some(pos[2] / u) }) {
+                    Ok(d) => {
+                        serial += d.serial as u32;
+                        d.lines
+                    }
+                    Err(_) => vec![],
                 }
-                Err(_) => vec![],
-            }
-        } else {
-            vec![l.to_string()]
-        };
+            } else {
+                vec![l.to_string()]
+            });
+        }
         for l in &subs {
         let l = l.as_str();
         if !l.is_empty() && !l.starts_with('$') {
@@ -1100,4 +1110,17 @@ mod tests {
         assert_eq!(h.iter().map(|h| (h.x, h.y, h.bottom)).collect::<Vec<_>>(), vec![(10.0, 10.0, -10.0), (20.0, 10.0, -10.0), (40.0, 10.0, -12.0)]);
         assert!(an.segs.iter().filter(|s| !s.rapid && (s.a[0] - 40.0).abs() < 1e-6).count() >= 4, "G83: pecks of 3");
     }
+
+    /// #19: a custom macro is drawn as its lines, one time entry for the call line.
+    #[test]
+    fn macro_perso_dessinee() {
+        use crate::core::usermacro::{insert_global, UserMacro};
+        // M177: used by this test only (the macros are global)
+        insert_global(UserMacro { num: 177, title: "essai".into(), body: "G0 X5 Y5\nG1 Z-1 F100 (descente)\n".into() });
+        let l: Vec<String> = ["G0 X0 Y0 Z5", "M177", "G0 Z5"].iter().map(|s| s.to_string()).collect();
+        let an = analyze(&l, 3000.0);
+        assert_eq!(an.time_end.len(), 3);
+        assert!(an.segs.iter().any(|s| !s.rapid && s.line == 1 && s.b == [5.0, 5.0, -1.0]), "the macro moves, on line 2");
+    }
 }
+

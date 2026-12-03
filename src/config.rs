@@ -369,6 +369,23 @@ pub fn save_macro(name: &str, text: &str) -> std::io::Result<()> {
     std::fs::write(d.join(format!("{name}.nc")), text)
 }
 
+/// Custom macros M100-M199 (#19) found in the macros folder.
+pub fn load_user_macros() -> std::collections::BTreeMap<u32, crate::core::usermacro::UserMacro> {
+    use crate::core::usermacro::{from_file, num_of_id};
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(rd) = std::fs::read_dir(dir().join("macros")) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(n) = p.file_stem().and_then(|s| s.to_str()).and_then(num_of_id) else { continue };
+        if p.extension().is_some_and(|x| x == "nc") {
+            if let Ok(t) = std::fs::read_to_string(&p) {
+                out.insert(n, from_file(n, &t));
+            }
+        }
+    }
+    out
+}
+
 /// Goes back to the default macro.
 pub fn delete_macro(name: &str) -> std::io::Result<()> {
     let p = dir().join("macros").join(format!("{name}.nc"));

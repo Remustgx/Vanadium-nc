@@ -5,6 +5,7 @@ pub mod axes;
 pub mod caps;
 pub mod cycles;
 pub mod translate;
+pub mod usermacro;
 pub mod wheel;
 pub mod yaml;
 pub mod transport;

@@ -11,6 +11,7 @@
 
 use super::caps::Capabilities;
 use super::cycles::{self, Modal};
+use super::usermacro::{self, UserMacros};
 use crate::gcode::{self, Level};
 
 fn has(w: &[(char, f64)], c: char, code10: i32) -> bool {
@@ -242,6 +243,8 @@ pub struct Translator {
     serial: u32,
     /// G80 added before a G47 (drilling cycle still active): warnings of the check.
     warned: Vec<Problem>,
+    /// Custom macros M100-M199 (#19).
+    macros: UserMacros,
 }
 
 /// Extended feature used by a line, and how it will run.
@@ -257,12 +260,18 @@ impl Translator {
     }
 
     pub fn with_features(caps: Capabilities, features: &'static [Feature]) -> Self {
-        Self { caps, features, stack: Vec::new(), m: Modal::default(), serial: 0, warned: Vec::new() }
+        Self { caps, features, stack: Vec::new(), m: Modal::default(), serial: 0, warned: Vec::new(), macros: usermacro::global() }
     }
 
-    /// Same controller and serial number, fresh modal state (to check or replay a program).
+    /// Same controller, serial number and macros, fresh modal state (to check or replay a program).
     fn fresh(&self) -> Self {
-        Self { serial: self.serial, ..Self::with_features(self.caps.clone(), self.features) }
+        Self { serial: self.serial, macros: self.macros.clone(), ..Self::with_features(self.caps.clone(), self.features) }
+    }
+
+    /// Custom macros M100-M199 (#19); a new translator takes the global ones.
+    #[cfg(test)]
+    pub fn set_macros(&mut self, m: UserMacros) {
+        self.macros = m;
     }
 
     /// Next serial number of `G47 P1` (+1 for each one translated).
@@ -399,6 +408,9 @@ impl Translator {
             return Ok(Expansion::native(source, line));
         }
         let w = gcode::words(&cl);
+        if let Some(n) = usermacro::number_of(&w) {
+            return self.user_macro(source, n, &w);
+        }
         let g47 = has(&w, 'G', 470);
         let in_cycle = !g47 && (self.m.cycle_active() || drill(&w));
         let emulate = !self.caps.drill_cycles;
@@ -434,6 +446,32 @@ impl Translator {
                 Ok(e)
             }
         }
+    }
+
+    /// M101: the lines of custom macro 101 (#19), each one translated like a program
+    /// line (drilling cycles emulated, modal state followed). Alone on its line (N allowed).
+    fn user_macro(&mut self, source: usize, n: u32, w: &[(char, f64)]) -> Result<Expansion, Problem> {
+        let code = format!("M{n}");
+        let err = |reason: String| Problem { line: source, code: code.clone(), reason };
+        if w.iter().any(|(c, _)| !matches!(c, 'M' | 'N')) || w.iter().filter(|(c, _)| *c == 'M').count() > 1 {
+            return Err(err(t!("{code} : la macro doit être seule sur sa ligne", "{code}: the macro must be alone on its line")));
+        }
+        let Some(m) = self.macros.get(&n).cloned() else {
+            return Err(err(t!("{code} : macro inconnue (à créer dans MACHINE › MACROS)", "{code}: unknown macro (create it in MACHINE › MACROS)")));
+        };
+        let mut lines = Vec::new();
+        for (k, l) in usermacro::lines(&m.body).iter().enumerate() {
+            // no nesting (refused when saved; checked again here: a file edited by hand)
+            if usermacro::number_of(&gcode::words(l)).is_some() {
+                return Err(err(t!("{code} ligne {} : une macro ne peut pas en appeler une autre", "{code} line {}: a macro cannot call another one", k + 1)));
+            }
+            match self.translate(source, l) {
+                Ok(e) => lines.extend(e.lines),
+                Err(p) => return Err(err(t!("{code} ligne {} : {}", "{code} line {}: {}", k + 1, p.reason))),
+            }
+        }
+        let description = if m.title.is_empty() { code.clone() } else { format!("{code} {}", m.title) };
+        Ok(Expansion { source, description, mode: Mode::Emulated, lines, stops: vec![], serial_next: None })
     }
 
     /// G47 developed into strokes (engrave.rs), with a G80 first if a drilling cycle is
@@ -730,5 +768,47 @@ mod tests {
         assert!(no_g93.has_axis('A'));
         let pb = Translator::new(no_g93).check(&g93);
         assert!(pb.iter().any(|p| p.reason.contains("G93")), "{pb:?}");
+    }
+
+    fn with_macros(caps: Capabilities) -> Translator {
+        let mut t = Translator::new(caps);
+        let mut m = std::collections::BTreeMap::new();
+        for (n, body) in [(101, "(graissage)\nM8\nG4 P2\nM9\n"), (102, "G0 Z5\nG81 R1 Z-2 F100 X10 Y10\nG80\n")] {
+            m.insert(n, super::super::usermacro::UserMacro { num: n, title: format!("T{n}"), body: body.into() });
+        }
+        t.set_macros(std::sync::Arc::new(m));
+        t
+    }
+
+    /// #19: M101 is replaced by the lines of the macro (emulated, shown in the
+    /// SUB-PROGRAM panel); its drilling cycle is emulated like in a program.
+    #[test]
+    fn macro_perso_developpee() {
+        let mut t = with_macros(Capabilities::default());
+        let e = t.translate(3, "M101").unwrap();
+        assert_eq!(e.mode, Mode::Emulated);
+        assert_eq!(e.lines, vec!["M8", "G4P2", "M9"]);
+        assert!(e.description.contains("M101"), "{}", e.description);
+        let e = t.translate(4, "N40 M102").unwrap();
+        assert!(!e.lines.iter().any(|l| l.contains("G81")), "G81 emulated: {:?}", e.lines);
+        assert!(e.lines.iter().any(|l| l.contains("Z-2")), "{:?}", e.lines);
+        // on grblHAL with canned cycles the G81 stays native, inside the macro lines
+        let mut h = with_macros(Capabilities { drill_cycles: true, ..Capabilities::default() });
+        assert!(h.translate(0, "M102").unwrap().lines.iter().any(|l| l.contains("G81")));
+    }
+
+    /// #19: unknown macro, M1xx with other words: refused at CHECK and before sending.
+    #[test]
+    fn macro_perso_refusee() {
+        let t = with_macros(Capabilities::default());
+        let p = t.check(&["G0 X0", "M150", "M101 G0 X5", "M101"]);
+        assert_eq!(p.iter().map(|p| p.line).collect::<Vec<_>>(), vec![1, 2], "{p:?}");
+        assert_eq!(p[0].code, "M150");
+        assert!(p[0].reason.contains("MACROS"), "{}", p[0].reason);
+        assert!(p[1].reason.contains("seul") || p[1].reason.contains("alone"), "{}", p[1].reason);
+        // without the macros (another computer): the same program is blocked
+        let mut none = Translator::new(Capabilities::default());
+        none.set_macros(Default::default());
+        assert_eq!(none.check(&["M101"]).len(), 1);
     }
 }
