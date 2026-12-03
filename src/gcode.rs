@@ -682,6 +682,30 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
     sc
 }
 
+/// G41 / G42 in effect at line `n` (turned on before it, not cancelled by G40): a
+/// restart there must approach the compensated path (#32).
+pub fn comp_active_at(clean: &[String], n: usize) -> bool {
+    let mut on = false;
+    for l in clean.iter().take(n) {
+        for (c, v) in words(l) {
+            if c == 'G' {
+                match (v * 10.0).round() as i32 {
+                    410 | 411 | 420 | 421 => on = true,
+                    400 => on = false,
+                    _ => {}
+                }
+            }
+        }
+    }
+    on
+}
+
+/// Start point of line `n` on the path drawn (compensated, mm work coordinates): the
+/// end of the last move before it. None: no move before it.
+pub fn path_start(an: &Analysis, n: usize) -> Option<[f64; 3]> {
+    an.segs.iter().take_while(|s| (s.line as usize) < n).last().map(|s| s.b.map(|v| v as f64))
+}
+
 /// Lines to send before resuming: Z clearance, modes, tool,
 /// spindle, coolant, approach to the start point.
 /// `safe_z` = machine Z (G53) in mm, `h` = tool length offset in mm.
@@ -1165,5 +1189,18 @@ mod tests {
         // G41 is handled: no error any more
         assert!(check(&p).iter().all(|i| i.level != Level::Error || !i.msg.contains("G41")), "{:?}", check(&p));
     }
-}
 
+    /// #32: a restart inside G41 / G42 starts from the compensated path, not from the
+    /// coordinates written in the program.
+    #[test]
+    fn reprise_en_compensation() {
+        let p: Vec<String> = ["G0X-10Y-10", "G41D1G1X0Y-5F100", "Y20", "X20", "G40G1X30Y30", "G0X0Y0"].iter().map(|s| s.to_string()).collect();
+        assert_eq!((0..6).map(|n| comp_active_at(&p, n)).collect::<Vec<_>>(), vec![false, false, true, true, true, false]);
+        let tools = crate::core::comp::ToolRadii { dia: [(1, 6.0)].into_iter().collect(), current: 1 };
+        let an = analyze_tools(&p, 3000.0, None, 0, Some(&tools));
+        // line 4 (X20) starts at the end of "Y20" compensated: X-3 Y20, not X0 Y20
+        let s = path_start(&an, 3).unwrap();
+        assert!((s[0] + 3.0).abs() < 1e-3 && (s[1] - 20.0).abs() < 1e-3, "{s:?}");
+        assert_eq!(scan_to(&p, 3).pos_mm[0], 0.0, "the program itself says X0");
+    }
+}

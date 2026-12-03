@@ -2682,7 +2682,25 @@ impl App {
             return;
         }
         let n = self.restart_line.min(p.clean.len() - 1);
-        let sc = gcode::scan_to(&p.clean, n);
+        let mut sc = gcode::scan_to(&p.clean, n);
+        // inside G41 / G42 (#32): approach the compensated path, not the programmed point
+        if gcode::comp_active_at(&p.clean, n) {
+            if self.caps.cutter_comp {
+                // the controller compensates itself: it would not know it is in G41 / G42
+                let w = t!(
+                    "RESTART impossible à la ligne {} : compensation G41/G42 faite par la carte. Reprendre avant le G41/G42.",
+                    "RESTART not possible at line {}: G41/G42 compensation done by the controller. Restart before the G41/G42.",
+                    n + 1
+                );
+                self.log(format!("[{w}]"));
+                self.hist("RESTART", 0, w);
+                return;
+            }
+            if let Some(s) = gcode::path_start(&p.an, n) {
+                sc.pos_mm[0] = s[0];
+                sc.pos_mm[1] = s[1];
+            }
+        }
         let h = self.tool_h(sc.tool);
         let pre = gcode::restart_preamble(&sc, self.settings.safe_z, h, self.settings.restart_clear);
         let mut text = t!("Reprise à la ligne {} :\n    {}\n\nPréambule envoyé avant :\n", "Restart at line {}:\n    {}\n\nPreamble sent first:\n", n + 1, p.raw[n].trim());
@@ -11043,6 +11061,27 @@ mod tests {
         assert!(n.iter().any(|m| m.contains("$30")));
         assert_eq!(axis_name("XYZXY", 3), "X (2e moteur)");
         assert_eq!(axis_name("XYZ", 4), "#5");
+    }
+
+    /// #32: RESTART inside G41: the approach goes to the compensated path (X-3 with a
+    /// Ø 6 tool), not to the programmed X0; on a controller doing the compensation
+    /// itself, RESTART there is refused.
+    #[test]
+    fn reprise_dans_la_compensation() {
+        let ctx = egui::Context::default();
+        let mut app = shots::sim_app(3, &ctx);
+        app.tools = vec![config::Tool { num: 1, desc: "fraise".into(), dia: 6.0, h: 0.0, flutes: 2, material: "Carbure".into(), dia_wear: 0.0, h_wear: 0.0 }];
+        app.settings.current_tool = 1;
+        app.load_text("g41.nc".into(), None, "G21 G90\nG0 X-10 Y-10 Z5\nG1 Z-1 F100\nG41 D1 G1 X0 Y-5\nY20\nX20\nG40 G1 X30 Y30\nG0 Z5\n");
+        app.restart_line = 5;
+        app.prepare_restart();
+        let Some(Confirm { action: ConfirmAct::Restart { pre, .. }, .. }) = &app.confirm else { panic!("no restart") };
+        assert!(pre.iter().any(|l| l == "G0X-3.000Y20.000"), "{pre:?}");
+        app.confirm = None;
+        app.caps.cutter_comp = true;
+        app.prepare_restart();
+        assert!(app.confirm.is_none(), "refused when the controller compensates");
+        app.send(Cmd::Disconnect);
     }
 
     #[test]
