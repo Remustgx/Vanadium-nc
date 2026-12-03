@@ -174,6 +174,17 @@ pub struct Tool {
     pub flutes: u32,
     /// Tool material (carbide, HSS...).
     pub material: String,
+    /// Diameter wear (mm), added to the diameter for G41 / G42 (#32).
+    pub dia_wear: f64,
+    /// Length wear (mm), added to H for G43.1 (#32).
+    pub h_wear: f64,
+}
+
+impl Tool {
+    /// Tool length applied with G43.1: H + length wear.
+    pub fn length(&self) -> f64 {
+        self.h + self.h_wear
+    }
 }
 
 /// Materials offered in the TOOL table.
@@ -301,22 +312,23 @@ impl Settings {
 
 pub fn default_tools() -> Vec<Tool> {
     vec![
-        Tool { num: 1, desc: "Fraise 1/4 po".into(), dia: 6.35, h: 0.0, flutes: 2, material: "Carbure".into() },
-        Tool { num: 2, desc: "Fraise 1/8 po".into(), dia: 3.175, h: 0.0, flutes: 2, material: "Carbure".into() },
-        Tool { num: 3, desc: "Foret à centrer 90°".into(), dia: 6.0, h: 0.0, flutes: 2, material: "HSS".into() },
+        Tool { num: 1, desc: "Fraise 1/4 po".into(), dia: 6.35, h: 0.0, flutes: 2, material: "Carbure".into(), dia_wear: 0.0, h_wear: 0.0 },
+        Tool { num: 2, desc: "Fraise 1/8 po".into(), dia: 3.175, h: 0.0, flutes: 2, material: "Carbure".into(), dia_wear: 0.0, h_wear: 0.0 },
+        Tool { num: 3, desc: "Foret à centrer 90°".into(), dia: 6.0, h: 0.0, flutes: 2, material: "HSS".into(), dia_wear: 0.0, h_wear: 0.0 },
     ]
 }
 
-/// One line per tool: `num;dia;h;teeth;material;description`.
+/// One line per tool: `num;dia;h;teeth;material;dia_wear;h_wear;description`.
 pub fn tools_to_text(tools: &[Tool]) -> String {
     let clean = |t: &str| t.replace([';', '\n'], " ");
     tools
         .iter()
-        .map(|t| format!("{};{};{};{};{};{}\n", t.num, t.dia, t.h, t.flutes, clean(&t.material), clean(&t.desc)))
+        .map(|t| format!("{};{};{};{};{};{};{};{}\n", t.num, t.dia, t.h, t.flutes, clean(&t.material), t.dia_wear, t.h_wear, clean(&t.desc)))
         .collect()
 }
 
-/// Also reads the old 4-field format (`num;dia;h;description`).
+/// Also reads the formats without wear (`num;dia;h;teeth;material;description`, wear 0)
+/// and the old 4-field one (`num;dia;h;description`).
 pub fn tools_from_text(t: &str) -> Vec<Tool> {
     t.lines()
         .filter_map(|l| {
@@ -325,10 +337,16 @@ pub fn tools_from_text(t: &str) -> Vec<Tool> {
             let dia = f.get(1)?.trim().parse().ok()?;
             let h = f.get(2)?.trim().parse().ok()?;
             let new_fmt = f.len() >= 6 && f[3].trim().parse::<u32>().is_ok();
+            // the description never has a ';': 8 fields = with the wear (#32)
+            let wear = (f.len() == 8).then(|| Some((f[5].trim().parse::<f64>().ok()?, f[6].trim().parse::<f64>().ok()?))).flatten();
             Some(if new_fmt {
-                Tool { num, dia, h, flutes: f[3].trim().parse().unwrap_or(2), material: f[4].trim().to_string(), desc: f[5..].join(" ") }
+                let (dia_wear, h_wear, desc) = match wear {
+                    Some((d, w)) => (d, w, f[7].to_string()),
+                    _ => (0.0, 0.0, f[5..].join(" ")),
+                };
+                Tool { num, dia, h, flutes: f[3].trim().parse().unwrap_or(2), material: f[4].trim().to_string(), desc, dia_wear, h_wear }
             } else {
-                Tool { num, dia, h, flutes: 2, material: "Carbure".into(), desc: f.get(3..).map(|r| r.join(" ")).unwrap_or_default() }
+                Tool { num, dia, h, flutes: 2, material: "Carbure".into(), desc: f.get(3..).map(|r| r.join(" ")).unwrap_or_default(), dia_wear: 0.0, h_wear: 0.0 }
             })
         })
         .collect()
@@ -425,5 +443,20 @@ mod tests {
         n.flutes = 4;
         n.material = "HSS".into();
         assert_eq!(tools_from_text(&tools_to_text(&[n.clone()])), vec![n]);
+    }
+
+    /// Wear (#32): saved, read back, 0 in a file without it; G43.1 = H + length wear.
+    #[test]
+    fn usure_outils() {
+        let v = tools_from_text("1;6;0.5;2;Carbure;Fraise 6\n");
+        assert_eq!((v[0].dia_wear, v[0].h_wear, v[0].desc.as_str()), (0.0, 0.0, "Fraise 6"));
+        let mut t = v[0].clone();
+        t.dia_wear = -0.05;
+        t.h_wear = 0.02;
+        assert_eq!(tools_from_text(&tools_to_text(&[t.clone()])), vec![t.clone()]);
+        assert!((t.length() - 0.52).abs() < 1e-12);
+        // description with numbers only: still the 6-field format
+        let v = tools_from_text("2;3;0;2;HSS;12\n");
+        assert_eq!((v[0].desc.as_str(), v[0].dia_wear), ("12", 0.0));
     }
 }

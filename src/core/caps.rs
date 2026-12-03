@@ -67,6 +67,8 @@ pub struct Capabilities {
     pub ethernet: bool,
     /// G93 (inverse time feed) run by the controller.
     pub inverse_time: bool,
+    /// G41 / G42 run by the controller (grblHAL built with CUTTER_COMP_ENABLE, `CCMP`).
+    pub cutter_comp: bool,
     /// Reply not recognized but GRBL-like: safe GRBL 1.1 values are used.
     pub warning: Option<String>,
 }
@@ -97,6 +99,7 @@ impl Default for Capabilities {
             wifi: false,
             ethernet: false,
             inverse_time: true,
+            cutter_comp: false,
             warning: None,
         }
     }
@@ -167,6 +170,7 @@ impl Capabilities {
                         "SD" => self.sd_card = true,
                         "WIFI" => self.wifi = true,
                         "ETH" => self.ethernet = true,
+                        "CCMP" => self.cutter_comp = true,
                         _ => {}
                     }
                 }
