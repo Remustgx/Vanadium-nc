@@ -87,15 +87,29 @@ impl Report {
     /// Issue title: prefix + the title field, or the first line of the text (80 characters max).
     pub fn full_title(&self) -> String {
         let t = self.title.trim();
-        let t = if t.is_empty() { self.text.trim().lines().next().unwrap_or("").trim() } else { t };
-        format!("{} {}", self.kind().prefix(), t.chars().take(80).collect::<String>()).trim_end().to_string()
+        let t = if t.is_empty() {
+            self.text.trim().lines().next().unwrap_or("").trim()
+        } else {
+            t
+        };
+        format!(
+            "{} {}",
+            self.kind().prefix(),
+            t.chars().take(80).collect::<String>()
+        )
+        .trim_end()
+        .to_string()
     }
 
     /// Issue body in Markdown, same sections as the GitHub forms.
     /// `files`: (name, address) of the uploaded files; `missing`: names still to attach.
     pub fn body(&self, files: &[(String, String)], missing: &[String]) -> String {
         let text = self.text.trim();
-        let text = if text.is_empty() { "_(to be completed / à compléter)_" } else { text };
+        let text = if text.is_empty() {
+            "_(to be completed / à compléter)_"
+        } else {
+            text
+        };
         let mut b = String::new();
         // same headings and order as the GitHub forms (.github/ISSUE_TEMPLATE)
         for (head, v) in self.sections() {
@@ -145,14 +159,27 @@ impl Report {
                 ("Steps to reproduce / Étapes pour reproduire", &self.steps),
                 ("Expected result / Résultat attendu", &self.expected),
             ],
-            Kind::Request => vec![("What would you like? / Quelle fonction voudrais-tu ?", &self.text), ("Why / in which case? / Pourquoi, dans quel cas ?", &self.why)],
+            Kind::Request => vec![
+                (
+                    "What would you like? / Quelle fonction voudrais-tu ?",
+                    &self.text,
+                ),
+                (
+                    "Why / in which case? / Pourquoi, dans quel cas ?",
+                    &self.why,
+                ),
+            ],
         }
     }
 
     /// Form fields (`id` of .github/ISSUE_TEMPLATE/*.yml) of this kind, with their text.
     fn form_fields(&self) -> Vec<(&'static str, &str)> {
         match self.kind() {
-            Kind::Bug => vec![("description", self.text.trim()), ("steps", self.steps.trim()), ("expected", self.expected.trim())],
+            Kind::Bug => vec![
+                ("description", self.text.trim()),
+                ("steps", self.steps.trim()),
+                ("expected", self.expected.trim()),
+            ],
             Kind::Request => vec![("description", self.text.trim()), ("why", self.why.trim())],
         }
     }
@@ -160,15 +187,32 @@ impl Report {
     /// Whole report as text (title + body), copied to the clipboard with the browser form:
     /// nothing is lost if the address is cut or the browser does not open.
     pub fn clipboard_text(&self) -> String {
-        let names: Vec<String> = self.files.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
+        let names: Vec<String> = self
+            .files
+            .iter()
+            .map(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            })
+            .collect();
         format!("{}\n\n{}", self.full_title(), self.body(&[], &names))
     }
 
     /// Address of the pre-filled form in the browser (files must then be dropped by hand).
     pub fn form_url(&self) -> String {
         let k = self.kind();
-        let mut url = format!("{REPO}/issues/new?template={}&labels={}&title={}", k.template(), k.label(), encode(&self.full_title()));
-        let mut fields = vec![("version", VERSION), ("firmware", self.firmware.as_str()), ("os", self.os.as_str())];
+        let mut url = format!(
+            "{REPO}/issues/new?template={}&labels={}&title={}",
+            k.template(),
+            k.label(),
+            encode(&self.full_title())
+        );
+        let mut fields = vec![
+            ("version", VERSION),
+            ("firmware", self.firmware.as_str()),
+            ("os", self.os.as_str()),
+        ];
         fields.extend(self.form_fields());
         for (id, v) in fields {
             if !v.is_empty() {
@@ -191,8 +235,14 @@ fn or_dash(s: &str) -> &str {
 }
 
 pub fn is_image(p: &Path) -> bool {
-    let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    matches!(e.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg")
+    let e = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    matches!(
+        e.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
+    )
 }
 
 /// Percent-encoding of a query value (UTF-8, RFC 3986).
@@ -220,7 +270,9 @@ pub fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
             if i <= c.len() {
                 out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -253,7 +305,16 @@ pub fn json_str(s: &str) -> String {
 
 /// File name safe for a path in the repository: letters, digits, `.`, `-`, `_`.
 pub fn safe_name(name: &str) -> String {
-    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let s = s.trim_matches('.').to_string();
     if s.is_empty() {
         "file".into()
@@ -264,7 +325,9 @@ pub fn safe_name(name: &str) -> String {
 
 /// System name: `PRETTY_NAME` from /etc/os-release, then OS and architecture.
 pub fn os_name() -> String {
-    let pretty = std::fs::read_to_string("/etc/os-release").ok().and_then(|t| pretty_name(&t));
+    let pretty = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|t| pretty_name(&t));
     let base = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
     match pretty {
         Some(p) => format!("{p} ({base})"),
@@ -282,7 +345,8 @@ fn pretty_name(os_release: &str) -> Option<String> {
 
 /// `owner/repo` taken from the repository address.
 fn repo_slug() -> &'static str {
-    REPO.trim_end_matches('/').trim_start_matches("https://github.com/")
+    REPO.trim_end_matches('/')
+        .trim_start_matches("https://github.com/")
 }
 
 // ---------------------------------------------------------------------------
@@ -298,55 +362,105 @@ fn gh(args: &[&str], input: Option<&str>) -> Result<String, String> {
     c.args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { GH_MISSING.to_string() } else { format!("gh: {e}") })?;
+    let mut child = c.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            GH_MISSING.to_string()
+        } else {
+            format!("gh: {e}")
+        }
+    })?;
     if let Some(inp) = input {
         let mut stdin = child.stdin.take().ok_or("gh: stdin")?;
-        stdin.write_all(inp.as_bytes()).map_err(|e| format!("gh: {e}"))?;
+        stdin
+            .write_all(inp.as_bytes())
+            .map_err(|e| format!("gh: {e}"))?;
     }
     let out = child.wait_with_output().map_err(|e| format!("gh: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
-        Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("gh: failed").trim().to_string())
+        Err(err
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("gh: failed")
+            .trim()
+            .to_string())
     }
 }
 
 /// `gh api` call with a JSON body; `jq` picks the returned field.
 fn gh_api(method: &str, endpoint: &str, json: &str, jq: &str) -> Result<String, String> {
-    gh(&["api", "-X", method, endpoint, "--input", "-", "--jq", jq], Some(json))
+    gh(
+        &["api", "-X", method, endpoint, "--input", "-", "--jq", jq],
+        Some(json),
+    )
 }
 
 /// Commit identity: the noreply address of the logged-in account (never a personal email).
 fn identity() -> Result<String, String> {
-    let who = gh(&["api", "user", "--jq", r#"(.id|tostring) + " " + .login"#], None)?;
+    let who = gh(
+        &["api", "user", "--jq", r#"(.id|tostring) + " " + .login"#],
+        None,
+    )?;
     let (id, login) = who.split_once(' ').ok_or("gh: user?")?;
-    Ok(format!(r#"{{"name":{},"email":{}}}"#, json_str(login), json_str(&format!("{id}+{login}@users.noreply.github.com"))))
+    Ok(format!(
+        r#"{{"name":{},"email":{}}}"#,
+        json_str(login),
+        json_str(&format!("{id}+{login}@users.noreply.github.com"))
+    ))
 }
 
 /// Creates the `attachments` branch (with no code, just a README) if it doesn't exist.
 fn ensure_branch(who: &str) -> Result<(), String> {
     let slug = repo_slug();
-    if gh(&["api", &format!("repos/{slug}/branches/{BRANCH}"), "--jq", ".name"], None).is_ok() {
+    if gh(
+        &[
+            "api",
+            &format!("repos/{slug}/branches/{BRANCH}"),
+            "--jq",
+            ".name",
+        ],
+        None,
+    )
+    .is_ok()
+    {
         return Ok(());
     }
     let readme = "Files attached to VANADIUM NC issues (sent by the app's REPORT window).\\n";
     let tree = gh_api(
         "POST",
         &format!("repos/{slug}/git/trees"),
-        &format!(r#"{{"tree":[{{"path":"README.md","mode":"100644","type":"blob","content":"{readme}"}}]}}"#),
+        &format!(
+            r#"{{"tree":[{{"path":"README.md","mode":"100644","type":"blob","content":"{readme}"}}]}}"#
+        ),
         ".sha",
     )?;
     let commit = gh_api(
         "POST",
         &format!("repos/{slug}/git/commits"),
-        &format!(r#"{{"message":"Attachments branch","tree":{},"parents":[],"author":{who},"committer":{who}}}"#, json_str(&tree)),
+        &format!(
+            r#"{{"message":"Attachments branch","tree":{},"parents":[],"author":{who},"committer":{who}}}"#,
+            json_str(&tree)
+        ),
         ".sha",
     )?;
-    gh_api("POST", &format!("repos/{slug}/git/refs"), &format!(r#"{{"ref":"refs/heads/{BRANCH}","sha":{}}}"#, json_str(&commit)), ".ref")?;
+    gh_api(
+        "POST",
+        &format!("repos/{slug}/git/refs"),
+        &format!(
+            r#"{{"ref":"refs/heads/{BRANCH}","sha":{}}}"#,
+            json_str(&commit)
+        ),
+        ".ref",
+    )?;
     Ok(())
 }
 
@@ -357,15 +471,28 @@ fn upload(path: &Path, n: usize, who: &str) -> Result<String, String> {
         return Err(format!("> {} MB", MAX_FILE / 1024 / 1024));
     }
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let stamp = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let name = safe_name(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    let stamp = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let name = safe_name(
+        &path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default(),
+    );
     let dest = format!("{stamp}-{n}-{name}");
     let json = format!(
         r#"{{"message":{},"branch":"{BRANCH}","content":"{}","author":{who},"committer":{who}}}"#,
         json_str(&format!("Attachment {dest}")),
         base64(&data)
     );
-    gh_api("PUT", &format!("repos/{}/contents/{dest}", repo_slug()), &json, ".content.download_url")
+    gh_api(
+        "PUT",
+        &format!("repos/{}/contents/{dest}", repo_slug()),
+        &json,
+        ".content.download_url",
+    )
 }
 
 /// Sends the report with `gh` (blocking: run it in a thread). Progress goes to `tx`.
@@ -387,9 +514,21 @@ fn send_inner(r: &Report, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Sent
         match ready {
             Ok(who) => {
                 for (i, p) in r.files.iter().enumerate() {
-                    step(format!("⬆ {}/{} {}", i + 1, r.files.len(), p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+                    step(format!(
+                        "⬆ {}/{} {}",
+                        i + 1,
+                        r.files.len(),
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    ));
                     match upload(p, i + 1, &who) {
-                        Ok(url) => files.push((p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), url)),
+                        Ok(url) => files.push((
+                            p.file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default(),
+                            url,
+                        )),
                         Err(e) => {
                             step(format!("✕ {}: {e}", p.display()));
                             missing.push(p.clone());
@@ -404,12 +543,28 @@ fn send_inner(r: &Report, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Sent
         }
     }
     step("Issue…".into());
-    let names: Vec<String> = missing.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
+    let names: Vec<String> = missing
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        })
+        .collect();
     let body = r.body(&files, &names);
     let title = r.full_title();
     let label = r.kind().label();
     let create = |with_label: bool| {
-        let mut a = vec!["issue", "create", "--repo", repo_slug(), "--title", &title, "--body-file", "-"];
+        let mut a = vec![
+            "issue",
+            "create",
+            "--repo",
+            repo_slug(),
+            "--title",
+            &title,
+            "--body-file",
+            "-",
+        ];
         if with_label {
             a.extend(["--label", label]);
         }
@@ -420,7 +575,13 @@ fn send_inner(r: &Report, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Sent
         Err(e) if e.contains("label") => create(false)?,
         o => o?,
     };
-    let url = out.lines().rev().find(|l| l.starts_with("https://")).unwrap_or(&out).trim().to_string();
+    let url = out
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("https://"))
+        .unwrap_or(&out)
+        .trim()
+        .to_string();
     Ok(Sent { url, missing })
 }
 
@@ -431,7 +592,10 @@ fn send_inner(r: &Report, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Sent
 /// with a long address full of `&` it opens the Documents folder instead (#3).
 #[cfg(target_arch = "wasm32")]
 pub fn open_in_browser(url: &str) -> Result<(), String> {
-    web_sys::window().and_then(|w| w.open_with_url_and_target(url, "_blank").ok().flatten()).map(|_| ()).ok_or_else(|| "window.open".to_string())
+    web_sys::window()
+        .and_then(|w| w.open_with_url_and_target(url, "_blank").ok().flatten())
+        .map(|_| ())
+        .ok_or_else(|| "window.open".to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -442,7 +606,14 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
     let mut last = String::from("no opener program");
     if cfg!(all(unix, not(target_os = "macos"))) {
         for (prog, pre) in [("xdg-open", &[][..]), ("gio", &["open"][..])] {
-            match Command::new(prog).args(pre).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            match Command::new(prog)
+                .args(pre)
+                .arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
                 Ok(mut child) => {
                     // wait in a separate thread: no zombie process, the interface doesn't block
                     std::thread::spawn(move || child.wait());
@@ -460,23 +631,55 @@ mod tests {
     use super::*;
 
     fn rep(kind: Kind, title: &str, text: &str) -> Report {
-        Report { kind: Some(kind), title: title.into(), text: text.into(), firmware: "GRBL 1.1l · 5 axes".into(), os: "Ubuntu 25.10".into(), ..Default::default() }
+        Report {
+            kind: Some(kind),
+            title: title.into(),
+            text: text.into(),
+            firmware: "GRBL 1.1l · 5 axes".into(),
+            os: "Ubuntu 25.10".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn titre_et_corps() {
         assert_eq!(repo_slug(), "Remustgx/Vanadium-nc");
-        assert_eq!(rep(Kind::Bug, "", "  [EDIT] ligne rouge\nsuite").full_title(), "[Bug] [EDIT] ligne rouge");
-        assert_eq!(rep(Kind::Request, "Mode sombre", "détails").full_title(), "[Request] Mode sombre");
+        assert_eq!(
+            rep(Kind::Bug, "", "  [EDIT] ligne rouge\nsuite").full_title(),
+            "[Bug] [EDIT] ligne rouge"
+        );
+        assert_eq!(
+            rep(Kind::Request, "Mode sombre", "détails").full_title(),
+            "[Request] Mode sombre"
+        );
         assert_eq!(rep(Kind::Bug, "", "").full_title(), "[Bug]");
         let mut r = rep(Kind::Bug, "t", "le texte");
         r.console = Some("ok\nerror:5".into());
-        let b = r.body(&[("vue.png".into(), "https://x/vue.png".into()), ("log.txt".into(), "https://x/log.txt".into())], &["gros.mp4".into()]);
-        assert!(b.contains("le texte") && b.contains("GRBL 1.1l") && b.contains("Ubuntu") && b.contains(VERSION));
-        assert!(b.contains("![vue.png](https://x/vue.png)") && b.contains("- [log.txt](https://x/log.txt)") && b.contains("gros.mp4 _(to be attached"));
+        let b = r.body(
+            &[
+                ("vue.png".into(), "https://x/vue.png".into()),
+                ("log.txt".into(), "https://x/log.txt".into()),
+            ],
+            &["gros.mp4".into()],
+        );
+        assert!(
+            b.contains("le texte")
+                && b.contains("GRBL 1.1l")
+                && b.contains("Ubuntu")
+                && b.contains(VERSION)
+        );
+        assert!(
+            b.contains("![vue.png](https://x/vue.png)")
+                && b.contains("- [log.txt](https://x/log.txt)")
+                && b.contains("gros.mp4 _(to be attached")
+        );
         assert!(b.contains("```text\nok\nerror:5\n```"));
-        assert!(rep(Kind::Request, "", "").body(&[], &[]).contains("What would you like?"));
-        assert!(!rep(Kind::Bug, "", "x").body(&[], &[]).contains("Attachments"));
+        assert!(rep(Kind::Request, "", "")
+            .body(&[], &[])
+            .contains("What would you like?"));
+        assert!(!rep(Kind::Bug, "", "x")
+            .body(&[], &[])
+            .contains("Attachments"));
     }
 
     /// #5: each field goes to the matching field of the GitHub form, by kind.
@@ -488,24 +691,46 @@ mod tests {
         b.why = "ignoré pour un bogue".into();
         let body = b.body(&[], &[]);
         let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s} in {body}"));
-        assert!(at("### What happens?") < at("ça plante") && at("ça plante") < at("### Steps to reproduce"));
-        assert!(at("1. ouvrir\n2. cliquer") < at("### Expected result") && at("### Expected result") < at("ça marche"));
+        assert!(
+            at("### What happens?") < at("ça plante")
+                && at("ça plante") < at("### Steps to reproduce")
+        );
+        assert!(
+            at("1. ouvrir\n2. cliquer") < at("### Expected result")
+                && at("### Expected result") < at("ça marche")
+        );
         assert!(!body.contains("ignoré") && !body.contains("Why / in which case"));
         let u = b.form_url();
-        assert!(u.contains("&description=%C3%A7a%20plante") && u.contains("&steps=1.%20ouvrir%0A2.%20cliquer") && u.contains("&expected=%C3%A7a%20marche"), "{u}");
+        assert!(
+            u.contains("&description=%C3%A7a%20plante")
+                && u.contains("&steps=1.%20ouvrir%0A2.%20cliquer")
+                && u.contains("&expected=%C3%A7a%20marche"),
+            "{u}"
+        );
         assert!(!u.contains("&why="));
 
         let mut r = rep(Kind::Request, "t", "un mode tour");
         r.why = "pour fileter".into();
         r.steps = "ignoré".into();
         let body = r.body(&[], &[]);
-        assert!(body.find("### What would you like?").unwrap() < body.find("un mode tour").unwrap());
-        assert!(body.contains("### Why / in which case? / Pourquoi, dans quel cas ?\n\npour fileter"));
+        assert!(
+            body.find("### What would you like?").unwrap() < body.find("un mode tour").unwrap()
+        );
+        assert!(
+            body.contains("### Why / in which case? / Pourquoi, dans quel cas ?\n\npour fileter")
+        );
         assert!(!body.contains("Steps") && !body.contains("ignoré"));
         let u = r.form_url();
-        assert!(u.contains("template=feature_request.yml") && u.contains("&why=pour%20fileter") && !u.contains("&steps="), "{u}");
+        assert!(
+            u.contains("template=feature_request.yml")
+                && u.contains("&why=pour%20fileter")
+                && !u.contains("&steps="),
+            "{u}"
+        );
         // empty optional field: like GitHub
-        assert!(rep(Kind::Bug, "t", "x").body(&[], &[]).contains("### Expected result / Résultat attendu\n\n_No response_"));
+        assert!(rep(Kind::Bug, "t", "x")
+            .body(&[], &[])
+            .contains("### Expected result / Résultat attendu\n\n_No response_"));
     }
 
     #[test]
@@ -513,10 +738,20 @@ mod tests {
         assert_eq!(encode("a b/é&"), "a%20b%2F%C3%A9%26");
         let u = rep(Kind::Bug, "", "[VPS] boutons cachés").form_url();
         assert!(u.starts_with("https://github.com/Remustgx/Vanadium-nc/issues/new?template=bug_report.yml&labels=bug&title=%5BBug%5D%20%5BVPS%5D"), "{u}");
-        assert!(u.contains(&format!("&version={VERSION}")) && u.contains("&firmware=GRBL%201.1l%20%C2%B7%205%20axes"));
+        assert!(
+            u.contains(&format!("&version={VERSION}"))
+                && u.contains("&firmware=GRBL%201.1l%20%C2%B7%205%20axes")
+        );
         let v = rep(Kind::Request, "Idée", "x").form_url();
-        assert!(v.contains("template=feature_request.yml&labels=enhancement&title=%5BRequest%5D%20Id%C3%A9e"), "{v}");
-        assert!(!v.contains(' ') && rep(Kind::Bug, "", &"é".repeat(5000)).form_url().len() < 10_000);
+        assert!(
+            v.contains(
+                "template=feature_request.yml&labels=enhancement&title=%5BRequest%5D%20Id%C3%A9e"
+            ),
+            "{v}"
+        );
+        assert!(
+            !v.contains(' ') && rep(Kind::Bug, "", &"é".repeat(5000)).form_url().len() < 10_000
+        );
     }
 
     /// #3: the whole report goes to the clipboard (nothing lost if the address is cut),
@@ -527,9 +762,15 @@ mod tests {
         r.files = vec!["/tmp/vue.png".into()];
         let c = r.clipboard_text();
         assert!(c.starts_with("[Bug] Titre\n\n### What happens?"));
-        assert!(c.contains(&"long ".repeat(2000).trim().to_string()), "full text, not cut like the address");
+        assert!(
+            c.contains(&"long ".repeat(2000).trim().to_string()),
+            "full text, not cut like the address"
+        );
         assert!(c.contains("vue.png _(to be attached"));
-        assert!(open_in_browser("/home/x/Documents").is_err(), "never a file path");
+        assert!(
+            open_in_browser("/home/x/Documents").is_err(),
+            "never a file path"
+        );
         assert_eq!(GH_MISSING, "gh absent");
     }
 
@@ -542,7 +783,10 @@ mod tests {
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64(&[0xff, 0xfe, 0x00, 0x10]), "//4AEA==");
         assert_eq!(json_str("a\"b\\c\nd\u{1}"), r#""a\"b\\c\nd\u0001""#);
-        assert_eq!(safe_name("Capture d'écran 2026.png"), "Capture_d__cran_2026.png");
+        assert_eq!(
+            safe_name("Capture d'écran 2026.png"),
+            "Capture_d__cran_2026.png"
+        );
         assert_eq!(safe_name(".."), "file");
         assert!(is_image(Path::new("a.PNG")) && !is_image(Path::new("a.nc")));
     }

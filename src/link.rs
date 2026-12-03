@@ -4,11 +4,11 @@
 //! streaming with SINGLE BLOCK, OPTION STOP (M01), BLOCK DELETE (/)
 //! and the stop at M6 for tool changes.
 
+use crate::core::translate::{Pos, Problem, Translator};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::transport::SerialT;
 use crate::core::transport::TcpT;
 pub use crate::core::transport::Transport;
-use crate::core::translate::{Pos, Problem, Translator};
 use crate::core::window::RxWindow;
 use crate::core::{Capabilities, Firmware};
 use crate::gcode::{self, SYNC};
@@ -56,12 +56,20 @@ pub fn board_label(vid: u16, pid: u16, product: Option<&str>) -> Option<String> 
     let prod = product.unwrap_or("").trim();
     let low = prod.to_lowercase();
     Some(match (vid, pid) {
-        (0x1d50, 0x6015) => crate::t!("Smoothieboard (non supportée)", "Smoothieboard (not supported)"),
-        _ if low.contains("smoothie") => crate::t!("Smoothieboard (non supportée)", "Smoothieboard (not supported)"),
+        (0x1d50, 0x6015) => crate::t!(
+            "Smoothieboard (non supportée)",
+            "Smoothieboard (not supported)"
+        ),
+        _ if low.contains("smoothie") => crate::t!(
+            "Smoothieboard (non supportée)",
+            "Smoothieboard (not supported)"
+        ),
         _ if low.contains("grblhal") => "grblHAL".into(),
         (0x2341 | 0x2a03, 0x0042 | 0x0010 | 0x0242) => "Arduino Mega – GRBL".into(),
         (0x2341 | 0x2a03, 0x0043 | 0x0001 | 0x0243) => "Arduino Uno – GRBL".into(),
-        (0x2341 | 0x2a03, _) => format!("Arduino {}", if prod.is_empty() { "" } else { prod }).trim().to_string(),
+        (0x2341 | 0x2a03, _) => format!("Arduino {}", if prod.is_empty() { "" } else { prod })
+            .trim()
+            .to_string(),
         (0x1a86, 0x7523 | 0x5523) => "CH340 – GRBL ?".into(),
         (0x0403, _) => "FTDI – GRBL ?".into(),
         (0x10c4, 0xea60) => "CP210x – GRBL ?".into(),
@@ -87,14 +95,22 @@ pub fn board_ports() -> Vec<(String, String)> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|p| {
-            let short = p.port_name.rsplit('/').next().unwrap_or(&p.port_name).to_string();
+            let short = p
+                .port_name
+                .rsplit('/')
+                .next()
+                .unwrap_or(&p.port_name)
+                .to_string();
             match &p.port_type {
                 serialport::SerialPortType::UsbPort(u) => {
-                    let name = board_label(u.vid, u.pid, u.product.as_deref()).unwrap_or_else(|| format!("USB {:04x}:{:04x}", u.vid, u.pid));
+                    let name = board_label(u.vid, u.pid, u.product.as_deref())
+                        .unwrap_or_else(|| format!("USB {:04x}:{:04x}", u.vid, u.pid));
                     Some((p.port_name.clone(), format!("{name} · {short}")))
                 }
                 // no USB details (udev missing): keep the usual USB serial names
-                _ if short.starts_with("ttyACM") || short.starts_with("ttyUSB") => Some((p.port_name.clone(), short)),
+                _ if short.starts_with("ttyACM") || short.starts_with("ttyUSB") => {
+                    Some((p.port_name.clone(), short))
+                }
                 _ => None,
             }
         })
@@ -139,15 +155,31 @@ pub enum Cmd {
     Hidden(String),
     Realtime(u8),
     /// Handwheel turned by `dist` mm (see `core::wheel`): no stacking, stop when it stops.
-    Wheel { axis: char, dist: f64, max_feed: f64, precise: bool, idle_ms: u64 },
+    Wheel {
+        axis: char,
+        dist: f64,
+        max_feed: f64,
+        precise: bool,
+        idle_ms: u64,
+    },
     /// Handwheel released (`hard` = false) or page / axis / focus changed (`hard` = true).
-    WheelStop { hard: bool },
+    WheelStop {
+        hard: bool,
+    },
     /// Synchronization: `Event::Synced(id)` when all moves are finished.
     Sync(u64),
     /// `z_shift`: DRY RUN, absolute Z raised by this (mm, 0 = normal run) (#31).
     /// `serial`: next serial number of `G47 P1` (#26).
     /// `tools`: TOOL table diameters for G41 / G42 (#32).
-    StartFile { lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, z_shift: f64, serial: u32, tools: crate::core::comp::ToolRadii },
+    StartFile {
+        lines: Vec<String>,
+        start: usize,
+        preamble: Vec<String>,
+        tool: u32,
+        z_shift: f64,
+        serial: u32,
+        tools: crate::core::comp::ToolRadii,
+    },
     ResumeFile,
     /// Pause at the end of the current block: no more lines sent, the controller
     /// buffer empties, then `Event::Paused(Pause::Operator)`. An arc or an emulated
@@ -155,7 +187,12 @@ pub enum Cmd {
     PauseFile,
     AbortFile,
     /// SINGLE BLOCK, OPTION STOP, BLOCK DELETE; M6 left to the controller if it can.
-    SetOpts { sb: bool, opt: bool, bd: bool, m6_native: bool },
+    SetOpts {
+        sb: bool,
+        opt: bool,
+        bd: bool,
+        m6_native: bool,
+    },
     /// RAPIDS 5 %: G0 moves sent as G1 at this feed (mm/min); None = normal rapids.
     SlowRapid(Option<f64>),
     /// FluidNC: `$CD`, the running config as YAML (`Event::Yaml`).
@@ -167,10 +204,15 @@ pub enum Cmd {
 #[derive(Clone, Debug)]
 pub enum Pause {
     SingleBlock,
-    ToolChange { tool: u32, line: usize },
+    ToolChange {
+        tool: u32,
+        line: usize,
+    },
     /// Operator pause at the end of a block (`Cmd::PauseFile`): everything sent is
     /// finished, `next` is the first source line not sent yet.
-    Operator { next: usize },
+    Operator {
+        next: usize,
+    },
 }
 
 pub enum Event {
@@ -186,15 +228,29 @@ pub enum Event {
     Yaml(String),
     Synced(u64),
     /// `at`: position (source line, sub-line) of the last finished line.
-    Progress { sent: usize, acked: usize, at: Pos },
+    Progress {
+        sent: usize,
+        acked: usize,
+        at: Pos,
+    },
     /// Impossible line met while machining: feed hold sent, nothing of it was sent.
-    Fault { line: usize, msg: String },
+    Fault {
+        line: usize,
+        msg: String,
+    },
     Paused(Pause),
     /// A `G47 P1` used the serial number: this is the next one (to save at once).
     Serial(u32),
-    FileEnd { ok: bool, msg: String },
+    FileEnd {
+        ok: bool,
+        msg: String,
+    },
     Alarm(u32),
-    GrblError { code: u32, line: Option<usize>, cmd: String },
+    GrblError {
+        code: u32,
+        line: Option<usize>,
+        cmd: String,
+    },
     Reset,
     Error(String),
     Disconnected,
@@ -252,13 +308,21 @@ struct Stream {
 /// RAPIDS 5 %: a rapid move (modal G0 with axis words) becomes `G1 … F<slow>`, followed by
 /// `G0 F<program feed>` so that GRBL is back in G0 with the program feed afterwards.
 /// Other lines are returned unchanged. Tracks the modal state of every line sent.
-fn slow_rapid_line(l: String, slow: Option<f64>, motion: &mut i32, inch: &mut bool, f: &mut f64) -> Vec<String> {
+fn slow_rapid_line(
+    l: String,
+    slow: Option<f64>,
+    motion: &mut i32,
+    inch: &mut bool,
+    f: &mut f64,
+) -> Vec<String> {
     let toks = gcode::tokens(&l);
     let (mut axis, mut non_modal) = (false, false);
     for (c, v, _, _) in &toks {
         match c {
             'G' => match (v * 10.0).round() as i32 {
-                m @ (0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 730 | 800 | 810..=890) => *motion = m,
+                m @ (0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 730 | 800 | 810..=890) => {
+                    *motion = m
+                }
                 200 => *inch = true,
                 210 => *inch = false,
                 // axis words of these codes are not a motion of the modal mode
@@ -270,7 +334,9 @@ fn slow_rapid_line(l: String, slow: Option<f64>, motion: &mut i32, inch: &mut bo
             _ => {}
         }
     }
-    let Some(slow) = slow.filter(|_| *motion == 0 && axis && !non_modal) else { return vec![l] };
+    let Some(slow) = slow.filter(|_| *motion == 0 && axis && !non_modal) else {
+        return vec![l];
+    };
     let feed = if *inch { slow / 25.4 } else { slow };
     let mut rest = String::new();
     let mut last = 0;
@@ -299,7 +365,11 @@ struct ZShift {
 
 impl Default for ZShift {
     fn default() -> Self {
-        Self { abs: true, inch: false, motion: 0 }
+        Self {
+            abs: true,
+            inch: false,
+            motion: 0,
+        }
     }
 }
 
@@ -320,7 +390,9 @@ fn z_shift_line(l: String, dz_mm: f64, st: &mut ZShift) -> String {
                 210 => st.inch = false,
                 // G43.1: its Z is a tool length offset, not a position
                 530 | 431 => g53 = true,
-                m @ (0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 730 | 800 | 810..=890) => st.motion = m,
+                m @ (0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 730 | 800 | 810..=890) => {
+                    st.motion = m
+                }
                 _ => {}
             }
         }
@@ -353,7 +425,14 @@ impl Stream {
     /// never in the middle of an expansion. The modal state (active drilling cycle, R, Q,
     /// Z, G98/G99, F) is rebuilt by replaying the previous lines; `pos` is the
     /// machine position (last status report), tracked through the preamble.
-    fn new(lines: Vec<String>, start: usize, preamble: Vec<String>, tool: u32, mut tr: Translator, pos: Option<[f64; 3]>) -> Self {
+    fn new(
+        lines: Vec<String>,
+        start: usize,
+        preamble: Vec<String>,
+        tool: u32,
+        mut tr: Translator,
+        pos: Option<[f64; 3]>,
+    ) -> Self {
         // G41 / G42 need the whole program (#32)
         tr.prepare(&lines);
         tr.replay(&lines[..start.min(lines.len())]);
@@ -397,14 +476,24 @@ impl Stream {
         }
         // operator pause: once the current source line is completely sent
         // (whole emulated cycle, whole preamble), never in the middle of it
-        if self.pause_req && self.preamble.is_empty() && self.tr.is_idle() && self.m6_after.is_none() {
+        if self.pause_req
+            && self.preamble.is_empty()
+            && self.tr.is_idle()
+            && self.m6_after.is_none()
+        {
             self.pause_req = false;
             self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
             self.waiting = Some(Pause::Operator { next: self.next });
             return Ok(());
         }
         if let Some(p) = self.preamble.pop_front() {
-            for x in slow_rapid_line(p, self.slow_rapid, &mut self.sent_motion, &mut self.sent_inch, &mut self.sent_f) {
+            for x in slow_rapid_line(
+                p,
+                self.slow_rapid,
+                &mut self.sent_motion,
+                &mut self.sent_inch,
+                &mut self.sent_f,
+            ) {
                 self.pending.push_back((Kind::Preamble, x));
             }
             return Ok(());
@@ -413,7 +502,13 @@ impl Stream {
             // a) lines of the current expansion
             if let Some((pos, l)) = self.tr.next_line() {
                 let l = z_shift_line(l, self.z_shift, &mut self.z_state);
-                for x in slow_rapid_line(l, self.slow_rapid, &mut self.sent_motion, &mut self.sent_inch, &mut self.sent_f) {
+                for x in slow_rapid_line(
+                    l,
+                    self.slow_rapid,
+                    &mut self.sent_motion,
+                    &mut self.sent_inch,
+                    &mut self.sent_f,
+                ) {
                     self.pending.push_back((Kind::File(pos), x));
                 }
                 if self.tr.is_idle() && self.m6_after.is_some() {
@@ -469,11 +564,19 @@ impl Stream {
                 self.last_t = t;
             }
             if m6 {
-                self.m6_after = Some(Pause::ToolChange { tool: self.last_t, line: idx });
+                self.m6_after = Some(Pause::ToolChange {
+                    tool: self.last_t,
+                    line: idx,
+                });
             }
             self.tr.push(e);
         }
-        if self.pending.is_empty() && self.next >= self.lines.len() && self.tr.is_idle() && self.waiting.is_none() && !self.ending {
+        if self.pending.is_empty()
+            && self.next >= self.lines.len()
+            && self.tr.is_idle()
+            && self.waiting.is_none()
+            && !self.ending
+        {
             // Last sync: the end is reported when the machine has really finished.
             self.pending.push_back((Kind::EndSync, SYNC.to_string()));
             self.ending = true;
@@ -518,15 +621,34 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         }
     }
     // network: no board restart when opening, no need to wait long
-    let boot_wait = if matches!(target, Target::Tcp(_)) { Duration::from_millis(500) } else { BOOT_WAIT };
+    let boot_wait = if matches!(target, Target::Tcp(_)) {
+        Duration::from_millis(500)
+    } else {
+        BOOT_WAIT
+    };
     let opened: Result<(Box<dyn Transport>, String), String> = match target {
-        Target::Sim => Ok((Box::new(Sim::new()) as Box<dyn Transport>, SIM_PORT.to_string())),
-        Target::SimHal => Ok((Box::new(Sim::new_hal()) as Box<dyn Transport>, SIM_HAL_PORT.to_string())),
+        Target::Sim => Ok((
+            Box::new(Sim::new()) as Box<dyn Transport>,
+            SIM_PORT.to_string(),
+        )),
+        Target::SimHal => Ok((
+            Box::new(Sim::new_hal()) as Box<dyn Transport>,
+            SIM_HAL_PORT.to_string(),
+        )),
         #[cfg(test)]
-        Target::SimSmoothie => Ok((Box::new(Sim::new_smoothie()) as Box<dyn Transport>, "SIMULATION Smoothie".to_string())),
+        Target::SimSmoothie => Ok((
+            Box::new(Sim::new_smoothie()) as Box<dyn Transport>,
+            "SIMULATION Smoothie".to_string(),
+        )),
         Target::SimKind(k) => {
-            let name = SIM_FAMILY.iter().find(|(_, x)| *x == k).map_or(SIM_PORT, |(n, _)| n);
-            Ok((Box::new(Sim::new_kind(k)) as Box<dyn Transport>, name.to_string()))
+            let name = SIM_FAMILY
+                .iter()
+                .find(|(_, x)| *x == k)
+                .map_or(SIM_PORT, |(n, _)| n);
+            Ok((
+                Box::new(Sim::new_kind(k)) as Box<dyn Transport>,
+                name.to_string(),
+            ))
         }
         #[cfg(target_arch = "wasm32")]
         Target::Serial(n, _) => Err(format!("{n} : pas de port série dans la version web")),
@@ -534,9 +656,16 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         Target::Serial(n, b) => serialport::new(&n, b)
             .timeout(Duration::from_millis(10))
             .open()
-            .map(|p| (Box::new(SerialT(p)) as Box<dyn Transport>, format!("{n} @ {b}")))
+            .map(|p| {
+                (
+                    Box::new(SerialT(p)) as Box<dyn Transport>,
+                    format!("{n} @ {b}"),
+                )
+            })
             .map_err(|e| format!("Impossible d'ouvrir {n} : {e}")),
-        Target::Tcp(a) => TcpT::open(&a).map(|t| (Box::new(t) as Box<dyn Transport>, format!("tcp://{a}"))).map_err(|e| format!("Impossible de joindre {a} : {e}")),
+        Target::Tcp(a) => TcpT::open(&a)
+            .map(|t| (Box::new(t) as Box<dyn Transport>, format!("tcp://{a}")))
+            .map_err(|e| format!("Impossible de joindre {a} : {e}")),
     };
     let (mut port, name) = match opened {
         Ok(v) => v,
@@ -655,23 +784,47 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 Ok(Cmd::Line(l)) => {
                     // RAPIDS 5 % also for the moves sent directly (GO TO, console):
                     // only an explicit G0 is converted (the modal motion of the board isn't known here)
-                    if l.contains(['G', 'g']) && gcode::tokens(&gcode::clean_line(&l)).iter().any(|(c, v, _, _)| *c == 'G' && *v == 20.0) {
+                    if l.contains(['G', 'g'])
+                        && gcode::tokens(&gcode::clean_line(&l))
+                            .iter()
+                            .any(|(c, v, _, _)| *c == 'G' && *v == 20.0)
+                    {
                         man_inch = true;
                     }
-                    if gcode::tokens(&gcode::clean_line(&l)).iter().any(|(c, v, _, _)| *c == 'G' && *v == 21.0) {
+                    if gcode::tokens(&gcode::clean_line(&l))
+                        .iter()
+                        .any(|(c, v, _, _)| *c == 'G' && *v == 21.0)
+                    {
                         man_inch = false;
                     }
-                    let explicit_g0 = gcode::tokens(&gcode::clean_line(&l)).iter().any(|(c, v, _, _)| *c == 'G' && *v == 0.0);
+                    let explicit_g0 = gcode::tokens(&gcode::clean_line(&l))
+                        .iter()
+                        .any(|(c, v, _, _)| *c == 'G' && *v == 0.0);
                     if slow_rapid.is_some() && explicit_g0 {
                         let (mut m, mut inch, mut f) = (0, man_inch, modal_f.unwrap_or(0.0));
-                        for (i, x) in slow_rapid_line(gcode::clean_line(&l), slow_rapid, &mut m, &mut inch, &mut f).into_iter().enumerate() {
+                        for (i, x) in slow_rapid_line(
+                            gcode::clean_line(&l),
+                            slow_rapid,
+                            &mut m,
+                            &mut inch,
+                            &mut f,
+                        )
+                        .into_iter()
+                        .enumerate()
+                        {
                             manual.push_back((if i == 0 { Kind::Manual } else { Kind::Hidden }, x));
                         }
                     } else {
                         manual.push_back((Kind::Manual, l));
                     }
                 }
-                Ok(Cmd::Wheel { axis, dist, max_feed, precise, idle_ms }) => {
+                Ok(Cmd::Wheel {
+                    axis,
+                    dist,
+                    max_feed,
+                    precise,
+                    idle_ms,
+                }) => {
                     wheel.set_idle_ms(idle_ms);
                     for o in wheel.click(Instant::now(), axis, dist, max_feed, precise) {
                         wheel_out!(o);
@@ -692,14 +845,34 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                         out!(&[b]);
                     }
                 }
-                Ok(Cmd::SetOpts { sb: a, opt: b, bd: c, m6_native: m }) => {
+                Ok(Cmd::SetOpts {
+                    sb: a,
+                    opt: b,
+                    bd: c,
+                    m6_native: m,
+                }) => {
                     sb = a;
                     opt = b;
                     bd = c;
                     m6_native = m;
                 }
-                Ok(Cmd::StartFile { lines, start, preamble, tool, z_shift, serial, tools }) => {
-                    let mut s = Stream::new(lines, start, preamble, tool, Translator::new(caps.clone()).with_tools(tools), last_wpos);
+                Ok(Cmd::StartFile {
+                    lines,
+                    start,
+                    preamble,
+                    tool,
+                    z_shift,
+                    serial,
+                    tools,
+                }) => {
+                    let mut s = Stream::new(
+                        lines,
+                        start,
+                        preamble,
+                        tool,
+                        Translator::new(caps.clone()).with_tools(tools),
+                        last_wpos,
+                    );
                     s.set_serial(serial);
                     s.z_shift = z_shift;
                     s.z_state.inch = modal_inch;
@@ -731,7 +904,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 }
                 Ok(Cmd::AbortFile) => {
                     if stream.take().is_some() {
-                        emit(Event::FileEnd { ok: false, msg: "Programme annulé.".into() });
+                        emit(Event::FileEnd {
+                            ok: false,
+                            msg: "Programme annulé.".into(),
+                        });
                     }
                 }
                 Ok(Cmd::SoftReset) => {
@@ -741,7 +917,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     manual.clear();
                     in_flight.clear();
                     if stream.take().is_some() {
-                        emit(Event::FileEnd { ok: false, msg: "Programme arrêté (RESET).".into() });
+                        emit(Event::FileEnd {
+                            ok: false,
+                            msg: "Programme arrêté (RESET).".into(),
+                        });
                     }
                 }
                 Ok(Cmd::Disconnect) | Err(TryRecvError::Disconnected) => {
@@ -762,9 +941,19 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             if let Err(p) = s.prepare(sb, opt, bd) {
                 // Safety net: impossible line while machining → stop BEFORE sending it
                 out!(&[protocol::rt::FEED_HOLD]);
-                emit(Event::Fault { line: p.line, msg: p.reason.clone() });
+                emit(Event::Fault {
+                    line: p.line,
+                    msg: p.reason.clone(),
+                });
                 stream = None;
-                emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté avant la ligne {} : {}", p.line + 1, p.reason) });
+                emit(Event::FileEnd {
+                    ok: false,
+                    msg: format!(
+                        "Programme arrêté avant la ligne {} : {}",
+                        p.line + 1,
+                        p.reason
+                    ),
+                });
             }
         }
 
@@ -833,7 +1022,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             if line.is_empty() {
                 continue;
             }
-            let front_hidden = matches!(in_flight.front(), Some(Kind::Hidden | Kind::Caps | Kind::Wheel | Kind::ConfDump));
+            let front_hidden = matches!(
+                in_flight.front(),
+                Some(Kind::Hidden | Kind::Caps | Kind::Wheel | Kind::ConfDump)
+            );
             let is_ok = line == "ok" || line.starts_with("ok ");
             let is_err = line.starts_with("error:");
             if !line.starts_with('<') {
@@ -846,11 +1038,17 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     wheel.state(&st.state);
                     emit(Event::Status(st));
                 }
-            } else if matches!(in_flight.front(), Some(Kind::ConfDump)) && !is_ok && !is_err && !line.starts_with('[') {
+            } else if matches!(in_flight.front(), Some(Kind::ConfDump))
+                && !is_ok
+                && !is_err
+                && !line.starts_with('[')
+            {
                 dump_buf.push(untrimmed);
             } else if is_ok || is_err {
                 // "error:" without a number: the text is shown as is
-                let code = line.strip_prefix("error:").map(|c| c.trim().parse::<u32>().unwrap_or(0));
+                let code = line
+                    .strip_prefix("error:")
+                    .map(|c| c.trim().parse::<u32>().unwrap_or(0));
                 if code == Some(0) {
                     emit(Event::Rx(line.clone()));
                 }
@@ -863,7 +1061,11 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                         let text = std::mem::take(&mut dump_buf).join("\n");
                         match code {
                             None => emit(Event::Yaml(text)),
-                            Some(c) => emit(Event::GrblError { code: c, line: None, cmd: "$CD".into() }),
+                            Some(c) => emit(Event::GrblError {
+                                code: c,
+                                line: None,
+                                cmd: "$CD".into(),
+                            }),
                         }
                     }
                     Some(Kind::Wheel) => {
@@ -871,7 +1073,11 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                             wheel_out!(o);
                         }
                         if let Some(c) = code {
-                            emit(Event::GrblError { code: c, line: None, cmd: String::new() });
+                            emit(Event::GrblError {
+                                code: c,
+                                line: None,
+                                cmd: String::new(),
+                            });
                         }
                     }
                     Some(Kind::File(p)) => {
@@ -879,16 +1085,30 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                         let mut cmd = String::new();
                         if let Some(s) = stream.as_ref() {
                             cmd = s.lines.get(i).cloned().unwrap_or_default();
-                            emit(Event::Progress { sent: s.sent, acked: i, at: p });
+                            emit(Event::Progress {
+                                sent: s.sent,
+                                acked: i,
+                                at: p,
+                            });
                         }
                         // last line of a G47 P1 done: the number is used (a RESET before gives it back)
                         if let Some(n) = p.serial.filter(|_| code.is_none()) {
                             emit(Event::Serial(n));
                         }
                         if let Some(c) = code {
-                            emit(Event::GrblError { code: c, line: Some(i), cmd });
+                            emit(Event::GrblError {
+                                code: c,
+                                line: Some(i),
+                                cmd,
+                            });
                             if stream.take().is_some() {
-                                emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté : error:{c} à la ligne {}", i + 1) });
+                                emit(Event::FileEnd {
+                                    ok: false,
+                                    msg: format!(
+                                        "Programme arrêté : error:{c} à la ligne {}",
+                                        i + 1
+                                    ),
+                                });
                             }
                         }
                     }
@@ -903,19 +1123,33 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     }
                     Some(Kind::EndSync) => {
                         if stream.take().is_some() {
-                            emit(Event::FileEnd { ok: true, msg: "Fin du programme.".into() });
+                            emit(Event::FileEnd {
+                                ok: true,
+                                msg: "Fin du programme.".into(),
+                            });
                         }
                     }
                     Some(Kind::Hidden) => {}
                     Some(Kind::Manual) => match code {
-                        Some(c) => emit(Event::GrblError { code: c, line: None, cmd: String::new() }),
+                        Some(c) => emit(Event::GrblError {
+                            code: c,
+                            line: None,
+                            cmd: String::new(),
+                        }),
                         None => emit(Event::Rx(line.clone())),
                     },
                     Some(Kind::Preamble) | None => {
                         if let Some(c) = code {
-                            emit(Event::GrblError { code: c, line: None, cmd: String::new() });
+                            emit(Event::GrblError {
+                                code: c,
+                                line: None,
+                                cmd: String::new(),
+                            });
                             if stream.take().is_some() {
-                                emit(Event::FileEnd { ok: false, msg: format!("Reprise arrêtée : error:{c} dans le préambule") });
+                                emit(Event::FileEnd {
+                                    ok: false,
+                                    msg: format!("Reprise arrêtée : error:{c} dans le préambule"),
+                                });
                             }
                         }
                     }
@@ -931,7 +1165,9 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     if let protocol::Msg::Gc(w) = &m {
                         modal_inch = w.iter().any(|x| x == "G20");
                         man_inch = modal_inch;
-                        modal_f = w.iter().find_map(|x| x.strip_prefix('F').and_then(|f| f.parse().ok()));
+                        modal_f = w
+                            .iter()
+                            .find_map(|x| x.strip_prefix('F').and_then(|f| f.parse().ok()));
                     }
                     emit(Event::Msg(m));
                 }
@@ -952,7 +1188,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 emit(Event::Alarm(n));
                 emit(Event::Rx(line.clone()));
                 if stream.take().is_some() {
-                    emit(Event::FileEnd { ok: false, msg: format!("Programme arrêté : {line}") });
+                    emit(Event::FileEnd {
+                        ok: false,
+                        msg: format!("Programme arrêté : {line}"),
+                    });
                 }
             } else if line == "Smoothie" {
                 // Smoothieware greeting: not supported
@@ -971,7 +1210,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 tried_version = false;
                 greeted = true;
                 if stream.take().is_some() {
-                    emit(Event::FileEnd { ok: false, msg: "Programme arrêté : GRBL a redémarré.".into() });
+                    emit(Event::FileEnd {
+                        ok: false,
+                        msg: "Programme arrêté : GRBL a redémarré.".into(),
+                    });
                 }
                 emit(Event::Reset);
                 emit(Event::Rx(line));
@@ -998,11 +1240,19 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             _ => None,
         };
         if limit.is_some_and(|l| quiet.elapsed() > l) {
-            if let Some(Kind::Caps | Kind::CapsVersion) = in_flight.pop() { finish_caps!() }
+            if let Some(Kind::Caps | Kind::CapsVersion) = in_flight.pop() {
+                finish_caps!()
+            }
             quiet = Instant::now();
         }
-        let busy = |k: &Kind| matches!(k, Kind::Hidden | Kind::Caps | Kind::CapsVersion | Kind::Wheel | Kind::ConfDump);
-        let hidden_busy = in_flight.kinds().any(busy) || manual.iter().any(|(k, _)| busy(k)) || !wheel.is_quiet();
+        let busy = |k: &Kind| {
+            matches!(
+                k,
+                Kind::Hidden | Kind::Caps | Kind::CapsVersion | Kind::Wheel | Kind::ConfDump
+            )
+        };
+        let hidden_busy =
+            in_flight.kinds().any(busy) || manual.iter().any(|(k, _)| busy(k)) || !wheel.is_quiet();
         if greeted && !hidden_busy && last_gc.elapsed() >= Duration::from_secs(1) {
             manual.push_back((Kind::Hidden, "$G".to_string()));
             last_gc = Instant::now();
@@ -1034,7 +1284,16 @@ mod tests {
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
         tc.send(Cmd::Line("$X".into())).unwrap();
         tc.send(Cmd::SlowRapid(Some(120.0))).unwrap();
-        tc.send(Cmd::StartFile { lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()], start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0, tools: Default::default() }).unwrap();
+        tc.send(Cmd::StartFile {
+            lines: vec!["G21G91".into(), "G0X2".into(), "G90".into()],
+            start: 0,
+            preamble: vec![],
+            tool: 0,
+            z_shift: 0.0,
+            serial: 0,
+            tools: Default::default(),
+        })
+        .unwrap();
         let f = wait(&re, 10, |e| match e {
             Event::Status(st) if st.state == "Run" && st.feed > 0.0 => Some(st.feed),
             _ => None,
@@ -1063,8 +1322,21 @@ mod tests {
         let (tc, re) = spawn(Target::Sim, egui::Context::default());
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
         tc.send(Cmd::Line("$X".into())).unwrap();
-        let lines = vec!["G21G90G0X0Y0Z5".to_string(), crate::gcode::clean_line("G47 P1 (#) X0 Y0 J2 R1 Z-0.1 F3000"), "M30".into()];
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 5, tools: Default::default() }).unwrap();
+        let lines = vec![
+            "G21G90G0X0Y0Z5".to_string(),
+            crate::gcode::clean_line("G47 P1 (#) X0 Y0 J2 R1 Z-0.1 F3000"),
+            "M30".into(),
+        ];
+        tc.send(Cmd::StartFile {
+            lines,
+            start: 0,
+            preamble: vec![],
+            tool: 0,
+            z_shift: 0.0,
+            serial: 5,
+            tools: Default::default(),
+        })
+        .unwrap();
         let mut serial = None;
         let end = wait(&re, 30, |e| match e {
             Event::Serial(n) => {
@@ -1085,8 +1357,21 @@ mod tests {
         let (tc, re) = spawn(Target::Sim, egui::Context::default());
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
         tc.send(Cmd::Line("$X".into())).unwrap();
-        let lines = vec!["G21G90G0X0Y0Z5".to_string(), crate::gcode::clean_line("G47 P1 (########) X0 Y0 J5 R1 Z-0.1 F60"), "M30".into()];
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 5, tools: Default::default() }).unwrap();
+        let lines = vec![
+            "G21G90G0X0Y0Z5".to_string(),
+            crate::gcode::clean_line("G47 P1 (########) X0 Y0 J5 R1 Z-0.1 F60"),
+            "M30".into(),
+        ];
+        tc.send(Cmd::StartFile {
+            lines,
+            start: 0,
+            preamble: vec![],
+            tool: 0,
+            z_shift: 0.0,
+            serial: 5,
+            tools: Default::default(),
+        })
+        .unwrap();
         let mid = wait(&re, 20, |e| match e {
             Event::Serial(n) => panic!("number used before the end: {n}"),
             Event::Progress { at, .. } if at.source == 1 && at.sub >= 3 => Some(()),
@@ -1114,11 +1399,24 @@ mod tests {
             lines.push("G0X-5".into());
         }
         lines.push("G90".into());
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0, tools: Default::default() }).unwrap();
-        wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Run").then_some(()));
+        tc.send(Cmd::StartFile {
+            lines,
+            start: 0,
+            preamble: vec![],
+            tool: 0,
+            z_shift: 0.0,
+            serial: 0,
+            tools: Default::default(),
+        })
+        .unwrap();
+        wait(&re, 5, |e| {
+            matches!(e, Event::Status(st) if st.state == "Run").then_some(())
+        });
         tc.send(Cmd::SlowRapid(Some(300.0))).unwrap();
         let f = wait(&re, 20, |e| match e {
-            Event::Status(st) if st.state == "Run" && (st.feed - 300.0).abs() < 1e-6 => Some(st.feed),
+            Event::Status(st) if st.state == "Run" && (st.feed - 300.0).abs() < 1e-6 => {
+                Some(st.feed)
+            }
             _ => None,
         });
         eprintln!("slow feed seen: {f:?}");
@@ -1129,7 +1427,9 @@ mod tests {
     #[test]
     fn rapides_5_pourcent() {
         let (mut m, mut inch, mut f) = (0, false, 0.0);
-        let mut go = |l: &str, slow: Option<f64>| slow_rapid_line(l.to_string(), slow, &mut m, &mut inch, &mut f);
+        let mut go = |l: &str, slow: Option<f64>| {
+            slow_rapid_line(l.to_string(), slow, &mut m, &mut inch, &mut f)
+        };
         // feed move: unchanged, the program feed is remembered
         assert_eq!(go("G1X10F500", Some(200.0)), vec!["G1X10F500"]);
         // explicit G0 → G1 at the slow feed, then back to G0 with F500
@@ -1148,10 +1448,22 @@ mod tests {
     #[test]
     fn noms_des_cartes() {
         assert!(board_label(0x1d50, 0x6015, None).is_some_and(|l| l.starts_with("Smoothieboard (")));
-        assert_eq!(board_label(0x2341, 0x0042, Some("Arduino Mega 2560")).as_deref(), Some("Arduino Mega – GRBL"));
-        assert_eq!(board_label(0x1a86, 0x7523, None).as_deref(), Some("CH340 – GRBL ?"));
-        assert_eq!(board_label(0x1234, 0x0001, Some("grblHAL")).as_deref(), Some("grblHAL"));
-        assert_eq!(board_label(0x1234, 0x0001, Some("My board")).as_deref(), Some("My board"));
+        assert_eq!(
+            board_label(0x2341, 0x0042, Some("Arduino Mega 2560")).as_deref(),
+            Some("Arduino Mega – GRBL")
+        );
+        assert_eq!(
+            board_label(0x1a86, 0x7523, None).as_deref(),
+            Some("CH340 – GRBL ?")
+        );
+        assert_eq!(
+            board_label(0x1234, 0x0001, Some("grblHAL")).as_deref(),
+            Some("grblHAL")
+        );
+        assert_eq!(
+            board_label(0x1234, 0x0001, Some("My board")).as_deref(),
+            Some("My board")
+        );
         assert_eq!(board_label(0x1234, 0x0001, None), None);
     }
 
@@ -1171,7 +1483,14 @@ mod tests {
         // stacked jogs would keep moving 1.6 s for the 8 mm turned
         let turned = 80.0 * 0.1;
         for _ in 0..80 {
-            tc.send(Cmd::Wheel { axis: 'X', dist: 0.1, max_feed: 300.0, precise: false, idle_ms: 100 }).unwrap();
+            tc.send(Cmd::Wheel {
+                axis: 'X',
+                dist: 0.1,
+                max_feed: 300.0,
+                precise: false,
+                idle_ms: 100,
+            })
+            .unwrap();
             std::thread::sleep(Duration::from_millis(5));
             while re.try_recv().is_ok() {}
         }
@@ -1188,41 +1507,67 @@ mod tests {
                 x_end = st.mpos[0];
             }
         }
-        eprintln!("moved {:.3} of {turned:.3} mm, last move {} ms after the stop", x_end - x0, last_move.as_millis());
+        eprintln!(
+            "moved {:.3} of {turned:.3} mm, last move {} ms after the stop",
+            x_end - x0,
+            last_move.as_millis()
+        );
         assert!(x_end - x0 > 0.5, "the wheel did not move the machine");
         assert!(x_end - x0 < turned / 2.0, "the turned clicks were stacked");
         // 100 ms of timeout + one status period (150 ms, simulated deceleration is immediate)
-        assert!(last_move <= Duration::from_millis(280), "still moving {} ms after the stop", last_move.as_millis());
+        assert!(
+            last_move <= Duration::from_millis(280),
+            "still moving {} ms after the stop",
+            last_move.as_millis()
+        );
         tc.send(Cmd::Disconnect).unwrap();
     }
 
     /// #31 DRY RUN: absolute Z (and R of the cycles) raised by the offset.
     fn shift(lines: &[&str], dz: f64) -> Vec<String> {
         let mut st = ZShift::default();
-        lines.iter().map(|l| z_shift_line(l.to_string(), dz, &mut st)).collect()
+        lines
+            .iter()
+            .map(|l| z_shift_line(l.to_string(), dz, &mut st))
+            .collect()
     }
 
     #[test]
     fn z_shift_absolu() {
         assert_eq!(shift(&["G1 Z-1 F100"], 10.0), vec!["G1 Z9 F100"]);
         assert_eq!(shift(&["G0 X1 Y2"], 10.0), vec!["G0 X1 Y2"]);
-        assert_eq!(shift(&["G81 X5 Y5 Z-3 R1 F100"], 10.0), vec!["G81 X5 Y5 Z7 R11 F100"]);
+        assert_eq!(
+            shift(&["G81 X5 Y5 Z-3 R1 F100"], 10.0),
+            vec!["G81 X5 Y5 Z7 R11 F100"]
+        );
         assert_eq!(shift(&["G1 Z-1 F100"], 0.0), vec!["G1 Z-1 F100"]);
         // R of an arc is a radius: never shifted; R of a modal cycle is
-        assert_eq!(shift(&["G2 X10 Y0 Z-1 R5 F200"], 10.0), vec!["G2 X10 Y0 Z9 R5 F200"]);
-        assert_eq!(shift(&["G81 X0 Y0 Z-3 R1 F100", "X5 R2"], 10.0), vec!["G81 X0 Y0 Z7 R11 F100", "X5 R12"]);
+        assert_eq!(
+            shift(&["G2 X10 Y0 Z-1 R5 F200"], 10.0),
+            vec!["G2 X10 Y0 Z9 R5 F200"]
+        );
+        assert_eq!(
+            shift(&["G81 X0 Y0 Z-3 R1 F100", "X5 R2"], 10.0),
+            vec!["G81 X0 Y0 Z7 R11 F100", "X5 R12"]
+        );
     }
 
     #[test]
     fn z_shift_relatif() {
-        assert_eq!(shift(&["G91", "G0 Z-1", "G90", "G0 Z-1"], 10.0), vec!["G91", "G0 Z-1", "G90", "G0 Z9"]);
+        assert_eq!(
+            shift(&["G91", "G0 Z-1", "G90", "G0 Z-1"], 10.0),
+            vec!["G91", "G0 Z-1", "G90", "G0 Z9"]
+        );
         assert_eq!(shift(&["G91 G0 Z-1"], 10.0), vec!["G91 G0 Z-1"]);
     }
 
     #[test]
     fn z_shift_pouces() {
         assert_eq!(shift(&["G20", "G1 Z0"], 12.7), vec!["G20", "G1 Z0.5"]);
-        assert_eq!(shift(&["G20 G1 Z0", "G21 G1 Z0"], 12.7), vec!["G20 G1 Z0.5", "G21 G1 Z12.7"]);
+        assert_eq!(
+            shift(&["G20 G1 Z0", "G21 G1 Z0"], 12.7),
+            vec!["G20 G1 Z0.5", "G21 G1 Z12.7"]
+        );
     }
 
     #[test]
@@ -1240,9 +1585,23 @@ mod tests {
         let (tc, re) = spawn(Target::Sim, egui::Context::default());
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(())).expect("caps");
         tc.send(Cmd::Line("$X".into())).unwrap();
-        wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Idle").then_some(())).expect("Idle");
-        let lines = ["G21 G90", "G0 Z5", "G1 Z0 F600", "M30"].map(String::from).to_vec();
-        tc.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool: 0, z_shift: 10.0, serial: 0, tools: Default::default() }).unwrap();
+        wait(&re, 5, |e| {
+            matches!(e, Event::Status(st) if st.state == "Idle").then_some(())
+        })
+        .expect("Idle");
+        let lines = ["G21 G90", "G0 Z5", "G1 Z0 F600", "M30"]
+            .map(String::from)
+            .to_vec();
+        tc.send(Cmd::StartFile {
+            lines,
+            start: 0,
+            preamble: vec![],
+            tool: 0,
+            z_shift: 10.0,
+            serial: 0,
+            tools: Default::default(),
+        })
+        .unwrap();
         let (mut up, mut low, mut end_z) = (false, f64::MAX, f64::NAN);
         let done = wait(&re, 15, |e| match e {
             Event::Status(st) => {
@@ -1267,7 +1626,10 @@ mod tests {
             _ => None,
         });
         assert!(up, "the tool went up to the shifted Z");
-        assert!((end_z - 10.0).abs() < 1e-3, "Z0 of the program = work Z 10: {end_z}");
+        assert!(
+            (end_z - 10.0).abs() < 1e-3,
+            "Z0 of the program = work Z 10: {end_z}"
+        );
         assert!(low > 9.99, "never below the shifted zero: {low}");
         tc.send(Cmd::Disconnect).unwrap();
     }
@@ -1283,7 +1645,13 @@ mod tests {
     #[test]
     fn manivelle_ne_fige_pas_autres_cartes() {
         use crate::sim::SimKind;
-        for t in [Target::Sim, Target::SimHal, Target::SimKind(SimKind::Esp32), Target::SimKind(SimKind::Fluid), Target::SimKind(SimKind::HalAxes(5))] {
+        for t in [
+            Target::Sim,
+            Target::SimHal,
+            Target::SimKind(SimKind::Esp32),
+            Target::SimKind(SimKind::Fluid),
+            Target::SimKind(SimKind::HalAxes(5)),
+        ] {
             manivelle_stress(t);
         }
     }
@@ -1292,15 +1660,29 @@ mod tests {
         let (tc, re) = spawn(target, egui::Context::default());
         wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(())).expect("caps");
         tc.send(Cmd::Line("$X".into())).unwrap();
-        wait(&re, 5, |e| matches!(e, Event::Status(st) if st.state == "Idle").then_some(())).expect("Idle");
+        wait(&re, 5, |e| {
+            matches!(e, Event::Status(st) if st.state == "Idle").then_some(())
+        })
+        .expect("Idle");
         let mut x = f64::NAN;
         for round in 0..30 {
             let sign = if round % 2 == 0 { 1.0 } else { -1.0 };
             let n = 5 + (round * 7) % 40;
             for k in 0..n {
                 // a reversal in the middle of some turns
-                let s = if round % 3 == 0 && k == n / 2 { -sign } else { sign };
-                tc.send(Cmd::Wheel { axis: 'X', dist: s * 0.1, max_feed: 2000.0, precise: false, idle_ms: 100 }).unwrap();
+                let s = if round % 3 == 0 && k == n / 2 {
+                    -sign
+                } else {
+                    sign
+                };
+                tc.send(Cmd::Wheel {
+                    axis: 'X',
+                    dist: s * 0.1,
+                    max_feed: 2000.0,
+                    precise: false,
+                    idle_ms: 100,
+                })
+                .unwrap();
                 std::thread::sleep(Duration::from_millis(3 + (round as u64 % 4) * 4));
             }
             if round % 4 == 1 {
@@ -1316,14 +1698,26 @@ mod tests {
             }
             let before = x;
             for _ in 0..10 {
-                tc.send(Cmd::Wheel { axis: 'X', dist: 0.2, max_feed: 2000.0, precise: false, idle_ms: 100 }).unwrap();
+                tc.send(Cmd::Wheel {
+                    axis: 'X',
+                    dist: 0.2,
+                    max_feed: 2000.0,
+                    precise: false,
+                    idle_ms: 100,
+                })
+                .unwrap();
                 std::thread::sleep(Duration::from_millis(10));
             }
             let moved = wait(&re, 2, |e| match e {
-                Event::Status(st) if (st.mpos[0] - before).abs() > 0.05 || before.is_nan() => Some(st.mpos[0]),
+                Event::Status(st) if (st.mpos[0] - before).abs() > 0.05 || before.is_nan() => {
+                    Some(st.mpos[0])
+                }
                 _ => None,
             });
-            assert!(moved.is_some(), "round {round}: the handwheel is frozen at X {before}");
+            assert!(
+                moved.is_some(),
+                "round {round}: the handwheel is frozen at X {before}"
+            );
             x = moved.unwrap();
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -1339,7 +1733,13 @@ mod tests {
         tc.send(Cmd::Line("$X".into())).unwrap();
         tc.send(Cmd::Line("G53 G0 X-20 Y-35 Z-4".into())).unwrap();
         let m = wait(&re, 10, |e| match e {
-            Event::Status(st) if st.state == "Idle" && (st.mpos[0] + 20.0).abs() < 1e-6 && (st.mpos[1] + 35.0).abs() < 1e-6 => Some(st.mpos),
+            Event::Status(st)
+                if st.state == "Idle"
+                    && (st.mpos[0] + 20.0).abs() < 1e-6
+                    && (st.mpos[1] + 35.0).abs() < 1e-6 =>
+            {
+                Some(st.mpos)
+            }
             _ => None,
         })
         .expect("machine at X-20 Y-35");
@@ -1363,13 +1763,37 @@ mod tests {
     #[test]
     fn programme_sur_chaque_variante() {
         use crate::sim::SimKind;
-        let prog: Vec<String> = std::iter::once("G21G90".to_string()).chain((0..60).map(|i| format!("G1X{}Y{}F6000", -100 - (i % 10), -80 - (i % 7)))).collect();
-        for (t, rx) in [(Target::Sim, 128), (Target::SimKind(SimKind::Mega5x), 255), (Target::SimHal, 1024), (Target::SimKind(SimKind::Esp32), 128), (Target::SimKind(SimKind::Fluid), 128)] {
+        let prog: Vec<String> = std::iter::once("G21G90".to_string())
+            .chain((0..60).map(|i| format!("G1X{}Y{}F6000", -100 - (i % 10), -80 - (i % 7))))
+            .collect();
+        for (t, rx) in [
+            (Target::Sim, 128),
+            (Target::SimKind(SimKind::Mega5x), 255),
+            (Target::SimHal, 1024),
+            (Target::SimKind(SimKind::Esp32), 128),
+            (Target::SimKind(SimKind::Fluid), 128),
+        ] {
             let (tc, re) = spawn(t, egui::Context::default());
-            let caps = wait(&re, 10, |e| if let Event::Caps(c) = e { Some(c.clone()) } else { None }).expect("caps");
+            let caps = wait(&re, 10, |e| {
+                if let Event::Caps(c) = e {
+                    Some(c.clone())
+                } else {
+                    None
+                }
+            })
+            .expect("caps");
             assert_eq!(caps.rx_buffer, rx, "{}", caps.summary());
             tc.send(Cmd::Line("$X".into())).unwrap();
-            tc.send(Cmd::StartFile { lines: prog.clone(), start: 0, preamble: vec![], tool: 0, z_shift: 0.0, serial: 0, tools: Default::default() }).unwrap();
+            tc.send(Cmd::StartFile {
+                lines: prog.clone(),
+                start: 0,
+                preamble: vec![],
+                tool: 0,
+                z_shift: 0.0,
+                serial: 0,
+                tools: Default::default(),
+            })
+            .unwrap();
             let mut errors = 0;
             let end = wait(&re, 30, |e| match e {
                 Event::GrblError { .. } => {
@@ -1389,21 +1813,50 @@ mod tests {
     /// changed with $/path=value is in the next $CD.
     #[test]
     fn fluidnc_reglages_yaml() {
-        let (tc, re) = spawn(Target::SimKind(crate::sim::SimKind::Fluid), egui::Context::default());
-        let caps = wait(&re, 10, |e| if let Event::Caps(c) = e { Some(c.clone()) } else { None }).expect("caps");
+        let (tc, re) = spawn(
+            Target::SimKind(crate::sim::SimKind::Fluid),
+            egui::Context::default(),
+        );
+        let caps = wait(&re, 10, |e| {
+            if let Event::Caps(c) = e {
+                Some(c.clone())
+            } else {
+                None
+            }
+        })
+        .expect("caps");
         assert_eq!(caps.settings, crate::core::SettingsStyle::Yaml);
-        let y = wait(&re, 5, |e| if let Event::Yaml(t) = e { Some(t.clone()) } else { None }).expect("$CD on connection");
+        let y = wait(&re, 5, |e| {
+            if let Event::Yaml(t) = e {
+                Some(t.clone())
+            } else {
+                None
+            }
+        })
+        .expect("$CD on connection");
         let e = crate::core::yaml::parse(&y).expect("valid YAML");
         assert!(crate::core::yaml::as_grbl_settings(&e).contains(&(100, 800.0)));
-        tc.send(Cmd::Line("$/axes/x/steps_per_mm=81.5".into())).unwrap();
+        tc.send(Cmd::Line("$/axes/x/steps_per_mm=81.5".into()))
+            .unwrap();
         tc.send(Cmd::YamlRead).unwrap();
-        let y = wait(&re, 5, |e| if let Event::Yaml(t) = e { Some(t.clone()) } else { None }).expect("$CD again");
+        let y = wait(&re, 5, |e| {
+            if let Event::Yaml(t) = e {
+                Some(t.clone())
+            } else {
+                None
+            }
+        })
+        .expect("$CD again");
         assert!(y.contains("steps_per_mm: 81.5"), "{y}");
         tc.send(Cmd::Disconnect).unwrap();
     }
 
     /// Waits for an event that `f` accepts (and returns its value), at most `secs` seconds.
-    fn wait<T>(re: &Receiver<Event>, secs: u64, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {
+    fn wait<T>(
+        re: &Receiver<Event>,
+        secs: u64,
+        mut f: impl FnMut(&Event) -> Option<T>,
+    ) -> Option<T> {
         let end = Instant::now() + Duration::from_secs(secs);
         while Instant::now() < end {
             if let Ok(e) = re.recv_timeout(Duration::from_millis(50)) {
@@ -1441,7 +1894,14 @@ mod tests {
 
     fn stream(lines: &[&str], start: usize, features: &'static [Feature]) -> Stream {
         let lines = lines.iter().map(|s| s.to_string()).collect();
-        Stream::new(lines, start, vec![], 0, Translator::with_features(Capabilities::default(), features), None)
+        Stream::new(
+            lines,
+            start,
+            vec![],
+            0,
+            Translator::with_features(Capabilities::default(), features),
+            None,
+        )
     }
 
     /// Everything `prepare` produces, without pauses (as if every pause were resumed).
@@ -1474,11 +1934,27 @@ mod tests {
     fn index_pendant_une_expansion() {
         let mut s = stream(&["G0X0", "M300", "G1X5"], 0, TEST_FEATURES);
         let v = drain(&mut s, false);
-        assert_eq!(files(&v), vec![(0, 0, 1), (1, 0, 3), (1, 1, 3), (1, 2, 3), (2, 0, 1)]);
-        let sent: Vec<&str> = v.iter().filter(|(k, _)| matches!(k, Kind::File(_))).map(|(_, l)| l.as_str()).collect();
+        assert_eq!(
+            files(&v),
+            vec![(0, 0, 1), (1, 0, 3), (1, 1, 3), (1, 2, 3), (2, 0, 1)]
+        );
+        let sent: Vec<&str> = v
+            .iter()
+            .filter(|(k, _)| matches!(k, Kind::File(_)))
+            .map(|(_, l)| l.as_str())
+            .collect();
         assert_eq!(sent, vec!["G0X0", "G0Z5", "G1X1F100", "G1X2", "G1X5"]);
         assert!(v.iter().any(|(k, _)| *k == Kind::EndSync));
-        let modes: Vec<Mode> = v.iter().filter_map(|(k, _)| if let Kind::File(p) = k { Some(p.mode) } else { None }).collect();
+        let modes: Vec<Mode> = v
+            .iter()
+            .filter_map(|(k, _)| {
+                if let Kind::File(p) = k {
+                    Some(p.mode)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(modes[1], Mode::Emulated);
         assert_eq!(modes[0], Mode::Native);
     }
@@ -1524,7 +2000,11 @@ mod tests {
     #[test]
     fn single_block_g83_emule() {
         // GRBL 1.1: G83 emulated; one CYCLE START = one generated line
-        let mut s = stream(&["G21G90G17", "G0X0Y0Z10", "G83X10Y0Z-5R2Q3F100"], 2, FEATURES);
+        let mut s = stream(
+            &["G21G90G17", "G0X0Y0Z10", "G83X10Y0Z-5R2Q3F100"],
+            2,
+            FEATURES,
+        );
         let mut sent = vec![];
         for _ in 0..50 {
             s.prepare(true, false, false).unwrap();
@@ -1542,7 +2022,10 @@ mod tests {
         }
         assert_eq!(sent.len(), 10);
         assert_eq!(sent[0], (0, "G0X10Y0".to_string()));
-        assert_eq!(sent.iter().map(|x| x.0).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>());
+        assert_eq!(
+            sent.iter().map(|x| x.0).collect::<Vec<_>>(),
+            (0..10).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1552,14 +2035,27 @@ mod tests {
         let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
         assert_eq!(v[0].1, "T2");
         assert!(matches!(v[1].0, Kind::StreamSync));
-        assert!(matches!(s.waiting, Some(Pause::ToolChange { tool: 2, line: 0 })));
+        assert!(matches!(
+            s.waiting,
+            Some(Pause::ToolChange { tool: 2, line: 0 })
+        ));
     }
 
     /// Operator pause in the middle of an emulated G83: the whole cycle is sent
     /// first, then the sync and the pause before the next source line.
     #[test]
     fn pause_fin_de_bloc_g83() {
-        let mut s = stream(&["G21G90G17", "G0X0Y0Z10", "G83X10Y0Z-5R2Q3F100", "G80", "G0X20"], 2, FEATURES);
+        let mut s = stream(
+            &[
+                "G21G90G17",
+                "G0X0Y0Z10",
+                "G83X10Y0Z-5R2Q3F100",
+                "G80",
+                "G0X20",
+            ],
+            2,
+            FEATURES,
+        );
         // first generated line of the G83 sent, then PAUSE asked
         s.prepare(false, false, false).unwrap();
         let first: Vec<(Kind, String)> = s.pending.drain(..).collect();
@@ -1573,7 +2069,11 @@ mod tests {
                 assert_eq!(v.len(), 1, "the sync alone: {v:?}");
                 break;
             }
-            assert!(v.iter().all(|(k, _)| matches!(k, Kind::File(p) if p.source == 2)), "only the G83 before the pause: {v:?}");
+            assert!(
+                v.iter()
+                    .all(|(k, _)| matches!(k, Kind::File(p) if p.source == 2)),
+                "only the G83 before the pause: {v:?}"
+            );
             g83 += v.len();
             assert!(g83 < 100);
         }
@@ -1582,13 +2082,21 @@ mod tests {
         // CYCLE START (after the return): the program goes on with G80
         s.waiting = None;
         s.prepare(false, false, false).unwrap();
-        assert!(matches!(s.pending.front(), Some((Kind::File(p), _)) if p.source >= 3), "{:?}", s.pending);
+        assert!(
+            matches!(s.pending.front(), Some((Kind::File(p), _)) if p.source >= 3),
+            "{:?}",
+            s.pending
+        );
     }
 
     /// Native arc: the pause comes after the line, the arc is never cut.
     #[test]
     fn pause_fin_de_bloc_arc() {
-        let mut s = stream(&["G21G90", "G0X0Y0", "G2X10Y0I5J0F300", "G1X20"], 2, FEATURES);
+        let mut s = stream(
+            &["G21G90", "G0X0Y0", "G2X10Y0I5J0F300", "G1X20"],
+            2,
+            FEATURES,
+        );
         s.prepare(false, false, false).unwrap();
         let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
         assert_eq!(v.len(), 1);
@@ -1617,7 +2125,10 @@ mod tests {
             }
             s.waiting = None;
         }
-        assert_eq!(stops, vec![Some((0, 4, 9)), Some((0, 8, 9)), Some((1, 0, 1))]);
+        assert_eq!(
+            stops,
+            vec![Some((0, 4, 9)), Some((0, 8, 9)), Some((1, 0, 1))]
+        );
     }
 
     /// Restart after a G47 P1: the replayed one does not count, the serial number set
@@ -1628,9 +2139,35 @@ mod tests {
         let mut s = stream(&[l, l], 1, FEATURES);
         s.set_serial(7);
         let v = drain(&mut s, false);
-        let sent: Vec<String> = v.iter().filter(|(k, _)| matches!(k, Kind::File(_))).map(|(_, l)| l.clone()).collect();
-        assert_eq!(sent, crate::engrave::develop(l, &crate::engrave::Ctx { serial: 7, z: Some(5.0), ..Default::default() }).unwrap().lines);
-        let marks: Vec<Option<u32>> = v.iter().filter_map(|(k, _)| if let Kind::File(p) = k { p.serial } else { None }.map(Some)).collect();
+        let sent: Vec<String> = v
+            .iter()
+            .filter(|(k, _)| matches!(k, Kind::File(_)))
+            .map(|(_, l)| l.clone())
+            .collect();
+        assert_eq!(
+            sent,
+            crate::engrave::develop(
+                l,
+                &crate::engrave::Ctx {
+                    serial: 7,
+                    z: Some(5.0),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .lines
+        );
+        let marks: Vec<Option<u32>> = v
+            .iter()
+            .filter_map(|(k, _)| {
+                if let Kind::File(p) = k {
+                    p.serial
+                } else {
+                    None
+                }
+                .map(Some)
+            })
+            .collect();
         assert_eq!(marks, vec![Some(8)], "next number on the last line only");
     }
 
@@ -1671,11 +2208,20 @@ mod tests {
     fn m6_natif_ou_emule() {
         let mut e = stream(&["T2M6", "G0X1"], 0, FEATURES);
         e.prepare(false, false, false).unwrap();
-        assert!(matches!(e.waiting, Some(Pause::ToolChange { tool: 2, .. })), "emulated: pause for the tool change");
+        assert!(
+            matches!(e.waiting, Some(Pause::ToolChange { tool: 2, .. })),
+            "emulated: pause for the tool change"
+        );
         let mut n = stream(&["T2M6", "G0X1"], 0, FEATURES);
         n.native_m6 = true;
         let v = drain(&mut n, false);
-        assert!(v.iter().any(|(_, l)| l.contains("M6")), "native: M6 sent to the controller {v:?}");
-        assert!(!v.iter().any(|(k, _)| *k == Kind::StreamSync), "native: no pause {v:?}");
+        assert!(
+            v.iter().any(|(_, l)| l.contains("M6")),
+            "native: M6 sent to the controller {v:?}"
+        );
+        assert!(
+            !v.iter().any(|(k, _)| *k == Kind::StreamSync),
+            "native: no pause {v:?}"
+        );
     }
 }

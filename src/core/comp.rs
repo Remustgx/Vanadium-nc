@@ -50,7 +50,10 @@ impl Prepared {
 }
 
 fn g10(w: &[(char, f64)]) -> Vec<i32> {
-    w.iter().filter(|(c, _)| *c == 'G').map(|(_, v)| (v * 10.0).round() as i32).collect()
+    w.iter()
+        .filter(|(c, _)| *c == 'G')
+        .map(|(_, v)| (v * 10.0).round() as i32)
+        .collect()
 }
 
 /// The line turns the compensation on (G41, G42, G41.1, G42.1).
@@ -62,7 +65,8 @@ pub fn turns_on(w: &[(char, f64)]) -> bool {
 pub fn needed<S: AsRef<str>>(lines: &[S]) -> bool {
     lines.iter().any(|l| {
         let s = l.as_ref();
-        (s.contains('4') && (s.contains('G') || s.contains('g'))) && turns_on(&gcode::words(&gcode::clean_line(s)))
+        (s.contains('4') && (s.contains('G') || s.contains('g')))
+            && turns_on(&gcode::words(&gcode::clean_line(s)))
     })
 }
 
@@ -70,7 +74,11 @@ pub fn needed<S: AsRef<str>>(lines: &[S]) -> bool {
 fn num(v: f64) -> String {
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
+    if s == "-0" {
+        "0".into()
+    } else {
+        s.into()
+    }
 }
 
 fn word(c: char, v: f64) -> String {
@@ -97,7 +105,11 @@ fn len(a: P) -> f64 {
 }
 fn unit(a: P) -> P {
     let l = len(a);
-    if l < EPS { (0.0, 0.0) } else { (a.0 / l, a.1 / l) }
+    if l < EPS {
+        (0.0, 0.0)
+    } else {
+        (a.0 / l, a.1 / l)
+    }
 }
 fn left(t: P) -> P {
     (-t.1, t.0)
@@ -238,7 +250,11 @@ struct Run {
 }
 
 fn code_of(side: f64) -> &'static str {
-    if side > 0.0 { "G41" } else { "G42" }
+    if side > 0.0 {
+        "G41"
+    } else {
+        "G42"
+    }
 }
 
 #[derive(Clone)]
@@ -253,7 +269,14 @@ struct St {
 }
 
 /// Formats a move: absolute or relative to `from` (G91).
-fn mv_line(motion: i32, to: P, z: Option<(f64, f64)>, from: P, center: Option<P>, abs: bool) -> String {
+fn mv_line(
+    motion: i32,
+    to: P,
+    z: Option<(f64, f64)>,
+    from: P,
+    center: Option<P>,
+    abs: bool,
+) -> String {
     let mut s = format!("G{}", motion / 10);
     let (x, y) = if abs { to } else { sub(to, from) };
     s += &word('X', x);
@@ -280,7 +303,11 @@ fn rest_of(w: &[(char, f64)], keep_g40: bool) -> String {
             _ => false,
         };
         if !skip {
-            s += &if *c == 'G' && g % 10 != 0 { format!("G{}.{}", g / 10, g % 10) } else { word(*c, *v) };
+            s += &if *c == 'G' && g % 10 != 0 {
+                format!("G{}.{}", g / 10, g % 10)
+            } else {
+                word(*c, *v)
+            };
         }
     }
     s
@@ -301,7 +328,10 @@ impl Run {
     fn prim(&self, m: &Mv) -> Prim {
         match m.geo {
             Geo::Line => Prim::Line(self.off(m, m.a), m.t_start()),
-            Geo::Arc { c, ccw } => Prim::Circ(c, dist(c, m.a) - if ccw { self.side } else { -self.side } * self.r),
+            Geo::Arc { c, ccw } => Prim::Circ(
+                c,
+                dist(c, m.a) - if ccw { self.side } else { -self.side } * self.r,
+            ),
         }
     }
 
@@ -313,7 +343,11 @@ impl Run {
             .moves
             .iter()
             .filter_map(|m| match m.geo {
-                Geo::Arc { c, ccw } if dist(c, m.a) - if ccw { self.side } else { -self.side } * self.r < 1e-6 => Some((m.line, dist(c, m.a))),
+                Geo::Arc { c, ccw }
+                    if dist(c, m.a) - if ccw { self.side } else { -self.side } * self.r < 1e-6 =>
+                {
+                    Some((m.line, dist(c, m.a)))
+                }
                 _ => None,
             })
             .collect();
@@ -327,7 +361,15 @@ impl Run {
             );
             self.fail(l, reason);
         }
-        let mut outs: Vec<Out> = self.moves.iter().map(|m| Out { s: self.off(m, m.a), e: self.off(m, m.b), corner: None }).collect();
+        let mut outs: Vec<Out> = self
+            .moves
+            .iter()
+            .map(|m| Out {
+                s: self.off(m, m.a),
+                e: self.off(m, m.b),
+                corner: None,
+            })
+            .collect();
         for i in 1..n {
             let (a, b) = (&self.moves[i - 1], &self.moves[i]);
             let p = a.b;
@@ -342,19 +384,37 @@ impl Run {
             } else if turn > 1e-9 {
                 // inside: the offset moves are cut where they meet
                 let pts = intersect(self.prim(a), self.prim(b));
-                match pts.into_iter().min_by(|x, y| dist(*x, p).total_cmp(&dist(*y, p))) {
+                match pts
+                    .into_iter()
+                    .min_by(|x, y| dist(*x, p).total_cmp(&dist(*y, p)))
+                {
                     Some(x) if dist(x, p) < self.r * 50.0 + 1e-6 => {
                         outs[i - 1].e = x;
                         outs[i].s = x;
                     }
                     _ => {
                         let l = b.line;
-                        self.fail(l, t!("{} : coin intérieur impossible avec le rayon d'outil {}", "{}: inside corner impossible with the tool radius {}", code_of(self.side), num(self.r)));
+                        self.fail(
+                            l,
+                            t!(
+                                "{} : coin intérieur impossible avec le rayon d'outil {}",
+                                "{}: inside corner impossible with the tool radius {}",
+                                code_of(self.side),
+                                num(self.r)
+                            ),
+                        );
                     }
                 }
             } else {
                 // outside (or a U-turn): around the corner
-                let corner = if b.motion == 0 { Corner::Straight } else { Corner::Arc { c: p, ccw: self.side < 0.0 } };
+                let corner = if b.motion == 0 {
+                    Corner::Straight
+                } else {
+                    Corner::Arc {
+                        c: p,
+                        ccw: self.side < 0.0,
+                    }
+                };
                 outs[i].corner = Some((corner, outs[i - 1].e));
             }
         }
@@ -365,7 +425,11 @@ impl Run {
             .zip(&outs)
             .filter(|(m, o)| match m.geo {
                 Geo::Line => dot(sub(o.e, o.s), m.t_start()) < -1e-7,
-                Geo::Arc { c, ccw } => !m.full_circle() && sweep(c, o.s, o.e, ccw) > sweep(c, m.a, m.b, ccw) + 1e-6 && dist(o.s, o.e) > 1e-6,
+                Geo::Arc { c, ccw } => {
+                    !m.full_circle()
+                        && sweep(c, o.s, o.e, ccw) > sweep(c, m.a, m.b, ccw) + 1e-6
+                        && dist(o.s, o.e) > 1e-6
+                }
             })
             .map(|(m, _)| m.line)
             .collect();
@@ -374,14 +438,26 @@ impl Run {
         }
         if let Some((line, reason)) = self.problem.take() {
             let code = code_of(self.side).to_string();
-            problems.push(Problem { line, code: code.clone(), reason: reason.clone() });
+            problems.push(Problem {
+                line,
+                code: code.clone(),
+                reason: reason.clone(),
+            });
             if line != self.start_line {
-                problems.push(Problem { line: self.start_line, code, reason });
+                problems.push(Problem {
+                    line: self.start_line,
+                    code,
+                    reason,
+                });
             }
             return;
         }
         for (l, s) in &self.strip {
-            table[*l] = Some(if s.is_empty() { vec![] } else { vec![s.clone()] });
+            table[*l] = Some(if s.is_empty() {
+                vec![]
+            } else {
+                vec![s.clone()]
+            });
         }
         // entry: straight to the compensated start of the first move (or square to itself)
         let Some(entry) = &self.entry else { return };
@@ -402,13 +478,31 @@ impl Run {
             table[m.line] = Some(v);
         };
         let z = |m: &Mv| m.has_z.then(|| (m.za.unwrap_or(0.0), m.zb.unwrap_or(0.0)));
-        emit(entry, vec![mv_line(entry.motion, entry_end, z(entry), at, None, entry.abs)], table);
+        emit(
+            entry,
+            vec![mv_line(
+                entry.motion,
+                entry_end,
+                z(entry),
+                at,
+                None,
+                entry.abs,
+            )],
+            table,
+        );
         at = entry_end;
         for (m, o) in self.moves.iter().zip(&outs) {
             let mut v = Vec::new();
             if let Some((corner, from)) = &o.corner {
                 match corner {
-                    Corner::Arc { c, ccw } => v.push(mv_line(if *ccw { 30 } else { 20 }, o.s, None, *from, Some(*c), m.abs)),
+                    Corner::Arc { c, ccw } => v.push(mv_line(
+                        if *ccw { 30 } else { 20 },
+                        o.s,
+                        None,
+                        *from,
+                        Some(*c),
+                        m.abs,
+                    )),
                     Corner::Straight => v.push(mv_line(0, o.s, None, *from, None, m.abs)),
                 }
                 at = o.s;
@@ -437,9 +531,24 @@ impl Run {
 pub fn compensate<S: AsRef<str>>(lines: &[S], tools: &ToolRadii, native: bool) -> Prepared {
     let mut table: Vec<Option<Vec<String>>> = vec![None; lines.len()];
     let mut problems: Vec<Problem> = Vec::new();
-    let mut st = St { inch: false, abs: true, plane: 17, motion: 0, pos: [None; 3], tool: tools.current, side: 0.0 };
+    let mut st = St {
+        inch: false,
+        abs: true,
+        plane: 17,
+        motion: 0,
+        pos: [None; 3],
+        tool: tools.current,
+        side: 0.0,
+    };
     let mut run: Option<Run> = None;
-    let dia_of = |t: u32, inch: bool| tools.dia.get(&t).copied().filter(|d| *d > 0.0).map(|d| if inch { d / 25.4 } else { d });
+    let dia_of = |t: u32, inch: bool| {
+        tools
+            .dia
+            .get(&t)
+            .copied()
+            .filter(|d| *d > 0.0)
+            .map(|d| if inch { d / 25.4 } else { d })
+    };
 
     for (i, raw) in lines.iter().enumerate() {
         let cl = gcode::clean_line(raw.as_ref());
@@ -483,7 +592,11 @@ pub fn compensate<S: AsRef<str>>(lines: &[S], tools: &ToolRadii, native: bool) -
                             let g = if side > 0.0 { "G41.1" } else { "G42.1" };
                             table[i] = Some(vec![format!("{}{g}D{}", native_words(&w), num(d))]);
                         }
-                        None => problems.push(Problem { line: i, code: code_of(side).into(), reason: no_tool(side, t) }),
+                        None => problems.push(Problem {
+                            line: i,
+                            code: code_of(side).into(),
+                            reason: no_tool(side, t),
+                        }),
                     }
                 }
             }
@@ -496,17 +609,35 @@ pub fn compensate<S: AsRef<str>>(lines: &[S], tools: &ToolRadii, native: bool) -
         if let Some(side) = on {
             if st.side != 0.0 {
                 let r = run.get_or_insert_with(|| empty_run(side, 0.0, i));
-                r.fail(i, t!("{} : compensation déjà active (G40 avant de la changer)", "{}: compensation already active (G40 before changing it)", code_of(side)));
+                r.fail(
+                    i,
+                    t!(
+                        "{} : compensation déjà active (G40 avant de la changer)",
+                        "{}: compensation already active (G40 before changing it)",
+                        code_of(side)
+                    ),
+                );
             } else {
                 let dynamic = gs.iter().any(|g| matches!(g, 411 | 421));
                 let t = get('D').map_or(st.tool, |d| d as u32);
-                let dia = if dynamic { get('D') } else { dia_of(t, st.inch) };
+                let dia = if dynamic {
+                    get('D')
+                } else {
+                    dia_of(t, st.inch)
+                };
                 let mut r = empty_run(side, dia.unwrap_or(0.0) / 2.0, i);
                 if dia.is_none() {
                     r.fail(i, no_tool(side, t));
                 }
                 if st.plane != 17 {
-                    r.fail(i, t!("{} : seulement dans le plan XY (G17)", "{}: XY plane (G17) only", code_of(side)));
+                    r.fail(
+                        i,
+                        t!(
+                            "{} : seulement dans le plan XY (G17)",
+                            "{}: XY plane (G17) only",
+                            code_of(side)
+                        ),
+                    );
                 }
                 st.side = side;
                 run = Some(r);
@@ -520,7 +651,14 @@ pub fn compensate<S: AsRef<str>>(lines: &[S], tools: &ToolRadii, native: bool) -
                     .map(|g| if g % 10 == 0 { format!("G{}", g / 10) } else { format!("G{}.{}", g / 10, g % 10) })
                     .or_else(|| w.iter().any(|(c, v)| *c == 'M' && (*v - 6.0).abs() < 1e-6).then(|| "M6".to_string()));
                 if let Some(b) = bad {
-                    r.fail(i, t!("{b} pas permis pendant la compensation {} : G40 d'abord", "{b} not allowed while the compensation {} is on: G40 first", code_of(r.side)));
+                    r.fail(
+                        i,
+                        t!(
+                            "{b} pas permis pendant la compensation {} : G40 d'abord",
+                            "{b} not allowed while the compensation {} is on: G40 first",
+                            code_of(r.side)
+                        ),
+                    );
                 }
             }
         }
@@ -572,11 +710,25 @@ pub fn compensate<S: AsRef<str>>(lines: &[S], tools: &ToolRadii, native: bool) -
 }
 
 fn empty_run(side: f64, r: f64, line: usize) -> Run {
-    Run { side, r, start_line: line, entry: None, moves: vec![], exit: None, strip: vec![], problem: None }
+    Run {
+        side,
+        r,
+        start_line: line,
+        entry: None,
+        moves: vec![],
+        exit: None,
+        strip: vec![],
+        problem: None,
+    }
 }
 
 fn no_tool(side: f64, t: u32) -> String {
-    t!("{} : T{} sans diamètre dans la table TOOL", "{}: T{} has no diameter in the TOOL table", code_of(side), t)
+    t!(
+        "{} : T{} sans diamètre dans la table TOOL",
+        "{}: T{} has no diameter in the TOOL table",
+        code_of(side),
+        t
+    )
 }
 
 /// The words of a line without G41 / G42 / G41.1 / G42.1 / D (N dropped).
@@ -587,19 +739,31 @@ fn native_words(w: &[(char, f64)]) -> String {
         if (*c == 'G' && matches!(g, 410 | 411 | 420 | 421)) || matches!(c, 'D' | 'N') {
             continue;
         }
-        s += &if *c == 'G' && g % 10 != 0 { format!("G{}.{}", g / 10, g % 10) } else { word(*c, *v) };
+        s += &if *c == 'G' && g % 10 != 0 {
+            format!("G{}.{}", g / 10, g % 10)
+        } else {
+            word(*c, *v)
+        };
     }
     s
 }
 
 /// The X Y Z I J K R words of a line, as written.
 fn axes_of(w: &[(char, f64)]) -> String {
-    w.iter().filter(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'I' | 'J' | 'K' | 'R')).map(|(c, v)| word(*c, *v)).collect()
+    w.iter()
+        .filter(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'I' | 'J' | 'K' | 'R'))
+        .map(|(c, v)| word(*c, *v))
+        .collect()
 }
 
 /// The XY move of a line in the current state, if it has one.
 fn motion_of(st: &St, w: &[(char, f64)], gs: &[i32], line: usize) -> Option<Result<Mv, String>> {
-    if gs.iter().any(|g| matches!(g, 280 | 281 | 300 | 301 | 530 | 920 | 921 | 100 | 430 | 431 | 490)) {
+    if gs.iter().any(|g| {
+        matches!(
+            g,
+            280 | 281 | 300 | 301 | 530 | 920 | 921 | 100 | 430 | 431 | 490
+        )
+    }) {
         return None;
     }
     if !matches!(st.motion, 0 | 10 | 20 | 30) {
@@ -608,7 +772,11 @@ fn motion_of(st: &St, w: &[(char, f64)], gs: &[i32], line: usize) -> Option<Resu
     let get = |c: char| w.iter().find(|(l, _)| *l == c).map(|(_, v)| *v);
     let (x, y, z) = (get('X'), get('Y'), get('Z'));
     let arc = matches!(st.motion, 20 | 30);
-    if x.is_none() && y.is_none() && z.is_none() && !(arc && (get('I').is_some() || get('J').is_some())) {
+    if x.is_none()
+        && y.is_none()
+        && z.is_none()
+        && !(arc && (get('I').is_some() || get('J').is_some()))
+    {
         return None;
     }
     let tgt = |k: usize, v: Option<f64>| -> Option<f64> {
@@ -622,10 +790,16 @@ fn motion_of(st: &St, w: &[(char, f64)], gs: &[i32], line: usize) -> Option<Resu
         if x.is_none() && y.is_none() && !arc {
             return None; // Z only
         }
-        return Some(Err(t!("position X Y inconnue avant la compensation : fais d'abord un mouvement X Y", "unknown X Y position before the compensation: make an X Y move first")));
+        return Some(Err(t!(
+            "position X Y inconnue avant la compensation : fais d'abord un mouvement X Y",
+            "unknown X Y position before the compensation: make an X Y move first"
+        )));
     };
     let (Some(bx), Some(by)) = (tgt(0, x), tgt(1, y)) else {
-        return Some(Err(t!("position X Y inconnue pendant la compensation", "unknown X Y position during the compensation")));
+        return Some(Err(t!(
+            "position X Y inconnue pendant la compensation",
+            "unknown X Y position during the compensation"
+        )));
     };
     let (a, b) = ((ax, ay), (bx, by));
     let geo = if arc {
@@ -649,7 +823,11 @@ fn motion_of(st: &St, w: &[(char, f64)], gs: &[i32], line: usize) -> Option<Resu
             add(a, (get('I').unwrap_or(0.0), get('J').unwrap_or(0.0)))
         };
         if dist(c, a) < 1e-9 || (dist(c, a) - dist(c, b)).abs() > 1e-3 * dist(c, a).max(1.0) {
-            return Some(Err(t!("arc G{} invalide (centre I J ou R manquant ou faux)", "invalid G{} arc (center I J or R missing or wrong)", st.motion / 10)));
+            return Some(Err(t!(
+                "arc G{} invalide (centre I J ou R manquant ou faux)",
+                "invalid G{} arc (center I J or R missing or wrong)",
+                st.motion / 10
+            )));
         }
         Geo::Arc { c, ccw }
     } else {
@@ -671,7 +849,12 @@ fn motion_of(st: &St, w: &[(char, f64)], gs: &[i32], line: usize) -> Option<Resu
 
 /// Program position after the line (unknown after G28, G53, G92, G10…).
 fn track(st: &mut St, w: &[(char, f64)], gs: &[i32]) {
-    if gs.iter().any(|g| matches!(g, 280 | 281 | 300 | 301 | 530 | 920 | 921 | 100 | 382 | 383 | 384 | 385)) {
+    if gs.iter().any(|g| {
+        matches!(
+            g,
+            280 | 281 | 300 | 301 | 530 | 920 | 921 | 100 | 382 | 383 | 384 | 385
+        )
+    }) {
         st.pos = [None; 3];
         return;
     }
@@ -682,7 +865,11 @@ fn track(st: &mut St, w: &[(char, f64)], gs: &[i32]) {
         // drilling cycles: X Y are the holes, Z / R the depth
         for (k, c) in ['X', 'Y'].into_iter().enumerate() {
             if let Some(v) = w.iter().find(|(l, _)| *l == c).map(|(_, v)| *v) {
-                st.pos[k] = if st.abs { Some(v) } else { st.pos[k].map(|p| p + v) };
+                st.pos[k] = if st.abs {
+                    Some(v)
+                } else {
+                    st.pos[k].map(|p| p + v)
+                };
             }
         }
         st.pos[2] = None;
@@ -690,7 +877,11 @@ fn track(st: &mut St, w: &[(char, f64)], gs: &[i32]) {
     }
     for (k, c) in ['X', 'Y', 'Z'].into_iter().enumerate() {
         if let Some(v) = w.iter().find(|(l, _)| *l == c).map(|(_, v)| *v) {
-            st.pos[k] = if st.abs { Some(v) } else { st.pos[k].map(|p| p + v) };
+            st.pos[k] = if st.abs {
+                Some(v)
+            } else {
+                st.pos[k].map(|p| p + v)
+            };
         }
     }
 }
@@ -700,7 +891,10 @@ mod tests {
     use super::*;
 
     fn tools(d: &[(u32, f64)], current: u32) -> ToolRadii {
-        ToolRadii { dia: d.iter().copied().collect(), current }
+        ToolRadii {
+            dia: d.iter().copied().collect(),
+            current,
+        }
     }
 
     fn run(p: &[&str], t: &ToolRadii) -> Prepared {
@@ -709,7 +903,10 @@ mod tests {
 
     /// The compensated program: the replacement lines, or the line itself.
     fn flat(p: &[&str], pr: &Prepared) -> Vec<String> {
-        p.iter().enumerate().flat_map(|(i, l)| pr.lines(i).cloned().unwrap_or_else(|| vec![l.to_string()])).collect()
+        p.iter()
+            .enumerate()
+            .flat_map(|(i, l)| pr.lines(i).cloned().unwrap_or_else(|| vec![l.to_string()]))
+            .collect()
     }
 
     /// Points reached by the XY moves (absolute programs).
@@ -718,7 +915,11 @@ mod tests {
         let (mut x, mut y) = (0.0, 0.0);
         for l in lines {
             let w = gcode::words(l);
-            let g = w.iter().filter(|(c, _)| *c == 'G').map(|(_, v)| (v * 10.0).round() as i32).find(|g| matches!(g, 0 | 10 | 20 | 30));
+            let g = w
+                .iter()
+                .filter(|(c, _)| *c == 'G')
+                .map(|(_, v)| (v * 10.0).round() as i32)
+                .find(|g| matches!(g, 0 | 10 | 20 | 30));
             let get = |c: char| w.iter().find(|(l, _)| *l == c).map(|(_, v)| *v);
             if get('X').is_some() || get('Y').is_some() {
                 x = get('X').unwrap_or(x);
@@ -737,71 +938,153 @@ mod tests {
     /// corner, exit square to the last side.
     #[test]
     fn carre_exterieur_g41() {
-        let p = ["G90 G21 G17", "G0 X-10 Y-10", "G41 D1 G1 X0 Y-5 F100", "Y20", "X20", "Y0", "X-5", "G40 G1 X-10 Y-10", "M30"];
+        let p = [
+            "G90 G21 G17",
+            "G0 X-10 Y-10",
+            "G41 D1 G1 X0 Y-5 F100",
+            "Y20",
+            "X20",
+            "Y0",
+            "X-5",
+            "G40 G1 X-10 Y-10",
+            "M30",
+        ];
         let pr = run(&p, &tools(&[(1, 6.0)], 0));
         assert!(pr.problems.is_empty(), "{:?}", pr.problems);
         let out = flat(&p, &pr);
         let e = ends(&out);
-        let want = [(-10.0, -10.0), (-3.0, -5.0), (-3.0, 20.0), (0.0, 23.0), (20.0, 23.0), (23.0, 20.0), (23.0, 0.0), (20.0, -3.0), (-5.0, -3.0), (-10.0, -10.0)];
+        let want = [
+            (-10.0, -10.0),
+            (-3.0, -5.0),
+            (-3.0, 20.0),
+            (0.0, 23.0),
+            (20.0, 23.0),
+            (23.0, 20.0),
+            (23.0, 0.0),
+            (20.0, -3.0),
+            (-5.0, -3.0),
+            (-10.0, -10.0),
+        ];
         assert_eq!(e.len(), want.len(), "{out:#?}");
         for (k, (x, y)) in want.iter().enumerate() {
-            assert!(near(e[k], *x, *y), "point {k}: {:?} ≠ ({x}, {y})\n{out:#?}", e[k]);
+            assert!(
+                near(e[k], *x, *y),
+                "point {k}: {:?} ≠ ({x}, {y})\n{out:#?}",
+                e[k]
+            );
         }
         // the corners: G2 arcs of the tool radius around the corner
         assert!(out.iter().any(|l| l.starts_with("G2X0Y23I3J0")), "{out:#?}");
         assert_eq!(out.iter().filter(|l| l.starts_with("G2")).count(), 3);
-        assert!(!out.iter().any(|l| l.contains("G41") || l.contains('D')), "{out:#?}");
+        assert!(
+            !out.iter().any(|l| l.contains("G41") || l.contains('D')),
+            "{out:#?}"
+        );
         // F kept on its line, G40 on the exit
         assert!(out.iter().any(|l| l.contains("F100")));
         assert!(out.iter().any(|l| l.contains("G40")));
         // G42 on the same path: the other side (inside, corners cut)
-        let p2 = ["G0 X-10 Y-10", "G42 D1 G1 X0 Y-5", "Y20", "X20", "G40 G1 X30 Y30"];
+        let p2 = [
+            "G0 X-10 Y-10",
+            "G42 D1 G1 X0 Y-5",
+            "Y20",
+            "X20",
+            "G40 G1 X30 Y30",
+        ];
         let out = flat(&p2, &run(&p2, &tools(&[(1, 6.0)], 0)));
         let e = ends(&out);
-        assert!(near(e[1], 3.0, -5.0) && near(e[2], 3.0, 17.0) && near(e[3], 20.0, 17.0), "{out:#?}");
+        assert!(
+            near(e[1], 3.0, -5.0) && near(e[2], 3.0, 17.0) && near(e[3], 20.0, 17.0),
+            "{out:#?}"
+        );
     }
 
     /// Inside pocket, G41 counter-clockwise: the corners are cut where the offset sides
     /// meet, no arc.
     #[test]
     fn poche_interieure() {
-        let p = ["G0 X10 Y10", "G41 D1 G1 X10 Y0 F200", "X20", "Y20", "X0", "Y0", "X10", "G40 G1 X10 Y10"];
+        let p = [
+            "G0 X10 Y10",
+            "G41 D1 G1 X10 Y0 F200",
+            "X20",
+            "Y20",
+            "X0",
+            "Y0",
+            "X10",
+            "G40 G1 X10 Y10",
+        ];
         let pr = run(&p, &tools(&[(1, 6.0)], 0));
         assert!(pr.problems.is_empty(), "{:?}", pr.problems);
         let out = flat(&p, &pr);
         let e = ends(&out);
-        let want = [(10.0, 10.0), (10.0, 3.0), (17.0, 3.0), (17.0, 17.0), (3.0, 17.0), (3.0, 3.0), (10.0, 3.0), (10.0, 10.0)];
+        let want = [
+            (10.0, 10.0),
+            (10.0, 3.0),
+            (17.0, 3.0),
+            (17.0, 17.0),
+            (3.0, 17.0),
+            (3.0, 3.0),
+            (10.0, 3.0),
+            (10.0, 10.0),
+        ];
         assert_eq!(e.len(), want.len(), "{out:#?}");
         for (k, (x, y)) in want.iter().enumerate() {
             assert!(near(e[k], *x, *y), "point {k}: {:?}\n{out:#?}", e[k]);
         }
-        assert!(!out.iter().any(|l| l.starts_with("G2") || l.starts_with("G3")));
+        assert!(!out
+            .iter()
+            .any(|l| l.starts_with("G2") || l.starts_with("G3")));
     }
 
     /// Arc: G42 outside a full circle grows its radius, G41 inside shrinks it; too small
     /// for the tool: refused.
     #[test]
     fn arc_compense() {
-        let p = ["G0 X20 Y0", "G42 D1 G1 X10 Y0", "G3 X10 Y0 I-10 J0", "G40 G1 X20 Y0"];
+        let p = [
+            "G0 X20 Y0",
+            "G42 D1 G1 X10 Y0",
+            "G3 X10 Y0 I-10 J0",
+            "G40 G1 X20 Y0",
+        ];
         let pr = run(&p, &tools(&[(1, 6.0)], 0));
         assert!(pr.problems.is_empty(), "{:?}", pr.problems);
         let out = flat(&p, &pr);
         assert!(out.iter().any(|l| l == "G1X13Y0"), "{out:#?}");
         assert!(out.iter().any(|l| l == "G3X13Y0I-13J0"), "{out:#?}");
-        let p = ["G0 X0 Y0", "G41 D1 G1 X10 Y0", "G3 X10 Y0 I-10 J0", "G40 G1 X0 Y0"];
+        let p = [
+            "G0 X0 Y0",
+            "G41 D1 G1 X10 Y0",
+            "G3 X10 Y0 I-10 J0",
+            "G40 G1 X0 Y0",
+        ];
         let out = flat(&p, &run(&p, &tools(&[(1, 6.0)], 0)));
         assert!(out.iter().any(|l| l == "G3X7Y0I-7J0"), "{out:#?}");
         // Ø 24 inside a R10 circle
         let pr = run(&p, &tools(&[(1, 24.0)], 0));
-        assert!(pr.problems.iter().any(|p| p.line == 2 && p.reason.contains("trop petit")), "{:?}", pr.problems);
-        assert!(pr.problem(1).is_some(), "the start of the block is blocked too");
+        assert!(
+            pr.problems
+                .iter()
+                .any(|p| p.line == 2 && p.reason.contains("trop petit")),
+            "{:?}",
+            pr.problems
+        );
+        assert!(
+            pr.problem(1).is_some(),
+            "the start of the block is blocked too"
+        );
     }
 
     /// R arcs and a line meeting an arc inside.
     #[test]
     fn arc_r_et_coin_interieur() {
         // half circle R10 on top of a line, G41 counter-clockwise (inside)
-        let p = ["G0 X0 Y5", "G41 D1 G1 X0 Y0", "X20", "G3 X0 Y0 R10", "G40 G1 X0 Y5"];
+        let p = [
+            "G0 X0 Y5",
+            "G41 D1 G1 X0 Y0",
+            "X20",
+            "G3 X0 Y0 R10",
+            "G40 G1 X0 Y5",
+        ];
         let pr = run(&p, &tools(&[(1, 4.0)], 0));
         assert!(pr.problems.is_empty(), "{:?}", pr.problems);
         let out = flat(&p, &pr);
@@ -809,7 +1092,10 @@ mod tests {
         let x = 10.0 + (64.0f64 - 4.0).sqrt();
         let e = ends(&out);
         assert!(near(e[2], x, 2.0), "{:?}\n{out:#?}", e[2]);
-        assert!(out.iter().any(|l| l.starts_with("G3") && l.contains("I-")), "{out:#?}");
+        assert!(
+            out.iter().any(|l| l.starts_with("G3") && l.contains("I-")),
+            "{out:#?}"
+        );
     }
 
     /// The wear is in the diameter given to the compensation: Ø 6 + 0.2 → offset 3.1.
@@ -827,26 +1113,54 @@ mod tests {
         let p = ["G0 X-10 Y-10", "G41 D1 G1 X0 Y-5", "Y20", "G40 G1 X-10 Y30"];
         assert!(near(ends(&flat(&p, &run(&p, &t)))[1], -3.0, -5.0));
         let p = ["G0 X-10 Y-10", "G41 G1 X0 Y-5", "Y20", "G40 G1 X-10 Y30"];
-        assert!(near(ends(&flat(&p, &run(&p, &t)))[1], -5.0, -5.0), "current tool T2");
-        let p = ["T1", "G0 X-10 Y-10", "G41 G1 X0 Y-5", "Y20", "G40 G1 X-10 Y30"];
+        assert!(
+            near(ends(&flat(&p, &run(&p, &t)))[1], -5.0, -5.0),
+            "current tool T2"
+        );
+        let p = [
+            "T1",
+            "G0 X-10 Y-10",
+            "G41 G1 X0 Y-5",
+            "Y20",
+            "G40 G1 X-10 Y30",
+        ];
         assert!(near(ends(&flat(&p, &run(&p, &t)))[1], -3.0, -5.0), "T word");
         let p = ["G0 X-10 Y-10", "G41 D7 G1 X0 Y-5", "Y20", "G40 G1 X-10 Y30"];
         let pr = run(&p, &t);
-        assert!(pr.problem(1).is_some_and(|p| p.reason.contains("T7")), "{:?}", pr.problems);
+        assert!(
+            pr.problem(1).is_some_and(|p| p.reason.contains("T7")),
+            "{:?}",
+            pr.problems
+        );
     }
 
     /// G40: what follows is not touched; G41 alone on its line is removed.
     #[test]
     fn g40_et_lignes_seules() {
-        let p = ["G0 X-10 Y-10", "G41 D1", "G1 X0 Y-5 F100", "Z-2", "Y20", "G40", "G1 X-10 Y30", "X50"];
+        let p = [
+            "G0 X-10 Y-10",
+            "G41 D1",
+            "G1 X0 Y-5 F100",
+            "Z-2",
+            "Y20",
+            "G40",
+            "G1 X-10 Y30",
+            "X50",
+        ];
         let pr = run(&p, &tools(&[(1, 6.0)], 0));
         assert!(pr.problems.is_empty(), "{:?}", pr.problems);
         assert_eq!(pr.lines(1), Some(&vec![]), "G41 D1 alone: nothing sent");
         assert!(pr.lines(3).is_none(), "Z alone: as is");
         assert!(pr.lines(5).is_none(), "G40 alone: as is");
-        assert!(pr.lines(6).is_none() && pr.lines(7).is_none(), "after G40: as is");
+        assert!(
+            pr.lines(6).is_none() && pr.lines(7).is_none(),
+            "after G40: as is"
+        );
         let out = flat(&p, &pr);
-        assert!(near(ends(&out)[2], -3.0, 20.0), "last move ends square: {out:#?}");
+        assert!(
+            near(ends(&out)[2], -3.0, 20.0),
+            "last move ends square: {out:#?}"
+        );
     }
 
     /// Refused: entry on an arc, a drilling cycle or G28 while compensating, another
@@ -856,23 +1170,67 @@ mod tests {
         let t = tools(&[(1, 6.0)], 1);
         let bad = |p: &[&str], what: &str| {
             let pr = run(p, &t);
-            assert!(pr.problems.iter().any(|x| x.reason.contains(what)), "{p:?}: {:?}", pr.problems);
+            assert!(
+                pr.problems.iter().any(|x| x.reason.contains(what)),
+                "{p:?}: {:?}",
+                pr.problems
+            );
         };
-        bad(&["G0 X0 Y0", "G41 D1 G2 X10 Y0 I5 J0", "G40 G1 X0 Y0"], "droite");
-        bad(&["G0 X0 Y0", "G41 D1 G1 X10 Y0", "G81 X5 Y5 Z-1 R1", "G80", "G40 G1 X0 Y0"], "G81");
+        bad(
+            &["G0 X0 Y0", "G41 D1 G2 X10 Y0 I5 J0", "G40 G1 X0 Y0"],
+            "droite",
+        );
+        bad(
+            &[
+                "G0 X0 Y0",
+                "G41 D1 G1 X10 Y0",
+                "G81 X5 Y5 Z-1 R1",
+                "G80",
+                "G40 G1 X0 Y0",
+            ],
+            "G81",
+        );
         bad(&["G0 X0 Y0", "G41 D1 G1 X10 Y0", "G28", "G40"], "G28");
         bad(&["G18", "G0 X0 Y0", "G41 D1 G1 X10 Y0", "G40"], "G17");
-        bad(&["G0 X0 Y0", "G41 D1 G1 X10 Y0", "G42 D1 G1 X20", "G40"], "déjà active");
+        bad(
+            &["G0 X0 Y0", "G41 D1 G1 X10 Y0", "G42 D1 G1 X20", "G40"],
+            "déjà active",
+        );
         bad(&["G41 D1 G1 X10 Y0", "Y10", "G40"], "inconnue");
-        bad(&["G0 X0 Y0", "G41 D1 G1 X10 Y0", "G2 X20 Y-10 I0 J-10", "X0", "G40 G1 X0 Y0"], "arc G2 invalide");
+        bad(
+            &[
+                "G0 X0 Y0",
+                "G41 D1 G1 X10 Y0",
+                "G2 X20 Y-10 I0 J-10",
+                "X0",
+                "G40 G1 X0 Y0",
+            ],
+            "arc G2 invalide",
+        );
         // a side shorter than the radius on an inside corner
-        bad(&["G0 X10 Y10", "G41 D1 G1 X10 Y0", "X12", "Y20", "G40 G1 X10 Y10"], "trop court");
+        bad(
+            &[
+                "G0 X10 Y10",
+                "G41 D1 G1 X10 Y0",
+                "X12",
+                "Y20",
+                "G40 G1 X10 Y10",
+            ],
+            "trop court",
+        );
     }
 
     /// G91: the compensated moves stay incremental.
     #[test]
     fn incremental() {
-        let p = ["G0 X-10 Y-10", "G91", "G41 D1 G1 X10 Y5", "Y25", "G40 G1 X-10 Y10", "G90"];
+        let p = [
+            "G0 X-10 Y-10",
+            "G91",
+            "G41 D1 G1 X10 Y5",
+            "Y25",
+            "G40 G1 X-10 Y10",
+            "G90",
+        ];
         let pr = run(&p, &tools(&[(1, 6.0)], 0));
         assert!(pr.problems.is_empty(), "{:?}", pr.problems);
         assert_eq!(pr.lines(2), Some(&vec!["G1X7Y5".to_string()]));
@@ -883,7 +1241,12 @@ mod tests {
     /// grblHAL with CCMP: G41 D1 → G41.1 with the diameter, nothing else touched.
     #[test]
     fn carte_avec_ccmp() {
-        let p = ["G0 X-10 Y-10", "G41 D1 G1 X0 Y-5 F100", "Y20", "G40 G1 X-10 Y30"];
+        let p = [
+            "G0 X-10 Y-10",
+            "G41 D1 G1 X0 Y-5 F100",
+            "Y20",
+            "G40 G1 X-10 Y30",
+        ];
         let pr = compensate(&p, &tools(&[(1, 6.2)], 0), true);
         assert!(pr.problems.is_empty());
         assert_eq!(pr.lines(1), Some(&vec!["G1X0Y-5F100G41.1D6.2".to_string()]));

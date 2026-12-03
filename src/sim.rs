@@ -18,8 +18,16 @@ const RAPID: f64 = 4000.0;
 
 #[derive(Clone)]
 enum Blk {
-    Move { to: [f64; 6], rate: f64, jog: bool, rapid: bool },
-    Probe { to: [f64; 6], rate: f64 },
+    Move {
+        to: [f64; 6],
+        rate: f64,
+        jog: bool,
+        rapid: bool,
+    },
+    Probe {
+        to: [f64; 6],
+        rate: f64,
+    },
     Dwell(f64),
     Home(f64),
     Pause,
@@ -153,7 +161,17 @@ impl Sim {
             last: Instant::now(),
             mpos: p6([-120.0, -80.0, -20.0]),
             plan: p6([-120.0, -80.0, -20.0]),
-            wcs: [p6([-200.0, -150.0, -60.0]), p6([-100.0, -100.0, -50.0]), [0.0; 6], [0.0; 6], [0.0; 6], [0.0; 6], [0.0; 6], [0.0; 6], [0.0; 6]],
+            wcs: [
+                p6([-200.0, -150.0, -60.0]),
+                p6([-100.0, -100.0, -50.0]),
+                [0.0; 6],
+                [0.0; 6],
+                [0.0; 6],
+                [0.0; 6],
+                [0.0; 6],
+                [0.0; 6],
+                [0.0; 6],
+            ],
             active: 0,
             g92: [0.0; 6],
             tlo: 0.0,
@@ -287,7 +305,9 @@ impl Sim {
     }
 
     fn byte(&mut self, b: u8) {
-        let bump = |v: &mut u32, d: i32, lo: u32, hi: u32| *v = ((*v as i32 + d).max(lo as i32) as u32).min(hi);
+        let bump = |v: &mut u32, d: i32, lo: u32, hi: u32| {
+            *v = ((*v as i32 + d).max(lo as i32) as u32).min(hi)
+        };
         match b {
             b'?' => self.report(),
             b'!' => self.hold = true,
@@ -299,9 +319,14 @@ impl Sim {
             0x85 => {
                 // grbl-Mega-5X empties its serial buffer on a jog cancel (serial.c:
                 // serial_reset_read_buffer): the lines not read yet are lost, no "ok"
-                if self.kind == Some(SimKind::Mega5x) && self.q.iter().any(|b| matches!(b, Blk::Move { jog: true, .. })) {
+                if self.kind == Some(SimKind::Mega5x)
+                    && self
+                        .q
+                        .iter()
+                        .any(|b| matches!(b, Blk::Move { jog: true, .. }))
+                {
                     self.lines.clear();
-        self.lines_at.clear();
+                    self.lines_at.clear();
                     self.lines_at.clear();
                     self.inb.clear();
                 }
@@ -390,14 +415,26 @@ impl Sim {
             Some(Blk::Probe { rate, .. }) => *rate,
             _ => 0.0,
         };
-        let spin = if self.spin == 5 { 0.0 } else { self.s * self.ov[2] as f64 / 100.0 };
+        let spin = if self.spin == 5 {
+            0.0
+        } else {
+            self.s * self.ov[2] as f64 / 100.0
+        };
         let m = self.mpos;
-        let mut s = format!("<{state}|MPos:{}|FS:{:.0},{:.0}", self.axes_text(m), feed, spin);
+        let mut s = format!(
+            "<{state}|MPos:{}|FS:{:.0},{:.0}",
+            self.axes_text(m),
+            feed,
+            spin
+        );
         if self.kind == Some(SimKind::Fluid) {
             s = s.replace("|FS:", "|Bf:15,128|FS:"); // FluidNC reports its buffers
         }
         if self.reports.is_multiple_of(10) {
-            s += &format!("|WCO:{}", self.axes_text(std::array::from_fn(|k| self.off(k))));
+            s += &format!(
+                "|WCO:{}",
+                self.axes_text(std::array::from_fn(|k| self.off(k)))
+            );
         }
         if self.reports % 10 == 5 {
             s += &format!("|Ov:{},{},{}", self.ov[0], self.ov[1], self.ov[2]);
@@ -427,7 +464,10 @@ impl Sim {
     /// grblHAL 4 / 5 / 6 axes: one value per axis present (XYZA, XYZAC, XYZABC).
     fn axes_text(&self, v: [f64; 6]) -> String {
         match self.kind {
-            Some(SimKind::Mega5x) => format!("{:.3},{:.3},{:.3},{:.3},{:.3}", v[0], v[1], v[2], v[0], v[1]),
+            Some(SimKind::Mega5x) => format!(
+                "{:.3},{:.3},{:.3},{:.3},{:.3}",
+                v[0], v[1], v[2], v[0], v[1]
+            ),
             _ => {
                 let mut s = format!("{:.3},{:.3},{:.3}", v[0], v[1], v[2]);
                 for c in self.rot_axes.chars() {
@@ -450,7 +490,10 @@ impl Sim {
             }
             return Some(Ok(true));
         }
-        if let Some(f) = low.strip_prefix("$cd=").or_else(|| low.strip_prefix("$config/dump=")) {
+        if let Some(f) = low
+            .strip_prefix("$cd=")
+            .or_else(|| low.strip_prefix("$config/dump="))
+        {
             self.saved = Some((f.to_string(), yaml::render(&self.yaml)));
             return Some(Ok(true));
         }
@@ -460,7 +503,11 @@ impl Sim {
         }
         let rest = t.strip_prefix("$/")?;
         let (path, val) = rest.split_once('=')?;
-        match self.yaml.iter_mut().find(|e| e.path.eq_ignore_ascii_case(path.trim()) && !e.value.is_empty()) {
+        match self
+            .yaml
+            .iter_mut()
+            .find(|e| e.path.eq_ignore_ascii_case(path.trim()) && !e.value.is_empty())
+        {
             Some(e) => {
                 e.value = val.trim().to_string();
                 Some(Ok(true))
@@ -471,14 +518,23 @@ impl Sim {
 
     fn process_lines(&mut self) {
         while !self.blocked && self.q.len() < 15 {
-            if self.lines_at.front().is_some_and(|t| t.elapsed() < self.rx_lag) {
+            if self
+                .lines_at
+                .front()
+                .is_some_and(|t| t.elapsed() < self.rx_lag)
+            {
                 break;
             }
-            let Some(l) = self.lines.pop_front() else { break };
+            let Some(l) = self.lines.pop_front() else {
+                break;
+            };
             self.lines_at.pop_front();
             // like GRBL: a spindle / coolant change waits for the moves before it
             let u = l.to_uppercase();
-            let syncs = !u.trim_start().starts_with('$') && words(&u.chars().filter(|c| !c.is_whitespace()).collect::<String>()).iter().any(|(c, v)| *c == 'M' && matches!(*v as i32, 3 | 4 | 5 | 7 | 8 | 9));
+            let syncs = !u.trim_start().starts_with('$')
+                && words(&u.chars().filter(|c| !c.is_whitespace()).collect::<String>())
+                    .iter()
+                    .any(|(c, v)| *c == 'M' && matches!(*v as i32, 3 | 4 | 5 | 7 | 8 | 9));
             if syncs && !self.q.is_empty() {
                 self.lines.push_front(l);
                 self.lines_at.push_front(Instant::now() - self.rx_lag);
@@ -503,7 +559,11 @@ impl Sim {
                 return r;
             }
         }
-        let l: String = line.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_uppercase();
+        let l: String = line
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_uppercase();
         if l.is_empty() {
             return Ok(true);
         }
@@ -564,7 +624,11 @@ impl Sim {
             "$#" => {
                 for i in 0..if self.hal { 9 } else { 6 } {
                     let w = self.wcs[i];
-                    let name = if i < 6 { format!("G{}", 54 + i) } else { format!("G59.{}", i - 5) };
+                    let name = if i < 6 {
+                        format!("G{}", 54 + i)
+                    } else {
+                        format!("G59.{}", i - 5)
+                    };
                     self.say(&format!("[{name}:{}]", self.axes_text(w)));
                 }
                 let (a, b, c, p) = (self.g28, self.g30, self.g92, self.prb);
@@ -577,25 +641,63 @@ impl Sim {
             }
             "$$" => {
                 for s in [
-                    "$0=10", "$1=25", "$2=0", "$3=0", "$4=0", "$5=0", "$6=0", "$10=1", "$11=0.010", "$12=0.002",
-                    "$13=0", "$20=1", "$21=0", "$22=1", "$23=0", "$24=25.000", "$25=500.000", "$26=250",
-                    "$27=1.000", "$30=24000", "$31=0", "$32=0", "$100=800.000", "$101=800.000", "$102=800.000",
-                    "$110=4000.000", "$111=4000.000", "$112=1500.000", "$120=200.000", "$121=200.000",
-                    "$122=100.000", "$130=400.000", "$131=300.000", "$132=100.000",
+                    "$0=10",
+                    "$1=25",
+                    "$2=0",
+                    "$3=0",
+                    "$4=0",
+                    "$5=0",
+                    "$6=0",
+                    "$10=1",
+                    "$11=0.010",
+                    "$12=0.002",
+                    "$13=0",
+                    "$20=1",
+                    "$21=0",
+                    "$22=1",
+                    "$23=0",
+                    "$24=25.000",
+                    "$25=500.000",
+                    "$26=250",
+                    "$27=1.000",
+                    "$30=24000",
+                    "$31=0",
+                    "$32=0",
+                    "$100=800.000",
+                    "$101=800.000",
+                    "$102=800.000",
+                    "$110=4000.000",
+                    "$111=4000.000",
+                    "$112=1500.000",
+                    "$120=200.000",
+                    "$121=200.000",
+                    "$122=100.000",
+                    "$130=400.000",
+                    "$131=300.000",
+                    "$132=100.000",
                 ] {
                     self.say(s);
                 }
                 // rotary axes (grblHAL numbering: A = 3, B = 4, C = 5): degrees
                 for c in self.rot_axes.clone().chars() {
                     let k = 3 + (c as u8 - b'A') as u32;
-                    for (base, v) in [(100, "88.889"), (110, "7200.000"), (120, "300.000"), (130, "360.000")] {
+                    for (base, v) in [
+                        (100, "88.889"),
+                        (110, "7200.000"),
+                        (120, "300.000"),
+                        (130, "360.000"),
+                    ] {
                         self.say(&format!("${}={v}", base + k));
                     }
                 }
                 Ok(true)
             }
             "$EG" if self.hal => {
-                for g in ["[SETTINGGROUP:1|0|General]", "[SETTINGGROUP:5|0|Homing]", "[SETTINGGROUP:19|0|Axes]"] {
+                for g in [
+                    "[SETTINGGROUP:1|0|General]",
+                    "[SETTINGGROUP:5|0|Homing]",
+                    "[SETTINGGROUP:19|0|Axes]",
+                ] {
                     self.say(g);
                 }
                 Ok(true)
@@ -648,7 +750,11 @@ impl Sim {
             }
             "$C" => {
                 self.check = !self.check;
-                self.say(if self.check { "[MSG:Enabled]" } else { "[MSG:Disabled]" });
+                self.say(if self.check {
+                    "[MSG:Enabled]"
+                } else {
+                    "[MSG:Disabled]"
+                });
                 Ok(true)
             }
             _ if l.len() > 1 && l[1..].contains('=') => Ok(true),
@@ -704,11 +810,20 @@ impl Sim {
         let rate = if rapid && rot_moves {
             let d = dist(self.plan, to);
             let vmax = [RAPID, RAPID, RAPID, 7200.0, 7200.0, 7200.0];
-            (0..6).filter(|k| (to[*k] - self.plan[*k]).abs() > 1e-9).map(|k| vmax[k] * d / (to[k] - self.plan[k]).abs()).fold(f64::MAX, f64::min).min(1e6)
+            (0..6)
+                .filter(|k| (to[*k] - self.plan[*k]).abs() > 1e-9)
+                .map(|k| vmax[k] * d / (to[k] - self.plan[k]).abs())
+                .fold(f64::MAX, f64::min)
+                .min(1e6)
         } else {
             rate
         };
-        self.q.push_back(Blk::Move { to, rate, jog, rapid });
+        self.q.push_back(Blk::Move {
+            to,
+            rate,
+            jog,
+            rapid,
+        });
         self.plan = to;
     }
 
@@ -720,7 +835,8 @@ impl Sim {
         let mut axis: [Option<f64>; 6] = [None; 6];
         let mut ijk: [Option<f64>; 3] = [None; 3];
         let mut rw: Option<f64> = None;
-        let (mut non, mut g53, mut lw, mut pw, mut fw, mut motion, mut m0) = (None, false, None, None, None, None, false);
+        let (mut non, mut g53, mut lw, mut pw, mut fw, mut motion, mut m0) =
+            (None, false, None, None, None, None, false);
         for (c, v) in ws {
             match c {
                 'G' => {
@@ -732,7 +848,9 @@ impl Sim {
                         210 => self.inch = false,
                         900 => self.abs = true,
                         910 => self.abs = false,
-                        540 | 550 | 560 | 570 | 580 | 590 => self.active = ((g - 540) / 10) as usize,
+                        540 | 550 | 560 | 570 | 580 | 590 => {
+                            self.active = ((g - 540) / 10) as usize
+                        }
                         591..=593 if self.hal => self.active = (g - 585) as usize,
                         530 => g53 = true,
                         40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 => non = Some(g),
@@ -807,7 +925,8 @@ impl Sim {
                         Some(20) => {
                             for k in 0..6 {
                                 if let Some(v) = axis[k] {
-                                    self.wcs[idx][k] = self.plan[k] - self.g92[k] - self.tz(k) - v * u;
+                                    self.wcs[idx][k] =
+                                        self.plan[k] - self.g92[k] - self.tz(k) - v * u;
                                 }
                             }
                         }
@@ -821,7 +940,8 @@ impl Sim {
                 920 => {
                     for k in 0..6 {
                         if let Some(v) = axis[k] {
-                            self.g92[k] = self.plan[k] - self.wcs[self.active][k] - self.tz(k) - v * u;
+                            self.g92[k] =
+                                self.plan[k] - self.wcs[self.active][k] - self.tz(k) - v * u;
                         }
                     }
                 }
@@ -873,7 +993,14 @@ impl Sim {
                     }
                     // Arc split into small segments, like GRBL
                     let f = self.feed;
-                    let pts = arc(xyz(self.plan), xyz(to), ijk.map(|o| o.map(|v| v * u)), rw.map(|v| v * u), m == 20, self.plane);
+                    let pts = arc(
+                        xyz(self.plan),
+                        xyz(to),
+                        ijk.map(|o| o.map(|v| v * u)),
+                        rw.map(|v| v * u),
+                        m == 20,
+                        self.plane,
+                    );
                     // rotary axes during an arc: linear from start to end
                     let (from, n) = (self.plan, pts.len().max(1) as f64);
                     for (i, q) in pts.into_iter().enumerate() {
@@ -895,7 +1022,10 @@ impl Sim {
                     for k in 0..6 {
                         c[k] += (to[k] - self.plan[k]) * 0.6;
                     }
-                    self.q.push_back(Blk::Probe { to: c, rate: self.feed });
+                    self.q.push_back(Blk::Probe {
+                        to: c,
+                        rate: self.feed,
+                    });
                     self.blocked = true;
                     return Ok(false);
                 }
@@ -935,9 +1065,13 @@ impl Sim {
             return;
         }
         while dt > 1e-9 {
-            let Some(b) = self.q.front().cloned() else { break };
+            let Some(b) = self.q.front().cloned() else {
+                break;
+            };
             match b {
-                Blk::Move { to, rate, rapid, .. } => {
+                Blk::Move {
+                    to, rate, rapid, ..
+                } => {
                     if self.hold {
                         break;
                     }
@@ -1048,7 +1182,8 @@ mod tests {
         let mut s = Sim::new();
         s.send(b"G0X0\n").unwrap();
         assert!(run(&mut s, 30).contains("error:9"));
-        s.send(b"$X\nG21G90G0X0Y0\nG91G38.2Z-10F600\nG90\n").unwrap();
+        s.send(b"$X\nG21G90G0X0Y0\nG91G38.2Z-10F600\nG90\n")
+            .unwrap();
         let o = run(&mut s, 3000);
         assert!(o.contains("[PRB:"), "{o}");
         s.send(b"?").unwrap();
@@ -1069,10 +1204,16 @@ mod tests {
         use crate::core::Firmware;
         let (c, hello) = caps_of(Sim::new());
         assert!(hello.contains("Grbl 1.1h"));
-        assert_eq!((c.firmware, c.rx_buffer, c.native_m6), (Firmware::Grbl, 128, false));
+        assert_eq!(
+            (c.firmware, c.rx_buffer, c.native_m6),
+            (Firmware::Grbl, 128, false)
+        );
         let (c, hello) = caps_of(Sim::new_hal());
         assert!(hello.contains("GrblHAL"));
-        assert_eq!((c.firmware, c.rx_buffer, c.native_m6), (Firmware::GrblHal, 1024, true));
+        assert_eq!(
+            (c.firmware, c.rx_buffer, c.native_m6),
+            (Firmware::GrblHal, 1024, true)
+        );
         // M6: rejected by GRBL 1.1, accepted by the fake grblHAL
         for (mut s, want) in [(Sim::new(), "error:20"), (Sim::new_hal(), "ok")] {
             s.send(b"$X\nT2M6\n").unwrap();
@@ -1087,12 +1228,21 @@ mod tests {
         use crate::core::{Firmware, SettingsStyle};
         let (m, hello) = caps_of(Sim::new_kind(SimKind::Mega5x));
         assert!(hello.contains("Grbl 1.1h"));
-        assert_eq!((m.firmware, m.variant.as_str(), m.axes, m.rx_buffer), (Firmware::Grbl, "grbl-Mega-5X", 5, 255));
+        assert_eq!(
+            (m.firmware, m.variant.as_str(), m.axes, m.rx_buffer),
+            (Firmware::Grbl, "grbl-Mega-5X", 5, 255)
+        );
         let (e, _) = caps_of(Sim::new_kind(SimKind::Esp32));
-        assert_eq!((e.firmware, e.settings), (Firmware::GrblEsp32, SettingsStyle::Numbered));
+        assert_eq!(
+            (e.firmware, e.settings),
+            (Firmware::GrblEsp32, SettingsStyle::Numbered)
+        );
         let (f, hello) = caps_of(Sim::new_kind(SimKind::Fluid));
         assert!(hello.contains("FluidNC"));
-        assert_eq!((f.firmware, f.settings, f.rx_buffer), (Firmware::FluidNc, SettingsStyle::Yaml, 128));
+        assert_eq!(
+            (f.firmware, f.settings, f.rx_buffer),
+            (Firmware::FluidNc, SettingsStyle::Yaml, 128)
+        );
         for c in [&m, &e, &f] {
             assert!(c.warning.is_none(), "{c:?}");
         }
@@ -1106,7 +1256,10 @@ mod tests {
         run(&mut s, 20);
         s.send(b"$CD\n").unwrap();
         let o = run(&mut s, 30);
-        assert!(o.contains("steps_per_mm: 800.000") && o.trim_end().ends_with("ok"), "{o}");
+        assert!(
+            o.contains("steps_per_mm: 800.000") && o.trim_end().ends_with("ok"),
+            "{o}"
+        );
         s.send(b"$/axes/x/steps_per_mm=81.5\n").unwrap();
         assert!(run(&mut s, 20).contains("ok"));
         s.send(b"$/axes/x/stepz_per_mm=1\n").unwrap();
@@ -1125,7 +1278,11 @@ mod tests {
         run(&mut s, 20);
         s.send(b"?").unwrap();
         let o = run(&mut s, 20);
-        let mpos = o.split("MPos:").nth(1).and_then(|r| r.split('|').next()).unwrap_or("");
+        let mpos = o
+            .split("MPos:")
+            .nth(1)
+            .and_then(|r| r.split('|').next())
+            .unwrap_or("");
         assert_eq!(mpos.split(',').count(), 5, "{o}");
     }
 
@@ -1134,11 +1291,15 @@ mod tests {
     fn broche_synchronisee() {
         let mut s = Sim::new();
         run(&mut s, 20);
-        s.send(b"$X\nG21 G91\nS10000 M3\nG1 X5 F600\nG1 X-5\nM5\n").unwrap();
+        s.send(b"$X\nG21 G91\nS10000 M3\nG1 X5 F600\nG1 X-5\nM5\n")
+            .unwrap();
         run(&mut s, 200);
         s.send(b"?").unwrap();
         let o = run(&mut s, 30);
-        assert!(o.contains("|FS:600,10000"), "spindle still on during the moves: {o}");
+        assert!(
+            o.contains("|FS:600,10000"),
+            "spindle still on during the moves: {o}"
+        );
     }
 
     #[test]
@@ -1146,10 +1307,14 @@ mod tests {
         use crate::core::Firmware;
         for (n, letters) in [(4u8, "XYZA"), (5, "XYZAC"), (6, "XYZABC")] {
             let (c, _) = caps_of(Sim::new_kind(SimKind::HalAxes(n)));
-            assert_eq!((c.firmware, c.axes, c.axis_letters.as_str()), (Firmware::GrblHal, n, letters));
+            assert_eq!(
+                (c.firmware, c.axes, c.axis_letters.as_str()),
+                (Firmware::GrblHal, n, letters)
+            );
             let mut s = Sim::new_kind(SimKind::HalAxes(n));
             let last = letters.chars().last().unwrap();
-            s.send(format!("$X\nG21G90G1{last}90F7200\n").as_bytes()).unwrap();
+            s.send(format!("$X\nG21G90G1{last}90F7200\n").as_bytes())
+                .unwrap();
             run(&mut s, 1200);
             s.send(b"?").unwrap();
             let o = run(&mut s, 30);

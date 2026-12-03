@@ -68,7 +68,13 @@ pub fn appliquer(ctx: &egui::Context) {
     w.open.bg_fill = PANNEAU_HAUT;
     w.open.weak_bg_fill = PANNEAU_HAUT;
 
-    for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+    for s in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
         s.rounding = r;
     }
     ctx.set_visuals(v);

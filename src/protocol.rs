@@ -68,7 +68,13 @@ pub struct StatusParser {
 
 impl StatusParser {
     pub fn new() -> Self {
-        Self { wco: [0.0; 3], rwco: [0.0; 3], map: AxisMap::default(), ov: [100, 100, 100], acc: String::new() }
+        Self {
+            wco: [0.0; 3],
+            rwco: [0.0; 3],
+            map: AxisMap::default(),
+            ov: [100, 100, 100],
+            acc: String::new(),
+        }
     }
 
     /// `<Idle|MPos:0.000,0.000,0.000|FS:0,0|WCO:...|Ov:...|A:SF|Pn:P>`
@@ -96,7 +102,9 @@ impl StatusParser {
         let mut saw_ov = false;
 
         for p in parts {
-            let Some((k, v)) = p.split_once(':') else { continue };
+            let Some((k, v)) = p.split_once(':') else {
+                continue;
+            };
             match k {
                 "MPos" => mpos = self.map.split(&parse_n(v)),
                 "WPos" => wpos = self.map.split(&parse_n(v)),
@@ -145,7 +153,20 @@ impl StatusParser {
             (None, Some(p)) => ((add3(p.0, w), add3(p.1, rw)), p),
             _ => return None,
         };
-        Some(Status { state, sub, mpos: m, wpos: wp, wco: w, rm, rw: rwp, feed, spindle, ov: self.ov, pins, acc })
+        Some(Status {
+            state,
+            sub,
+            mpos: m,
+            wpos: wp,
+            wco: w,
+            rm,
+            rw: rwp,
+            feed,
+            spindle,
+            ov: self.ov,
+            pins,
+            acc,
+        })
     }
 }
 
@@ -156,7 +177,9 @@ fn old_format(inner: &str) -> String {
     let parts: Vec<&str> = inner.split(',').collect();
     for (i, p) in parts.iter().enumerate() {
         if i > 0 {
-            let starts_key = p.split_once(':').is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic()));
+            let starts_key = p
+                .split_once(':')
+                .is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphabetic()));
             out.push(if starts_key { '|' } else { ',' });
         }
         out.push_str(p);
@@ -191,7 +214,8 @@ pub fn parse_bracket_axes(line: &str, map: &AxisMap) -> Option<Msg> {
     let (k, v) = inner.split_once(':')?;
     Some(match k {
         "GC" => Msg::Gc(v.split_whitespace().map(|s| s.to_string()).collect()),
-        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3" | "G28" | "G30" | "G92" => {
+        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3" | "G28"
+        | "G30" | "G92" => {
             let (l, r) = map.split(&parse_n(v))?;
             Msg::Offset(k.to_string(), l, r)
         }
@@ -223,7 +247,10 @@ pub fn parse_hal_setting(t: &str) -> Option<(u32, HalSetting)> {
         id,
         HalSetting {
             group: f.get(1).and_then(|g| g.trim().parse().ok()).unwrap_or(0),
-            name: f.get(2).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?,
+            name: f
+                .get(2)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())?,
             unit: f.get(3).map(|s| s.trim().to_string()).unwrap_or_default(),
             datatype: f.get(4).and_then(|d| d.trim().parse().ok()).unwrap_or(6),
         },
@@ -234,7 +261,10 @@ pub fn parse_hal_setting(t: &str) -> Option<(u32, HalSetting)> {
 pub fn parse_hal_group(t: &str) -> Option<(u32, String)> {
     let v = t.strip_prefix("SETTINGGROUP:")?;
     let f: Vec<&str> = v.split('|').collect();
-    Some((f.first()?.trim().parse().ok()?, f.get(2).or(f.get(1))?.trim().to_string()))
+    Some((
+        f.first()?.trim().parse().ok()?,
+        f.get(2).or(f.get(1))?.trim().to_string(),
+    ))
 }
 
 /// Modal state of the GRBL parser (reply to `$G`).
@@ -273,7 +303,9 @@ fn describe_fr(w: &str) -> (&'static str, &'static str) {
         "G3" => ("Mouvement", "Arc anti-horaire"),
         "G38.2" | "G38.3" | "G38.4" | "G38.5" => ("Mouvement", "Palpage"),
         "G80" => ("Mouvement", "Annulé"),
-        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3" => ("Repère pièce", "Origine pièce active"),
+        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" | "G59.1" | "G59.2" | "G59.3" => {
+            ("Repère pièce", "Origine pièce active")
+        }
         "G17" => ("Plan", "XY"),
         "G18" => ("Plan", "XZ"),
         "G19" => ("Plan", "YZ"),
@@ -309,7 +341,10 @@ fn describe_fr(w: &str) -> (&'static str, &'static str) {
 /// Text of an alarm; an unknown code is shown with its number.
 pub fn alarm_text(n: u32) -> String {
     match alarm_fr(n) {
-        "" => crate::t!("Alarme {n} inconnue (code propre à ce contrôleur).", "Unknown alarm {n} (code specific to this controller)."),
+        "" => crate::t!(
+            "Alarme {n} inconnue (code propre à ce contrôleur).",
+            "Unknown alarm {n} (code specific to this controller)."
+        ),
         f => tr(f).to_string(),
     }
 }
@@ -333,7 +368,10 @@ fn alarm_fr(n: u32) -> &'static str {
 /// Text of an error; an unknown code is shown with its number.
 pub fn error_text(n: u32) -> String {
     match error_fr(n) {
-        "" => crate::t!("Code {n} inconnu (erreur propre à ce contrôleur).", "Unknown code {n} (error specific to this controller)."),
+        "" => crate::t!(
+            "Code {n} inconnu (erreur propre à ce contrôleur).",
+            "Unknown code {n} (error specific to this controller)."
+        ),
         f => tr(f).to_string(),
     }
 }
@@ -388,16 +426,31 @@ mod format_tests {
     fn statut_wpos_et_ancien_format() {
         // both positions ($10 = 3): the work offset is their difference
         let mut p = StatusParser::new();
-        let s = p.parse("<Idle|MPos:10.000,20.000,-5.000|WPos:0.000,5.000,1.000|F:1200>").unwrap();
-        assert_eq!((s.state.as_str(), s.mpos, s.wpos), ("Idle", [10.0, 20.0, -5.0], [0.0, 5.0, 1.0]));
+        let s = p
+            .parse("<Idle|MPos:10.000,20.000,-5.000|WPos:0.000,5.000,1.000|F:1200>")
+            .unwrap();
+        assert_eq!(
+            (s.state.as_str(), s.mpos, s.wpos),
+            ("Idle", [10.0, 20.0, -5.0], [0.0, 5.0, 1.0])
+        );
         assert_eq!(s.wco, [10.0, 15.0, -6.0]);
         assert_eq!(s.feed, 1200.0);
         // old comma format
-        let o = p.parse("<Run,MPos:1.0000,2.0000,3.0000,WPos:0.5000,1.5000,2.5000>").unwrap();
-        assert_eq!((o.state.as_str(), o.mpos, o.wpos), ("Run", [1.0, 2.0, 3.0], [0.5, 1.5, 2.5]));
+        let o = p
+            .parse("<Run,MPos:1.0000,2.0000,3.0000,WPos:0.5000,1.5000,2.5000>")
+            .unwrap();
+        assert_eq!(
+            (o.state.as_str(), o.mpos, o.wpos),
+            ("Run", [1.0, 2.0, 3.0], [0.5, 1.5, 2.5])
+        );
         // GRBL format unchanged
-        let g = StatusParser::new().parse("<Jog|MPos:1.000,2.000,3.000|FS:500,0|WCO:1.000,1.000,1.000>").unwrap();
-        assert_eq!((g.state.as_str(), g.wpos, g.feed), ("Jog", [0.0, 1.0, 2.0], 500.0));
+        let g = StatusParser::new()
+            .parse("<Jog|MPos:1.000,2.000,3.000|FS:500,0|WCO:1.000,1.000,1.000>")
+            .unwrap();
+        assert_eq!(
+            (g.state.as_str(), g.wpos, g.feed),
+            ("Jog", [0.0, 1.0, 2.0], 500.0)
+        );
     }
 }
 
@@ -407,9 +460,17 @@ mod hal_tests {
 
     #[test]
     fn reglages_grblhal() {
-        let (id, h) = parse_hal_setting("SETTING:100|19|X-axis travel resolution|step/mm|6|###0.000|0|0").unwrap();
-        assert_eq!((id, h.group, h.name.as_str(), h.unit.as_str(), h.datatype), (100, 19, "X-axis travel resolution", "step/mm", 6));
-        assert_eq!(parse_hal_group("SETTINGGROUP:19|0|X-axis"), Some((19, "X-axis".to_string())));
+        let (id, h) =
+            parse_hal_setting("SETTING:100|19|X-axis travel resolution|step/mm|6|###0.000|0|0")
+                .unwrap();
+        assert_eq!(
+            (id, h.group, h.name.as_str(), h.unit.as_str(), h.datatype),
+            (100, 19, "X-axis travel resolution", "step/mm", 6)
+        );
+        assert_eq!(
+            parse_hal_group("SETTINGGROUP:19|0|X-axis"),
+            Some((19, "X-axis".to_string()))
+        );
         assert!(parse_hal_setting("MSG:x").is_none());
     }
 }
@@ -425,8 +486,14 @@ mod tests {
         let mut p = StatusParser::new();
         for (line, want) in [
             ("<Idle|MPos:1.000,2.000,3.000|FS:0,0>", [1.0, 2.0, 3.0]),
-            ("<Run|MPos:1.000,2.000,3.000,90.000|FS:500,0|Bf:15,128>", [1.0, 2.0, 3.0]),
-            ("<Jog|MPos:4.000,5.000,6.000,4.000,5.000|Bf:15,255|Ln:12|XX:what|FS:300,0>", [4.0, 5.0, 6.0]),
+            (
+                "<Run|MPos:1.000,2.000,3.000,90.000|FS:500,0|Bf:15,128>",
+                [1.0, 2.0, 3.0],
+            ),
+            (
+                "<Jog|MPos:4.000,5.000,6.000,4.000,5.000|Bf:15,255|Ln:12|XX:what|FS:300,0>",
+                [4.0, 5.0, 6.0],
+            ),
         ] {
             let st = p.parse(line).unwrap_or_else(|| panic!("{line}"));
             assert_eq!(st.mpos, want, "{line}");
@@ -442,10 +509,16 @@ mod tests {
 
     #[test]
     fn messages_et_codes_inconnus() {
-        assert!(matches!(parse_bracket("[JSON:{\"a\":1}]"), Some(Msg::Text(_))));
+        assert!(matches!(
+            parse_bracket("[JSON:{\"a\":1}]"),
+            Some(Msg::Text(_))
+        ));
         assert!(matches!(parse_bracket("[CLUSTER:16]"), Some(Msg::Text(_))));
         assert!(error_text(250).contains("250"));
         assert!(alarm_text(99).contains("99"));
-        assert!(!error_text(9).contains("inconnu"), "known code keeps its text");
+        assert!(
+            !error_text(9).contains("inconnu"),
+            "known code keeps its text"
+        );
     }
 }

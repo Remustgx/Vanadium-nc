@@ -34,7 +34,10 @@ impl Seg {
     fn center(&self) -> P {
         let (cx, cy) = (self.b.0 - self.a.0, self.b.1 - self.a.1);
         let k = (1.0 - self.bulge * self.bulge) / (4.0 * self.bulge);
-        ((self.a.0 + self.b.0) / 2.0 - cy * k, (self.a.1 + self.b.1) / 2.0 + cx * k)
+        (
+            (self.a.0 + self.b.0) / 2.0 - cy * k,
+            (self.a.1 + self.b.1) / 2.0 + cx * k,
+        )
     }
 
     fn radius(&self) -> f64 {
@@ -52,7 +55,10 @@ impl Seg {
     /// Point at the fraction f (0..1) of the move.
     fn at(&self, f: f64) -> P {
         if !self.is_arc() {
-            return (self.a.0 + (self.b.0 - self.a.0) * f, self.a.1 + (self.b.1 - self.a.1) * f);
+            return (
+                self.a.0 + (self.b.0 - self.a.0) * f,
+                self.a.1 + (self.b.1 - self.a.1) * f,
+            );
         }
         let c = self.center();
         let (s, co) = (self.sweep() * f).sin_cos();
@@ -64,7 +70,18 @@ impl Seg {
     fn split(&self, f: f64) -> (Seg, Seg) {
         let m = self.at(f);
         let q = self.bulge.atan();
-        (Seg { a: self.a, b: m, bulge: (q * f).tan() }, Seg { a: m, b: self.b, bulge: (q * (1.0 - f)).tan() })
+        (
+            Seg {
+                a: self.a,
+                b: m,
+                bulge: (q * f).tan(),
+            },
+            Seg {
+                a: m,
+                b: self.b,
+                bulge: (q * (1.0 - f)).tan(),
+            },
+        )
     }
 
     /// Unit direction of travel at the start (f = 0) or the end (f = 1).
@@ -88,12 +105,24 @@ impl Seg {
 
 /// Moves of a polyline (with the closing move when closed), tiny ones dropped.
 fn segs(p: &Polyline<f64>) -> Vec<Seg> {
-    p.iter_segments().map(|(v1, v2)| Seg { a: (v1.x, v1.y), b: (v2.x, v2.y), bulge: v1.bulge }).filter(|s| dist(s.a, s.b) > 1e-9).collect()
+    p.iter_segments()
+        .map(|(v1, v2)| Seg {
+            a: (v1.x, v1.y),
+            b: (v2.x, v2.y),
+            bulge: v1.bulge,
+        })
+        .filter(|s| dist(s.a, s.b) > 1e-9)
+        .collect()
 }
 
 /// Closed path starting in the middle of its longest straight move (not in a corner).
 fn start_mid_longest_line(s: Vec<Seg>) -> Vec<Seg> {
-    let best = s.iter().enumerate().filter(|(_, g)| !g.is_arc()).max_by(|a, b| a.1.len().total_cmp(&b.1.len())).map(|(i, _)| i);
+    let best = s
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| !g.is_arc())
+        .max_by(|a, b| a.1.len().total_cmp(&b.1.len()))
+        .map(|(i, _)| i);
     let Some(i) = best else { return s };
     let (h1, h2) = s[i].split(0.5);
     let mut out = vec![h2];
@@ -116,7 +145,10 @@ fn offset(p: &Polyline<f64>, d: f64, outward: bool, ccw: bool) -> Vec<Polyline<f
     // positive offset = to the left of the direction of travel = inside of a counterclockwise loop
     let left_is_inside = p.orientation() == PlineOrientation::CounterClockwise;
     let sign = if left_is_inside != outward { 1.0 } else { -1.0 };
-    p.parallel_offset(sign * d).iter().map(|q| oriented(q, ccw)).collect()
+    p.parallel_offset(sign * d)
+        .iter()
+        .map(|q| oriented(q, ccw))
+        .collect()
 }
 
 /// Z along a path: knots (path length, Z arriving, Z leaving), straight between knots.
@@ -126,7 +158,11 @@ fn z_at(k: &Knots, s: f64, z: f64) -> f64 {
     let mut prev = (0.0, z);
     for &(ks, zl, zr) in k {
         if s <= ks {
-            return if ks - prev.0 < 1e-12 { zl } else { prev.1 + (zl - prev.1) * (s - prev.0) / (ks - prev.0) };
+            return if ks - prev.0 < 1e-12 {
+                zl
+            } else {
+                prev.1 + (zl - prev.1) * (s - prev.0) / (ks - prev.0)
+            };
         }
         prev = (ks, zr);
     }
@@ -149,12 +185,19 @@ fn envelope(profiles: &[(Knots, f64)], end: f64) -> Knots {
         v.sort_by(f64::total_cmp);
         v.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
     };
-    let mut ss: Vec<f64> = profiles.iter().flat_map(|(k, _)| k.iter().map(|q| q.0)).chain([0.0, end]).collect();
+    let mut ss: Vec<f64> = profiles
+        .iter()
+        .flat_map(|(k, _)| k.iter().map(|q| q.0))
+        .chain([0.0, end])
+        .collect();
     dedup(&mut ss);
     // between two knots every profile is straight: add where two of them cross
     let mut cross = vec![];
     for w in ss.windows(2) {
-        let v: Vec<(f64, f64)> = profiles.iter().map(|(k, z)| (z_lr(k, w[0], *z).1, z_lr(k, w[1], *z).0)).collect();
+        let v: Vec<(f64, f64)> = profiles
+            .iter()
+            .map(|(k, z)| (z_lr(k, w[0], *z).1, z_lr(k, w[1], *z).0))
+            .collect();
         for i in 0..v.len() {
             for j in i + 1..v.len() {
                 let (da, db) = (v[i].0 - v[j].0, v[i].1 - v[j].1);
@@ -166,13 +209,20 @@ fn envelope(profiles: &[(Knots, f64)], end: f64) -> Knots {
     }
     ss.extend(cross);
     dedup(&mut ss);
-    let top = |s: f64| profiles.iter().map(|(k, z)| z_lr(k, s, *z)).fold((f64::MIN, f64::MIN), |m, v| (m.0.max(v.0), m.1.max(v.1)));
+    let top = |s: f64| {
+        profiles
+            .iter()
+            .map(|(k, z)| z_lr(k, s, *z))
+            .fold((f64::MIN, f64::MIN), |m, v| (m.0.max(v.0), m.1.max(v.1)))
+    };
     let all: Knots = ss.iter().map(|&s| (s, top(s).0, top(s).1)).collect();
     // keep the knots that change something: a step, or a bend
     let mut out: Knots = Vec::new();
     for (i, &(s, zl, zr)) in all.iter().enumerate() {
         let bend = match (out.last(), all.get(i + 1)) {
-            (Some(&(s0, _, z0)), Some(&(s1, z1, _))) => (z0 + (z1 - z0) * (s - s0) / (s1 - s0) - zl).abs() > 1e-9,
+            (Some(&(s0, _, z0)), Some(&(s1, z1, _))) => {
+                (z0 + (z1 - z0) * (s - s0) / (s1 - s0) - zl).abs() > 1e-9
+            }
             _ => true,
         };
         if bend || (zr - zl).abs() > 1e-9 {
@@ -194,7 +244,15 @@ fn write_path(o: &mut Out, c: &Common, path: &[Seg], z: f64, knots: &Knots) {
         let full_circle = o.num(g.b.0) == o.num(o.pos[0]) && o.num(g.b.1) == o.num(o.pos[1]);
         if g.is_arc() && !full_circle {
             let cc = g.center();
-            o.arc(g.bulge > 0.0, g.b.0, g.b.1, Some(zend), cc.0 - g.a.0, cc.1 - g.a.1, c.feed);
+            o.arc(
+                g.bulge > 0.0,
+                g.b.0,
+                g.b.1,
+                Some(zend),
+                cc.0 - g.a.0,
+                cc.1 - g.a.1,
+                c.feed,
+            );
         } else {
             o.g1(Some(g.b.0), Some(g.b.1), Some(zend), c.feed);
         }
@@ -256,12 +314,25 @@ fn place_tabs(path: &[Seg], n: u32, keep: f64, spacing: f64, r: f64) -> (Vec<f64
     let step = total / 4000.0;
     // evenly spaced, the whole set turned to be as far as possible from the corners
     let gap = total / n as f64;
-    let worst = |phase: f64| (0..n).flat_map(|k| cs.iter().map(move |c| (k, c))).map(|(k, c)| cyc(phase + k as f64 * gap, *c)).fold(f64::MAX, f64::min);
-    let phase = (0..200).map(|j| j as f64 * gap / 200.0).max_by(|a, b| worst(*a).total_cmp(&worst(*b))).unwrap_or(0.0);
+    let worst = |phase: f64| {
+        (0..n)
+            .flat_map(|k| cs.iter().map(move |c| (k, c)))
+            .map(|(k, c)| cyc(phase + k as f64 * gap, *c))
+            .fold(f64::MAX, f64::min)
+    };
+    let phase = (0..200)
+        .map(|j| j as f64 * gap / 200.0)
+        .max_by(|a, b| worst(*a).total_cmp(&worst(*b)))
+        .unwrap_or(0.0);
     for k in 0..n {
         let want = phase + k as f64 * gap;
-        let ok = |s: f64, placed: &[f64]| cs.iter().all(|c| cyc(s, *c) >= keep) && placed.iter().all(|p| cyc(s, *p) >= spacing);
-        let found = (0..2000).flat_map(|j| [want + j as f64 * step, want - j as f64 * step]).map(|s| s.rem_euclid(total)).find(|s| ok(*s, &placed));
+        let ok = |s: f64, placed: &[f64]| {
+            cs.iter().all(|c| cyc(s, *c) >= keep) && placed.iter().all(|p| cyc(s, *p) >= spacing)
+        };
+        let found = (0..2000)
+            .flat_map(|j| [want + j as f64 * step, want - j as f64 * step])
+            .map(|s| s.rem_euclid(total))
+            .find(|s| ok(*s, &placed));
         match found {
             Some(s) => placed.push(s),
             None => missing.push(k + 1),
@@ -275,7 +346,13 @@ fn place_tabs(path: &[Seg], n: u32, keep: f64, spacing: f64, r: f64) -> (Vec<f64
 /// its end, on the scrap side (left of the travel when `left`), of radius `lr` (#55), or
 /// smaller when that does not fit (the tool of radius r on the arc would come closer
 /// than r to one of the `walls`). None when even a quarter of lr does not fit.
-fn leads(path: &[Seg], r: f64, lr: f64, left: bool, walls: &[&Polyline<f64>]) -> Option<(Seg, Seg)> {
+fn leads(
+    path: &[Seg],
+    r: f64,
+    lr: f64,
+    left: bool,
+    walls: &[&Polyline<f64>],
+) -> Option<(Seg, Seg)> {
     let (first, last) = (path.first()?, path.last()?);
     let side = |t: P| if left { (-t.1, t.0) } else { (t.1, -t.0) };
     let bulge = if left { 1.0 } else { -1.0 } * (std::f64::consts::PI / 8.0).tan();
@@ -283,18 +360,32 @@ fn leads(path: &[Seg], r: f64, lr: f64, left: bool, walls: &[&Polyline<f64>]) ->
         (0..=16).all(|j| {
             let q = g.at(j as f64 / 16.0);
             let v = cavalier_contours::core::math::Vector2::new(q.0, q.1);
-            walls.iter().all(|w| w.closest_point(v, 1e-9).is_none_or(|cp| cp.distance >= r * (1.0 - 1e-6) - 1e-9))
+            walls.iter().all(|w| {
+                w.closest_point(v, 1e-9)
+                    .is_none_or(|cp| cp.distance >= r * (1.0 - 1e-6) - 1e-9)
+            })
         })
     };
-    [1.0, 0.5, 0.25].into_iter().map(|k| k * lr).find_map(|rho| {
-        let (t, n) = (first.tangent(0.0), side(first.tangent(0.0)));
-        let p = first.a;
-        let lin = Seg { a: (p.0 + rho * (n.0 - t.0), p.1 + rho * (n.1 - t.1)), b: p, bulge };
-        let (t, n) = (last.tangent(1.0), side(last.tangent(1.0)));
-        let q = last.b;
-        let lout = Seg { a: q, b: (q.0 + rho * (n.0 + t.0), q.1 + rho * (n.1 + t.1)), bulge };
-        (fits(&lin) && fits(&lout)).then_some((lin, lout))
-    })
+    [1.0, 0.5, 0.25]
+        .into_iter()
+        .map(|k| k * lr)
+        .find_map(|rho| {
+            let (t, n) = (first.tangent(0.0), side(first.tangent(0.0)));
+            let p = first.a;
+            let lin = Seg {
+                a: (p.0 + rho * (n.0 - t.0), p.1 + rho * (n.1 - t.1)),
+                b: p,
+                bulge,
+            };
+            let (t, n) = (last.tangent(1.0), side(last.tangent(1.0)));
+            let q = last.b;
+            let lout = Seg {
+                a: q,
+                b: (q.0 + rho * (n.0 + t.0), q.1 + rho * (n.1 + t.1)),
+                bulge,
+            };
+            (fits(&lin) && fits(&lout)).then_some((lin, lout))
+        })
 }
 
 /// One contour to machine.
@@ -324,7 +415,9 @@ fn role_word(r: Role) -> &'static str {
 /// The contours of the drawing placed in program units (with the roles that machine
 /// something), and the box of the non-IGNORE ones once placed.
 pub fn placed(t: &Template, c: &Common, d: &Imported) -> (Vec<Polyline<f64>>, [f64; 4]) {
-    let Template::Import { anchor, x, y, .. } = *t else { return (vec![], [0.0; 4]) };
+    let Template::Import { anchor, x, y, .. } = *t else {
+        return (vec![], [0.0; 4]);
+    };
     let k = d.unit.mm() / if c.inch { 25.4 } else { 1.0 };
     let mut cs: Vec<Polyline<f64>> = d.drawing.contours.clone();
     let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
@@ -332,7 +425,12 @@ pub fn placed(t: &Template, c: &Common, d: &Imported) -> (Vec<Polyline<f64>>, [f
         p.scale_mut(k);
         if d.roles.get(i).is_some_and(|r| *r != Role::Ignore) {
             if let Some(e) = p.extents() {
-                bb = [bb[0].min(e.min_x), bb[1].min(e.min_y), bb[2].max(e.max_x), bb[3].max(e.max_y)];
+                bb = [
+                    bb[0].min(e.min_x),
+                    bb[1].min(e.min_y),
+                    bb[2].max(e.max_x),
+                    bb[3].max(e.max_y),
+                ];
             }
         }
     }
@@ -349,9 +447,24 @@ pub fn placed(t: &Template, c: &Common, d: &Imported) -> (Vec<Polyline<f64>>, [f
 
 /// Tab spacing rules: (keep-out around corners, minimum distance between tab centers).
 fn tab_rules(t: &Template, c: &Common) -> (f64, f64) {
-    let Template::Import { tab_w, tab_h, tab_shape, .. } = *t else { return (0.0, 0.0) };
-    let ramp = if tab_shape == TabShape::Trapezoid { tab_h } else { 0.0 };
-    (tab_w / 2.0 + c.tool_dia + ramp, tab_w + c.tool_dia + 2.0 * ramp)
+    let Template::Import {
+        tab_w,
+        tab_h,
+        tab_shape,
+        ..
+    } = *t
+    else {
+        return (0.0, 0.0);
+    };
+    let ramp = if tab_shape == TabShape::Trapezoid {
+        tab_h
+    } else {
+        0.0
+    };
+    (
+        tab_w / 2.0 + c.tool_dia + ramp,
+        tab_w + c.tool_dia + 2.0 * ramp,
+    )
 }
 
 /// Tabs wanted on contour i (#46): its own count, on closed OUTSIDE / INSIDE contours only.
@@ -394,16 +507,40 @@ pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
 }
 
 /// Toolpath body of an IMPORT template.
-pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common, d: Option<&Imported>) -> Result<(), String> {
-    let Template::Import { overlap, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } = *t else { return Ok(()) };
+pub(super) fn body(
+    o: &mut Out,
+    warn: &mut Vec<String>,
+    t: &Template,
+    c: &Common,
+    d: Option<&Imported>,
+) -> Result<(), String> {
+    let Template::Import {
+        overlap,
+        tab_w,
+        tab_h,
+        tab_shape,
+        on_line,
+        on_line_depth,
+        descent,
+        ..
+    } = *t
+    else {
+        return Ok(());
+    };
     let helix = descent == Descent::Helix;
-    let Some(d) = d else { return Err(tr("ouvre un fichier DXF ou SVG (OPEN FILE…)").into()) };
+    let Some(d) = d else {
+        return Err(tr("ouvre un fichier DXF ou SVG (OPEN FILE…)").into());
+    };
     let r = c.tool_dia / 2.0;
     let (cs, _) = placed(t, c, d);
     let role = |i: usize| d.roles.get(i).copied().unwrap_or(Role::Ignore);
     for (i, p) in cs.iter().enumerate() {
         if !p.is_closed() && !matches!(role(i), Role::OnLine | Role::Ignore) {
-            return Err(t!("contour {} ouvert : seulement ON LINE ou IGNORE", "contour {} is open: ON LINE or IGNORE only", i + 1));
+            return Err(t!(
+                "contour {} ouvert : seulement ON LINE ou IGNORE",
+                "contour {} is open: ON LINE or IGNORE only",
+                i + 1
+            ));
         }
     }
     let active = |i: usize| match role(i) {
@@ -412,7 +549,9 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         _ => true,
     };
     if !(0..cs.len()).any(active) {
-        return Err(tr("rien à usiner : tous les contours sont IGNORE (ou ON LINE décoché)").into());
+        return Err(
+            tr("rien à usiner : tous les contours sont IGNORE (ou ON LINE décoché)").into(),
+        );
     }
     let has = |want: Role| (0..cs.len()).any(|i| active(i) && role(i) == want);
     let tabbed = (0..cs.len()).any(|i| active(i) && cs[i].is_closed() && tab_count(d, i) > 0);
@@ -435,17 +574,35 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
     if has(Role::Pocket) && overlap < 30.0 {
         return Err(t!("POCKET : le recouvrement doit être d'au moins 30 % (sinon il reste de la matière dans les coins)", "POCKET: the overlap must be at least 30 % (otherwise material is left in the corners)"));
     }
-    let step = if has(Role::Pocket) { step_from_overlap(c.tool_dia, overlap)? } else { 0.0 };
+    let step = if has(Role::Pocket) {
+        step_from_overlap(c.tool_dia, overlap)?
+    } else {
+        0.0
+    };
 
     // islands: closed contours directly inside a pocket, left uncut (an IGNORE contour
     // is as if not drawn)
-    let closed: Vec<usize> = (0..cs.len()).filter(|i| cs[*i].is_closed() && role(*i) != Role::Ignore).collect();
-    let direct = |j: usize, i: usize| inside(&cs[j], &cs[i]) && !closed.iter().any(|&m| m != i && m != j && inside(&cs[j], &cs[m]) && inside(&cs[m], &cs[i]));
+    let closed: Vec<usize> = (0..cs.len())
+        .filter(|i| cs[*i].is_closed() && role(*i) != Role::Ignore)
+        .collect();
+    let direct = |j: usize, i: usize| {
+        inside(&cs[j], &cs[i])
+            && !closed
+                .iter()
+                .any(|&m| m != i && m != j && inside(&cs[j], &cs[m]) && inside(&cs[m], &cs[i]))
+    };
     // closed contours that touch or cross: the automatic roles may be wrong
     for (a, &i) in closed.iter().enumerate() {
         for &j in &closed[a + 1..] {
-            if cs[i].contains(&cs[j]) == cavalier_contours::polyline::PlineContainsResult::Intersected {
-                warn.push(t!("contours {} et {} se touchent ou se croisent : vérifier les rôles", "contours {} and {} touch or cross: check the roles", i + 1, j + 1));
+            if cs[i].contains(&cs[j])
+                == cavalier_contours::polyline::PlineContainsResult::Intersected
+            {
+                warn.push(t!(
+                    "contours {} et {} se touchent ou se croisent : vérifier les rôles",
+                    "contours {} and {} touch or cross: check the roles",
+                    i + 1,
+                    j + 1
+                ));
             }
         }
     }
@@ -454,11 +611,22 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         let v = cs[i].at(0);
         closed
             .iter()
-            .filter(|&&j| j != i && if cs[i].is_closed() { inside(&cs[i], &cs[j]) } else { cs[j].winding_number(cavalier_contours::core::math::Vector2::new(v.x, v.y)) != 0 })
+            .filter(|&&j| {
+                j != i
+                    && if cs[i].is_closed() {
+                        inside(&cs[i], &cs[j])
+                    } else {
+                        cs[j].winding_number(cavalier_contours::core::math::Vector2::new(v.x, v.y))
+                            != 0
+                    }
+            })
             .count()
     };
     let mut island = vec![false; cs.len()];
-    for &i in closed.iter().filter(|i| active(**i) && role(**i) == Role::Pocket) {
+    for &i in closed
+        .iter()
+        .filter(|i| active(**i) && role(**i) == Role::Pocket)
+    {
         for &j in &closed {
             if j != i && direct(j, i) {
                 island[j] = true;
@@ -472,11 +640,30 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
             continue;
         }
         let n = i + 1;
-        let too_big = || t!("contour {n} : outil trop gros (Ø {})", "contour {n}: tool too big (Ø {})", o.num(c.tool_dia));
+        let too_big = || {
+            t!(
+                "contour {n} : outil trop gros (Ø {})",
+                "contour {n}: tool too big (Ø {})",
+                o.num(c.tool_dia)
+            )
+        };
         let nest = nest(i);
         let tabs = tab_count(d, i);
-        let item = |role, loops, closed, depth| Item { n, nest, role, loops, closed, depth, tabs };
-        let no_path = || t!("contour {n} : aucun parcours possible (contour trop petit ou décalage impossible)", "contour {n}: no toolpath possible (contour too small or offset failed)");
+        let item = |role, loops, closed, depth| Item {
+            n,
+            nest,
+            role,
+            loops,
+            closed,
+            depth,
+            tabs,
+        };
+        let no_path = || {
+            t!(
+                "contour {n} : aucun parcours possible (contour trop petit ou décalage impossible)",
+                "contour {n}: no toolpath possible (contour too small or offset failed)"
+            )
+        };
         match role(i) {
             Role::Outside => {
                 let qs = offset(p, r, true, !c.climb);
@@ -484,7 +671,12 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
                     return Err(no_path());
                 }
                 for q in qs {
-                    items.push(item(Role::Outside, vec![start_mid_longest_line(segs(&q))], true, c.depth));
+                    items.push(item(
+                        Role::Outside,
+                        vec![start_mid_longest_line(segs(&q))],
+                        true,
+                        c.depth,
+                    ));
                 }
             }
             Role::Inside => {
@@ -493,26 +685,47 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
                     return Err(too_big());
                 }
                 if qs.len() > 1 {
-                    warn.push(t!("contour {n} : passage étroit, usiné en {} morceaux", "contour {n}: narrow passage, machined in {} pieces", qs.len()));
+                    warn.push(t!(
+                        "contour {n} : passage étroit, usiné en {} morceaux",
+                        "contour {n}: narrow passage, machined in {} pieces",
+                        qs.len()
+                    ));
                 }
                 for q in qs {
-                    items.push(item(Role::Inside, vec![start_mid_longest_line(segs(&q))], true, c.depth));
+                    items.push(item(
+                        Role::Inside,
+                        vec![start_mid_longest_line(segs(&q))],
+                        true,
+                        c.depth,
+                    ));
                 }
             }
             Role::OnLine => {
                 let s = segs(p);
-                let s = if p.is_closed() { start_mid_longest_line(s) } else { s };
+                let s = if p.is_closed() {
+                    start_mid_longest_line(s)
+                } else {
+                    s
+                };
                 items.push(item(Role::OnLine, vec![s], p.is_closed(), on_line_depth));
             }
             Role::Pocket => {
                 let mut plines = vec![oriented(p, true)];
-                plines.extend(closed.iter().filter(|&&j| island[j] && direct(j, i)).map(|&j| oriented(&cs[j], false)));
+                plines.extend(
+                    closed
+                        .iter()
+                        .filter(|&&j| island[j] && direct(j, i))
+                        .map(|&j| oriented(&cs[j], false)),
+                );
                 let shape = Shape::from_plines(plines);
                 let opts = ShapeOffsetOptions::default();
                 // (outer loops, loops around islands) at an offset
                 let ring = |dd: f64| -> (Vec<Polyline<f64>>, Vec<Polyline<f64>>) {
                     let s = shape.parallel_offset(dd, &opts);
-                    (s.ccw_plines.into_iter().map(|ip| ip.polyline).collect(), s.cw_plines.into_iter().map(|ip| ip.polyline).collect())
+                    (
+                        s.ccw_plines.into_iter().map(|ip| ip.polyline).collect(),
+                        s.cw_plines.into_iter().map(|ip| ip.polyline).collect(),
+                    )
                 };
                 let mut rings: Vec<(f64, Polyline<f64>)> = Vec::new();
                 let mut dd = r;
@@ -536,7 +749,10 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
                     }
                     dd += step;
                     if dd > r + 2000.0 * step {
-                        return Err(t!("contour {n} : poche trop grande pour cet outil (trop d'anneaux)", "contour {n}: pocket too large for this tool (too many rings)"));
+                        return Err(t!(
+                            "contour {n} : poche trop grande pour cet outil (trop d'anneaux)",
+                            "contour {n}: pocket too large for this tool (too many rings)"
+                        ));
                     }
                 }
                 // from the middle to the wall
@@ -556,7 +772,9 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
             }
             Role::Ignore => {}
         }
-        if items.last().is_some_and(|it| it.n == n && (it.loops.is_empty() || it.loops.iter().any(|l| l.is_empty()))) {
+        if items.last().is_some_and(|it| {
+            it.n == n && (it.loops.is_empty() || it.loops.iter().any(|l| l.is_empty()))
+        }) {
             return Err(no_path());
         }
     }
@@ -570,14 +788,25 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
     // order: the deepest first (a part drawn in a hole before that hole), at the same
     // depth inside work before the outside; nearest start first in each group
     let mut at: P = (0.0, 0.0);
-    let mut keys: Vec<(std::cmp::Reverse<usize>, bool)> = items.iter().map(|it| (std::cmp::Reverse(it.nest), it.role == Role::Outside)).collect();
+    let mut keys: Vec<(std::cmp::Reverse<usize>, bool)> = items
+        .iter()
+        .map(|it| (std::cmp::Reverse(it.nest), it.role == Role::Outside))
+        .collect();
     keys.sort();
     keys.dedup();
     let mut order: Vec<Item> = Vec::new();
     for key in keys {
-        let mut group: Vec<Item> = items.extract_if(.., |it| (std::cmp::Reverse(it.nest), it.role == Role::Outside) == key).collect();
+        let mut group: Vec<Item> = items
+            .extract_if(.., |it| {
+                (std::cmp::Reverse(it.nest), it.role == Role::Outside) == key
+            })
+            .collect();
         while !group.is_empty() {
-            let k = (0..group.len()).min_by(|a, b| dist(at, group[*a].loops[0][0].a).total_cmp(&dist(at, group[*b].loops[0][0].a))).unwrap_or(0);
+            let k = (0..group.len())
+                .min_by(|a, b| {
+                    dist(at, group[*a].loops[0][0].a).total_cmp(&dist(at, group[*b].loops[0][0].a))
+                })
+                .unwrap_or(0);
             let it = group.remove(k);
             at = it.loops.last().and_then(|l| l.last()).map_or(at, |s| s.b);
             order.push(it);
@@ -593,7 +822,11 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         let lead = if c.lead && !helix && matches!(it.role, Role::Outside | Role::Inside) {
             let l = leads(&it.loops[0], r, c.lead_radius(), c.climb, &walls);
             if l.is_none() {
-                warn.push(t!("contour {} : pas de place pour l'arc d'entrée, plongée sur le contour", "contour {}: no room for the lead-in arc, plunge on the contour", it.n));
+                warn.push(t!(
+                    "contour {} : pas de place pour l'arc d'entrée, plongée sur le contour",
+                    "contour {}: no room for the lead-in arc, plunge on the contour",
+                    it.n
+                ));
             }
             l
         } else {
@@ -634,11 +867,19 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
         let centers = if it.tabs > 0 && matches!(it.role, Role::Outside | Role::Inside) {
             let total: f64 = path.iter().map(Seg::len).sum();
             if it.tabs as f64 * spacing > total {
-                return Err(t!("contour {} : trop d'attaches pour sa longueur", "contour {}: too many tabs for its length", it.n));
+                return Err(t!(
+                    "contour {} : trop d'attaches pour sa longueur",
+                    "contour {}: too many tabs for its length",
+                    it.n
+                ));
             }
             let (cs, missing) = place_tabs(path, it.tabs, keep, spacing, r);
             for k in missing {
-                warn.push(t!("contour {} : attache {k} impossible (trop près des coins)", "contour {}: tab {k} impossible (too close to the corners)", it.n));
+                warn.push(t!(
+                    "contour {} : attache {k} impossible (trop près des coins)",
+                    "contour {}: tab {k} impossible (too close to the corners)",
+                    it.n
+                ));
             }
             cs
         } else {
@@ -653,7 +894,10 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
             let turn: f64 = path.iter().map(Seg::len).sum();
             let end = (n + 1) as f64 * turn;
             let low = -1e9;
-            let mut profiles: Vec<(Knots, f64)> = vec![(vec![(0.0, 0.0, 0.0), (n as f64 * turn, -it.depth, -it.depth)], 0.0)];
+            let mut profiles: Vec<(Knots, f64)> = vec![(
+                vec![(0.0, 0.0, 0.0), (n as f64 * turn, -it.depth, -it.depth)],
+                0.0,
+            )];
             for k in 0..=n {
                 for &sc in &centers {
                     let (a, b) = (k as f64 * turn + sc - half, k as f64 * turn + sc + half);
@@ -661,7 +905,15 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
                         TabShape::Rect => (vec![(a, low, ztab), (b, ztab, low)], low),
                         TabShape::Trapezoid => {
                             let rise = ztab + it.depth;
-                            (vec![(a - rise, low, ztab - rise), (a, ztab, ztab), (b, ztab, ztab), (b + rise, ztab - rise, low)], low)
+                            (
+                                vec![
+                                    (a - rise, low, ztab - rise),
+                                    (a, ztab, ztab),
+                                    (b, ztab, ztab),
+                                    (b + rise, ztab - rise, low),
+                                ],
+                                low,
+                            )
                         }
                     });
                 }
@@ -687,7 +939,12 @@ pub(super) fn body(o: &mut Out, warn: &mut Vec<String>, t: &Template, c: &Common
                         TabShape::Rect => knots.extend([(a, z, ztab), (b, ztab, z)]),
                         TabShape::Trapezoid => {
                             let rise = ztab - z;
-                            knots.extend([(a - rise, z, z), (a, ztab, ztab), (b, ztab, ztab), (b + rise, z, z)]);
+                            knots.extend([
+                                (a - rise, z, z),
+                                (a, ztab, ztab),
+                                (b, ztab, ztab),
+                                (b + rise, z, z),
+                            ]);
                         }
                     }
                 }
@@ -729,10 +986,12 @@ mod tests {
     #[test]
     fn attaches_sur_cercle_a_facettes() {
         let n = 33;
-        let circle: Vec<P> = (0..n).map(|k| {
-            let a = k as f64 * std::f64::consts::TAU / n as f64;
-            (60.0 * a.cos(), 60.0 * a.sin())
-        }).collect();
+        let circle: Vec<P> = (0..n)
+            .map(|k| {
+                let a = k as f64 * std::f64::consts::TAU / n as f64;
+                (60.0 * a.cos(), 60.0 * a.sin())
+            })
+            .collect();
         let path = poly(&circle);
         let (placed, missing) = place_tabs(&path, 2, 9.85, 13.7, 3.175);
         assert!(missing.is_empty(), "tabs missing {missing:?}");

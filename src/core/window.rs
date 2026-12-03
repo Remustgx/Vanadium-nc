@@ -12,7 +12,11 @@ pub struct RxWindow<K> {
 
 impl<K: Clone> RxWindow<K> {
     pub fn new(size: usize) -> Self {
-        Self { size, q: VecDeque::new(), used: 0 }
+        Self {
+            size,
+            q: VecDeque::new(),
+            used: 0,
+        }
     }
 
     pub fn set_size(&mut self, size: usize) {
@@ -83,7 +87,9 @@ mod tests {
 
     #[test]
     fn streaming_128_et_1024() {
-        let lines: Vec<String> = (0..100).map(|i| format!("G1X{:07.3}Y{:07.3}F1200", i as f64, -(i as f64))).collect();
+        let lines: Vec<String> = (0..100)
+            .map(|i| format!("G1X{:07.3}Y{:07.3}F1200", i as f64, -(i as f64)))
+            .collect();
         let n = lines[0].len() + 1; // 27 bytes
         assert_eq!(burst(128, &lines), 127 / n);
         assert_eq!(burst(1024, &lines), 1023 / n);

@@ -17,13 +17,13 @@ mod keys;
 mod link;
 mod protocol;
 mod report;
-mod update;
 mod routines;
 mod shop;
 mod sim;
 mod theme;
 mod touch;
 mod ui;
+mod update;
 mod vps;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -34,7 +34,10 @@ fn main() -> eframe::Result<()> {
     // capture mode: every screen x axes x resolution into PNG files, then quit
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--capture") {
-        let dir = args.get(i + 1).cloned().unwrap_or_else(|| "captures".into());
+        let dir = args
+            .get(i + 1)
+            .cloned()
+            .unwrap_or_else(|| "captures".into());
         match ui::shots::run(std::path::Path::new(&dir)) {
             Ok(r) => println!("{r}\nImages dans {dir}"),
             Err(e) => eprintln!("capture : {e}"),
@@ -46,10 +49,15 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([1024.0, 600.0])
         .with_title("VANADIUM NC")
         .with_app_id("vanadium-nc");
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/vanadium-icone-sombre.png")) {
+    if let Ok(icon) =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/vanadium-icone-sombre.png"))
+    {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
     eframe::run_native(
         "VANADIUM NC",
         options,
@@ -81,7 +89,10 @@ fn main() {
                 }),
             )
             .await;
-        if let Some(l) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("loading")) {
+        if let Some(l) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("loading"))
+        {
             l.remove();
         }
         if let Err(e) = res {

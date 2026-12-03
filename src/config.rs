@@ -53,8 +53,8 @@ pub struct Settings {
     pub pause_dwell: f64,
     /// DRY RUN: last Z offset above the work zero (mm) (#31).
     pub dry_z: f64,
-    pub tc_pos: [f64; 3], // tool change position (machine, mm)
-    pub safe_z: f64,      // safe machine Z (G53) for restarts
+    pub tc_pos: [f64; 3],   // tool change position (machine, mm)
+    pub safe_z: f64,        // safe machine Z (G53) for restarts
     pub z_ref: Option<f64>, // reference machine Z for TOOL OFFSET MEASURE
     pub env_min: [f64; 3],
     pub env_max: [f64; 3],
@@ -188,7 +188,14 @@ impl Tool {
 }
 
 /// Materials offered in the TOOL table.
-pub const TOOL_MATERIALS: [&str; 6] = ["Carbure", "Carbure revêtu", "HSS", "HSS-Co (cobalt)", "Diamant (PCD)", "Autre"];
+pub const TOOL_MATERIALS: [&str; 6] = [
+    "Carbure",
+    "Carbure revêtu",
+    "HSS",
+    "HSS-Co (cobalt)",
+    "Diamant (PCD)",
+    "Autre",
+];
 
 /// Default programs folder: ~/grbl-programmes
 pub fn default_prog_dir() -> String {
@@ -197,7 +204,10 @@ pub fn default_prog_dir() -> String {
 
 /// Home folder: HOME (Linux, macOS) or USERPROFILE (Windows).
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn dir() -> PathBuf {
@@ -225,20 +235,45 @@ impl Settings {
             self.last_dir, self.current_tool, p.tip_d, p.fast, p.slow, p.dist, p.backoff, p.clear,
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
-        s += &format!("prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n", self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right);
-        s += &format!("handle_stop_ms={}\nm6_native={}\ndata_dir={}\n", self.handle_stop_ms, self.m6_native, self.data_dir);
-        s += &format!("warmup_on={}\nwarmup_after_h={}\nwarmup_step_min={}\n", self.warmup_on, self.warmup_after_h, self.warmup_step_min);
-        s += &format!("pause_clear={}\npause_slow={}\npause_dwell={}\ndry_z={}\n", self.pause_clear, self.pause_slow, self.pause_dwell, self.dry_z);
+        s += &format!(
+            "prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n",
+            self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right
+        );
+        s += &format!(
+            "handle_stop_ms={}\nm6_native={}\ndata_dir={}\n",
+            self.handle_stop_ms, self.m6_native, self.data_dir
+        );
+        s += &format!(
+            "warmup_on={}\nwarmup_after_h={}\nwarmup_step_min={}\n",
+            self.warmup_on, self.warmup_after_h, self.warmup_step_min
+        );
+        s += &format!(
+            "pause_clear={}\npause_slow={}\npause_dwell={}\ndry_z={}\n",
+            self.pause_clear, self.pause_slow, self.pause_dwell, self.dry_z
+        );
         s += &format!("power_up={}\nport={}\nbaud={}\ntcp_addr={}\nenv_auto={}\nspindle_auto={}\nspindle_min={}\nspindle_max={}\n", self.power_up, self.port, self.baud, self.tcp_addr, self.env_auto, self.spindle_auto, self.spindle_min, self.spindle_max);
         let b3 = |v: &[bool; 3]| format!("{},{},{}", v[0], v[1], v[2]);
-        s += &format!("rot_cont={}\nrot_min={}\nrot_max={}\npx_per_mm={}\n", b3(&self.rot_cont), f3(&self.rot_min), f3(&self.rot_max), self.px_per_mm);
-        s += &format!("serial={}\nseen_version={}\n", self.serial, self.seen_version);
+        s += &format!(
+            "rot_cont={}\nrot_min={}\nrot_max={}\npx_per_mm={}\n",
+            b3(&self.rot_cont),
+            f3(&self.rot_min),
+            f3(&self.rot_max),
+            self.px_per_mm
+        );
+        s += &format!(
+            "serial={}\nseen_version={}\n",
+            self.serial, self.seen_version
+        );
         s += &self.keys.to_text();
         s
     }
 
     pub fn from_text(t: &str) -> Self {
-        let m: HashMap<&str, &str> = t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
+        let m: HashMap<&str, &str> = t
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .collect();
         let d = Self::default();
         let f = |k: &str, def: f64| m.get(k).and_then(|v| v.parse().ok()).unwrap_or(def);
         let v3 = |k: &str, def: [f64; 3]| m.get(k).and_then(|v| p3(v)).unwrap_or(def);
@@ -252,14 +287,20 @@ impl Settings {
             pause_clear: f("pause_clear", d.pause_clear).max(0.0),
             pause_slow: f("pause_slow", d.pause_slow).max(1.0),
             pause_dwell: f("pause_dwell", d.pause_dwell).max(0.0),
-            dry_z: Some(f("dry_z", d.dry_z)).filter(|v| *v > 0.0).unwrap_or(d.dry_z),
+            dry_z: Some(f("dry_z", d.dry_z))
+                .filter(|v| *v > 0.0)
+                .unwrap_or(d.dry_z),
             tc_pos: v3("tc_pos", d.tc_pos),
             safe_z: f("safe_z", d.safe_z),
             z_ref: m.get("z_ref").and_then(|v| v.parse().ok()),
             env_min: v3("env_min", d.env_min),
             rot_cont: m
                 .get("rot_cont")
-                .map(|v| v.split(',').map(|x| x.trim() != "false").collect::<Vec<_>>())
+                .map(|v| {
+                    v.split(',')
+                        .map(|x| x.trim() != "false")
+                        .collect::<Vec<_>>()
+                })
                 .filter(|v| v.len() == 3)
                 .map_or(d.rot_cont, |v| [v[0], v[1], v[2]]),
             rot_min: v3("rot_min", d.rot_min),
@@ -270,13 +311,23 @@ impl Settings {
             rpm: f("rpm", d.rpm),
             restart_clear: f("restart_clear", d.restart_clear),
             parts: m.get("parts").and_then(|v| v.parse().ok()).unwrap_or(0),
-            last_dir: m.get("last_dir").map(|v| v.to_string()).unwrap_or(d.last_dir),
-            current_tool: m.get("current_tool").and_then(|v| v.parse().ok()).unwrap_or(0),
+            last_dir: m
+                .get("last_dir")
+                .map(|v| v.to_string())
+                .unwrap_or(d.last_dir),
+            current_tool: m
+                .get("current_tool")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             m6_native: m.get("m6_native").is_some_and(|v| *v == "true"),
             data_dir: m.get("data_dir").map(|v| v.to_string()).unwrap_or_default(),
             // older files: warmup_after_h=0 meant "never" (#51)
-            warmup_on: m.get("warmup_on").map_or(f("warmup_after_h", 1.0) > 0.0, |v| *v != "false"),
-            warmup_after_h: Some(f("warmup_after_h", d.warmup_after_h)).filter(|h| *h > 0.0).unwrap_or(d.warmup_after_h),
+            warmup_on: m
+                .get("warmup_on")
+                .map_or(f("warmup_after_h", 1.0) > 0.0, |v| *v != "false"),
+            warmup_after_h: Some(f("warmup_after_h", d.warmup_after_h))
+                .filter(|h| *h > 0.0)
+                .unwrap_or(d.warmup_after_h),
             warmup_step_min: f("warmup_step_min", d.warmup_step_min).max(0.05),
             english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
@@ -289,10 +340,24 @@ impl Settings {
             spindle_auto: m.get("spindle_auto").map(|v| *v != "false").unwrap_or(true),
             spindle_min: f("spindle_min", d.spindle_min),
             spindle_max: f("spindle_max", d.spindle_max),
-            serial: m.get("serial").and_then(|v| v.parse().ok()).unwrap_or(d.serial),
-            seen_version: m.get("seen_version").map(|v| v.to_string()).unwrap_or_default(),
-            tcp_addr: m.get("tcp_addr").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or_else(|| "192.168.5.1:23".into()),
-            prog_dir: m.get("prog_dir").filter(|v| !v.is_empty()).map(|v| v.to_string()).unwrap_or(d.prog_dir.clone()),
+            serial: m
+                .get("serial")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d.serial),
+            seen_version: m
+                .get("seen_version")
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+            tcp_addr: m
+                .get("tcp_addr")
+                .filter(|v| !v.is_empty())
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "192.168.5.1:23".into()),
+            prog_dir: m
+                .get("prog_dir")
+                .filter(|v| !v.is_empty())
+                .map(|v| v.to_string())
+                .unwrap_or(d.prog_dir.clone()),
             probe: ProbeParams {
                 tip_d: f("p_tip_d", dp.tip_d),
                 fast: f("p_fast", dp.fast),
@@ -312,9 +377,36 @@ impl Settings {
 
 pub fn default_tools() -> Vec<Tool> {
     vec![
-        Tool { num: 1, desc: "Fraise 1/4 po".into(), dia: 6.35, h: 0.0, flutes: 2, material: "Carbure".into(), dia_wear: 0.0, h_wear: 0.0 },
-        Tool { num: 2, desc: "Fraise 1/8 po".into(), dia: 3.175, h: 0.0, flutes: 2, material: "Carbure".into(), dia_wear: 0.0, h_wear: 0.0 },
-        Tool { num: 3, desc: "Foret à centrer 90°".into(), dia: 6.0, h: 0.0, flutes: 2, material: "HSS".into(), dia_wear: 0.0, h_wear: 0.0 },
+        Tool {
+            num: 1,
+            desc: "Fraise 1/4 po".into(),
+            dia: 6.35,
+            h: 0.0,
+            flutes: 2,
+            material: "Carbure".into(),
+            dia_wear: 0.0,
+            h_wear: 0.0,
+        },
+        Tool {
+            num: 2,
+            desc: "Fraise 1/8 po".into(),
+            dia: 3.175,
+            h: 0.0,
+            flutes: 2,
+            material: "Carbure".into(),
+            dia_wear: 0.0,
+            h_wear: 0.0,
+        },
+        Tool {
+            num: 3,
+            desc: "Foret à centrer 90°".into(),
+            dia: 6.0,
+            h: 0.0,
+            flutes: 2,
+            material: "HSS".into(),
+            dia_wear: 0.0,
+            h_wear: 0.0,
+        },
     ]
 }
 
@@ -323,7 +415,19 @@ pub fn tools_to_text(tools: &[Tool]) -> String {
     let clean = |t: &str| t.replace([';', '\n'], " ");
     tools
         .iter()
-        .map(|t| format!("{};{};{};{};{};{};{};{}\n", t.num, t.dia, t.h, t.flutes, clean(&t.material), t.dia_wear, t.h_wear, clean(&t.desc)))
+        .map(|t| {
+            format!(
+                "{};{};{};{};{};{};{};{}\n",
+                t.num,
+                t.dia,
+                t.h,
+                t.flutes,
+                clean(&t.material),
+                t.dia_wear,
+                t.h_wear,
+                clean(&t.desc)
+            )
+        })
         .collect()
 }
 
@@ -338,15 +442,40 @@ pub fn tools_from_text(t: &str) -> Vec<Tool> {
             let h = f.get(2)?.trim().parse().ok()?;
             let new_fmt = f.len() >= 6 && f[3].trim().parse::<u32>().is_ok();
             // the description never has a ';': 8 fields = with the wear (#32)
-            let wear = (f.len() == 8).then(|| Some((f[5].trim().parse::<f64>().ok()?, f[6].trim().parse::<f64>().ok()?))).flatten();
+            let wear = (f.len() == 8)
+                .then(|| {
+                    Some((
+                        f[5].trim().parse::<f64>().ok()?,
+                        f[6].trim().parse::<f64>().ok()?,
+                    ))
+                })
+                .flatten();
             Some(if new_fmt {
                 let (dia_wear, h_wear, desc) = match wear {
                     Some((d, w)) => (d, w, f[7].to_string()),
                     _ => (0.0, 0.0, f[5..].join(" ")),
                 };
-                Tool { num, dia, h, flutes: f[3].trim().parse().unwrap_or(2), material: f[4].trim().to_string(), desc, dia_wear, h_wear }
+                Tool {
+                    num,
+                    dia,
+                    h,
+                    flutes: f[3].trim().parse().unwrap_or(2),
+                    material: f[4].trim().to_string(),
+                    desc,
+                    dia_wear,
+                    h_wear,
+                }
             } else {
-                Tool { num, dia, h, flutes: 2, material: "Carbure".into(), desc: f.get(3..).map(|r| r.join(" ")).unwrap_or_default(), dia_wear: 0.0, h_wear: 0.0 }
+                Tool {
+                    num,
+                    dia,
+                    h,
+                    flutes: 2,
+                    material: "Carbure".into(),
+                    desc: f.get(3..).map(|r| r.join(" ")).unwrap_or_default(),
+                    dia_wear: 0.0,
+                    h_wear: 0.0,
+                }
             })
         })
         .collect()
@@ -359,7 +488,9 @@ pub fn snapshot(s: &Settings, tools: &[Tool]) -> String {
 
 pub fn load() -> (Settings, Vec<Tool>) {
     let d = dir();
-    let s = std::fs::read_to_string(d.join("settings.txt")).map(|t| Settings::from_text(&t)).unwrap_or_default();
+    let s = std::fs::read_to_string(d.join("settings.txt"))
+        .map(|t| Settings::from_text(&t))
+        .unwrap_or_default();
     let tools = std::fs::read_to_string(d.join("tools.txt"))
         .map(|t| tools_from_text(&t))
         .ok()
@@ -391,10 +522,14 @@ pub fn save_macro(name: &str, text: &str) -> std::io::Result<()> {
 pub fn load_user_macros() -> std::collections::BTreeMap<u32, crate::core::usermacro::UserMacro> {
     use crate::core::usermacro::{from_file, num_of_id};
     let mut out = std::collections::BTreeMap::new();
-    let Ok(rd) = std::fs::read_dir(dir().join("macros")) else { return out };
+    let Ok(rd) = std::fs::read_dir(dir().join("macros")) else {
+        return out;
+    };
     for e in rd.flatten() {
         let p = e.path();
-        let Some(n) = p.file_stem().and_then(|s| s.to_str()).and_then(num_of_id) else { continue };
+        let Some(n) = p.file_stem().and_then(|s| s.to_str()).and_then(num_of_id) else {
+            continue;
+        };
         if p.extension().is_some_and(|x| x == "nc") {
             if let Ok(t) = std::fs::read_to_string(&p) {
                 out.insert(n, from_file(n, &t));
@@ -433,7 +568,11 @@ mod tests {
         s.serial = 42;
         s.seen_version = "0.1.8".into();
         s.warmup_on = false;
-        s.keys.set(crate::keys::Action::CycleStart, 0, crate::keys::Combo::parse("Ctrl+Enter"));
+        s.keys.set(
+            crate::keys::Action::CycleStart,
+            0,
+            crate::keys::Combo::parse("Ctrl+Enter"),
+        );
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let t = default_tools();
         assert_eq!(tools_from_text(&tools_to_text(&t)), t);
@@ -444,7 +583,10 @@ mod tests {
     fn ancien_rechauffement_zero() {
         let s = Settings::from_text("warmup_after_h=0\nwarmup_step_min=2\n");
         assert!(!s.warmup_on);
-        assert!(s.warmup_after_h > 0.0, "back to the default delay for when it is turned on");
+        assert!(
+            s.warmup_after_h > 0.0,
+            "back to the default delay for when it is turned on"
+        );
         assert!(Settings::from_text("warmup_after_h=6\n").warmup_on);
         assert!(Settings::from_text("").warmup_on, "on by default");
     }
@@ -466,11 +608,17 @@ mod tests {
     #[test]
     fn usure_outils() {
         let v = tools_from_text("1;6;0.5;2;Carbure;Fraise 6\n");
-        assert_eq!((v[0].dia_wear, v[0].h_wear, v[0].desc.as_str()), (0.0, 0.0, "Fraise 6"));
+        assert_eq!(
+            (v[0].dia_wear, v[0].h_wear, v[0].desc.as_str()),
+            (0.0, 0.0, "Fraise 6")
+        );
         let mut t = v[0].clone();
         t.dia_wear = -0.05;
         t.h_wear = 0.02;
-        assert_eq!(tools_from_text(&tools_to_text(&[t.clone()])), vec![t.clone()]);
+        assert_eq!(
+            tools_from_text(&tools_to_text(&[t.clone()])),
+            vec![t.clone()]
+        );
         assert!((t.length() - 0.52).abs() < 1e-12);
         // description with numbers only: still the 6-field format
         let v = tools_from_text("2;3;0;2;HSS;12\n");

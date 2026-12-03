@@ -89,7 +89,17 @@ pub enum Anchor {
 
 impl Anchor {
     /// In the order of a 3 × 3 grid, top row first.
-    pub const ALL: [Anchor; 9] = [Anchor::UpperLeft, Anchor::Top, Anchor::UpperRight, Anchor::Left, Anchor::Center, Anchor::Right, Anchor::LowerLeft, Anchor::Bottom, Anchor::LowerRight];
+    pub const ALL: [Anchor; 9] = [
+        Anchor::UpperLeft,
+        Anchor::Top,
+        Anchor::UpperRight,
+        Anchor::Left,
+        Anchor::Center,
+        Anchor::Right,
+        Anchor::LowerLeft,
+        Anchor::Bottom,
+        Anchor::LowerRight,
+    ];
 
     /// Where the point is along X and Y (0, 0.5 or 1 of the length / width).
     pub fn frac(self) -> (f64, f64) {
@@ -152,29 +162,102 @@ pub enum Descent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
     /// Zigzag facing along X, from (x, y) over len × wid; stepover in %.
-    Face { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, overlap: f64, pattern: FacePattern },
+    Face {
+        anchor: Anchor,
+        x: f64,
+        y: f64,
+        len: f64,
+        wid: f64,
+        overlap: f64,
+        pattern: FacePattern,
+    },
     /// Rectangular pocket len (X) × wid (Y), corner radius, stepover in %.
-    RectPocket { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, corner_r: f64, overlap: f64 },
+    RectPocket {
+        anchor: Anchor,
+        x: f64,
+        y: f64,
+        len: f64,
+        wid: f64,
+        corner_r: f64,
+        overlap: f64,
+    },
     /// Circular pocket centered on (x, y), helical or plunge entry.
-    CircPocket { x: f64, y: f64, dia: f64, helix: bool, overlap: f64 },
+    CircPocket {
+        x: f64,
+        y: f64,
+        dia: f64,
+        helix: bool,
+        overlap: f64,
+    },
     /// Contour of a rectangle, tool inside or outside.
-    RectContour { anchor: Anchor, x: f64, y: f64, len: f64, wid: f64, corner_r: f64, side: Side },
+    RectContour {
+        anchor: Anchor,
+        x: f64,
+        y: f64,
+        len: f64,
+        wid: f64,
+        corner_r: f64,
+        side: Side,
+    },
     /// Contour of a circle, tool inside or outside.
-    CircContour { x: f64, y: f64, dia: f64, side: Side },
+    CircContour {
+        x: f64,
+        y: f64,
+        dia: f64,
+        side: Side,
+    },
     /// Slot from point A to point B, width = tool diameter.
     Slot { ax: f64, ay: f64, bx: f64, by: f64 },
     /// Grid drilling: nx × ny holes spaced dx, dy from (x, y).
-    DrillGrid { x: f64, y: f64, nx: u32, ny: u32, dx: f64, dy: f64, mode: Drill, hole_dia: f64 },
+    DrillGrid {
+        x: f64,
+        y: f64,
+        nx: u32,
+        ny: u32,
+        dx: f64,
+        dy: f64,
+        mode: Drill,
+        hole_dia: f64,
+    },
     /// Bolt circle: n holes on diameter dia, 1st hole at start_deg.
-    BoltCircle { x: f64, y: f64, dia: f64, n: u32, start_deg: f64, mode: Drill, hole_dia: f64 },
+    BoltCircle {
+        x: f64,
+        y: f64,
+        dia: f64,
+        n: u32,
+        start_deg: f64,
+        mode: Drill,
+        hole_dia: f64,
+    },
     /// Haas G47 engraving (#26): the text, or the serial number on `digits` digits
     /// (`serial`), letters `height` high, frame turned by `angle`° around (x, y).
-    Engrave { anchor: Anchor, x: f64, y: f64, text: String, serial: bool, digits: u32, height: f64, angle: f64 },
+    Engrave {
+        anchor: Anchor,
+        x: f64,
+        y: f64,
+        text: String,
+        serial: bool,
+        digits: u32,
+        height: f64,
+        angle: f64,
+    },
     /// Drawing imported from a DXF / SVG file (#30), its box placed at (x, y); the
     /// drawing itself, its roles and its tab counts come with `generate_with`. `tabs`:
     /// default count on the OUTSIDE contours (#46); tab width on the part, height left;
     /// ON LINE contours at their own depth; descent in passes or helix (#47).
-    Import { anchor: Anchor, x: f64, y: f64, overlap: f64, tabs: u32, tab_w: f64, tab_h: f64, tab_shape: TabShape, on_line: bool, on_line_depth: f64, descent: Descent },
+    Import {
+        anchor: Anchor,
+        x: f64,
+        y: f64,
+        overlap: f64,
+        tabs: u32,
+        tab_w: f64,
+        tab_h: f64,
+        tab_shape: TabShape,
+        on_line: bool,
+        on_line_depth: f64,
+        descent: Descent,
+    },
 }
 
 impl Template {
@@ -210,22 +293,103 @@ impl Template {
     }
 
     pub fn is_drill(&self) -> bool {
-        matches!(self, Template::DrillGrid { .. } | Template::BoltCircle { .. })
+        matches!(
+            self,
+            Template::DrillGrid { .. } | Template::BoltCircle { .. }
+        )
     }
 
     /// Default templates (in mm).
     pub fn defaults() -> Vec<Template> {
         vec![
-            Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::ZigzagX },
-            Template::RectPocket { anchor: Anchor::LowerLeft, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 },
-            Template::CircPocket { x: 0.0, y: 0.0, dia: 30.0, helix: true, overlap: 50.0 },
-            Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::Outside },
-            Template::CircContour { x: 0.0, y: 0.0, dia: 40.0, side: Side::Outside },
-            Template::Slot { ax: 0.0, ay: 0.0, bx: 50.0, by: 0.0 },
-            Template::DrillGrid { x: 10.0, y: 10.0, nx: 4, ny: 3, dx: 15.0, dy: 15.0, mode: Drill::Simple, hole_dia: 10.0 },
-            Template::BoltCircle { x: 0.0, y: 0.0, dia: 60.0, n: 6, start_deg: 0.0, mode: Drill::Peck, hole_dia: 10.0 },
-            Template::Engrave { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, text: "VANADIUM".into(), serial: false, digits: 4, height: 5.0, angle: 0.0 },
-            Template::Import { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, overlap: 50.0, tabs: 4, tab_w: 5.0, tab_h: 1.0, tab_shape: TabShape::Trapezoid, on_line: true, on_line_depth: 0.5, descent: Descent::Passes },
+            Template::Face {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                len: 100.0,
+                wid: 60.0,
+                overlap: 30.0,
+                pattern: FacePattern::ZigzagX,
+            },
+            Template::RectPocket {
+                anchor: Anchor::LowerLeft,
+                x: 10.0,
+                y: 10.0,
+                len: 50.0,
+                wid: 30.0,
+                corner_r: 5.0,
+                overlap: 50.0,
+            },
+            Template::CircPocket {
+                x: 0.0,
+                y: 0.0,
+                dia: 30.0,
+                helix: true,
+                overlap: 50.0,
+            },
+            Template::RectContour {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                len: 80.0,
+                wid: 50.0,
+                corner_r: 0.0,
+                side: Side::Outside,
+            },
+            Template::CircContour {
+                x: 0.0,
+                y: 0.0,
+                dia: 40.0,
+                side: Side::Outside,
+            },
+            Template::Slot {
+                ax: 0.0,
+                ay: 0.0,
+                bx: 50.0,
+                by: 0.0,
+            },
+            Template::DrillGrid {
+                x: 10.0,
+                y: 10.0,
+                nx: 4,
+                ny: 3,
+                dx: 15.0,
+                dy: 15.0,
+                mode: Drill::Simple,
+                hole_dia: 10.0,
+            },
+            Template::BoltCircle {
+                x: 0.0,
+                y: 0.0,
+                dia: 60.0,
+                n: 6,
+                start_deg: 0.0,
+                mode: Drill::Peck,
+                hole_dia: 10.0,
+            },
+            Template::Engrave {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                text: "VANADIUM".into(),
+                serial: false,
+                digits: 4,
+                height: 5.0,
+                angle: 0.0,
+            },
+            Template::Import {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                overlap: 50.0,
+                tabs: 4,
+                tab_w: 5.0,
+                tab_h: 1.0,
+                tab_shape: TabShape::Trapezoid,
+                on_line: true,
+                on_line_depth: 0.5,
+                descent: Descent::Passes,
+            },
         ]
     }
 
@@ -233,16 +397,57 @@ impl Template {
     pub fn scaled(&self, k: f64) -> Template {
         let mut t = self.clone();
         match &mut t {
-            Template::Face { x, y, len, wid, .. } => [x, y, len, wid].into_iter().for_each(|v| *v *= k),
-            Template::RectPocket { x, y, len, wid, corner_r, .. } | Template::RectContour { x, y, len, wid, corner_r, .. } => {
-                [x, y, len, wid, corner_r].into_iter().for_each(|v| *v *= k)
+            Template::Face { x, y, len, wid, .. } => {
+                [x, y, len, wid].into_iter().for_each(|v| *v *= k)
             }
-            Template::CircPocket { x, y, dia, .. } | Template::CircContour { x, y, dia, .. } => [x, y, dia].into_iter().for_each(|v| *v *= k),
+            Template::RectPocket {
+                x,
+                y,
+                len,
+                wid,
+                corner_r,
+                ..
+            }
+            | Template::RectContour {
+                x,
+                y,
+                len,
+                wid,
+                corner_r,
+                ..
+            } => [x, y, len, wid, corner_r].into_iter().for_each(|v| *v *= k),
+            Template::CircPocket { x, y, dia, .. } | Template::CircContour { x, y, dia, .. } => {
+                [x, y, dia].into_iter().for_each(|v| *v *= k)
+            }
             Template::Slot { ax, ay, bx, by } => [ax, ay, bx, by].into_iter().for_each(|v| *v *= k),
-            Template::DrillGrid { x, y, dx, dy, hole_dia, .. } => [x, y, dx, dy, hole_dia].into_iter().for_each(|v| *v *= k),
-            Template::BoltCircle { x, y, dia, hole_dia, .. } => [x, y, dia, hole_dia].into_iter().for_each(|v| *v *= k),
-            Template::Engrave { x, y, height, .. } => [x, y, height].into_iter().for_each(|v| *v *= k),
-            Template::Import { x, y, tab_w, tab_h, on_line_depth, .. } => [x, y, tab_w, tab_h, on_line_depth].into_iter().for_each(|v| *v *= k),
+            Template::DrillGrid {
+                x,
+                y,
+                dx,
+                dy,
+                hole_dia,
+                ..
+            } => [x, y, dx, dy, hole_dia].into_iter().for_each(|v| *v *= k),
+            Template::BoltCircle {
+                x,
+                y,
+                dia,
+                hole_dia,
+                ..
+            } => [x, y, dia, hole_dia].into_iter().for_each(|v| *v *= k),
+            Template::Engrave { x, y, height, .. } => {
+                [x, y, height].into_iter().for_each(|v| *v *= k)
+            }
+            Template::Import {
+                x,
+                y,
+                tab_w,
+                tab_h,
+                on_line_depth,
+                ..
+            } => [x, y, tab_w, tab_h, on_line_depth]
+                .into_iter()
+                .for_each(|v| *v *= k),
         }
         t
     }
@@ -266,7 +471,11 @@ impl Common {
 
     /// Radius of the lead-in / lead-out arcs (#55): the one set, otherwise the tool radius.
     pub fn lead_radius(&self) -> f64 {
-        if self.lead_r > 1e-9 { self.lead_r } else { self.tool_dia / 2.0 }
+        if self.lead_r > 1e-9 {
+            self.lead_r
+        } else {
+            self.tool_dia / 2.0
+        }
     }
 }
 
@@ -289,12 +498,20 @@ impl Generated {
 /// Inserts a VPS toolpath into a program: the block loses its program end
 /// (M30 / M2, %) and is wrapped in comments, before line `at` (0..). Returns the text and the block line.
 pub fn insert_block(prog: &str, block: &[String], title: &str, at: usize) -> (String, usize) {
-    let mut lines: Vec<String> = if prog.is_empty() { vec![] } else { prog.split('\n').map(str::to_string).collect() };
+    let mut lines: Vec<String> = if prog.is_empty() {
+        vec![]
+    } else {
+        prog.split('\n').map(str::to_string).collect()
+    };
     let is_end = |l: &str| {
         let c = crate::gcode::clean_line(l);
         c == "%" || crate::gcode::has_m(&c, 30.0) || crate::gcode::has_m(&c, 2.0)
     };
-    let mut body: Vec<String> = block.iter().filter(|l| !is_end(l) && l.trim() != "%").cloned().collect();
+    let mut body: Vec<String> = block
+        .iter()
+        .filter(|l| !is_end(l) && l.trim() != "%")
+        .cloned()
+        .collect();
     while body.last().is_some_and(|l| l.trim().is_empty()) {
         body.pop();
     }
@@ -329,7 +546,13 @@ struct Out {
 
 impl Out {
     fn new(inch: bool) -> Self {
-        Self { lines: vec![], inch, pos: [f64::NAN; 3], feed: None, motion: None }
+        Self {
+            lines: vec![],
+            inch,
+            pos: [f64::NAN; 3],
+            feed: None,
+            motion: None,
+        }
     }
 
     fn num(&self, v: f64) -> String {
@@ -379,7 +602,11 @@ impl Out {
         if words.is_empty() {
             return;
         }
-        let mut l = if self.motion == Some(g) { words.trim_start().to_string() } else { format!("G{g}{words}") };
+        let mut l = if self.motion == Some(g) {
+            words.trim_start().to_string()
+        } else {
+            format!("G{g}{words}")
+        };
         if g != 0 {
             if let Some(f) = f {
                 if self.feed.is_none_or(|o| (o - f).abs() > 1e-9) {
@@ -437,7 +664,9 @@ fn rows(lo: f64, hi: f64, step: f64) -> Vec<f64> {
         return vec![(lo + hi) / 2.0];
     }
     let n = ((hi - lo) / step - 1e-9).ceil().max(1.0) as usize;
-    (0..=n).map(|k| lo + (hi - lo) * k as f64 / n as f64).collect()
+    (0..=n)
+        .map(|k| lo + (hi - lo) * k as f64 / n as f64)
+        .collect()
 }
 
 /// Point (along, across) of a pass in X (along_x) or in Y.
@@ -452,9 +681,23 @@ fn pt(along_x: bool, a: f64, b: f64) -> (f64, f64) {
 /// Facing passes from `a0` to `a1` on each row, entering from outside the part:
 /// zigzag, or every pass in the same direction with a rapid back above the material.
 #[allow(clippy::too_many_arguments)] // the shape of the passes and the two Z levels
-fn passes(o: &mut Out, c: &Common, along_x: bool, a0: f64, a1: f64, rows: &[f64], one_way: bool, prev: f64, z: f64) {
+fn passes(
+    o: &mut Out,
+    c: &Common,
+    along_x: bool,
+    a0: f64,
+    a1: f64,
+    rows: &[f64],
+    one_way: bool,
+    prev: f64,
+    z: f64,
+) {
     for (k, &row) in rows.iter().enumerate() {
-        let (from, to) = if one_way || k % 2 == 0 { (a0, a1) } else { (a1, a0) };
+        let (from, to) = if one_way || k % 2 == 0 {
+            (a0, a1)
+        } else {
+            (a1, a0)
+        };
         let (fx, fy) = pt(along_x, from, row);
         if k == 0 || one_way {
             if k > 0 {
@@ -507,23 +750,52 @@ struct Lead {
 
 impl Lead {
     fn start(&self) -> (f64, f64) {
-        (self.s.0 + self.rho * (self.n.0 - self.t.0), self.s.1 + self.rho * (self.n.1 - self.t.1))
+        (
+            self.s.0 + self.rho * (self.n.0 - self.t.0),
+            self.s.1 + self.rho * (self.n.1 - self.t.1),
+        )
     }
     fn ccw(&self) -> bool {
         self.t.0 * self.n.1 - self.t.1 * self.n.0 > 0.0
     }
     fn arc_in(&self, o: &mut Out, f: f64) {
-        o.arc(self.ccw(), self.s.0, self.s.1, None, self.rho * self.t.0, self.rho * self.t.1, f);
+        o.arc(
+            self.ccw(),
+            self.s.0,
+            self.s.1,
+            None,
+            self.rho * self.t.0,
+            self.rho * self.t.1,
+            f,
+        );
     }
     fn arc_out(&self, o: &mut Out, f: f64) {
-        let e = (self.s.0 + self.rho * (self.n.0 + self.t.0), self.s.1 + self.rho * (self.n.1 + self.t.1));
-        o.arc(self.ccw(), e.0, e.1, None, self.rho * self.n.0, self.rho * self.n.1, f);
+        let e = (
+            self.s.0 + self.rho * (self.n.0 + self.t.0),
+            self.s.1 + self.rho * (self.n.1 + self.t.1),
+        );
+        o.arc(
+            self.ccw(),
+            e.0,
+            e.1,
+            None,
+            self.rho * self.n.0,
+            self.rho * self.n.1,
+            f,
+        );
     }
 }
 
 /// The lead arcs of a RECT / CIRC CONTOUR (#55), `at` without its radius: none ON LINE (they would cut across)
 /// or when turned off; smaller than asked when `room` (INSIDE) is short.
-fn lead_for(c: &Common, side: Side, at: Lead, room: f64, o: &Out, warn: &mut Vec<String>) -> Option<Lead> {
+fn lead_for(
+    c: &Common,
+    side: Side,
+    at: Lead,
+    room: f64,
+    o: &Out,
+    warn: &mut Vec<String>,
+) -> Option<Lead> {
     if !c.lead || side == Side::OnLine {
         return None;
     }
@@ -534,14 +806,26 @@ fn lead_for(c: &Common, side: Side, at: Lead, room: f64, o: &Out, warn: &mut Vec
         return None;
     }
     if rho < want - 1e-9 {
-        warn.push(t!("arc d'entrée réduit à R {} (pas de place pour R {})", "lead-in arc reduced to R {} (no room for R {})", o.num(rho), o.num(want)));
+        warn.push(t!(
+            "arc d'entrée réduit à R {} (pas de place pour R {})",
+            "lead-in arc reduced to R {} (no room for R {})",
+            o.num(rho),
+            o.num(want)
+        ));
     }
     Some(Lead { rho, ..at })
 }
 
 /// Passes of a closed contour starting and ending at `s`: plunge (at the lead-in start
 /// when there is one), lead-in, the contour, lead-out, back to the plunge point.
-fn contour_passes(o: &mut Out, c: &Common, levels: &[f64], s: (f64, f64), lead: Option<Lead>, path: impl Fn(&mut Out)) {
+fn contour_passes(
+    o: &mut Out,
+    c: &Common,
+    levels: &[f64],
+    s: (f64, f64),
+    lead: Option<Lead>,
+    path: impl Fn(&mut Out),
+) {
     let entry = lead.map_or(s, |l| l.start());
     o.g0(Some(entry.0), Some(entry.1), None);
     let mut prev = 0.0;
@@ -644,7 +928,10 @@ fn pos(v: f64, what: &str) -> Result<(), String> {
     if v.is_finite() && v > 0.0 {
         Ok(())
     } else {
-        Err(t!("{what} doit être plus grand que 0", "{what} must be greater than 0"))
+        Err(t!(
+            "{what} doit être plus grand que 0",
+            "{what} must be greater than 0"
+        ))
     }
 }
 
@@ -677,7 +964,11 @@ pub fn generate(t: &Template, c: &Common) -> Result<Generated, String> {
 }
 
 /// Same, with the drawing of an IMPORT template (#30).
-pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::Imported>) -> Result<Generated, String> {
+pub fn generate_with(
+    t: &Template,
+    c: &Common,
+    drawing: Option<&crate::drawing::Imported>,
+) -> Result<Generated, String> {
     validate(t, c)?;
     let mut o = Out::new(c.inch);
     let mut warn: Vec<String> = Vec::new();
@@ -690,7 +981,16 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
     let mut body = Out::new(c.inch);
     body.pos = [f64::NAN, f64::NAN, c.safe_z];
     match *t {
-        Template::Engrave { anchor, x, y, ref text, serial, digits, height, angle } => {
+        Template::Engrave {
+            anchor,
+            x,
+            y,
+            ref text,
+            serial,
+            digits,
+            height,
+            angle,
+        } => {
             pos(height, tr("la hauteur des lettres"))?;
             if serial && !(1..=9).contains(&digits) {
                 return Err(tr("le numéro de série a de 1 à 9 chiffres").into());
@@ -698,12 +998,31 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
             if !serial && text.is_empty() {
                 return Err(tr("écris le texte à graver").into());
             }
-            if let Some(ch) = text.chars().find(|ch| matches!(ch, '(' | ')')).filter(|_| !serial).or_else(|| crate::engrave::bad_char(text).filter(|_| !serial)) {
-                return Err(t!("caractère « {ch} » non gravable (pas d'accents ni de parenthèses)", "character “{ch}” can't be engraved (no accents or parentheses)"));
+            if let Some(ch) = text
+                .chars()
+                .find(|ch| matches!(ch, '(' | ')'))
+                .filter(|_| !serial)
+                .or_else(|| crate::engrave::bad_char(text).filter(|_| !serial))
+            {
+                return Err(t!(
+                    "caractère « {ch} » non gravable (pas d'accents ni de parenthèses)",
+                    "character “{ch}” can't be engraved (no accents or parentheses)"
+                ));
             }
             let shown = engrave_text(text, serial, digits);
-            let (hx, hy) = engrave_start(anchor, x, y, crate::engrave::width(&shown, height), height, angle);
-            let txt = if serial { "#".repeat(digits as usize) } else { text.clone() };
+            let (hx, hy) = engrave_start(
+                anchor,
+                x,
+                y,
+                crate::engrave::width(&shown, height),
+                height,
+                angle,
+            );
+            let txt = if serial {
+                "#".repeat(digits as usize)
+            } else {
+                text.clone()
+            };
             body.g0(Some(hx), Some(hy), None);
             body.raw(format!(
                 "G47 P{} ({txt}) X{} Y{} I{} J{} R{} Z{} F{} E{}",
@@ -718,7 +1037,15 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                 body.feed_num(c.plunge)
             ));
         }
-        Template::Face { anchor, x, y, len, wid, overlap, pattern } => {
+        Template::Face {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            overlap,
+            pattern,
+        } => {
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
@@ -736,21 +1063,32 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
             for &z in &levels {
                 body.g0(None, None, Some(c.safe_z));
                 match pattern {
-                    FacePattern::ZigzagX => passes(&mut body, c, true, xa, xb, &rows_y, false, prev, z),
-                    FacePattern::ZigzagY => passes(&mut body, c, false, ya, yb, &rows_x, false, prev, z),
-                    FacePattern::OneWayX => passes(&mut body, c, true, xa, xb, &rows_y, true, prev, z),
+                    FacePattern::ZigzagX => {
+                        passes(&mut body, c, true, xa, xb, &rows_y, false, prev, z)
+                    }
+                    FacePattern::ZigzagY => {
+                        passes(&mut body, c, false, ya, yb, &rows_x, false, prev, z)
+                    }
+                    FacePattern::OneWayX => {
+                        passes(&mut body, c, true, xa, xb, &rows_y, true, prev, z)
+                    }
                     FacePattern::Spiral => {
                         // outer ring close enough to the edges for the tool to reach the
                         // corners too (√2 × inset ≤ r)
                         let inset = (r - over).min(0.65 * r);
                         let (mut lx, mut ly) = (fx + inset, fy + inset);
-                        let (mut hx, mut hy) = ((fx + len - inset).max(lx), (fy + wid - inset).max(ly));
+                        let (mut hx, mut hy) =
+                            ((fx + len - inset).max(lx), (fy + wid - inset).max(ly));
                         // enter from outside the part, then rings closing in
                         body.g0(Some(xa), Some(ly), None);
                         plunge_to(&mut body, c, prev, z);
                         body.g1(Some(lx), Some(ly), None, c.feed);
                         loop {
-                            let corners = if c.climb { [(hx, ly), (hx, hy), (lx, hy), (lx, ly)] } else { [(lx, hy), (hx, hy), (hx, ly), (lx, ly)] };
+                            let corners = if c.climb {
+                                [(hx, ly), (hx, hy), (lx, hy), (lx, ly)]
+                            } else {
+                                [(lx, hy), (hx, hy), (hx, ly), (lx, ly)]
+                            };
                             for (px, py) in corners {
                                 body.g1(Some(px), Some(py), None, c.feed);
                             }
@@ -772,21 +1110,45 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                 prev = z;
             }
         }
-        Template::RectPocket { anchor, x, y, len, wid, corner_r, overlap } => {
+        Template::RectPocket {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            overlap,
+        } => {
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
             let half = len.min(wid) / 2.0;
             if corner_r < 0.0 || corner_r > half + 1e-9 {
-                return Err(t!("le rayon de coin doit être entre 0 et {} {u}", "the corner radius must be between 0 and {} {u}", o.num(half)));
+                return Err(t!(
+                    "le rayon de coin doit être entre 0 et {} {u}",
+                    "the corner radius must be between 0 and {} {u}",
+                    o.num(half)
+                ));
             }
             if r > half + 1e-9 {
-                return Err(t!("outil trop gros : Ø {} > {} (plus petit côté de la poche)", "tool too big: Ø {} > {} (shortest side of the pocket)", o.num(c.tool_dia), o.num(2.0 * half)));
+                return Err(t!(
+                    "outil trop gros : Ø {} > {} (plus petit côté de la poche)",
+                    "tool too big: Ø {} > {} (shortest side of the pocket)",
+                    o.num(c.tool_dia),
+                    o.num(2.0 * half)
+                ));
             }
             if corner_r + 1e-9 < r {
-                warn.push(t!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", "corner radius {} < tool radius {}: corners will have the tool radius", o.num(corner_r), o.num(r)));
+                warn.push(t!(
+                    "rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil",
+                    "corner radius {} < tool radius {}: corners will have the tool radius",
+                    o.num(corner_r),
+                    o.num(r)
+                ));
             }
-            warn.push(tr("entrée en plongée au centre : il faut une fraise qui coupe au centre").into());
+            warn.push(
+                tr("entrée en plongée au centre : il faut une fraise qui coupe au centre").into(),
+            );
             let (x0, y0) = rect_origin(anchor, x, y, len, wid);
             // Rings from the center to the wall: offsets from half to r.
             let mut offs: Vec<f64> = Vec::new();
@@ -800,8 +1162,16 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
             let ring = |d: f64| {
                 let (ax, bx) = (x0 + d, x0 + len - d);
                 let (ay, by) = (y0 + d, y0 + wid - d);
-                let (ax, bx) = if bx < ax { ((ax + bx) / 2.0, (ax + bx) / 2.0) } else { (ax, bx) };
-                let (ay, by) = if by < ay { ((ay + by) / 2.0, (ay + by) / 2.0) } else { (ay, by) };
+                let (ax, bx) = if bx < ax {
+                    ((ax + bx) / 2.0, (ax + bx) / 2.0)
+                } else {
+                    (ax, bx)
+                };
+                let (ay, by) = if by < ay {
+                    ((ay + by) / 2.0, (ay + by) / 2.0)
+                } else {
+                    (ay, by)
+                };
                 (ax, ay, bx, by, (corner_r - d).max(0.0))
             };
             let (ax, ay, bx, _, _) = ring(offs[0]);
@@ -818,12 +1188,23 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                 prev = z;
             }
         }
-        Template::CircPocket { x, y, dia, helix, overlap } => {
+        Template::CircPocket {
+            x,
+            y,
+            dia,
+            helix,
+            overlap,
+        } => {
             pos(dia, tr("le diamètre"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
             let rmax = dia / 2.0 - r;
             if rmax <= 1e-6 {
-                return Err(t!("outil trop gros : Ø {} ≥ Ø {} de la poche", "tool too big: Ø {} ≥ pocket Ø {}", o.num(c.tool_dia), o.num(dia)));
+                return Err(t!(
+                    "outil trop gros : Ø {} ≥ Ø {} de la poche",
+                    "tool too big: Ø {} ≥ pocket Ø {}",
+                    o.num(c.tool_dia),
+                    o.num(dia)
+                ));
             }
             let rh = if helix { rmax.min(0.5 * r) } else { 0.0 };
             // Ring radii, from the inside to the wall.
@@ -856,7 +1237,10 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                     prev = z;
                 }
             } else {
-                warn.push(tr("entrée en plongée au centre : il faut une fraise qui coupe au centre").into());
+                warn.push(
+                    tr("entrée en plongée au centre : il faut une fraise qui coupe au centre")
+                        .into(),
+                );
                 let mut prev = 0.0;
                 for &z in &levels {
                     body.g0(None, None, Some(c.safe_z));
@@ -870,36 +1254,77 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                 }
             }
         }
-        Template::RectContour { anchor, x, y, len, wid, corner_r, side } => {
+        Template::RectContour {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            side,
+        } => {
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
             let half = len.min(wid) / 2.0;
             if corner_r < 0.0 || corner_r > half + 1e-9 {
-                return Err(t!("le rayon de coin doit être entre 0 et {} {u}", "the corner radius must be between 0 and {} {u}", o.num(half)));
+                return Err(t!(
+                    "le rayon de coin doit être entre 0 et {} {u}",
+                    "the corner radius must be between 0 and {} {u}",
+                    o.num(half)
+                ));
             }
             let (x0, y0) = rect_origin(anchor, x, y, len, wid);
             let (ax, ay, bx, by, rc, ccw) = match side {
-                Side::Outside => (x0 - r, y0 - r, x0 + len + r, y0 + wid + r, corner_r + r, !c.climb),
+                Side::Outside => (
+                    x0 - r,
+                    y0 - r,
+                    x0 + len + r,
+                    y0 + wid + r,
+                    corner_r + r,
+                    !c.climb,
+                ),
                 Side::OnLine => (x0, y0, x0 + len, y0 + wid, corner_r, !c.climb),
                 Side::Inside => {
                     if r > half + 1e-9 {
-                        return Err(t!("outil trop gros pour l'intérieur : Ø {} > {}", "tool too big for the inside: Ø {} > {}", o.num(c.tool_dia), o.num(2.0 * half)));
+                        return Err(t!(
+                            "outil trop gros pour l'intérieur : Ø {} > {}",
+                            "tool too big for the inside: Ø {} > {}",
+                            o.num(c.tool_dia),
+                            o.num(2.0 * half)
+                        ));
                     }
                     if corner_r + 1e-9 < r {
                         warn.push(t!("rayon de coin {} < rayon d'outil {} : les coins auront le rayon de l'outil", "corner radius {} < tool radius {}: corners will have the tool radius", o.num(corner_r), o.num(r)));
                     }
-                    (x0 + r, y0 + r, x0 + len - r, y0 + wid - r, (corner_r - r).max(0.0), c.climb)
+                    (
+                        x0 + r,
+                        y0 + r,
+                        x0 + len - r,
+                        y0 + wid - r,
+                        (corner_r - r).max(0.0),
+                        c.climb,
+                    )
                 }
             };
             // the path starts in the middle of the bottom side; the scrap is below
             // (OUTSIDE) or above (INSIDE) it
             let rc_ = rc.max(0.0).min((bx - ax) / 2.0).min((by - ay) / 2.0);
-            let room = if side == Side::Inside { (by - ay).min((bx - ax) / 2.0 - rc_) } else { f64::MAX };
+            let room = if side == Side::Inside {
+                (by - ay).min((bx - ax) / 2.0 - rc_)
+            } else {
+                f64::MAX
+            };
             let s = ((ax + bx) / 2.0, ay);
             let t = if ccw { (1.0, 0.0) } else { (-1.0, 0.0) };
-            let n = if side == Side::Inside { (0.0, 1.0) } else { (0.0, -1.0) };
+            let n = if side == Side::Inside {
+                (0.0, 1.0)
+            } else {
+                (0.0, -1.0)
+            };
             let lead = lead_for(c, side, Lead { s, t, n, rho: 0.0 }, room, &o, &mut warn);
-            contour_passes(&mut body, c, &levels, s, lead, |b| rounded_rect(b, ax, ay, bx, by, rc, ccw, c.feed));
+            contour_passes(&mut body, c, &levels, s, lead, |b| {
+                rounded_rect(b, ax, ay, bx, by, rc, ccw, c.feed)
+            });
         }
         Template::CircContour { x, y, dia, side } => {
             pos(dia, tr("le diamètre"))?;
@@ -909,23 +1334,40 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                 Side::OnLine => dia / 2.0,
             };
             if rp <= 1e-6 {
-                return Err(t!("outil trop gros pour l'intérieur : Ø {} ≥ Ø {}", "tool too big for the inside: Ø {} ≥ Ø {}", o.num(c.tool_dia), o.num(dia)));
+                return Err(t!(
+                    "outil trop gros pour l'intérieur : Ø {} ≥ Ø {}",
+                    "tool too big for the inside: Ø {} ≥ Ø {}",
+                    o.num(c.tool_dia),
+                    o.num(dia)
+                ));
             }
-            let ccw = if side == Side::Inside { c.climb } else { !c.climb };
+            let ccw = if side == Side::Inside {
+                c.climb
+            } else {
+                !c.climb
+            };
             // the path starts at the right of the circle; the scrap is outside (OUTSIDE)
             // or towards the center (INSIDE)
             let s = (x + rp, y);
             let t = if ccw { (0.0, 1.0) } else { (0.0, -1.0) };
-            let n = if side == Side::Inside { (-1.0, 0.0) } else { (1.0, 0.0) };
+            let n = if side == Side::Inside {
+                (-1.0, 0.0)
+            } else {
+                (1.0, 0.0)
+            };
             let room = if side == Side::Inside { rp } else { f64::MAX };
             let lead = lead_for(c, side, Lead { s, t, n, rho: 0.0 }, room, &o, &mut warn);
-            contour_passes(&mut body, c, &levels, s, lead, |b| full_circle(b, x, y, rp, ccw, None, c.feed));
+            contour_passes(&mut body, c, &levels, s, lead, |b| {
+                full_circle(b, x, y, rp, ccw, None, c.feed)
+            });
         }
         Template::Slot { ax, ay, bx, by } => {
             if ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt() < 1e-6 {
                 return Err(tr("les points A et B sont identiques").into());
             }
-            warn.push(tr("rainure pleine largeur : avance à réduire si l'outil travaille trop").into());
+            warn.push(
+                tr("rainure pleine largeur : avance à réduire si l'outil travaille trop").into(),
+            );
             body.g0(Some(ax), Some(ay), None);
             let mut prev = 0.0;
             for (k, &z) in levels.iter().enumerate() {
@@ -935,7 +1377,16 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
                 prev = z;
             }
         }
-        Template::DrillGrid { x, y, nx, ny, dx, dy, mode, hole_dia } => {
+        Template::DrillGrid {
+            x,
+            y,
+            nx,
+            ny,
+            dx,
+            dy,
+            mode,
+            hole_dia,
+        } => {
             if nx == 0 || ny == 0 {
                 return Err(tr("il faut au moins 1 trou en X et en Y").into());
             }
@@ -952,7 +1403,15 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
             }
             holes(&mut body, c, &pts, mode, hole_dia)?;
         }
-        Template::BoltCircle { x, y, dia, n, start_deg, mode, hole_dia } => {
+        Template::BoltCircle {
+            x,
+            y,
+            dia,
+            n,
+            start_deg,
+            mode,
+            hole_dia,
+        } => {
             pos(dia, tr("le diamètre du cercle"))?;
             if n == 0 {
                 return Err(tr("il faut au moins 1 trou").into());
@@ -970,15 +1429,28 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
 
     // --- Header
     o.raw(format!("(VPS - {})", t.name()));
-    let desc = if c.tool_desc.trim().is_empty() { String::new() } else { format!(" {}", c.tool_desc.trim().replace(['(', ')'], "")) };
+    let desc = if c.tool_desc.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" {}", c.tool_desc.trim().replace(['(', ')'], ""))
+    };
     if t.is_drill() {
         o.raw(format!("(T{}{desc})", c.tool));
     } else {
         o.raw(format!("(T{} D{} {u}{desc})", c.tool, o.num(c.tool_dia)));
     }
-    o.raw(format!("(Profondeur {}, passe {}, Z securitaire {} {u})", o.num(c.depth), o.num(c.step_z), o.num(c.safe_z)));
+    o.raw(format!(
+        "(Profondeur {}, passe {}, Z securitaire {} {u})",
+        o.num(c.depth),
+        o.num(c.step_z),
+        o.num(c.safe_z)
+    ));
     if t.is_drill() {
-        o.raw(format!("(Broche {} tr/min, avance de percage {} {u}/min)", c.rpm.round(), o.feed_num(c.plunge)));
+        o.raw(format!(
+            "(Broche {} tr/min, avance de percage {} {u}/min)",
+            c.rpm.round(),
+            o.feed_num(c.plunge)
+        ));
     } else {
         o.raw(format!(
             "(Broche {} tr/min, avance {}, plongee {} {u}/min, {})",
@@ -999,7 +1471,10 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
     for w in &warn {
         o.raw(format!("(Note : {})", w.replace(['(', ')'], "")));
     }
-    o.raw(format!("G90 G94 G17 {}", if c.inch { "G20" } else { "G21" }));
+    o.raw(format!(
+        "G90 G94 G17 {}",
+        if c.inch { "G20" } else { "G21" }
+    ));
     o.raw(format!("G{}", 53 + c.wcs));
     o.raw(format!("T{} M6", c.tool));
     o.raw(format!("S{} M3", c.rpm.round()));
@@ -1020,11 +1495,20 @@ pub fn generate_with(t: &Template, c: &Common, drawing: Option<&crate::drawing::
     }
     o.raw("M5");
     o.raw("M30");
-    Ok(Generated { lines: o.lines, warnings: warn })
+    Ok(Generated {
+        lines: o.lines,
+        warnings: warn,
+    })
 }
 
 /// The holes of a drilling template, drilled or milled with a helix.
-fn holes(o: &mut Out, c: &Common, pts: &[(f64, f64)], mode: Drill, hole_dia: f64) -> Result<(), String> {
+fn holes(
+    o: &mut Out,
+    c: &Common,
+    pts: &[(f64, f64)],
+    mode: Drill,
+    hole_dia: f64,
+) -> Result<(), String> {
     if mode != Drill::Helix {
         drill(o, c, pts, mode == Drill::Peck);
         return Ok(());
@@ -1048,7 +1532,15 @@ fn holes(o: &mut Out, c: &Common, pts: &[(f64, f64)], mode: Drill, hole_dia: f64
         o.g0(None, None, Some(clearance(c)));
         o.g1(None, None, Some(0.0), c.plunge);
         for k in 1..=turns {
-            full_circle(o, x, y, rh, c.climb, Some(-c.depth * k as f64 / turns as f64), c.plunge);
+            full_circle(
+                o,
+                x,
+                y,
+                rh,
+                c.climb,
+                Some(-c.depth * k as f64 / turns as f64),
+                c.plunge,
+            );
         }
         // one full turn at the bottom finishes the hole, then back to its center
         full_circle(o, x, y, rh, c.climb, None, c.feed);
@@ -1060,7 +1552,11 @@ fn holes(o: &mut Out, c: &Common, pts: &[(f64, f64)], mode: Drill, hole_dia: f64
 /// Drilling expanded into G0/G1 (no G81/G83); peck with full retract.
 fn drill(o: &mut Out, c: &Common, pts: &[(f64, f64)], peck: bool) {
     let rp = clearance(c);
-    let pecks = if peck { z_levels(c.depth, c.step_z) } else { vec![-c.depth] };
+    let pecks = if peck {
+        z_levels(c.depth, c.step_z)
+    } else {
+        vec![-c.depth]
+    };
     for &(x, y) in pts {
         o.g0(None, None, Some(c.safe_z));
         o.g0(Some(x), Some(y), None);
@@ -1084,7 +1580,13 @@ mod tests {
     use crate::gcode;
 
     fn common() -> Common {
-        Common { tool_dia: 6.0, depth: 3.0, step_z: 1.0, safe_z: 5.0, ..Common::default() }
+        Common {
+            tool_dia: 6.0,
+            depth: 3.0,
+            step_z: 1.0,
+            safe_z: 5.0,
+            ..Common::default()
+        }
     }
 
     fn clean(g: &Generated) -> Vec<String> {
@@ -1096,7 +1598,9 @@ mod tests {
         let an = gcode::analyze(&clean(g), 3000.0);
         let mut mn = [f64::MAX; 2];
         let mut mx = [f64::MIN; 2];
-        for s in an.segs.iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4) {
+        for s in an.segs.iter().filter(|s| {
+            !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4
+        }) {
             for p in [s.a, s.b] {
                 for k in 0..2 {
                     mn[k] = mn[k].min(p[k] as f64);
@@ -1112,29 +1616,66 @@ mod tests {
     }
 
     fn engrave(anchor: Anchor, text: &str, serial: bool, angle: f64) -> Template {
-        Template::Engrave { anchor, x: 10.0, y: 20.0, text: text.into(), serial, digits: 4, height: 5.0, angle }
+        Template::Engrave {
+            anchor,
+            x: 10.0,
+            y: 20.0,
+            text: text.into(),
+            serial,
+            digits: 4,
+            height: 5.0,
+            angle,
+        }
     }
 
     /// GRAVURE (#26): header as usual, G0 X Y of the start, then the Haas G47 line.
     #[test]
     fn gravure_generee() {
-        let c = Common { feed: 300.0, plunge: 100.0, depth: 0.2, ..common() };
+        let c = Common {
+            feed: 300.0,
+            plunge: 100.0,
+            depth: 0.2,
+            ..common()
+        };
         let g = generate(&engrave(Anchor::LowerLeft, "Hello", false, 0.0), &c).unwrap();
-        let i = g.lines.iter().position(|l| l.starts_with("G47")).expect("G47 line");
-        assert_eq!(g.lines[i], "G47 P0 (Hello) X10 Y20 I0 J5 R5 Z-0.2 F300 E100");
-        assert!(g.lines[..i].iter().any(|l| l == "G0 X10 Y20"), "{:?}", g.lines);
+        let i = g
+            .lines
+            .iter()
+            .position(|l| l.starts_with("G47"))
+            .expect("G47 line");
+        assert_eq!(
+            g.lines[i],
+            "G47 P0 (Hello) X10 Y20 I0 J5 R5 Z-0.2 F300 E100"
+        );
+        assert!(
+            g.lines[..i].iter().any(|l| l == "G0 X10 Y20"),
+            "{:?}",
+            g.lines
+        );
         let g = generate(&engrave(Anchor::LowerLeft, "", true, 0.0), &c).unwrap();
-        assert!(g.lines.iter().any(|l| l.starts_with("G47 P1 (####) X10 Y20")), "{:?}", g.lines);
+        assert!(
+            g.lines
+                .iter()
+                .any(|l| l.starts_with("G47 P1 (####) X10 Y20")),
+            "{:?}",
+            g.lines
+        );
         // the preview draws the strokes, at R and Z
         let an = gcode::analyze(&clean(&g), 3000.0);
-        assert!(an.segs.iter().any(|s| !s.rapid && close(s.a[2] as f64, -0.2) && close(s.b[2] as f64, -0.2)));
+        assert!(an
+            .segs
+            .iter()
+            .any(|s| !s.rapid && close(s.a[2] as f64, -0.2) && close(s.b[2] as f64, -0.2)));
     }
 
     /// The reference point is a point of the text frame; the frame turns around it.
     #[test]
     fn gravure_reference() {
         let w = crate::engrave::width("AB", 5.0);
-        assert_eq!(engrave_start(Anchor::LowerLeft, 10.0, 20.0, w, 5.0, 0.0), (10.0, 20.0));
+        assert_eq!(
+            engrave_start(Anchor::LowerLeft, 10.0, 20.0, w, 5.0, 0.0),
+            (10.0, 20.0)
+        );
         let (x, y) = engrave_start(Anchor::Center, 10.0, 20.0, w, 5.0, 0.0);
         assert!(close(x, 10.0 - w / 2.0) && close(y, 17.5));
         // 90°: the text goes up; the center stays at (10, 20)
@@ -1142,8 +1683,27 @@ mod tests {
         assert!(close(x, 12.5) && close(y, 20.0 - w / 2.0), "{x} {y}");
         // P1: frame of `digits` digits
         let c = common();
-        let g = generate(&Template::Engrave { anchor: Anchor::Right, x: 0.0, y: 0.0, text: String::new(), serial: true, digits: 3, height: 21.0, angle: 0.0 }, &c).unwrap();
-        assert!(g.lines.iter().any(|l| l.starts_with("G47 P1 (###) X-60 Y-10.5 ")), "{:?}", g.lines);
+        let g = generate(
+            &Template::Engrave {
+                anchor: Anchor::Right,
+                x: 0.0,
+                y: 0.0,
+                text: String::new(),
+                serial: true,
+                digits: 3,
+                height: 21.0,
+                angle: 0.0,
+            },
+            &c,
+        )
+        .unwrap();
+        assert!(
+            g.lines
+                .iter()
+                .any(|l| l.starts_with("G47 P1 (###) X-60 Y-10.5 ")),
+            "{:?}",
+            g.lines
+        );
     }
 
     #[test]
@@ -1153,8 +1713,26 @@ mod tests {
             engrave(Anchor::LowerLeft, "", false, 0.0),
             engrave(Anchor::LowerLeft, "Été", false, 0.0),
             engrave(Anchor::LowerLeft, "a(b)", false, 0.0),
-            Template::Engrave { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, text: "A".into(), serial: false, digits: 4, height: 0.0, angle: 0.0 },
-            Template::Engrave { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, text: String::new(), serial: true, digits: 0, height: 5.0, angle: 0.0 },
+            Template::Engrave {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                text: "A".into(),
+                serial: false,
+                digits: 4,
+                height: 0.0,
+                angle: 0.0,
+            },
+            Template::Engrave {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                text: String::new(),
+                serial: true,
+                digits: 0,
+                height: 5.0,
+                angle: 0.0,
+            },
         ] {
             assert!(generate(&t, &c).is_err(), "{t:?}");
         }
@@ -1163,8 +1741,22 @@ mod tests {
     #[test]
     fn gravure_pouces() {
         let t = engrave(Anchor::LowerLeft, "A", false, 30.0).scaled(1.0 / 25.4);
-        let Template::Engrave { x, y, height, angle, .. } = t else { panic!() };
-        assert!(close(x, 10.0 / 25.4) && close(y, 20.0 / 25.4) && close(height, 5.0 / 25.4) && angle == 30.0);
+        let Template::Engrave {
+            x,
+            y,
+            height,
+            angle,
+            ..
+        } = t
+        else {
+            panic!()
+        };
+        assert!(
+            close(x, 10.0 / 25.4)
+                && close(y, 20.0 / 25.4)
+                && close(height, 5.0 / 25.4)
+                && angle == 30.0
+        );
     }
 
     #[test]
@@ -1179,19 +1771,32 @@ mod tests {
 
     #[test]
     fn tous_les_gabarits_sont_acceptes_par_grbl() {
-        assert!(Template::defaults().iter().any(|t| matches!(t, Template::Import { .. })));
+        assert!(Template::defaults()
+            .iter()
+            .any(|t| matches!(t, Template::Import { .. })));
         for t in Template::defaults() {
-            let g = generate_with(&t, &common(), Some(&square_hole())).unwrap_or_else(|e| panic!("{} : {e}", t.name()));
+            let g = generate_with(&t, &common(), Some(&square_hole()))
+                .unwrap_or_else(|e| panic!("{} : {e}", t.name()));
             let txt = g.text();
             for w in ["T1 M6", "S12000 M3", "G90 G94 G17 G21", "G54"] {
                 assert!(g.lines.iter().any(|l| l == w), "{} : manque {w}", t.name());
             }
-            assert_eq!(g.lines[g.lines.len() - 2..], ["M5".to_string(), "M30".to_string()], "{}", t.name());
+            assert_eq!(
+                g.lines[g.lines.len() - 2..],
+                ["M5".to_string(), "M30".to_string()],
+                "{}",
+                t.name()
+            );
             for bad in ["G41", "G42", "G81", "G83", "G43 "] {
                 assert!(!txt.contains(bad), "{} contient {bad}", t.name());
             }
             let issues = gcode::check(&g.lines);
-            assert!(issues.iter().all(|i| i.level == gcode::Level::Info), "{} : {:?}", t.name(), issues);
+            assert!(
+                issues.iter().all(|i| i.level == gcode::Level::Info),
+                "{} : {:?}",
+                t.name(),
+                issues
+            );
             let an = gcode::analyze(&clean(&g), 3000.0);
             assert!(close(an.min[2], -3.0), "{} : Z min {}", t.name(), an.min[2]);
             assert!(close(an.max[2], 5.0), "{} : Z max {}", t.name(), an.max[2]);
@@ -1202,20 +1807,40 @@ mod tests {
     /// down to the safe Z; at the end back to the top before M5 / M30.
     #[test]
     fn z_haut_machine_avant_xy() {
-        let c = Common { z_top: Some(-1.0), ..common() };
+        let c = Common {
+            z_top: Some(-1.0),
+            ..common()
+        };
         for t in Template::defaults() {
             let g = generate_with(&t, &c, Some(&square_hole())).unwrap();
             let l = &g.lines;
             let n = t.name();
-            let top = l.iter().position(|x| x == "G53 G0 Z-1").unwrap_or_else(|| panic!("{n} : pas de G53 G0 Z-1 au début {l:?}"));
+            let top = l
+                .iter()
+                .position(|x| x == "G53 G0 Z-1")
+                .unwrap_or_else(|| panic!("{n} : pas de G53 G0 Z-1 au début {l:?}"));
             let spindle = l.iter().position(|x| x == "S12000 M3").unwrap();
             assert!(spindle < top, "{n} : broche puis Z haut");
             let first = &l[top + 1];
-            assert!(first.starts_with("G0") && (first.contains('X') || first.contains('Y')) && !first.contains('Z'), "{n} : X Y d'abord, en haut : {first}");
+            assert!(
+                first.starts_with("G0")
+                    && (first.contains('X') || first.contains('Y'))
+                    && !first.contains('Z'),
+                "{n} : X Y d'abord, en haut : {first}"
+            );
             assert_eq!(l[top + 2], "G0 Z5", "{n} : puis descente au Z sécuritaire");
-            assert_eq!(l[l.len() - 4..], ["G0 Z5", "G53 G0 Z-1", "M5", "M30"].map(String::from), "{n} : fin en haut");
+            assert_eq!(
+                l[l.len() - 4..],
+                ["G0 Z5", "G53 G0 Z-1", "M5", "M30"].map(String::from),
+                "{n} : fin en haut"
+            );
             // nothing moves in X Y before the tool is at the top
-            assert!(!l[..top].iter().any(|x| gcode::clean_line(x).contains(['X', 'Y'])), "{n}");
+            assert!(
+                !l[..top]
+                    .iter()
+                    .any(|x| gcode::clean_line(x).contains(['X', 'Y'])),
+                "{n}"
+            );
         }
     }
 
@@ -1223,124 +1848,323 @@ mod tests {
     /// with a warning.
     #[test]
     fn sans_homing_pas_de_g53() {
-        let c = Common { z_top: None, ..common() };
+        let c = Common {
+            z_top: None,
+            ..common()
+        };
         let t = Template::defaults().remove(0);
         let g = generate(&t, &c).unwrap();
         assert!(!g.lines.iter().any(|x| x.contains("G53")), "{:?}", g.lines);
-        assert!(g.warnings.iter().any(|w| w.contains("homing")), "{:?}", g.warnings);
+        assert!(
+            g.warnings.iter().any(|w| w.contains("homing")),
+            "{:?}",
+            g.warnings
+        );
         let spindle = g.lines.iter().position(|x| x == "S12000 M3").unwrap();
         assert_eq!(g.lines[spindle + 1], "G0 Z5");
     }
 
     #[test]
     fn poche_rectangulaire_compensee() {
-        let t = Template::RectPocket { anchor: Anchor::LowerLeft, x: 10.0, y: 10.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
+        let t = Template::RectPocket {
+            anchor: Anchor::LowerLeft,
+            x: 10.0,
+            y: 10.0,
+            len: 50.0,
+            wid: 30.0,
+            corner_r: 5.0,
+            overlap: 50.0,
+        };
         let g = generate(&t, &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
         assert!(close(mn[0], 13.0) && close(mx[0], 57.0), "{mn:?} {mx:?}");
         assert!(close(mn[1], 13.0) && close(mx[1], 37.0), "{mn:?} {mx:?}");
         // climb = counterclockwise in a pocket
-        assert!(g.lines.iter().any(|l| l.starts_with("G3")) && !g.lines.iter().any(|l| l.starts_with("G2 ")));
-        let c = Common { climb: false, ..common() };
+        assert!(
+            g.lines.iter().any(|l| l.starts_with("G3"))
+                && !g.lines.iter().any(|l| l.starts_with("G2 "))
+        );
+        let c = Common {
+            climb: false,
+            ..common()
+        };
         let g = generate(&t, &c).unwrap();
-        assert!(g.lines.iter().any(|l| l.starts_with("G2")) && !g.lines.iter().any(|l| l.starts_with("G3")));
+        assert!(
+            g.lines.iter().any(|l| l.starts_with("G2"))
+                && !g.lines.iter().any(|l| l.starts_with("G3"))
+        );
         // centered: same pocket around (35, 25)
-        let t2 = Template::RectPocket { anchor: Anchor::Center, x: 35.0, y: 25.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
+        let t2 = Template::RectPocket {
+            anchor: Anchor::Center,
+            x: 35.0,
+            y: 25.0,
+            len: 50.0,
+            wid: 30.0,
+            corner_r: 5.0,
+            overlap: 50.0,
+        };
         let (mn2, mx2) = feed_box(&generate(&t2, &common()).unwrap(), -3.0);
         assert!(close(mn2[0], mn[0]) && close(mx2[1], mx[1]));
     }
 
     #[test]
     fn poche_trop_petite_ou_coin_trop_petit() {
-        let t = Template::RectPocket { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 5.0, wid: 20.0, corner_r: 0.0, overlap: 50.0 };
-        assert!(generate(&t, &common()).unwrap_err().contains("outil trop gros"));
-        let t = Template::RectPocket { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 40.0, wid: 20.0, corner_r: 1.0, overlap: 50.0 };
+        let t = Template::RectPocket {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 5.0,
+            wid: 20.0,
+            corner_r: 0.0,
+            overlap: 50.0,
+        };
+        assert!(generate(&t, &common())
+            .unwrap_err()
+            .contains("outil trop gros"));
+        let t = Template::RectPocket {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 40.0,
+            wid: 20.0,
+            corner_r: 1.0,
+            overlap: 50.0,
+        };
         let g = generate(&t, &common()).unwrap();
         assert!(g.warnings.iter().any(|w| w.contains("rayon de coin")));
-        let t = Template::CircPocket { x: 0.0, y: 0.0, dia: 6.0, helix: true, overlap: 50.0 };
+        let t = Template::CircPocket {
+            x: 0.0,
+            y: 0.0,
+            dia: 6.0,
+            helix: true,
+            overlap: 50.0,
+        };
         assert!(generate(&t, &common()).is_err());
-        let bad = Common { depth: 0.0, ..common() };
+        let bad = Common {
+            depth: 0.0,
+            ..common()
+        };
         assert!(generate(&Template::defaults()[0], &bad).is_err());
     }
 
     #[test]
     fn contours_rectangle() {
-        let t = |side| Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side };
+        let t = |side| Template::RectContour {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 80.0,
+            wid: 50.0,
+            corner_r: 0.0,
+            side,
+        };
         let g = generate(&t(Side::Outside), &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
-        assert!(close(mn[0], -3.0) && close(mx[0], 83.0) && close(mx[1], 53.0), "{mn:?} {mx:?}");
+        assert!(
+            close(mn[0], -3.0) && close(mx[0], 83.0) && close(mx[1], 53.0),
+            "{mn:?} {mx:?}"
+        );
         assert!(close(mn[1], -6.0), "entrée par l'extérieur : {mn:?}");
         // outside climb = clockwise, sharp corners → arcs of tool radius
-        assert!(g.lines.iter().any(|l| l.starts_with("G2") && l.contains("I0 J3")));
+        assert!(g
+            .lines
+            .iter()
+            .any(|l| l.starts_with("G2") && l.contains("I0 J3")));
         let g = generate(&t(Side::Inside), &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
-        assert!(close(mn[0], 3.0) && close(mx[0], 77.0) && close(mn[1], 3.0) && close(mx[1], 47.0), "{mn:?} {mx:?}");
+        assert!(
+            close(mn[0], 3.0) && close(mx[0], 77.0) && close(mn[1], 3.0) && close(mx[1], 47.0),
+            "{mn:?} {mx:?}"
+        );
         // sharp inside corners: the only arcs are the lead-in / lead-out (#55), at the
         // middle of the bottom side, on the scrap side
         for m in moves(&g).iter().filter(|m| m.g >= 2) {
-            assert!((m.a[0] - 40.0).abs() <= 3.0 + 1e-6 && m.a[1] >= 3.0 - 1e-6 && m.a[1] <= 6.0 + 1e-6, "{m:?}");
+            assert!(
+                (m.a[0] - 40.0).abs() <= 3.0 + 1e-6 && m.a[1] >= 3.0 - 1e-6 && m.a[1] <= 6.0 + 1e-6,
+                "{m:?}"
+            );
         }
-        let g = generate(&t(Side::Inside), &Common { lead: false, ..common() }).unwrap();
-        assert!(!g.lines.iter().any(|l| l.starts_with("G2") || l.starts_with("G3")), "lead OFF, sharp corners: no arc");
+        let g = generate(
+            &t(Side::Inside),
+            &Common {
+                lead: false,
+                ..common()
+            },
+        )
+        .unwrap();
+        assert!(
+            !g.lines
+                .iter()
+                .any(|l| l.starts_with("G2") || l.starts_with("G3")),
+            "lead OFF, sharp corners: no arc"
+        );
     }
 
     /// #55: RECT / CIRC CONTOUR enter and leave on quarter arcs tangent to the contour,
     /// on the scrap side, of the radius set (0 = tool radius); OFF: plunge on the contour.
     #[test]
     fn contours_arcs_entree_sortie() {
-        let rect = Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::Outside };
-        let circ = Template::CircContour { x: 0.0, y: 0.0, dia: 40.0, side: Side::Outside };
-        for (t, s, out) in [(&rect, (40.0, -3.0), (0.0, -1.0)), (&circ, (23.0, 0.0), (1.0, 0.0))] {
+        let rect = Template::RectContour {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 80.0,
+            wid: 50.0,
+            corner_r: 0.0,
+            side: Side::Outside,
+        };
+        let circ = Template::CircContour {
+            x: 0.0,
+            y: 0.0,
+            dia: 40.0,
+            side: Side::Outside,
+        };
+        for (t, s, out) in [
+            (&rect, (40.0, -3.0), (0.0, -1.0)),
+            (&circ, (23.0, 0.0), (1.0, 0.0)),
+        ] {
             for (lr, rho) in [(0.0, 3.0), (5.0, 5.0)] {
-                let g = generate(t, &Common { lead_r: lr, ..common() }).unwrap();
+                let g = generate(
+                    t,
+                    &Common {
+                        lead_r: lr,
+                        ..common()
+                    },
+                )
+                .unwrap();
                 let mv = moves(&g);
-                let p = mv.iter().position(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2]).unwrap();
+                let p = mv
+                    .iter()
+                    .position(|m| {
+                        m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2]
+                    })
+                    .unwrap();
                 let lin = mv[p + 1];
                 assert!(lin.g >= 2, "a lead-in arc after the plunge: {lin:?}");
-                assert!((lin.b[0] - s.0).hypot(lin.b[1] - s.1) < 1e-3, "ends on the contour start {lin:?}");
+                assert!(
+                    (lin.b[0] - s.0).hypot(lin.b[1] - s.1) < 1e-3,
+                    "ends on the contour start {lin:?}"
+                );
                 // starts rho on the scrap side and rho before the start
-                let d = ((lin.a[0] - s.0) * out.0 + (lin.a[1] - s.1) * out.1, (lin.a[0] - s.0).hypot(lin.a[1] - s.1));
-                assert!((d.0 - rho).abs() < 1e-3 && (d.1 - rho * 2f64.sqrt()).abs() < 1e-3, "{lr}: {lin:?}");
-                let lout = mv.iter().skip(p + 2).find(|m| m.g >= 2 && (m.a[0] - s.0).hypot(m.a[1] - s.1) < 1e-3 && m.b[2] == m.a[2] && (m.b[0] - s.0) * out.0 + (m.b[1] - s.1) * out.1 > rho - 1e-3);
-                assert!(lout.is_some(), "a lead-out arc to the scrap side: {}", g.text());
+                let d = (
+                    (lin.a[0] - s.0) * out.0 + (lin.a[1] - s.1) * out.1,
+                    (lin.a[0] - s.0).hypot(lin.a[1] - s.1),
+                );
+                assert!(
+                    (d.0 - rho).abs() < 1e-3 && (d.1 - rho * 2f64.sqrt()).abs() < 1e-3,
+                    "{lr}: {lin:?}"
+                );
+                let lout = mv.iter().skip(p + 2).find(|m| {
+                    m.g >= 2
+                        && (m.a[0] - s.0).hypot(m.a[1] - s.1) < 1e-3
+                        && m.b[2] == m.a[2]
+                        && (m.b[0] - s.0) * out.0 + (m.b[1] - s.1) * out.1 > rho - 1e-3
+                });
+                assert!(
+                    lout.is_some(),
+                    "a lead-out arc to the scrap side: {}",
+                    g.text()
+                );
             }
-            let g = generate(t, &Common { lead: false, ..common() }).unwrap();
+            let g = generate(
+                t,
+                &Common {
+                    lead: false,
+                    ..common()
+                },
+            )
+            .unwrap();
             let mv = moves(&g);
-            let p = mv.iter().position(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2]).unwrap();
-            assert!((mv[p].b[0] - s.0).hypot(mv[p].b[1] - s.1) < 1e-3, "OFF: plunge on the contour {:?}", mv[p]);
+            let p = mv
+                .iter()
+                .position(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2])
+                .unwrap();
+            assert!(
+                (mv[p].b[0] - s.0).hypot(mv[p].b[1] - s.1) < 1e-3,
+                "OFF: plunge on the contour {:?}",
+                mv[p]
+            );
         }
         // INSIDE with no room for R 20 in a 30 wide pocket: reduced, with a note
-        let t = Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 30.0, corner_r: 0.0, side: Side::Inside };
-        let g = generate(&t, &Common { lead_r: 40.0, ..common() }).unwrap();
-        assert!(g.warnings.iter().any(|w| w.contains("arc d'entrée réduit")), "{:?}", g.warnings);
+        let t = Template::RectContour {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 80.0,
+            wid: 30.0,
+            corner_r: 0.0,
+            side: Side::Inside,
+        };
+        let g = generate(
+            &t,
+            &Common {
+                lead_r: 40.0,
+                ..common()
+            },
+        )
+        .unwrap();
+        assert!(
+            g.warnings.iter().any(|w| w.contains("arc d'entrée réduit")),
+            "{:?}",
+            g.warnings
+        );
     }
 
     #[test]
     fn contours_cercle() {
-        let t = |side| Template::CircContour { x: 10.0, y: 20.0, dia: 40.0, side };
+        let t = |side| Template::CircContour {
+            x: 10.0,
+            y: 20.0,
+            dia: 40.0,
+            side,
+        };
         let g = generate(&t(Side::Outside), &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
-        assert!(close(mx[1], 43.0) && close(mn[1], -3.0) && close(mn[0], -13.0), "{mn:?} {mx:?}");
+        assert!(
+            close(mx[1], 43.0) && close(mn[1], -3.0) && close(mn[0], -13.0),
+            "{mn:?} {mx:?}"
+        );
         assert!(close(mx[0], 36.0), "entrée à l'extérieur : {mx:?}");
         assert!(g.lines.iter().any(|l| l.starts_with("G2 X33 Y20 I-23 J0")));
         let g = generate(&t(Side::Inside), &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
-        assert!(close(mx[0], 27.0) && close(mn[0], -7.0) && close(mx[1], 37.0), "{mn:?} {mx:?}");
+        assert!(
+            close(mx[0], 27.0) && close(mn[0], -7.0) && close(mx[1], 37.0),
+            "{mn:?} {mx:?}"
+        );
         assert!(g.lines.iter().any(|l| l.starts_with("G3 X27 Y20 I-17 J0")));
     }
 
     #[test]
     fn poche_circulaire_en_helice() {
-        let t = Template::CircPocket { x: 0.0, y: 0.0, dia: 30.0, helix: true, overlap: 50.0 };
+        let t = Template::CircPocket {
+            x: 0.0,
+            y: 0.0,
+            dia: 30.0,
+            helix: true,
+            overlap: 50.0,
+        };
         let g = generate(&t, &common()).unwrap();
-        assert!(g.lines.iter().any(|l| l.starts_with("G3") && l.contains(" Z-")), "hélice avec Z");
+        assert!(
+            g.lines
+                .iter()
+                .any(|l| l.starts_with("G3") && l.contains(" Z-")),
+            "hélice avec Z"
+        );
         let (mn, mx) = feed_box(&g, -3.0);
         // the preview splits arcs into chords: slightly wider tolerance
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-        assert!(near(mx[0], 12.0) && near(mn[0], -12.0) && near(mx[1], 12.0), "{mn:?} {mx:?}");
+        assert!(
+            near(mx[0], 12.0) && near(mn[0], -12.0) && near(mx[1], 12.0),
+            "{mn:?} {mx:?}"
+        );
         // the helix slope does not exceed the Z step-down
         let an = gcode::analyze(&clean(&g), 3000.0);
-        assert!(an.segs.iter().filter(|s| !s.rapid).all(|s| (s.a[2] - s.b[2]).abs() <= 1.0 + 1e-4));
+        assert!(an
+            .segs
+            .iter()
+            .filter(|s| !s.rapid)
+            .all(|s| (s.a[2] - s.b[2]).abs() <= 1.0 + 1e-4));
     }
 
     /// #27: the X Y entered is any of the 9 points of the rectangle.
@@ -1359,53 +2183,125 @@ mod tests {
         assert_eq!(o(UpperRight), (20.0, 150.0));
         assert_eq!(Anchor::ALL.len(), 9);
         // the pocket really moves: upper right corner at (80, 50)
-        let t = Template::RectPocket { anchor: UpperRight, x: 80.0, y: 50.0, len: 50.0, wid: 30.0, corner_r: 5.0, overlap: 50.0 };
+        let t = Template::RectPocket {
+            anchor: UpperRight,
+            x: 80.0,
+            y: 50.0,
+            len: 50.0,
+            wid: 30.0,
+            corner_r: 5.0,
+            overlap: 50.0,
+        };
         let (mn, mx) = feed_box(&generate(&t, &common()).unwrap(), -3.0);
-        assert!(close(mn[0], 33.0) && close(mx[0], 77.0) && close(mn[1], 23.0) && close(mx[1], 47.0), "{mn:?} {mx:?}");
+        assert!(
+            close(mn[0], 33.0) && close(mx[0], 77.0) && close(mn[1], 23.0) && close(mx[1], 47.0),
+            "{mn:?} {mx:?}"
+        );
     }
 
     /// #23: ON LINE, the tool center follows the drawn line (no radius offset).
     #[test]
     fn contour_sur_la_ligne() {
-        let t = Template::RectContour { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 80.0, wid: 50.0, corner_r: 0.0, side: Side::OnLine };
+        let t = Template::RectContour {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 80.0,
+            wid: 50.0,
+            corner_r: 0.0,
+            side: Side::OnLine,
+        };
         let (mn, mx) = feed_box(&generate(&t, &common()).unwrap(), -3.0);
-        assert!(close(mn[0], 0.0) && close(mx[0], 80.0) && close(mn[1], 0.0) && close(mx[1], 50.0), "{mn:?} {mx:?}");
-        let c = Template::CircContour { x: 0.0, y: 0.0, dia: 40.0, side: Side::OnLine };
+        assert!(
+            close(mn[0], 0.0) && close(mx[0], 80.0) && close(mn[1], 0.0) && close(mx[1], 50.0),
+            "{mn:?} {mx:?}"
+        );
+        let c = Template::CircContour {
+            x: 0.0,
+            y: 0.0,
+            dia: 40.0,
+            side: Side::OnLine,
+        };
         let (mn, mx) = feed_box(&generate(&c, &common()).unwrap(), -3.0);
         let near = |a: f64, b: f64| (a - b).abs() < 0.01;
-        assert!(near(mx[0], 20.0) && near(mn[0], -20.0) && near(mx[1], 20.0), "{mn:?} {mx:?}");
+        assert!(
+            near(mx[0], 20.0) && near(mn[0], -20.0) && near(mx[1], 20.0),
+            "{mn:?} {mx:?}"
+        );
     }
 
     #[test]
     fn surfacage_couvre_la_zone() {
-        let t = Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::ZigzagX };
-        let c = Common { depth: 0.5, step_z: 0.5, ..common() };
+        let t = Template::Face {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 100.0,
+            wid: 60.0,
+            overlap: 30.0,
+            pattern: FacePattern::ZigzagX,
+        };
+        let c = Common {
+            depth: 0.5,
+            step_z: 0.5,
+            ..common()
+        };
         let g = generate(&t, &c).unwrap();
         let (mn, mx) = feed_box(&g, -0.5);
         assert!(mn[0] <= -3.0 && mx[0] >= 103.0, "{mn:?} {mx:?}");
         assert!(mn[1] - 3.0 <= 0.0 && mx[1] + 3.0 >= 60.0, "{mn:?} {mx:?}");
         // gap between passes ≤ 70 % of the diameter
         let an = gcode::analyze(&clean(&g), 3000.0);
-        let mut ys: Vec<f64> = an.segs.iter().filter(|s| !s.rapid && s.a[1] == s.b[1] && s.a[0] != s.b[0]).map(|s| s.a[1] as f64).collect();
+        let mut ys: Vec<f64> = an
+            .segs
+            .iter()
+            .filter(|s| !s.rapid && s.a[1] == s.b[1] && s.a[0] != s.b[0])
+            .map(|s| s.a[1] as f64)
+            .collect();
         ys.sort_by(f64::total_cmp);
         ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         assert!(ys.windows(2).all(|w| w[1] - w[0] <= 4.2 + 1e-6), "{ys:?}");
     }
 
     /// Every point of the face is under the tool (radius r) at the final depth.
-    fn face_covered(g: &Generated, z: f64, x0: f64, y0: f64, len: f64, wid: f64, r: f64) -> Result<(), String> {
+    fn face_covered(
+        g: &Generated,
+        z: f64,
+        x0: f64,
+        y0: f64,
+        len: f64,
+        wid: f64,
+        r: f64,
+    ) -> Result<(), String> {
         let an = gcode::analyze(&clean(g), 3000.0);
-        let segs: Vec<_> = an.segs.iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4).collect();
+        let segs: Vec<_> = an
+            .segs
+            .iter()
+            .filter(|s| {
+                !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4
+            })
+            .collect();
         let dist = |px: f64, py: f64, a: [f64; 2], b: [f64; 2]| {
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
             let l2 = dx * dx + dy * dy;
-            let t = if l2 < 1e-12 { 0.0 } else { (((px - a[0]) * dx + (py - a[1]) * dy) / l2).clamp(0.0, 1.0) };
+            let t = if l2 < 1e-12 {
+                0.0
+            } else {
+                (((px - a[0]) * dx + (py - a[1]) * dy) / l2).clamp(0.0, 1.0)
+            };
             ((px - a[0] - t * dx).powi(2) + (py - a[1] - t * dy).powi(2)).sqrt()
         };
         for i in 0..=40 {
             for j in 0..=40 {
                 let (px, py) = (x0 + len * i as f64 / 40.0, y0 + wid * j as f64 / 40.0);
-                let near = segs.iter().any(|s| dist(px, py, [s.a[0] as f64, s.a[1] as f64], [s.b[0] as f64, s.b[1] as f64]) <= r + 1e-6);
+                let near = segs.iter().any(|s| {
+                    dist(
+                        px,
+                        py,
+                        [s.a[0] as f64, s.a[1] as f64],
+                        [s.b[0] as f64, s.b[1] as f64],
+                    ) <= r + 1e-6
+                });
                 if !near {
                     return Err(format!("({px:.2}, {py:.2}) not machined"));
                 }
@@ -1417,77 +2313,230 @@ mod tests {
     /// #33: 4 facing toolpaths, all covering the whole face; 9 X Y references.
     #[test]
     fn surfacage_parcours() {
-        let c = Common { depth: 0.5, step_z: 0.5, ..common() };
-        for pat in [FacePattern::ZigzagX, FacePattern::ZigzagY, FacePattern::OneWayX, FacePattern::Spiral] {
+        let c = Common {
+            depth: 0.5,
+            step_z: 0.5,
+            ..common()
+        };
+        for pat in [
+            FacePattern::ZigzagX,
+            FacePattern::ZigzagY,
+            FacePattern::OneWayX,
+            FacePattern::Spiral,
+        ] {
             for (len, wid, ovl) in [(100.0, 60.0, 30.0), (37.0, 23.0, 10.0), (8.0, 50.0, 50.0)] {
-                let t = Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len, wid, overlap: ovl, pattern: pat };
+                let t = Template::Face {
+                    anchor: Anchor::LowerLeft,
+                    x: 0.0,
+                    y: 0.0,
+                    len,
+                    wid,
+                    overlap: ovl,
+                    pattern: pat,
+                };
                 let g = generate(&t, &c).unwrap();
-                face_covered(&g, -0.5, 0.0, 0.0, len, wid, 3.0).unwrap_or_else(|e| panic!("{pat:?} {len}x{wid} {ovl}%: {e}"));
+                face_covered(&g, -0.5, 0.0, 0.0, len, wid, 3.0)
+                    .unwrap_or_else(|e| panic!("{pat:?} {len}x{wid} {ovl}%: {e}"));
             }
         }
         let an = |t: &Template| gcode::analyze(&clean(&generate(t, &c).unwrap()), 3000.0);
         // one way: every feed move along X goes towards +X
-        let ow = Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::OneWayX };
-        assert!(an(&ow).segs.iter().filter(|s| !s.rapid && s.a[1] == s.b[1] && s.a[0] != s.b[0]).all(|s| s.b[0] > s.a[0]));
+        let ow = Template::Face {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 100.0,
+            wid: 60.0,
+            overlap: 30.0,
+            pattern: FacePattern::OneWayX,
+        };
+        assert!(an(&ow)
+            .segs
+            .iter()
+            .filter(|s| !s.rapid && s.a[1] == s.b[1] && s.a[0] != s.b[0])
+            .all(|s| s.b[0] > s.a[0]));
         // zigzag Y: passes along Y
-        let zy = Template::Face { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::ZigzagY };
-        assert!(an(&zy).segs.iter().filter(|s| !s.rapid && s.a[0] == s.b[0] && s.a[1] != s.b[1]).count() > 10);
+        let zy = Template::Face {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 100.0,
+            wid: 60.0,
+            overlap: 30.0,
+            pattern: FacePattern::ZigzagY,
+        };
+        assert!(
+            an(&zy)
+                .segs
+                .iter()
+                .filter(|s| !s.rapid && s.a[0] == s.b[0] && s.a[1] != s.b[1])
+                .count()
+                > 10
+        );
         // reference: the face centered on (0, 0)
-        let ce = Template::Face { anchor: Anchor::Center, x: 0.0, y: 0.0, len: 100.0, wid: 60.0, overlap: 30.0, pattern: FacePattern::Spiral };
-        face_covered(&generate(&ce, &c).unwrap(), -0.5, -50.0, -30.0, 100.0, 60.0, 3.0).unwrap();
+        let ce = Template::Face {
+            anchor: Anchor::Center,
+            x: 0.0,
+            y: 0.0,
+            len: 100.0,
+            wid: 60.0,
+            overlap: 30.0,
+            pattern: FacePattern::Spiral,
+        };
+        face_covered(
+            &generate(&ce, &c).unwrap(),
+            -0.5,
+            -50.0,
+            -30.0,
+            100.0,
+            60.0,
+            3.0,
+        )
+        .unwrap();
     }
 
     #[test]
     fn rainure_en_zigzag() {
-        let t = Template::Slot { ax: 0.0, ay: 0.0, bx: 50.0, by: 10.0 };
+        let t = Template::Slot {
+            ax: 0.0,
+            ay: 0.0,
+            bx: 50.0,
+            by: 10.0,
+        };
         let g = generate(&t, &common()).unwrap();
-        let ends: Vec<&String> = g.lines.iter().filter(|l| l.contains("X50 Y10") || l.contains("X0 Y0")).collect();
+        let ends: Vec<&String> = g
+            .lines
+            .iter()
+            .filter(|l| l.contains("X50 Y10") || l.contains("X0 Y0"))
+            .collect();
         assert!(ends.len() >= 3, "{ends:?}");
-        assert!(generate(&Template::Slot { ax: 1.0, ay: 1.0, bx: 1.0, by: 1.0 }, &common()).is_err());
+        assert!(generate(
+            &Template::Slot {
+                ax: 1.0,
+                ay: 1.0,
+                bx: 1.0,
+                by: 1.0
+            },
+            &common()
+        )
+        .is_err());
     }
 
     #[test]
     fn percages() {
-        let plunges = |g: &Generated| g.lines.iter().filter(|l| l.starts_with("G1 Z-") || (l.starts_with("Z-") && l.contains('F'))).count();
-        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 3, ny: 2, dx: 10.0, dy: 20.0, mode: Drill::Simple, hole_dia: 10.0 };
+        let plunges = |g: &Generated| {
+            g.lines
+                .iter()
+                .filter(|l| l.starts_with("G1 Z-") || (l.starts_with("Z-") && l.contains('F')))
+                .count()
+        };
+        let t = Template::DrillGrid {
+            x: 0.0,
+            y: 0.0,
+            nx: 3,
+            ny: 2,
+            dx: 10.0,
+            dy: 20.0,
+            mode: Drill::Simple,
+            hole_dia: 10.0,
+        };
         let g = generate(&t, &common()).unwrap();
         assert_eq!(g.lines.iter().filter(|l| l.contains("Z-3")).count(), 6);
         let an = gcode::analyze(&clean(&g), 3000.0);
         assert!(close(an.max[0], 20.0) && close(an.max[1], 20.0));
-        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 3, ny: 2, dx: 10.0, dy: 20.0, mode: Drill::Peck, hole_dia: 10.0 };
+        let t = Template::DrillGrid {
+            x: 0.0,
+            y: 0.0,
+            nx: 3,
+            ny: 2,
+            dx: 10.0,
+            dy: 20.0,
+            mode: Drill::Peck,
+            hole_dia: 10.0,
+        };
         let g = generate(&t, &common()).unwrap();
         assert_eq!(plunges(&g), 18, "{}", g.text());
         assert_eq!(g.lines.iter().filter(|l| l.contains("Z-3")).count(), 6);
-        let t = Template::BoltCircle { x: 0.0, y: 0.0, dia: 20.0, n: 4, start_deg: 0.0, mode: Drill::Simple, hole_dia: 10.0 };
+        let t = Template::BoltCircle {
+            x: 0.0,
+            y: 0.0,
+            dia: 20.0,
+            n: 4,
+            start_deg: 0.0,
+            mode: Drill::Simple,
+            hole_dia: 10.0,
+        };
         let g = generate(&t, &common()).unwrap();
         for p in ["X10 Y0", "X0 Y10", "X-10 Y0", "X0 Y-10"] {
-            assert!(g.lines.iter().any(|l| l.contains(p)), "manque {p}\n{}", g.text());
+            assert!(
+                g.lines.iter().any(|l| l.contains(p)),
+                "manque {p}\n{}",
+                g.text()
+            );
         }
     }
 
     /// #25: HELIX mills each hole of Ø hole_dia (larger than the tool) with a helix.
     #[test]
     fn percage_en_helice() {
-        let t = Template::DrillGrid { x: 0.0, y: 0.0, nx: 2, ny: 1, dx: 30.0, dy: 0.0, mode: Drill::Helix, hole_dia: 12.0 };
+        let t = Template::DrillGrid {
+            x: 0.0,
+            y: 0.0,
+            nx: 2,
+            ny: 1,
+            dx: 30.0,
+            dy: 0.0,
+            mode: Drill::Helix,
+            hole_dia: 12.0,
+        };
         let g = generate(&t, &common()).unwrap();
         // tool Ø6 in a Ø12 hole: the tool center turns on a radius 3 around each hole
         // (the preview splits arcs into chords: tolerance for the small radius)
         let (mn, mx) = feed_box(&g, -3.0);
         let near = |a: f64, b: f64| (a - b).abs() < 0.02;
-        assert!(near(mn[0], -3.0) && near(mx[0], 33.0) && near(mn[1], -3.0) && near(mx[1], 3.0), "{mn:?} {mx:?}");
-        assert!(g.lines.iter().any(|l| l.starts_with("G2") || l.starts_with("G3")), "milled with arcs");
+        assert!(
+            near(mn[0], -3.0) && near(mx[0], 33.0) && near(mn[1], -3.0) && near(mx[1], 3.0),
+            "{mn:?} {mx:?}"
+        );
+        assert!(
+            g.lines
+                .iter()
+                .any(|l| l.starts_with("G2") || l.starts_with("G3")),
+            "milled with arcs"
+        );
         // the helix never goes down more than the Z step-down at once
         let an = gcode::analyze(&clean(&g), 3000.0);
-        assert!(an.segs.iter().filter(|s| !s.rapid).all(|s| (s.a[2] - s.b[2]).abs() <= 1.0 + 1e-4));
+        assert!(an
+            .segs
+            .iter()
+            .filter(|s| !s.rapid)
+            .all(|s| (s.a[2] - s.b[2]).abs() <= 1.0 + 1e-4));
         assert!(close(an.min[2], -3.0));
         // hole not larger than the tool: refused with the reason
-        let small = Template::BoltCircle { x: 0.0, y: 0.0, dia: 40.0, n: 3, start_deg: 0.0, mode: Drill::Helix, hole_dia: 6.0 };
+        let small = Template::BoltCircle {
+            x: 0.0,
+            y: 0.0,
+            dia: 40.0,
+            n: 3,
+            start_deg: 0.0,
+            mode: Drill::Helix,
+            hole_dia: 6.0,
+        };
         assert!(generate(&small, &common()).is_err_and(|e| e.contains("6")));
     }
 
     #[test]
     fn programme_en_pouces() {
-        let c = Common { inch: true, tool_dia: 0.25, depth: 0.1, step_z: 0.05, safe_z: 0.2, feed: 30.0, plunge: 10.0, ..common() };
+        let c = Common {
+            inch: true,
+            tool_dia: 0.25,
+            depth: 0.1,
+            step_z: 0.05,
+            safe_z: 0.2,
+            feed: 30.0,
+            plunge: 10.0,
+            ..common()
+        };
         let t = Template::defaults()[1].scaled(1.0 / 25.4);
         let g = generate(&t, &c).unwrap();
         assert!(g.lines.iter().any(|l| l.contains("G20")));
@@ -1512,12 +2561,27 @@ mod tests {
     }
 
     fn import_tpl() -> Template {
-        Template::Import { anchor: Anchor::LowerLeft, x: 0.0, y: 0.0, overlap: 50.0, tabs: 0, tab_w: 5.0, tab_h: 1.0, tab_shape: TabShape::Trapezoid, on_line: true, on_line_depth: 0.5, descent: Descent::Passes }
+        Template::Import {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            overlap: 50.0,
+            tabs: 0,
+            tab_w: 5.0,
+            tab_h: 1.0,
+            tab_shape: TabShape::Trapezoid,
+            on_line: true,
+            on_line_depth: 0.5,
+            descent: Descent::Passes,
+        }
     }
 
     fn with_tabs(n: u32, shape: TabShape) -> Template {
         let mut t = import_tpl();
-        if let Template::Import { tabs, tab_shape, .. } = &mut t {
+        if let Template::Import {
+            tabs, tab_shape, ..
+        } = &mut t
+        {
             (*tabs, *tab_shape) = (n, shape);
         }
         t
@@ -1539,17 +2603,24 @@ mod tests {
     fn without_leads(g: &Generated) -> Generated {
         let only_z = |l: &str| l.contains('Z') && !l.contains('X') && !l.contains('Y');
         let arc = |l: &str| l.starts_with("G2") || l.starts_with("G3");
-        let as_rapid = |l: &str| format!("G0 X{} Y{}", word(l, 'X').unwrap(), word(l, 'Y').unwrap());
+        let as_rapid =
+            |l: &str| format!("G0 X{} Y{}", word(l, 'X').unwrap(), word(l, 'Y').unwrap());
         let mut lines = g.lines.clone();
         for k in 1..lines.len() {
             let (prev, cur) = (g.lines[k - 1].as_str(), g.lines[k].as_str());
             let plunge = only_z(prev) && !prev.starts_with("G0");
-            let retract = g.lines.get(k + 1).is_some_and(|n| n.starts_with("G0") && only_z(n));
+            let retract = g
+                .lines
+                .get(k + 1)
+                .is_some_and(|n| n.starts_with("G0") && only_z(n));
             if arc(cur) && (plunge || retract) {
                 lines[k] = as_rapid(cur);
             }
         }
-        Generated { lines, warnings: g.warnings.clone() }
+        Generated {
+            lines,
+            warnings: g.warnings.clone(),
+        }
     }
 
     fn gen_path(t: &Template, c: &Common, d: &Imported) -> Generated {
@@ -1572,7 +2643,9 @@ mod tests {
     fn word(l: &str, w: char) -> Option<f64> {
         let i = l.find(w)?;
         let rest = &l[i + 1..];
-        let end = rest.find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '-')).unwrap_or(rest.len());
+        let end = rest
+            .find(|ch: char| !(ch.is_ascii_digit() || ch == '.' || ch == '-'))
+            .unwrap_or(rest.len());
         rest[..end].parse().ok()
     }
 
@@ -1583,7 +2656,13 @@ mod tests {
     #[test]
     fn import_arc_minuscule_pas_un_cercle_complet() {
         // square 50 with a hole 25 x 15 whose bottom side bends 0.0004 rad at each point
-        let mut e = [line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0)].concat();
+        let mut e = [
+            line(0.0, 0.0, 50.0, 0.0),
+            line(50.0, 0.0, 50.0, 50.0),
+            line(50.0, 50.0, 0.0, 50.0),
+            line(0.0, 50.0, 0.0, 0.0),
+        ]
+        .concat();
         let bottom = |k: usize| {
             let x = 12.5 + 2.5 * k as f64;
             (x, 15.0 - 0.00008 * (x - 25.0).powi(2))
@@ -1593,11 +2672,28 @@ mod tests {
             e += &line(a.0, a.1, b.0, b.1);
         }
         let (l, r) = (bottom(0), bottom(10));
-        e += &[line(r.0, r.1, r.0, 30.0), line(r.0, 30.0, l.0, 30.0), line(l.0, 30.0, l.0, l.1)].concat();
+        e += &[
+            line(r.0, r.1, r.0, 30.0),
+            line(r.0, 30.0, l.0, 30.0),
+            line(l.0, 30.0, l.0, l.1),
+        ]
+        .concat();
         let d = imp(&dxf(Some(4), &e));
         assert_eq!(d.roles, vec![Role::Outside, Role::Inside]);
-        let c = Common { inch: true, tool_dia: 0.25, depth: 0.1, step_z: 0.05, safe_z: 0.2, feed: 30.0, plunge: 10.0, ..common() };
-        for (t, c) in [(import_tpl().scaled(1.0 / 25.4), c), (import_tpl(), common())] {
+        let c = Common {
+            inch: true,
+            tool_dia: 0.25,
+            depth: 0.1,
+            step_z: 0.05,
+            safe_z: 0.2,
+            feed: 30.0,
+            plunge: 10.0,
+            ..common()
+        };
+        for (t, c) in [
+            (import_tpl().scaled(1.0 / 25.4), c),
+            (import_tpl(), common()),
+        ] {
             let g = gen_imp(&t, &c, &d);
             let (mut x, mut y) = (None, None);
             for l in &g.lines {
@@ -1615,14 +2711,25 @@ mod tests {
     fn import_decalage_et_ordre() {
         let g = gen_path(&import_tpl(), &common(), &square_hole());
         let (mn, mx) = feed_box(&g, -3.0);
-        assert!(close(mn[0], -3.0) && close(mn[1], -3.0) && close(mx[0], 53.0) && close(mx[1], 53.0), "{mn:?} {mx:?}");
+        assert!(
+            close(mn[0], -3.0) && close(mn[1], -3.0) && close(mx[0], 53.0) && close(mx[1], 53.0),
+            "{mn:?} {mx:?}"
+        );
         let s = sections(&g);
         assert_eq!(s.len(), 2, "{s:?}");
-        assert!(s[0].0.ends_with("INSIDE)") && s[1].0.ends_with("OUTSIDE)"), "hole first: {:?} {:?}", s[0].0, s[1].0);
+        assert!(
+            s[0].0.ends_with("INSIDE)") && s[1].0.ends_with("OUTSIDE)"),
+            "hole first: {:?} {:?}",
+            s[0].0,
+            s[1].0
+        );
         // the hole: arcs only (G3 in climb), radius 5 - 3 = 2
         let mut modal = "";
         for l in &s[0].1 {
-            if let Some(g) = ["G0", "G1", "G2", "G3"].into_iter().find(|g| l.starts_with(g)) {
+            if let Some(g) = ["G0", "G1", "G2", "G3"]
+                .into_iter()
+                .find(|g| l.starts_with(g))
+            {
                 modal = g;
             }
             if !(l.contains('X') || l.contains('Y')) {
@@ -1634,33 +2741,64 @@ mod tests {
                 assert!(close(i.hypot(j), 2.0), "{l}");
             }
         }
-        assert!(s[1].1.iter().any(|l| l.starts_with("G2")), "outside corners in G2");
+        assert!(
+            s[1].1.iter().any(|l| l.starts_with("G2")),
+            "outside corners in G2"
+        );
         assert!(!g.text().contains("G41") && !g.text().contains("G42"));
         let issues = gcode::check(&g.lines);
-        assert!(issues.iter().all(|i| i.level == gcode::Level::Info), "{issues:?}");
+        assert!(
+            issues.iter().all(|i| i.level == gcode::Level::Info),
+            "{issues:?}"
+        );
     }
 
     /// Climb: OUTSIDE G2, INSIDE G3; conventional: the opposite. A DXF circle
     /// (counterclockwise in the file) used as OUTSIDE still comes out G2.
     #[test]
     fn exterieur_en_g2_interieur_en_g3() {
-        let c = Common { climb: false, ..common() };
+        let c = Common {
+            climb: false,
+            ..common()
+        };
         let s = sections(&gen_path(&import_tpl(), &c, &square_hole()));
-        assert!(s[0].1.iter().any(|l| l.starts_with("G2")) && !s[0].1.iter().any(|l| l.starts_with("G3")));
-        assert!(s[1].1.iter().any(|l| l.starts_with("G3")) && !s[1].1.iter().any(|l| l.starts_with("G2")));
+        assert!(
+            s[0].1.iter().any(|l| l.starts_with("G2"))
+                && !s[0].1.iter().any(|l| l.starts_with("G3"))
+        );
+        assert!(
+            s[1].1.iter().any(|l| l.starts_with("G3"))
+                && !s[1].1.iter().any(|l| l.starts_with("G2"))
+        );
         let disc = imp(&dxf(Some(4), &circle(0.0, 0.0, 20.0)));
         assert_eq!(disc.roles, vec![Role::Outside]);
         let g = gen_path(&import_tpl(), &common(), &disc);
-        let arcs: Vec<&String> = g.lines.iter().filter(|l| l.starts_with("G2") || l.starts_with("G3")).collect();
-        assert!(!arcs.is_empty() && arcs.iter().all(|l| l.starts_with("G2")), "{arcs:?}");
+        let arcs: Vec<&String> = g
+            .lines
+            .iter()
+            .filter(|l| l.starts_with("G2") || l.starts_with("G3"))
+            .collect();
+        assert!(
+            !arcs.is_empty() && arcs.iter().all(|l| l.starts_with("G2")),
+            "{arcs:?}"
+        );
         let (mn, mx) = feed_box(&g, -3.0);
-        assert!((mx[0] - mn[0] - 46.0).abs() < 0.05, "Ø 40 + 6: {mn:?} {mx:?}");
+        assert!(
+            (mx[0] - mn[0] - 46.0).abs() < 0.05,
+            "Ø 40 + 6: {mn:?} {mx:?}"
+        );
     }
 
     /// Drawing units: inches in a mm program × 25.4; units chosen by the operator.
     #[test]
     fn import_unites() {
-        let e = [line(0.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 2.0, 2.0), line(2.0, 2.0, 0.0, 2.0), line(0.0, 2.0, 0.0, 0.0)].concat();
+        let e = [
+            line(0.0, 0.0, 2.0, 0.0),
+            line(2.0, 0.0, 2.0, 2.0),
+            line(2.0, 2.0, 0.0, 2.0),
+            line(0.0, 2.0, 0.0, 0.0),
+        ]
+        .concat();
         let d = imp(&dxf(Some(1), &e));
         let (mn, mx) = feed_box(&gen_path(&import_tpl(), &common(), &d), -3.0);
         assert!(close(mx[0] - mn[0], 50.8 + 6.0), "{mn:?} {mx:?}");
@@ -1669,12 +2807,26 @@ mod tests {
         let (mn, mx) = feed_box(&gen_path(&import_tpl(), &common(), &d), -3.0);
         assert!(close(mx[0] - mn[0], 506.0), "{mn:?} {mx:?}");
         // inch program, mm drawing
-        let c = Common { inch: true, tool_dia: 0.25, depth: 0.1, step_z: 0.05, safe_z: 0.2, feed: 30.0, plunge: 10.0, ..common() };
+        let c = Common {
+            inch: true,
+            tool_dia: 0.25,
+            depth: 0.1,
+            step_z: 0.05,
+            safe_z: 0.2,
+            feed: 30.0,
+            plunge: 10.0,
+            ..common()
+        };
         let t = import_tpl().scaled(1.0 / 25.4);
         let g = gen_path(&t, &c, &square_hole());
         let an = gcode::analyze(&clean(&g), 3000.0);
         // analyze works in mm
-        assert!((an.max[0] - an.min[0] - (50.0 + 6.35)).abs() < 0.01, "{:?} {:?}", an.min, an.max);
+        assert!(
+            (an.max[0] - an.min[0] - (50.0 + 6.35)).abs() < 0.01,
+            "{:?} {:?}",
+            an.min,
+            an.max
+        );
     }
 
     /// The 9 reference points place the box of the drawing at X Y.
@@ -1682,22 +2834,60 @@ mod tests {
     fn import_neuf_references() {
         for a in Anchor::ALL {
             let t = match import_tpl() {
-                Template::Import { overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } => Template::Import { anchor: a, x: 100.0, y: 200.0, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent },
+                Template::Import {
+                    overlap,
+                    tabs,
+                    tab_w,
+                    tab_h,
+                    tab_shape,
+                    on_line,
+                    on_line_depth,
+                    descent,
+                    ..
+                } => Template::Import {
+                    anchor: a,
+                    x: 100.0,
+                    y: 200.0,
+                    overlap,
+                    tabs,
+                    tab_w,
+                    tab_h,
+                    tab_shape,
+                    on_line,
+                    on_line_depth,
+                    descent,
+                },
                 _ => unreachable!(),
             };
             let (x0, y0) = rect_origin(a, 100.0, 200.0, 50.0, 50.0);
             let (mn, mx) = feed_box(&gen_path(&t, &common(), &square_hole()), -3.0);
-            assert!(close(mn[0], x0 - 3.0) && close(mn[1], y0 - 3.0) && close(mx[0], x0 + 53.0) && close(mx[1], y0 + 53.0), "{a:?} {mn:?} {mx:?}");
+            assert!(
+                close(mn[0], x0 - 3.0)
+                    && close(mn[1], y0 - 3.0)
+                    && close(mx[0], x0 + 53.0)
+                    && close(mx[1], y0 + 53.0),
+                "{a:?} {mn:?} {mx:?}"
+            );
         }
     }
 
     #[test]
     fn trou_trop_petit_erreur_numero() {
-        let e = [line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0), circle(25.0, 25.0, 2.5)].concat();
+        let e = [
+            line(0.0, 0.0, 50.0, 0.0),
+            line(50.0, 0.0, 50.0, 50.0),
+            line(50.0, 50.0, 0.0, 50.0),
+            line(0.0, 50.0, 0.0, 0.0),
+            circle(25.0, 25.0, 2.5),
+        ]
+        .concat();
         let d = imp(&dxf(Some(4), &e));
         let n = d.roles.iter().position(|r| *r == Role::Inside).unwrap() + 1;
         let err = generate_with(&import_tpl(), &common(), Some(&d)).unwrap_err();
-        assert!(err.contains(&format!("contour {n}")) && err.contains("outil trop gros"), "{err}");
+        assert!(
+            err.contains(&format!("contour {n}")) && err.contains("outil trop gros"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1709,8 +2899,11 @@ mod tests {
         assert!(generate_with(&import_tpl(), &c, Some(&d)).is_err_and(|e| e.contains("IGNORE")));
         let mut open = imp(&dxf(Some(4), &line(0.0, 0.0, 10.0, 0.0)));
         open.roles = vec![Role::Outside];
-        assert!(generate_with(&import_tpl(), &c, Some(&open)).is_err_and(|e| e.contains("contour 1")));
-        let bad = |t: Template, n: u32| generate_with(&t, &c, Some(&tabbed(square_hole(), n))).is_err();
+        assert!(
+            generate_with(&import_tpl(), &c, Some(&open)).is_err_and(|e| e.contains("contour 1"))
+        );
+        let bad =
+            |t: Template, n: u32| generate_with(&t, &c, Some(&tabbed(square_hole(), n))).is_err();
         let tabs = |w: f64, h: f64| {
             let mut t = with_tabs(4, TabShape::Rect);
             if let Template::Import { tab_w, tab_h, .. } = &mut t {
@@ -1723,7 +2916,10 @@ mod tests {
         assert!(bad(tabs(5.0, 3.0), 4), "height = depth");
         assert!(bad(tabs(5.0, 1.0), 40), "too many tabs for the length");
         assert!(!bad(tabs(5.0, 1.0), 4));
-        assert!(!bad(tabs(0.0, 1.0), 0), "no tab anywhere: the tab size does not matter");
+        assert!(
+            !bad(tabs(0.0, 1.0), 0),
+            "no tab anywhere: the tab size does not matter"
+        );
     }
 
     /// POCKET: the closed contour inside is an island left uncut.
@@ -1734,10 +2930,18 @@ mod tests {
         d.roles[sq] = Role::Pocket;
         let g = gen_imp(&import_tpl(), &common(), &d);
         let s = sections(&g);
-        assert_eq!(s.len(), 1, "the island is not machined on its own: {:?}", s.iter().map(|x| &x.0).collect::<Vec<_>>());
+        assert_eq!(
+            s.len(),
+            1,
+            "the island is not machined on its own: {:?}",
+            s.iter().map(|x| &x.0).collect::<Vec<_>>()
+        );
         assert!(s[0].0.ends_with("POCKET)"));
         let (mn, mx) = feed_box(&g, -3.0);
-        assert!(close(mn[0], 3.0) && close(mx[0], 47.0) && close(mn[1], 3.0) && close(mx[1], 47.0), "{mn:?} {mx:?}");
+        assert!(
+            close(mn[0], 3.0) && close(mx[0], 47.0) && close(mn[1], 3.0) && close(mx[1], 47.0),
+            "{mn:?} {mx:?}"
+        );
         let an = gcode::analyze(&clean(&g), 3000.0);
         for sg in an.segs.iter().filter(|s| !s.rapid && s.a[2] < -0.01) {
             for p in [sg.a, sg.b] {
@@ -1746,18 +2950,32 @@ mod tests {
             }
         }
         face_like_cover(&g, -3.0);
-        assert!(g.warnings.iter().any(|w| w.contains("centre")), "{:?}", g.warnings);
+        assert!(
+            g.warnings.iter().any(|w| w.contains("centre")),
+            "{:?}",
+            g.warnings
+        );
     }
 
     /// Every point of the pocket floor (outside the island) is under the tool.
     fn face_like_cover(g: &Generated, z: f64) {
         let an = gcode::analyze(&clean(g), 3000.0);
-        let segs: Vec<_> = an.segs.iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4).collect();
+        let segs: Vec<_> = an
+            .segs
+            .iter()
+            .filter(|s| {
+                !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4
+            })
+            .collect();
         let dist = |px: f64, py: f64, a: [f32; 3], b: [f32; 3]| {
             let (ax, ay, bx, by) = (a[0] as f64, a[1] as f64, b[0] as f64, b[1] as f64);
             let (dx, dy) = (bx - ax, by - ay);
             let l2 = dx * dx + dy * dy;
-            let t = if l2 < 1e-12 { 0.0 } else { (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0) };
+            let t = if l2 < 1e-12 {
+                0.0
+            } else {
+                (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0)
+            };
             ((px - ax - t * dx).powi(2) + (py - ay - t * dy).powi(2)).sqrt()
         };
         for i in 0..=25 {
@@ -1766,7 +2984,10 @@ mod tests {
                 if ((px - 25.0).powi(2) + (py - 25.0).powi(2)).sqrt() < 8.0 {
                     continue;
                 }
-                assert!(segs.iter().any(|s| dist(px, py, s.a, s.b) <= 3.0 + 1e-3), "({px:.1}, {py:.1}) left uncut");
+                assert!(
+                    segs.iter().any(|s| dist(px, py, s.a, s.b) <= 3.0 + 1e-3),
+                    "({px:.1}, {py:.1}) left uncut"
+                );
             }
         }
     }
@@ -1774,21 +2995,63 @@ mod tests {
     /// ON LINE: open lines at their own depth, one way each pass; unchecked: left out.
     #[test]
     fn sur_la_ligne_profondeur_propre() {
-        let ents = [line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0), line(10.0, 20.0, 40.0, 20.0)].concat();
+        let ents = [
+            line(0.0, 0.0, 50.0, 0.0),
+            line(50.0, 0.0, 50.0, 50.0),
+            line(50.0, 50.0, 0.0, 50.0),
+            line(0.0, 50.0, 0.0, 0.0),
+            line(10.0, 20.0, 40.0, 20.0),
+        ]
+        .concat();
         let d = imp(&dxf(Some(4), &ents));
         assert!(d.roles.contains(&Role::OnLine));
-        let c = Common { step_z: 0.3, ..common() };
+        let c = Common {
+            step_z: 0.3,
+            ..common()
+        };
         let g = gen_imp(&import_tpl(), &c, &d);
         let s = sections(&g);
-        let ol = s.iter().find(|x| x.0.ends_with("ON LINE)")).expect("ON LINE section");
+        let ol = s
+            .iter()
+            .find(|x| x.0.ends_with("ON LINE)"))
+            .expect("ON LINE section");
         let text = ol.1.join("\n");
         assert!(text.contains("Z-0.5") && !text.contains("Z-3"), "{text}");
         // 2 passes (0.25 and 0.5), both from X10 towards X40
         let cuts: Vec<&String> = ol.1.iter().filter(|l| l.contains("X40")).collect();
         assert_eq!(cuts.len(), 2, "{text}");
-        assert!(!ol.1.iter().any(|l| l.starts_with("G1") && l.contains("X10") && !l.contains('Z')), "never cut back: {text}");
+        assert!(
+            !ol.1
+                .iter()
+                .any(|l| l.starts_with("G1") && l.contains("X10") && !l.contains('Z')),
+            "never cut back: {text}"
+        );
         let off = match import_tpl() {
-            Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line_depth, descent, .. } => Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line: false, on_line_depth, descent },
+            Template::Import {
+                anchor,
+                x,
+                y,
+                overlap,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line_depth,
+                descent,
+                ..
+            } => Template::Import {
+                anchor,
+                x,
+                y,
+                overlap,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line: false,
+                on_line_depth,
+                descent,
+            },
             _ => unreachable!(),
         };
         let g = gen_imp(&off, &c, &d);
@@ -1797,36 +3060,77 @@ mod tests {
 
     /// Feed segments of the program at height z (to 1e-4).
     fn at_z(g: &Generated, z: f64) -> Vec<gcode::Seg> {
-        gcode::analyze(&clean(g), 3000.0).segs.into_iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4).collect()
+        gcode::analyze(&clean(g), 3000.0)
+            .segs
+            .into_iter()
+            .filter(|s| {
+                !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4
+            })
+            .collect()
     }
 
     /// Tabs: 4 on the square, away from the corners, Z raised only below the top of the tab.
     #[test]
     fn attaches() {
-        let d = tabbed(imp(&dxf(Some(4), &[line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0)].concat())), 4);
+        let d = tabbed(
+            imp(&dxf(
+                Some(4),
+                &[
+                    line(0.0, 0.0, 50.0, 0.0),
+                    line(50.0, 0.0, 50.0, 50.0),
+                    line(50.0, 50.0, 0.0, 50.0),
+                    line(0.0, 50.0, 0.0, 0.0),
+                ]
+                .concat(),
+            )),
+            4,
+        );
         for shape in [TabShape::Rect, TabShape::Trapezoid] {
             let g = gen_imp(&with_tabs(4, shape), &common(), &d);
             // tab top at -3 + 1 = -2: the passes at -1 and -2 are full squares
             let an = gcode::analyze(&clean(&g), 3000.0);
-            let ups: Vec<&gcode::Seg> = an.segs.iter().filter(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4).collect();
+            let ups: Vec<&gcode::Seg> = an
+                .segs
+                .iter()
+                .filter(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4)
+                .collect();
             assert_eq!(ups.len(), 4, "{shape:?}: one climb per tab\n{}", g.text());
-            assert!(ups.iter().all(|s| (s.a[2] + 3.0).abs() < 1e-3 && (s.b[2] + 2.0).abs() < 1e-3), "{shape:?} only from the last pass to the tab top");
+            assert!(
+                ups.iter()
+                    .all(|s| (s.a[2] + 3.0).abs() < 1e-3 && (s.b[2] + 2.0).abs() < 1e-3),
+                "{shape:?} only from the last pass to the tab top"
+            );
             if shape == TabShape::Rect {
-                assert!(ups.iter().all(|s| s.a[0] == s.b[0] && s.a[1] == s.b[1]), "rectangular: straight up");
+                assert!(
+                    ups.iter().all(|s| s.a[0] == s.b[0] && s.a[1] == s.b[1]),
+                    "rectangular: straight up"
+                );
             } else {
-                assert!(ups.iter().all(|s| s.a[0] != s.b[0] || s.a[1] != s.b[1]), "trapezoid: ramp");
+                assert!(
+                    ups.iter().all(|s| s.a[0] != s.b[0] || s.a[1] != s.b[1]),
+                    "trapezoid: ramp"
+                );
             }
             // flat tops at -2 during the last pass: on the straight sides, never on a corner,
             // as long as width + Ø = 11
             let lines: Vec<usize> = ups.iter().map(|s| s.line as usize).collect();
             let first_up = *lines.iter().min().unwrap();
-            let tops: Vec<gcode::Seg> = at_z(&g, -2.0).into_iter().filter(|s| s.line as usize > first_up - 2).collect();
-            let len: f64 = tops.iter().map(|s| ((s.b[0] - s.a[0]) as f64).hypot((s.b[1] - s.a[1]) as f64)).sum();
+            let tops: Vec<gcode::Seg> = at_z(&g, -2.0)
+                .into_iter()
+                .filter(|s| s.line as usize > first_up - 2)
+                .collect();
+            let len: f64 = tops
+                .iter()
+                .map(|s| ((s.b[0] - s.a[0]) as f64).hypot((s.b[1] - s.a[1]) as f64))
+                .sum();
             assert!((len - 4.0 * 11.0).abs() < 0.05, "{shape:?} tops {len}");
             for s in &tops {
                 for p in [s.a, s.b] {
                     let (x, y) = (p[0] as f64, p[1] as f64);
-                    let on_side = ((x + 3.0).abs() < 1e-3 || (x - 53.0).abs() < 1e-3) && (-1e-3..=50.001).contains(&y) || ((y + 3.0).abs() < 1e-3 || (y - 53.0).abs() < 1e-3) && (-1e-3..=50.001).contains(&x);
+                    let on_side = ((x + 3.0).abs() < 1e-3 || (x - 53.0).abs() < 1e-3)
+                        && (-1e-3..=50.001).contains(&y)
+                        || ((y + 3.0).abs() < 1e-3 || (y - 53.0).abs() < 1e-3)
+                            && (-1e-3..=50.001).contains(&x);
                     assert!(on_side, "{shape:?} tab on a corner at ({x}, {y})");
                 }
             }
@@ -1842,36 +3146,82 @@ mod tests {
         d.roles = vec![Role::Pocket];
         let g = gen_imp(&import_tpl(), &common(), &d);
         let (mn, mx) = feed_box(&g, -3.0);
-        assert!(close(mx[0] - mn[0], 34.0) && close(mx[1] - mn[1], 24.0), "{mn:?} {mx:?}");
+        assert!(
+            close(mx[0] - mn[0], 34.0) && close(mx[1] - mn[1], 24.0),
+            "{mn:?} {mx:?}"
+        );
     }
 
     /// An IGNORE contour inside a POCKET is as if not drawn: no island, the pocket cuts there.
     fn square(x0: f64, y0: f64, s: f64) -> String {
-        [line(x0, y0, x0 + s, y0), line(x0 + s, y0, x0 + s, y0 + s), line(x0 + s, y0 + s, x0, y0 + s), line(x0, y0 + s, x0, y0)].concat()
+        [
+            line(x0, y0, x0 + s, y0),
+            line(x0 + s, y0, x0 + s, y0 + s),
+            line(x0 + s, y0 + s, x0, y0 + s),
+            line(x0, y0 + s, x0, y0),
+        ]
+        .concat()
     }
 
     fn contour_of(d: &Imported, size: f64) -> usize {
-        d.drawing.contours.iter().position(|c| cavalier_contours::polyline::PlineSource::extents(c).is_some_and(|e| (e.max_x - e.min_x - size).abs() < 0.01)).unwrap() + 1
+        d.drawing
+            .contours
+            .iter()
+            .position(|c| {
+                cavalier_contours::polyline::PlineSource::extents(c)
+                    .is_some_and(|e| (e.max_x - e.min_x - size).abs() < 0.01)
+            })
+            .unwrap()
+            + 1
     }
 
     /// A part drawn in a hole is cut before the hole that holds it (the slug would be loose).
     #[test]
     fn piece_dans_un_trou_avant_le_trou() {
-        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 100.0), circle(50.0, 50.0, 30.0), circle(50.0, 50.0, 10.0)].concat()));
+        let d = imp(&dxf(
+            Some(4),
+            &[
+                square(0.0, 0.0, 100.0),
+                circle(50.0, 50.0, 30.0),
+                circle(50.0, 50.0, 10.0),
+            ]
+            .concat(),
+        ));
         let g = gen_imp(&import_tpl(), &common(), &d);
-        let at = |size: f64| g.lines.iter().position(|l| l.starts_with(&format!("(CONTOUR {} ", contour_of(&d, size)))).unwrap();
-        assert!(at(20.0) < at(60.0) && at(60.0) < at(100.0), "part Ø20, then hole Ø60, then the plate: {} {} {}", at(20.0), at(60.0), at(100.0));
+        let at = |size: f64| {
+            g.lines
+                .iter()
+                .position(|l| l.starts_with(&format!("(CONTOUR {} ", contour_of(&d, size))))
+                .unwrap()
+        };
+        assert!(
+            at(20.0) < at(60.0) && at(60.0) < at(100.0),
+            "part Ø20, then hole Ø60, then the plate: {} {} {}",
+            at(20.0),
+            at(60.0),
+            at(100.0)
+        );
     }
 
     /// Feed passes at depth z come within the tool radius of every point given.
     fn covers(g: &Generated, z: f64, pts: &[(f64, f64)], r: f64) -> Result<(), String> {
         let an = gcode::analyze(&clean(g), 3000.0);
-        let segs: Vec<_> = an.segs.iter().filter(|s| !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4).collect();
+        let segs: Vec<_> = an
+            .segs
+            .iter()
+            .filter(|s| {
+                !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4
+            })
+            .collect();
         let dist = |px: f64, py: f64, a: [f32; 3], b: [f32; 3]| {
             let (ax, ay, bx, by) = (a[0] as f64, a[1] as f64, b[0] as f64, b[1] as f64);
             let (dx, dy) = (bx - ax, by - ay);
             let l2 = dx * dx + dy * dy;
-            let t = if l2 < 1e-12 { 0.0 } else { (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0) };
+            let t = if l2 < 1e-12 {
+                0.0
+            } else {
+                (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0)
+            };
             ((px - ax - t * dx).powi(2) + (py - ay - t * dy).powi(2)).sqrt()
         };
         for &(px, py) in pts {
@@ -1887,7 +3237,20 @@ mod tests {
     fn poche_en_lobes_sans_reste() {
         // 40 × 40 and 22 × 22 joined by a neck 8 wide; overlap 30 %: rings every 4.2,
         // the small lobe ends between the ring at 7.2 and the one at 11.4
-        let pts = [(0, 0), (40, 0), (40, 16), (60, 16), (60, 9), (82, 9), (82, 31), (60, 31), (60, 24), (40, 24), (40, 40), (0, 40)];
+        let pts = [
+            (0, 0),
+            (40, 0),
+            (40, 16),
+            (60, 16),
+            (60, 9),
+            (82, 9),
+            (82, 31),
+            (60, 31),
+            (60, 24),
+            (40, 24),
+            (40, 40),
+            (0, 40),
+        ];
         let mut lw = format!("0\nLWPOLYLINE\n8\n0\n90\n{}\n70\n1\n", pts.len());
         for (x, y) in pts {
             lw += &format!("10\n{x}\n20\n{y}\n");
@@ -1895,7 +3258,31 @@ mod tests {
         let mut d = imp(&dxf(Some(4), &lw));
         d.roles = vec![Role::Pocket];
         let t = match import_tpl() {
-            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } => Template::Import { anchor, x, y, overlap: 30.0, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent },
+            Template::Import {
+                anchor,
+                x,
+                y,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line,
+                on_line_depth,
+                descent,
+                ..
+            } => Template::Import {
+                anchor,
+                x,
+                y,
+                overlap: 30.0,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line,
+                on_line_depth,
+                descent,
+            },
             _ => unreachable!(),
         };
         let g = gen_imp(&t, &common(), &d);
@@ -1916,7 +3303,31 @@ mod tests {
         let mut d = imp(&dxf(Some(4), &square(0.0, 0.0, 50.0)));
         d.roles = vec![Role::Pocket];
         let with = |o: f64| match import_tpl() {
-            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } => Template::Import { anchor, x, y, overlap: o, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent },
+            Template::Import {
+                anchor,
+                x,
+                y,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line,
+                on_line_depth,
+                descent,
+                ..
+            } => Template::Import {
+                anchor,
+                x,
+                y,
+                overlap: o,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line,
+                on_line_depth,
+                descent,
+            },
             _ => unreachable!(),
         };
         let e = generate_with(&with(29.0), &common(), Some(&d)).unwrap_err();
@@ -1927,7 +3338,10 @@ mod tests {
     /// A contour that leaves no toolpath is an error naming it, whatever its role.
     #[test]
     fn contour_sans_parcours_erreur() {
-        let mut d = imp(&dxf(Some(4), &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 1e-11)].concat()));
+        let mut d = imp(&dxf(
+            Some(4),
+            &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 1e-11)].concat(),
+        ));
         let n = contour_of(&d, 0.0);
         d.roles[n - 1] = Role::OnLine;
         let e = generate_with(&import_tpl(), &common(), Some(&d)).unwrap_err();
@@ -1940,7 +3354,31 @@ mod tests {
         let mut d = imp(&dxf(Some(6), &square(0.0, 0.0, 10.0)));
         d.roles = vec![Role::Pocket];
         let t = match import_tpl() {
-            Template::Import { anchor, x, y, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent, .. } => Template::Import { anchor, x, y, overlap: 90.0, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent },
+            Template::Import {
+                anchor,
+                x,
+                y,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line,
+                on_line_depth,
+                descent,
+                ..
+            } => Template::Import {
+                anchor,
+                x,
+                y,
+                overlap: 90.0,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line,
+                on_line_depth,
+                descent,
+            },
             _ => unreachable!(),
         };
         let e = generate_with(&t, &common(), Some(&d)).unwrap_err();
@@ -1950,50 +3388,103 @@ mod tests {
     /// Closed contours that touch or cross: a note naming them (the roles may be wrong).
     #[test]
     fn contours_qui_se_croisent_note() {
-        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 50.0), square(40.0, 10.0, 30.0)].concat()));
+        let d = imp(&dxf(
+            Some(4),
+            &[square(0.0, 0.0, 50.0), square(40.0, 10.0, 30.0)].concat(),
+        ));
         let g = gen_imp(&import_tpl(), &common(), &d);
-        assert!(g.warnings.iter().any(|w| w.contains("contours 1 et 2")), "{:?}", g.warnings);
+        assert!(
+            g.warnings.iter().any(|w| w.contains("contours 1 et 2")),
+            "{:?}",
+            g.warnings
+        );
         let g = gen_imp(&import_tpl(), &common(), &square_hole());
-        assert!(!g.warnings.iter().any(|w| w.contains("croisent")), "{:?}", g.warnings);
+        assert!(
+            !g.warnings.iter().any(|w| w.contains("croisent")),
+            "{:?}",
+            g.warnings
+        );
     }
 
     #[test]
     fn ilot_ignore_est_usine() {
         let mut d = square_hole();
         for r in d.roles.iter_mut() {
-            *r = if *r == Role::Outside { Role::Pocket } else { Role::Ignore };
+            *r = if *r == Role::Outside {
+                Role::Pocket
+            } else {
+                Role::Ignore
+            };
         }
         let g = gen_imp(&import_tpl(), &common(), &d);
         let an = gcode::analyze(&clean(&g), 3000.0);
-        let center = an.segs.iter().filter(|s| !s.rapid && (s.a[2] + 3.0).abs() < 1e-4).any(|s| ((s.a[0] - 25.0) as f64).hypot((s.a[1] - 25.0) as f64) < 3.0);
+        let center = an
+            .segs
+            .iter()
+            .filter(|s| !s.rapid && (s.a[2] + 3.0).abs() < 1e-4)
+            .any(|s| ((s.a[0] - 25.0) as f64).hypot((s.a[1] - 25.0) as f64) < 3.0);
         assert!(center, "the middle of the pocket is cut");
     }
 
     /// Where the tabs are, for the sketch: on the toolpath of the outside contour.
     #[test]
     fn points_des_attaches() {
-        let pts = tab_points(&with_tabs(4, TabShape::Trapezoid), &common(), &tabbed(square_hole(), 4));
+        let pts = tab_points(
+            &with_tabs(4, TabShape::Trapezoid),
+            &common(),
+            &tabbed(square_hole(), 4),
+        );
         assert_eq!(pts.len(), 4, "{pts:?}");
         for (x, y) in pts {
             let side = |v: f64| (v + 3.0).abs() < 1e-6 || (v - 53.0).abs() < 1e-6;
             assert!(side(x) || side(y), "({x}, {y})");
         }
-        assert!(tab_points(&with_tabs(4, TabShape::Rect), &common(), &tabbed(square_hole(), 0)).is_empty());
+        assert!(tab_points(
+            &with_tabs(4, TabShape::Rect),
+            &common(),
+            &tabbed(square_hole(), 0)
+        )
+        .is_empty());
         // spread to stay well away from the corners, not just outside the keep-out
-        let plate = imp(&dxf(Some(4), &[line(0.0, 0.0, 110.0, 0.0), line(110.0, 0.0, 110.0, 70.0), line(110.0, 70.0, 0.0, 70.0), line(0.0, 70.0, 0.0, 0.0)].concat()));
-        let pts = tab_points(&with_tabs(4, TabShape::Trapezoid), &common(), &tabbed(plate, 4));
+        let plate = imp(&dxf(
+            Some(4),
+            &[
+                line(0.0, 0.0, 110.0, 0.0),
+                line(110.0, 0.0, 110.0, 70.0),
+                line(110.0, 70.0, 0.0, 70.0),
+                line(0.0, 70.0, 0.0, 0.0),
+            ]
+            .concat(),
+        ));
+        let pts = tab_points(
+            &with_tabs(4, TabShape::Trapezoid),
+            &common(),
+            &tabbed(plate, 4),
+        );
         assert_eq!(pts.len(), 4);
         for (x, y) in pts {
-            let near = [(0.0, 0.0), (110.0, 0.0), (110.0, 70.0), (0.0, 70.0)].iter().map(|(cx, cy)| (x - cx).hypot(y - cy)).fold(f64::MAX, f64::min);
-            assert!(near >= 15.0, "tab at ({x:.1}, {y:.1}) only {near:.1} from a corner");
+            let near = [(0.0, 0.0), (110.0, 0.0), (110.0, 70.0), (0.0, 70.0)]
+                .iter()
+                .map(|(cx, cy)| (x - cx).hypot(y - cy))
+                .fold(f64::MAX, f64::min);
+            assert!(
+                near >= 15.0,
+                "tab at ({x:.1}, {y:.1}) only {near:.1} from a corner"
+            );
         }
     }
 
     /// Plate 100 with a square hole 40 (contour numbers: plate, hole).
     fn plate_square_hole() -> (Imported, usize, usize) {
-        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 100.0), square(30.0, 30.0, 40.0)].concat()));
+        let d = imp(&dxf(
+            Some(4),
+            &[square(0.0, 0.0, 100.0), square(30.0, 30.0, 40.0)].concat(),
+        ));
         let (o, i) = (contour_of(&d, 100.0), contour_of(&d, 40.0));
-        assert_eq!((d.roles[o - 1], d.roles[i - 1]), (Role::Outside, Role::Inside));
+        assert_eq!(
+            (d.roles[o - 1], d.roles[i - 1]),
+            (Role::Outside, Role::Inside)
+        );
         (d, o, i)
     }
 
@@ -2002,7 +3493,11 @@ mod tests {
     #[test]
     fn attaches_par_defaut_exterieurs() {
         let (d, o, i) = plate_square_hole();
-        assert!(d.tabs.iter().all(|n| *n == 0), "none before the template default: {:?}", d.tabs);
+        assert!(
+            d.tabs.iter().all(|n| *n == 0),
+            "none before the template default: {:?}",
+            d.tabs
+        );
         let d = tabbed(d, 4);
         assert_eq!((d.tabs[o - 1], d.tabs[i - 1]), (4, 0));
     }
@@ -2019,24 +3514,50 @@ mod tests {
             let ups = |sec: &(String, Vec<String>)| {
                 let mut lines = vec!["G0 Z5".to_string()];
                 lines.extend(sec.1.iter().cloned());
-                let an = gcode::analyze(&lines.iter().map(|l| gcode::clean_line(l)).collect::<Vec<_>>(), 3000.0);
-                an.segs.iter().filter(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4).map(|s| (s.a, s.b)).collect::<Vec<_>>()
+                let an = gcode::analyze(
+                    &lines
+                        .iter()
+                        .map(|l| gcode::clean_line(l))
+                        .collect::<Vec<_>>(),
+                    3000.0,
+                );
+                an.segs
+                    .iter()
+                    .filter(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4)
+                    .map(|s| (s.a, s.b))
+                    .collect::<Vec<_>>()
             };
-            let hole = s.iter().find(|x| x.0.starts_with(&format!("(CONTOUR {i} "))).unwrap();
-            let plate = s.iter().find(|x| x.0.starts_with(&format!("(CONTOUR {o} "))).unwrap();
+            let hole = s
+                .iter()
+                .find(|x| x.0.starts_with(&format!("(CONTOUR {i} ")))
+                .unwrap();
+            let plate = s
+                .iter()
+                .find(|x| x.0.starts_with(&format!("(CONTOUR {o} ")))
+                .unwrap();
             let hu = ups(hole);
             assert_eq!(hu.len(), 2, "{shape:?}: 2 tabs on the hole {hu:?}");
             assert!(ups(plate).is_empty(), "{shape:?}: no tab on the plate");
             for (a, b) in hu {
-                assert!((a[2] + 3.0).abs() < 1e-3 && (b[2] + 2.0).abs() < 1e-3, "{shape:?}: from the last pass to the tab top");
+                assert!(
+                    (a[2] + 3.0).abs() < 1e-3 && (b[2] + 2.0).abs() < 1e-3,
+                    "{shape:?}: from the last pass to the tab top"
+                );
                 // on the toolpath of the hole: 3 inside the square 30..70
                 let on = |v: f32| (v - 33.0).abs() < 1e-3 || (v - 67.0).abs() < 1e-3;
-                assert!(on(b[0]) || on(b[1]), "{shape:?}: tab off the hole path at {b:?}");
+                assert!(
+                    on(b[0]) || on(b[1]),
+                    "{shape:?}: tab off the hole path at {b:?}"
+                );
             }
         }
         let pts = tab_points(&with_tabs(4, TabShape::Rect), &common(), &d);
         assert_eq!(pts.len(), 2, "sketch: the tabs of the hole {pts:?}");
-        assert!(pts.iter().all(|(x, y)| (33.0..=67.0).contains(x) && (33.0..=67.0).contains(y)), "{pts:?}");
+        assert!(
+            pts.iter()
+                .all(|(x, y)| (33.0..=67.0).contains(x) && (33.0..=67.0).contains(y)),
+            "{pts:?}"
+        );
         // too many for the hole: the error names it
         d.tabs[i - 1] = 30;
         let e = generate_with(&with_tabs(4, TabShape::Rect), &common(), Some(&d)).unwrap_err();
@@ -2046,7 +3567,10 @@ mod tests {
         d.roles[o - 1] = Role::Pocket;
         let g = gen_imp(&with_tabs(4, TabShape::Rect), &common(), &d);
         let an = gcode::analyze(&clean(&g), 3000.0);
-        assert!(!an.segs.iter().any(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4), "no climb in a pocket");
+        assert!(
+            !an.segs.iter().any(|s| !s.rapid && s.b[2] > s.a[2] + 1e-4),
+            "no climb in a pocket"
+        );
     }
 
     /// One move of a program: G word, start, end, arc center (XY).
@@ -2063,7 +3587,9 @@ mod tests {
         let (mut pos, mut modal, mut out) = ([0.0f64; 3], 0u8, Vec::new());
         // G53 moves are in machine coordinates: left out
         for l in clean(g).into_iter().filter(|l| !l.contains("G53")) {
-            if let Some(m) = ["G0", "G1", "G2", "G3"].iter().position(|w| l.starts_with(w) && !l[w.len()..].starts_with(|ch: char| ch.is_ascii_digit())) {
+            if let Some(m) = ["G0", "G1", "G2", "G3"].iter().position(|w| {
+                l.starts_with(w) && !l[w.len()..].starts_with(|ch: char| ch.is_ascii_digit())
+            }) {
                 modal = m as u8;
             }
             let mut b = pos;
@@ -2075,8 +3601,18 @@ mod tests {
             if b == pos {
                 continue;
             }
-            let c = (modal >= 2).then(|| (pos[0] + word(&l, 'I').unwrap_or(0.0), pos[1] + word(&l, 'J').unwrap_or(0.0)));
-            out.push(Mv { g: modal, a: pos, b, c });
+            let c = (modal >= 2).then(|| {
+                (
+                    pos[0] + word(&l, 'I').unwrap_or(0.0),
+                    pos[1] + word(&l, 'J').unwrap_or(0.0),
+                )
+            });
+            out.push(Mv {
+                g: modal,
+                a: pos,
+                b,
+                c,
+            });
             pos = b;
         }
         out
@@ -2094,19 +3630,31 @@ mod tests {
                 plunges.push((m.b[0], m.b[1]));
                 let (arc, next) = (mv[k + 1], mv[k + 2]);
                 let c = arc.c.unwrap();
-                assert!(((arc.a[0] - c.0).hypot(arc.a[1] - c.1) - rho).abs() < 2e-3, "lead-in radius {arc:?}");
+                assert!(
+                    ((arc.a[0] - c.0).hypot(arc.a[1] - c.1) - rho).abs() < 2e-3,
+                    "lead-in radius {arc:?}"
+                );
                 let (rx, ry) = (arc.b[0] - c.0, arc.b[1] - c.1);
                 let (dx, dy) = (next.b[0] - next.a[0], next.b[1] - next.a[1]);
-                assert!((rx * dx + ry * dy).abs() / dx.hypot(dy) < 2e-3, "lead-in tangent to the path: {arc:?} then {next:?}");
+                assert!(
+                    (rx * dx + ry * dy).abs() / dx.hypot(dy) < 2e-3,
+                    "lead-in tangent to the path: {arc:?} then {next:?}"
+                );
             }
             if m.g == 0 && z_only && m.b[2] > m.a[2] && m.a[2] < -1e-6 {
                 let (arc, prev) = (mv[k - 1], mv[k - 2]);
                 assert!(arc.g >= 2, "a lead-out arc before the rapid up: {arc:?}");
                 let c = arc.c.unwrap();
-                assert!(((arc.a[0] - c.0).hypot(arc.a[1] - c.1) - rho).abs() < 2e-3, "lead-out radius {arc:?}");
+                assert!(
+                    ((arc.a[0] - c.0).hypot(arc.a[1] - c.1) - rho).abs() < 2e-3,
+                    "lead-out radius {arc:?}"
+                );
                 let (rx, ry) = (arc.a[0] - c.0, arc.a[1] - c.1);
                 let (dx, dy) = (prev.b[0] - prev.a[0], prev.b[1] - prev.a[1]);
-                assert!((rx * dx + ry * dy).abs() / dx.hypot(dy) < 2e-3, "lead-out tangent to the path: {prev:?} then {arc:?}");
+                assert!(
+                    (rx * dx + ry * dy).abs() / dx.hypot(dy) < 2e-3,
+                    "lead-out tangent to the path: {prev:?} then {arc:?}"
+                );
             }
         }
         plunges
@@ -2134,7 +3682,13 @@ mod tests {
         }
         let an = gcode::analyze(&clean(g), 3000.0);
         let line = |s: &gcode::Seg| mine.get(s.line as usize) == Some(&true);
-        let pts: Vec<(f64, f64)> = an.segs.iter().filter(|s| !s.rapid && s.a[2].min(s.b[2]) < -1e-3 && line(s)).flat_map(|s| [s.a, s.b]).map(|p| (p[0] as f64, p[1] as f64)).collect();
+        let pts: Vec<(f64, f64)> = an
+            .segs
+            .iter()
+            .filter(|s| !s.rapid && s.a[2].min(s.b[2]) < -1e-3 && line(s))
+            .flat_map(|s| [s.a, s.b])
+            .map(|p| (p[0] as f64, p[1] as f64))
+            .collect();
         assert!(!pts.is_empty(), "no cut in {sect}");
         pts
     }
@@ -2148,14 +3702,29 @@ mod tests {
             let c = Common { climb, ..common() };
             let g = gen_imp(&import_tpl(), &c, &d);
             let pl = check_leads(&moves(&g), 3.0);
-            assert_eq!(pl.len(), 3, "one plunge per pass, at the entry: {}", g.text());
+            assert_eq!(
+                pl.len(),
+                3,
+                "one plunge per pass, at the entry: {}",
+                g.text()
+            );
             for (x, y) in pl {
-                assert!(sq_dist(x, y, 0.0, 50.0) > 3.0 + 2.9, "climb {climb}: plunge ({x}, {y}) on the path");
+                assert!(
+                    sq_dist(x, y, 0.0, 50.0) > 3.0 + 2.9,
+                    "climb {climb}: plunge ({x}, {y}) on the path"
+                );
             }
             for (x, y) in cut_points(&g, "(CONTOUR") {
-                assert!(sq_dist(x, y, 0.0, 50.0) >= 3.0 - 1e-3, "climb {climb}: cuts the part at ({x}, {y})");
+                assert!(
+                    sq_dist(x, y, 0.0, 50.0) >= 3.0 - 1e-3,
+                    "climb {climb}: cuts the part at ({x}, {y})"
+                );
             }
-            assert!(!g.warnings.iter().any(|w| w.contains("entrée")), "{:?}", g.warnings);
+            assert!(
+                !g.warnings.iter().any(|w| w.contains("entrée")),
+                "{:?}",
+                g.warnings
+            );
         }
     }
 
@@ -2168,41 +3737,86 @@ mod tests {
         let mv = moves(&g);
         let pl = check_leads(&mv, 3.0);
         assert_eq!(pl.len(), 6, "3 passes of the hole, 3 of the plate");
-        assert!(pl.iter().filter(|p| sq_dist(p.0, p.1, 30.0, 70.0) < -(3.0 + 2.9)).count() == 3, "entry of the hole well inside: {pl:?}");
+        assert!(
+            pl.iter()
+                .filter(|p| sq_dist(p.0, p.1, 30.0, 70.0) < -(3.0 + 2.9))
+                .count()
+                == 3,
+            "entry of the hole well inside: {pl:?}"
+        );
         for (x, y) in cut_points(&g, &format!("(CONTOUR {i} ")) {
-            assert!(sq_dist(x, y, 30.0, 70.0) <= -3.0 + 1e-3, "cuts outside the hole at ({x}, {y})");
+            assert!(
+                sq_dist(x, y, 30.0, 70.0) <= -3.0 + 1e-3,
+                "cuts outside the hole at ({x}, {y})"
+            );
         }
     }
 
     /// #47: a small hole gets a smaller lead arc; too small: no arc, plunge on the path and a note.
     #[test]
     fn entree_petit_trou() {
-        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 4.0)].concat()));
+        let d = imp(&dxf(
+            Some(4),
+            &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 4.0)].concat(),
+        ));
         let hole = d.roles.iter().position(|r| *r == Role::Inside).unwrap() + 1;
         let g = gen_imp(&import_tpl(), &common(), &d);
         let mv = moves(&g);
         // the arcs right after the plunges of the hole: radius under 1 (path radius 1)
         let hole_leads: Vec<f64> = mv
             .windows(2)
-            .filter(|w| w[0].g == 1 && w[0].a[0] == w[0].b[0] && w[0].a[1] == w[0].b[1] && w[0].b[2] < w[0].a[2] && w[1].g >= 2)
+            .filter(|w| {
+                w[0].g == 1
+                    && w[0].a[0] == w[0].b[0]
+                    && w[0].a[1] == w[0].b[1]
+                    && w[0].b[2] < w[0].a[2]
+                    && w[1].g >= 2
+            })
             .map(|w| {
                 let c = w[1].c.unwrap();
                 (w[1].a[0] - c.0).hypot(w[1].a[1] - c.1)
             })
             .filter(|r| *r < 2.9)
             .collect();
-        assert_eq!(hole_leads.len(), 3, "smaller lead arcs in the hole: {}", g.text());
-        assert!(hole_leads.iter().all(|r| *r > 0.1 && *r <= 1.0 + 1e-3), "{hole_leads:?}");
+        assert_eq!(
+            hole_leads.len(),
+            3,
+            "smaller lead arcs in the hole: {}",
+            g.text()
+        );
+        assert!(
+            hole_leads.iter().all(|r| *r > 0.1 && *r <= 1.0 + 1e-3),
+            "{hole_leads:?}"
+        );
         for (x, y) in cut_points(&g, &format!("(CONTOUR {hole} ")) {
-            assert!((x - 25.0).hypot(y - 25.0) <= 1.0 + 1e-3, "cuts the hole wall at ({x}, {y})");
+            assert!(
+                (x - 25.0).hypot(y - 25.0) <= 1.0 + 1e-3,
+                "cuts the hole wall at ({x}, {y})"
+            );
         }
-        assert!(!g.warnings.iter().any(|w| w.contains("entrée")), "{:?}", g.warnings);
+        assert!(
+            !g.warnings.iter().any(|w| w.contains("entrée")),
+            "{:?}",
+            g.warnings
+        );
         // Ø 6.5 with a tool Ø 6: no room for an arc
-        let d = imp(&dxf(Some(4), &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 3.25)].concat()));
+        let d = imp(&dxf(
+            Some(4),
+            &[square(0.0, 0.0, 50.0), circle(25.0, 25.0, 3.25)].concat(),
+        ));
         let g = gen_imp(&import_tpl(), &common(), &d);
-        assert!(g.warnings.iter().any(|w| w.contains(&format!("contour {hole}")) && w.contains("entrée")), "{:?}", g.warnings);
+        assert!(
+            g.warnings
+                .iter()
+                .any(|w| w.contains(&format!("contour {hole}")) && w.contains("entrée")),
+            "{:?}",
+            g.warnings
+        );
         for (x, y) in cut_points(&g, &format!("(CONTOUR {hole} ")) {
-            assert!((x - 25.0).hypot(y - 25.0) <= 0.25 + 1e-3, "cuts the hole wall at ({x}, {y})");
+            assert!(
+                (x - 25.0).hypot(y - 25.0) <= 0.25 + 1e-3,
+                "cuts the hole wall at ({x}, {y})"
+            );
         }
     }
 
@@ -2216,7 +3830,11 @@ mod tests {
 
     /// Feed moves of the program, arcs as short lines (mm), in order.
     fn feed_segs(g: &Generated) -> Vec<gcode::Seg> {
-        gcode::analyze(&clean(g), 3000.0).segs.into_iter().filter(|s| !s.rapid).collect()
+        gcode::analyze(&clean(g), 3000.0)
+            .segs
+            .into_iter()
+            .filter(|s| !s.rapid)
+            .collect()
     }
 
     /// #47 HELIX: OUTSIDE square, depth 3 in steps of 1: one plunge to the top at the
@@ -2228,9 +3846,16 @@ mod tests {
         let g = gen_imp(&helix(import_tpl()), &common(), &d);
         let turn = 4.0 * 50.0 + 2.0 * std::f64::consts::PI * 3.0;
         let mv = moves(&g);
-        let plunges: Vec<&Mv> = mv.iter().filter(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2]).collect();
+        let plunges: Vec<&Mv> = mv
+            .iter()
+            .filter(|m| m.g == 1 && m.a[0] == m.b[0] && m.a[1] == m.b[1] && m.b[2] < m.a[2])
+            .collect();
         assert_eq!(plunges.len(), 1, "one plunge: {}", g.text());
-        assert!(plunges[0].b[2].abs() < 1e-9 && (sq_dist(plunges[0].b[0], plunges[0].b[1], 0.0, 50.0) - 3.0).abs() < 1e-3, "to the top, on the contour: no lead arc in HELIX (#55)");
+        assert!(
+            plunges[0].b[2].abs() < 1e-9
+                && (sq_dist(plunges[0].b[0], plunges[0].b[1], 0.0, 50.0) - 3.0).abs() < 1e-3,
+            "to the top, on the contour: no lead arc in HELIX (#55)"
+        );
         let fs = feed_segs(&g);
         let (mut z, mut flat) = (0.0f64, 0.0);
         for sg in &fs {
@@ -2240,7 +3865,12 @@ mod tests {
                 continue;
             }
             assert!(zb <= za + 1e-6, "Z goes down only: {:?} {:?}", sg.a, sg.b);
-            assert!(za - zb <= len / turn + 1e-4, "at most step_z per turn: {:?} {:?}", sg.a, sg.b);
+            assert!(
+                za - zb <= len / turn + 1e-4,
+                "at most step_z per turn: {:?} {:?}",
+                sg.a,
+                sg.b
+            );
             assert!(zb >= -3.0 - 1e-6);
             if (za + 3.0).abs() < 1e-4 && (zb + 3.0).abs() < 1e-4 {
                 flat += len;
@@ -2253,7 +3883,10 @@ mod tests {
         let last = mv.iter().rposition(|m| m.g != 0).unwrap();
         assert!((mv[last].b[2] + 3.0).abs() < 1e-9, "ends at the bottom");
         for (x, y) in cut_points(&g, "(CONTOUR") {
-            assert!(sq_dist(x, y, 0.0, 50.0) >= 3.0 - 1e-3, "cuts the part at ({x}, {y})");
+            assert!(
+                sq_dist(x, y, 0.0, 50.0) >= 3.0 - 1e-3,
+                "cuts the part at ({x}, {y})"
+            );
         }
     }
 
@@ -2267,34 +3900,62 @@ mod tests {
             let g = gen_imp(&t, &common(), &d);
             let tabs = tab_points(&t, &common(), &d);
             assert_eq!(tabs.len(), 4);
-            let near = |p: [f32; 3], w: f64| tabs.iter().any(|(x, y)| (p[0] as f64 - x).hypot(p[1] as f64 - y) <= w);
+            let near = |p: [f32; 3], w: f64| {
+                tabs.iter()
+                    .any(|(x, y)| (p[0] as f64 - x).hypot(p[1] as f64 - y) <= w)
+            };
             let fs = feed_segs(&g);
             let mut ups = 0;
             let mut z_far = 0.0f64;
             for sg in &fs {
                 for p in [sg.a, sg.b] {
                     if near(p, 2.5) {
-                        assert!(p[2] as f64 >= -2.0 - 1e-3, "{shape:?}: under the tab top at {p:?}");
+                        assert!(
+                            p[2] as f64 >= -2.0 - 1e-3,
+                            "{shape:?}: under the tab top at {p:?}"
+                        );
                     }
                 }
                 if sg.b[2] > sg.a[2] + 1e-4 {
                     ups += 1;
-                    assert!(sg.b[2] as f64 <= -2.0 + 1e-3, "{shape:?}: up to the tab top only");
+                    assert!(
+                        sg.b[2] as f64 <= -2.0 + 1e-3,
+                        "{shape:?}: up to the tab top only"
+                    );
                 }
                 // far from the tabs (width + Ø + ramp), Z keeps going down
                 if !near(sg.b, 5.5 + 1.0 + 0.5) {
-                    assert!(sg.b[2] as f64 <= z_far + 1e-4, "{shape:?}: goes up away from a tab at {:?}", sg.b);
+                    assert!(
+                        sg.b[2] as f64 <= z_far + 1e-4,
+                        "{shape:?}: goes up away from a tab at {:?}",
+                        sg.b
+                    );
                     z_far = sg.b[2] as f64;
                 }
             }
             assert!(ups >= 4, "{shape:?}: climbs over the tabs ({ups})");
-            let plunges = fs.iter().filter(|s| s.a[0] == s.b[0] && s.a[1] == s.b[1] && s.b[2] < s.a[2] - 1e-6 && s.a[2] > -1e-4).count();
-            assert_eq!(plunges, 1, "{shape:?}: one plunge from the top, then one helix");
+            let plunges = fs
+                .iter()
+                .filter(|s| {
+                    s.a[0] == s.b[0] && s.a[1] == s.b[1] && s.b[2] < s.a[2] - 1e-6 && s.a[2] > -1e-4
+                })
+                .count();
+            assert_eq!(
+                plunges, 1,
+                "{shape:?}: one plunge from the top, then one helix"
+            );
             if shape == TabShape::Rect {
-                assert!(fs.iter().filter(|s| s.b[2] > s.a[2] + 1e-4).all(|s| s.a[0] == s.b[0] && s.a[1] == s.b[1]), "rectangular: straight up");
+                assert!(
+                    fs.iter()
+                        .filter(|s| s.b[2] > s.a[2] + 1e-4)
+                        .all(|s| s.a[0] == s.b[0] && s.a[1] == s.b[1]),
+                    "rectangular: straight up"
+                );
             }
             // the last turn at -3 between the tabs
-            assert!(fs.iter().any(|s| (s.a[2] + 3.0).abs() < 1e-4 && (s.b[2] + 3.0).abs() < 1e-4));
+            assert!(fs
+                .iter()
+                .any(|s| (s.a[2] + 3.0).abs() < 1e-4 && (s.b[2] + 3.0).abs() < 1e-4));
         }
     }
 
@@ -2304,21 +3965,51 @@ mod tests {
         let ents = [square(0.0, 0.0, 50.0), line(10.0, 20.0, 40.0, 20.0)].concat();
         let d = imp(&dxf(Some(4), &ents));
         let g = gen_imp(&helix(import_tpl()), &common(), &d);
-        assert!(g.warnings.iter().any(|w| w.contains("HÉLICE") && w.contains("ON LINE")), "{:?}", g.warnings);
+        assert!(
+            g.warnings
+                .iter()
+                .any(|w| w.contains("HÉLICE") && w.contains("ON LINE")),
+            "{:?}",
+            g.warnings
+        );
         let g = gen_imp(&import_tpl(), &common(), &d);
-        assert!(!g.warnings.iter().any(|w| w.contains("HÉLICE")), "{:?}", g.warnings);
+        assert!(
+            !g.warnings.iter().any(|w| w.contains("HÉLICE")),
+            "{:?}",
+            g.warnings
+        );
     }
 
     #[test]
     fn inserer_dans_un_programme() {
-        let block: Vec<String> = ["(VPS poche)", "G21G90", "M3S1000", "G0X0Y0", "G1Z-1F100", "M5", "M30", "%"].iter().map(|s| s.to_string()).collect();
+        let block: Vec<String> = [
+            "(VPS poche)",
+            "G21G90",
+            "M3S1000",
+            "G0X0Y0",
+            "G1Z-1F100",
+            "M5",
+            "M30",
+            "%",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let prog = "G21\nG0Z5\nG1X10F300\nM30";
         let (t, n) = insert_block(prog, &block, "poche", 3);
         let l: Vec<&str> = t.split('\n').collect();
         assert_eq!(n, 3);
         assert_eq!(l[3], "(--- VPS : poche ---)");
-        assert_eq!(*l.last().unwrap(), "M30", "le M30 du programme reste à la fin");
-        assert_eq!(l.iter().filter(|x| x.contains("M30")).count(), 1, "le M30 du bloc est retiré");
+        assert_eq!(
+            *l.last().unwrap(),
+            "M30",
+            "le M30 du programme reste à la fin"
+        );
+        assert_eq!(
+            l.iter().filter(|x| x.contains("M30")).count(),
+            1,
+            "le M30 du bloc est retiré"
+        );
         assert!(l.contains(&"M5"));
         let (t, n) = insert_block(prog, &block, "poche", 1);
         assert_eq!(n, 1);

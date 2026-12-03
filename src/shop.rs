@@ -22,7 +22,10 @@ pub fn data_dir(setting: &str) -> PathBuf {
 }
 
 fn tmp_of(path: &Path) -> PathBuf {
-    let mut n = path.file_name().map(|f| f.to_os_string()).unwrap_or_default();
+    let mut n = path
+        .file_name()
+        .map(|f| f.to_os_string())
+        .unwrap_or_default();
     n.push(".tmp");
     path.with_file_name(n)
 }
@@ -113,7 +116,12 @@ pub enum Basis {
 }
 
 impl Basis {
-    pub const ALL: [Basis; 4] = [Basis::SpindleHours, Basis::PowerHours, Basis::CutHours, Basis::Days];
+    pub const ALL: [Basis; 4] = [
+        Basis::SpindleHours,
+        Basis::PowerHours,
+        Basis::CutHours,
+        Basis::Days,
+    ];
     fn key(self) -> &'static str {
         match self {
             Basis::SpindleHours => "spindle",
@@ -123,7 +131,10 @@ impl Basis {
         }
     }
     fn from_key(k: &str) -> Self {
-        Self::ALL.into_iter().find(|b| b.key() == k).unwrap_or(Basis::CutHours)
+        Self::ALL
+            .into_iter()
+            .find(|b| b.key() == k)
+            .unwrap_or(Basis::CutHours)
     }
     pub fn label(self) -> String {
         match self {
@@ -159,7 +170,11 @@ impl Shop {
 
     /// Part of the interval used (1.0 = due).
     pub fn maint_level(&self, m: &Maint, now: i64) -> f64 {
-        let unit = if m.basis == Basis::Days { 86400.0 } else { 3600.0 };
+        let unit = if m.basis == Basis::Days {
+            86400.0
+        } else {
+            3600.0
+        };
         if m.interval <= 0.0 {
             return 0.0;
         }
@@ -168,7 +183,11 @@ impl Shop {
 
     /// Names of the reminders that are due.
     pub fn maint_due(&self, now: i64) -> Vec<String> {
-        self.maint.iter().filter(|m| self.maint_level(m, now) >= 1.0).map(|m| m.name.clone()).collect()
+        self.maint
+            .iter()
+            .filter(|m| self.maint_level(m, now) >= 1.0)
+            .map(|m| m.name.clone())
+            .collect()
     }
 
     /// "Done": the counter of the reminder starts again from now.
@@ -185,12 +204,50 @@ impl Shop {
             return;
         }
         self.maint_init = true;
-        let d = |name: String, basis: Basis, interval: f64, instructions: String| Maint { name, basis, interval, instructions, last: 0.0 };
+        let d = |name: String, basis: Basis, interval: f64, instructions: String| Maint {
+            name,
+            basis,
+            interval,
+            instructions,
+            last: 0.0,
+        };
         self.maint = vec![
-            d(crate::t!("Graisser les vis", "Grease the screws"), Basis::CutHours, 50.0, crate::t!("Graisse légère sur les vis et écrous, faire tourner sur toute la course.", "Light grease on screws and nuts, run over the full travel.")),
-            d(crate::t!("Nettoyer les rails", "Clean the rails"), Basis::CutHours, 20.0, crate::t!("Enlever copeaux et poussière, essuyer, une goutte d'huile.", "Remove chips and dust, wipe, a drop of oil.")),
-            d(crate::t!("Vérifier les courroies", "Check the belts"), Basis::Days, 30.0, crate::t!("Tension, usure des dents, poulies serrées.", "Tension, teeth wear, pulleys tight.")),
-            d(crate::t!("Vider l'aspirateur", "Empty the dust collector"), Basis::CutHours, 10.0, crate::t!("Vider le bac et nettoyer le filtre.", "Empty the bin and clean the filter.")),
+            d(
+                crate::t!("Graisser les vis", "Grease the screws"),
+                Basis::CutHours,
+                50.0,
+                crate::t!(
+                    "Graisse légère sur les vis et écrous, faire tourner sur toute la course.",
+                    "Light grease on screws and nuts, run over the full travel."
+                ),
+            ),
+            d(
+                crate::t!("Nettoyer les rails", "Clean the rails"),
+                Basis::CutHours,
+                20.0,
+                crate::t!(
+                    "Enlever copeaux et poussière, essuyer, une goutte d'huile.",
+                    "Remove chips and dust, wipe, a drop of oil."
+                ),
+            ),
+            d(
+                crate::t!("Vérifier les courroies", "Check the belts"),
+                Basis::Days,
+                30.0,
+                crate::t!(
+                    "Tension, usure des dents, poulies serrées.",
+                    "Tension, teeth wear, pulleys tight."
+                ),
+            ),
+            d(
+                crate::t!("Vider l'aspirateur", "Empty the dust collector"),
+                Basis::CutHours,
+                10.0,
+                crate::t!(
+                    "Vider le bac et nettoyer le filtre.",
+                    "Empty the bin and clean the filter."
+                ),
+            ),
         ];
         for i in 0..self.maint.len() {
             self.maint_done(i, now);
@@ -262,8 +319,14 @@ impl Shop {
             spindle_s: f("spindle_s"),
             power_s: f("power_s"),
             cut_s: f("cut_s"),
-            last_spindle: m.get("last_spindle").and_then(|v| v.parse().ok()).unwrap_or(0),
-            by_prog: m.iter().filter_map(|(k, v)| Some((k.strip_prefix("prog.")?.to_string(), v.parse().ok()?))).collect(),
+            last_spindle: m
+                .get("last_spindle")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            by_prog: m
+                .iter()
+                .filter_map(|(k, v)| Some((k.strip_prefix("prog.")?.to_string(), v.parse().ok()?)))
+                .collect(),
             maint_init: m.get("maint_init").is_some_and(|v| v == "true"),
             maint: {
                 let mut v: Vec<Maint> = Vec::new();
@@ -283,8 +346,12 @@ impl Shop {
             tools: {
                 let mut t: BTreeMap<u32, ToolLife> = BTreeMap::new();
                 for (k, v) in m {
-                    let Some(rest) = k.strip_prefix("tool.") else { continue };
-                    let Some((n, field)) = rest.split_once('.') else { continue };
+                    let Some(rest) = k.strip_prefix("tool.") else {
+                        continue;
+                    };
+                    let Some((n, field)) = rest.split_once('.') else {
+                        continue;
+                    };
                     let Ok(n) = n.parse::<u32>() else { continue };
                     let e = t.entry(n).or_default();
                     match field {
@@ -411,7 +478,11 @@ pub fn hist_from_csv(text: &str) -> Vec<HistEntry> {
             code: r[2].parse().unwrap_or(0),
             prog: r[3].clone(),
             line: r[4].parse().ok(),
-            mpos: [r[5].parse().unwrap_or(0.0), r[6].parse().unwrap_or(0.0), r[7].parse().unwrap_or(0.0)],
+            mpos: [
+                r[5].parse().unwrap_or(0.0),
+                r[6].parse().unwrap_or(0.0),
+                r[7].parse().unwrap_or(0.0),
+            ],
             text: r[8].clone(),
         })
         .collect()
@@ -458,7 +529,11 @@ mod tests {
         // power cut during the next write: the temporary file is written, the rename never happens
         let tmp = write_tmp(&f, "parts=2\nhalf").unwrap();
         assert!(tmp.exists());
-        assert_eq!(read_kv(&f).get("parts").map(String::as_str), Some("1"), "the file is intact");
+        assert_eq!(
+            read_kv(&f).get("parts").map(String::as_str),
+            Some("1"),
+            "the file is intact"
+        );
         // next normal write replaces the leftover
         atomic_write(&f, "parts=3\n").unwrap();
         assert_eq!(read_kv(&f).get("parts").map(String::as_str), Some("3"));
@@ -470,7 +545,10 @@ mod tests {
     fn dossier_des_donnees() {
         // no environment change here (tests run in parallel): SETTING then default
         if std::env::var_os(DATA_ENV).is_none() {
-            assert_eq!(data_dir("/mnt/ssd/vanadium"), PathBuf::from("/mnt/ssd/vanadium"));
+            assert_eq!(
+                data_dir("/mnt/ssd/vanadium"),
+                PathBuf::from("/mnt/ssd/vanadium")
+            );
             assert_eq!(data_dir("  "), crate::config::dir());
         }
         assert_eq!(now_local().len(), 19);
@@ -480,14 +558,23 @@ mod tests {
 
     #[test]
     fn compteurs_aller_retour() {
-        let mut s = Shop { goal: 2, ..Default::default() };
+        let mut s = Shop {
+            goal: 2,
+            ..Default::default()
+        };
         s.part_done("a.nc");
         assert!(!s.goal_reached());
         s.part_done("a.nc");
         s.part_done("b c.nc");
         assert!(s.goal_reached());
         s.spindle_s = 3600.4;
-        let back = Shop::from_kv(&s.to_text().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        let back = Shop::from_kv(
+            &s.to_text()
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        );
         assert_eq!(back.parts, 3);
         assert_eq!(back.by_prog.get("a.nc"), Some(&2));
         assert_eq!(back.by_prog.get("b c.nc"), Some(&1));
@@ -506,7 +593,13 @@ mod tests {
         t.limit_uses = 4;
         t.uses = 4;
         assert_eq!(t.wear(), Some(1.0), "the highest of the two");
-        let back = Shop::from_kv(&s.to_text().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        let back = Shop::from_kv(
+            &s.to_text()
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        );
         assert_eq!(back.tools.get(&5), s.tools.get(&5));
     }
 
@@ -521,10 +614,17 @@ mod tests {
             line: Some(12),
             mpos: [-1.5, -2.25, -3.0],
         };
-        let h = vec![e(1, "Limite logicielle"), e(2, "texte avec \"guillemets\", virgule\net retour")];
+        let h = vec![
+            e(1, "Limite logicielle"),
+            e(2, "texte avec \"guillemets\", virgule\net retour"),
+        ];
         let csv = hist_to_csv(&h);
         assert!(csv.starts_with("date,type,code,programme,ligne,x,y,z,message\n"));
-        assert_eq!(csv_records(&csv).len(), 3, "header + 2 records, the line break stays inside its field");
+        assert_eq!(
+            csv_records(&csv).len(),
+            3,
+            "header + 2 records, the line break stays inside its field"
+        );
         assert_eq!(hist_from_csv(&csv), h);
         // damaged line skipped, no panic
         assert_eq!(hist_from_csv(&format!("{csv}garbage,1\n")).len(), 2);
@@ -551,11 +651,23 @@ mod tests {
         s.maint_done(i, now);
         assert_eq!(s.maint_due(now).len(), 1);
         // belts: 30 days later
-        assert!(s.maint_due(now + 31 * 86400).iter().any(|n| n.contains("ourroie") || n.contains("elt")));
+        assert!(s
+            .maint_due(now + 31 * 86400)
+            .iter()
+            .any(|n| n.contains("ourroie") || n.contains("elt")));
         // kept, and the defaults are not put back
-        let back = Shop::from_kv(&s.to_text().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        let back = Shop::from_kv(
+            &s.to_text()
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        );
         assert_eq!(back.maint, s.maint);
-        let mut empty = Shop { maint_init: true, ..Default::default() };
+        let mut empty = Shop {
+            maint_init: true,
+            ..Default::default()
+        };
         empty.maint_defaults(now);
         assert!(empty.maint.is_empty(), "an emptied list stays empty");
     }

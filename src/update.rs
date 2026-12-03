@@ -50,7 +50,12 @@ pub fn install_kind() -> Install {
 
 /// End of the package name for this system (see .github/workflows/release.yml).
 pub fn asset_suffix() -> &'static str {
-    suffix_for(install_kind(), cfg!(target_os = "windows"), cfg!(target_os = "macos"), cfg!(target_arch = "aarch64"))
+    suffix_for(
+        install_kind(),
+        cfg!(target_os = "windows"),
+        cfg!(target_os = "macos"),
+        cfg!(target_arch = "aarch64"),
+    )
 }
 
 fn suffix_for(kind: Install, windows: bool, macos: bool, arm: bool) -> &'static str {
@@ -68,7 +73,12 @@ fn suffix_for(kind: Install, windows: bool, macos: bool, arm: bool) -> &'static 
 
 /// `other` is a newer version than `cur` ("0.1.10" > "0.1.9").
 pub fn newer(cur: &str, other: &str) -> bool {
-    let parse = |v: &str| -> Vec<u64> { v.trim_start_matches('v').split(['.', '-']).map(|p| p.parse().unwrap_or(0)).collect() };
+    let parse = |v: &str| -> Vec<u64> {
+        v.trim_start_matches('v')
+            .split(['.', '-'])
+            .map(|p| p.parse().unwrap_or(0))
+            .collect()
+    };
     parse(other) > parse(cur)
 }
 
@@ -80,9 +90,13 @@ fn json_strings(json: &str, key: &str) -> Vec<String> {
     while let Some(i) = rest.find(&pat) {
         rest = &rest[i + pat.len()..];
         let r = rest.trim_start();
-        let Some(r) = r.strip_prefix(':') else { continue };
+        let Some(r) = r.strip_prefix(':') else {
+            continue;
+        };
         let r = r.trim_start();
-        let Some(r) = r.strip_prefix('"') else { continue };
+        let Some(r) = r.strip_prefix('"') else {
+            continue;
+        };
         let mut v = String::new();
         let mut esc = false;
         let mut chars = r.chars();
@@ -115,23 +129,44 @@ fn json_strings(json: &str, key: &str) -> Vec<String> {
 pub fn parse_latest(json: &str) -> Option<Latest> {
     let tag = json_strings(json, "tag_name").into_iter().next()?;
     let suffix = asset_suffix();
-    let asset = json_strings(json, "browser_download_url").into_iter().find(|u| u.ends_with(suffix)).map(|u| (u.rsplit('/').next().unwrap_or("").to_string(), u));
+    let asset = json_strings(json, "browser_download_url")
+        .into_iter()
+        .find(|u| u.ends_with(suffix))
+        .map(|u| (u.rsplit('/').next().unwrap_or("").to_string(), u));
     let size = asset.as_ref().and_then(|(_, u)| asset_size(json, u));
-    let notes = json_strings(json, "body").into_iter().next().unwrap_or_default().replace("\r\n", "\n");
-    Some(Latest { version: tag.trim_start_matches('v').to_string(), tag, asset, size, notes })
+    let notes = json_strings(json, "body")
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
+    Some(Latest {
+        version: tag.trim_start_matches('v').to_string(),
+        tag,
+        asset,
+        size,
+        notes,
+    })
 }
 
 /// `"size": n` of the asset whose download address is `url`: the last size before it
 /// (GitHub writes "size" before "browser_download_url" in each asset).
 fn asset_size(json: &str, url: &str) -> Option<u64> {
     let head = &json[..json.find(url)?];
-    let r = head[head.rfind("\"size\"")? + 6..].trim_start().strip_prefix(':')?.trim_start();
-    r[..r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())].parse().ok()
+    let r = head[head.rfind("\"size\"")? + 6..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    r[..r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len())]
+        .parse()
+        .ok()
 }
 
 /// Releases page: the update can always be done by hand from there.
 pub fn releases_url() -> String {
-    format!("{}/releases/latest", crate::report::REPO.trim_end_matches('/'))
+    format!(
+        "{}/releases/latest",
+        crate::report::REPO.trim_end_matches('/')
+    )
 }
 
 /// What the operator can do about a failed update (the raw error is shown too).
@@ -140,21 +175,56 @@ pub fn failure_help(err: &str) -> String {
     let has = |w: &[&str]| w.iter().any(|x| e.contains(x));
     let why = if has(&["curl: no such file"]) {
         // #50: a fresh Debian has neither gh nor curl
-        crate::t!("Le programme curl manque : installe-le (sudo apt install curl), puis réessaie.", "The curl program is missing: install it (sudo apt install curl), then try again.")
-    } else if has(&["could not resolve", "failed to connect", "timed out", "network is unreachable", "connection refused", "could not connect"]) {
-        crate::t!("Pas de connexion à GitHub : vérifie internet, puis réessaie.", "No connection to GitHub: check the internet, then try again.")
+        crate::t!(
+            "Le programme curl manque : installe-le (sudo apt install curl), puis réessaie.",
+            "The curl program is missing: install it (sudo apt install curl), then try again."
+        )
+    } else if has(&[
+        "could not resolve",
+        "failed to connect",
+        "timed out",
+        "network is unreachable",
+        "connection refused",
+        "could not connect",
+    ]) {
+        crate::t!(
+            "Pas de connexion à GitHub : vérifie internet, puis réessaie.",
+            "No connection to GitHub: check the internet, then try again."
+        )
     } else if has(&["dismissed", "not authorized", "authentication", "pkexec"]) {
         crate::t!("Le mot de passe a été refusé ou la fenêtre fermée : relance UPDATE et entre ton mot de passe.", "The password was refused or the window closed: run UPDATE again and enter your password.")
-    } else if has(&["could not get lock", "dpkg was interrupted", "lock-frontend"]) {
+    } else if has(&[
+        "could not get lock",
+        "dpkg was interrupted",
+        "lock-frontend",
+    ]) {
         crate::t!("Le gestionnaire de paquets est occupé (mise à jour du système en cours) : attends la fin, puis réessaie.", "The package manager is busy (system update running): wait for it to finish, then try again.")
     } else if has(&["no space", "os error 28"]) {
-        crate::t!("Le disque est plein : libère de la place, puis réessaie.", "The disk is full: free some space, then try again.")
-    } else if has(&["permission denied", "access is denied", "os error 13", "os error 5", "read-only"]) {
-        crate::t!("Pas le droit de remplacer le programme à cet endroit.", "No permission to replace the program in this folder.")
+        crate::t!(
+            "Le disque est plein : libère de la place, puis réessaie.",
+            "The disk is full: free some space, then try again."
+        )
+    } else if has(&[
+        "permission denied",
+        "access is denied",
+        "os error 13",
+        "os error 5",
+        "read-only",
+    ]) {
+        crate::t!(
+            "Pas le droit de remplacer le programme à cet endroit.",
+            "No permission to replace the program in this folder."
+        )
     } else if has(&["no package for this system"]) {
-        crate::t!("Pas de paquet pour ce système dans cette version.", "No package for this system in this version.")
+        crate::t!(
+            "Pas de paquet pour ce système dans cette version.",
+            "No package for this system in this version."
+        )
     } else {
-        crate::t!("La mise à jour automatique n'a pas marché.", "The automatic update did not work.")
+        crate::t!(
+            "La mise à jour automatique n'a pas marché.",
+            "The automatic update did not work."
+        )
     };
     crate::t!(
         "{why}\nTu peux aussi installer la nouvelle version à la main : {}\nSi le problème revient : bouton REPORT.",
@@ -164,7 +234,9 @@ pub fn failure_help(err: &str) -> String {
 }
 
 fn slug() -> &'static str {
-    crate::report::REPO.trim_end_matches('/').trim_start_matches("https://github.com/")
+    crate::report::REPO
+        .trim_end_matches('/')
+        .trim_start_matches("https://github.com/")
 }
 
 fn run(prog: &str, args: &[&str]) -> Result<String, String> {
@@ -178,7 +250,13 @@ fn run(prog: &str, args: &[&str]) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     } else {
         let e = String::from_utf8_lossy(&out.stderr);
-        Err(format!("{prog}: {}", e.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim()))
+        Err(format!(
+            "{prog}: {}",
+            e.lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("failed")
+                .trim()
+        ))
     }
 }
 
@@ -191,7 +269,13 @@ pub enum Progress {
 }
 
 /// Download that tells its progress: the size of the file is read while `prog` runs.
-fn download(prog: &str, args: &[&str], file: &Path, total: Option<u64>, tx: &std::sync::mpsc::Sender<Progress>) -> Result<(), String> {
+fn download(
+    prog: &str,
+    args: &[&str],
+    file: &Path,
+    total: Option<u64>,
+    tx: &std::sync::mpsc::Sender<Progress>,
+) -> Result<(), String> {
     let mut child = Command::new(prog)
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
@@ -209,15 +293,35 @@ fn download(prog: &str, args: &[&str], file: &Path, total: Option<u64>, tx: &std
             if let Some(mut e) = child.stderr.take() {
                 let _ = std::io::Read::read_to_string(&mut e, &mut err);
             }
-            return Err(format!("{prog}: {}", err.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim()));
+            return Err(format!(
+                "{prog}: {}",
+                err.lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("failed")
+                    .trim()
+            ));
         }
         let done = std::fs::metadata(file).map_or(0, |m| m.len());
         let mb = |b: u64| b as f64 / 1e6;
         let text = match total {
-            Some(t) => crate::t!("Téléchargement : {:.1} / {:.1} Mo", "Downloading: {:.1} / {:.1} MB", mb(done), mb(t)),
-            None => crate::t!("Téléchargement : {:.1} Mo", "Downloading: {:.1} MB", mb(done)),
+            Some(t) => crate::t!(
+                "Téléchargement : {:.1} / {:.1} Mo",
+                "Downloading: {:.1} / {:.1} MB",
+                mb(done),
+                mb(t)
+            ),
+            None => crate::t!(
+                "Téléchargement : {:.1} Mo",
+                "Downloading: {:.1} MB",
+                mb(done)
+            ),
         };
-        let _ = tx.send(Progress::Step { text, frac: total.filter(|t| *t > 0).map(|t| (done as f32 / t as f32).min(1.0)) });
+        let _ = tx.send(Progress::Step {
+            text,
+            frac: total
+                .filter(|t| *t > 0)
+                .map(|t| (done as f32 / t as f32).min(1.0)),
+        });
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
 }
@@ -225,13 +329,28 @@ fn download(prog: &str, args: &[&str], file: &Path, total: Option<u64>, tx: &std
 /// Latest release (blocking: run it in a thread).
 pub fn check() -> Result<Latest, String> {
     let api = format!("repos/{}/releases/latest", slug());
-    let json = run("gh", &["api", &api]).or_else(|e1| run("curl", &["-fsSL", "-H", "Accept: application/vnd.github+json", &format!("https://api.github.com/{api}")]).map_err(|e2| format!("{e1} / {e2}")))?;
+    let json = run("gh", &["api", &api]).or_else(|e1| {
+        run(
+            "curl",
+            &[
+                "-fsSL",
+                "-H",
+                "Accept: application/vnd.github+json",
+                &format!("https://api.github.com/{api}"),
+            ],
+        )
+        .map_err(|e2| format!("{e1} / {e2}"))
+    })?;
     parse_latest(&json).ok_or_else(|| "GitHub: no release".to_string())
 }
 
 /// The program file inside the unpacked package.
 fn find_binary(dir: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "vanadium-nc.exe" } else { "vanadium-nc" };
+    let name = if cfg!(windows) {
+        "vanadium-nc.exe"
+    } else {
+        "vanadium-nc"
+    };
     let rd = std::fs::read_dir(dir).ok()?;
     for e in rd.flatten() {
         let p = e.path();
@@ -249,7 +368,10 @@ fn find_binary(dir: &Path) -> Option<PathBuf> {
 /// Downloads and unpacks the package, then replaces the running program; the steps
 /// go to `tx`. Returns the program to start again. Blocking: run it in a thread.
 pub fn install(l: &Latest, tx: &std::sync::mpsc::Sender<Progress>) -> Result<PathBuf, String> {
-    let (name, url) = l.asset.clone().ok_or_else(|| format!("no package for this system ({})", asset_suffix()))?;
+    let (name, url) = l
+        .asset
+        .clone()
+        .ok_or_else(|| format!("no package for this system ({})", asset_suffix()))?;
     let tmp = std::env::temp_dir().join(format!("vanadium-nc-update-{}", l.version));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -257,19 +379,51 @@ pub fn install(l: &Latest, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Pat
     let t = tmp.to_string_lossy().to_string();
     // gh first (private repository), then a plain download (public)
     let f = file.to_string_lossy().to_string();
-    download("gh", &["release", "download", &l.tag, "--repo", slug(), "--pattern", &name, "--dir", &t, "--clobber"], &file, l.size, tx)
-        .or_else(|_| download("curl", &["-fsSL", "-o", &f, &url], &file, l.size, tx))?;
+    download(
+        "gh",
+        &[
+            "release",
+            "download",
+            &l.tag,
+            "--repo",
+            slug(),
+            "--pattern",
+            &name,
+            "--dir",
+            &t,
+            "--clobber",
+        ],
+        &file,
+        l.size,
+        tx,
+    )
+    .or_else(|_| download("curl", &["-fsSL", "-o", &f, &url], &file, l.size, tx))?;
     if !file.is_file() {
         return Err(format!("download failed: {name}"));
     }
     let step = |text: String| {
-        let _ = tx.send(Progress::Step { text, frac: Some(1.0) });
+        let _ = tx.send(Progress::Step {
+            text,
+            frac: Some(1.0),
+        });
     };
     match install_kind() {
         // Debian package: the system installs it (graphical password prompt)
         Install::Deb => {
-            step(crate::t!("Installation du paquet (mot de passe demandé)…", "Installing the package (password asked)…"));
-            run("pkexec", &["apt-get", "install", "-y", "--allow-downgrades", &file.to_string_lossy()])?;
+            step(crate::t!(
+                "Installation du paquet (mot de passe demandé)…",
+                "Installing the package (password asked)…"
+            ));
+            run(
+                "pkexec",
+                &[
+                    "apt-get",
+                    "install",
+                    "-y",
+                    "--allow-downgrades",
+                    &file.to_string_lossy(),
+                ],
+            )?;
             return std::env::current_exe().map_err(|e| e.to_string());
         }
         // AppImage: the downloaded file replaces the one that is running
@@ -283,7 +437,11 @@ pub fn install(l: &Latest, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Pat
     }
     step(crate::t!("Installation…", "Installing…"));
     // tar unpacks .tar.gz everywhere and .zip on Windows 10+
-    let flags = if name.ends_with(".zip") { "-xf" } else { "-xzf" };
+    let flags = if name.ends_with(".zip") {
+        "-xf"
+    } else {
+        "-xzf"
+    };
     run("tar", &[flags, &file.to_string_lossy(), "-C", &t])?;
     let new = find_binary(&tmp).ok_or("program not found in the package")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -291,8 +449,14 @@ pub fn install(l: &Latest, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Pat
     // macOS: the app bundle is signed (ad hoc); a new program inside breaks the
     // signature and Apple Silicon would call the app "damaged": sign it again
     if cfg!(target_os = "macos") {
-        if let Some(app) = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")) {
-            let _ = run("codesign", &["--force", "--deep", "--sign", "-", &app.to_string_lossy()]);
+        if let Some(app) = exe
+            .ancestors()
+            .find(|p| p.extension().is_some_and(|e| e == "app"))
+        {
+            let _ = run(
+                "codesign",
+                &["--force", "--deep", "--sign", "-", &app.to_string_lossy()],
+            );
         }
     }
     Ok(exe)
@@ -304,7 +468,8 @@ fn replace(new: &Path, exe: &Path) -> Result<(), String> {
     // copy next to the program, then rename over it (the running program keeps its old file)
     let staged = exe.with_file_name(".vanadium-nc.new");
     std::fs::copy(new, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
     std::fs::rename(&staged, exe).map_err(|e| format!("{}: {e}", exe.display()))
 }
 
@@ -314,7 +479,9 @@ fn replace(new: &Path, exe: &Path) -> Result<(), String> {
     let old = exe.with_extension("old.exe");
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).map_err(|e| format!("{}: {e}", exe.display()))?;
-    std::fs::copy(new, exe).map(|_| ()).map_err(|e| format!("{}: {e}", exe.display()))
+    std::fs::copy(new, exe)
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", exe.display()))
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -325,13 +492,21 @@ fn replace(_new: &Path, _exe: &Path) -> Result<(), String> {
 /// Message of the program started after an update (`from`: the version it replaced).
 pub fn updated_note(from: Option<&str>) -> Option<String> {
     let from = from.filter(|f| *f != VERSION)?;
-    Some(crate::t!("✅ Mise à jour réussie : {from} → {}", "✅ Update done: {from} → {}", VERSION))
+    Some(crate::t!(
+        "✅ Mise à jour réussie : {from} → {}",
+        "✅ Update done: {from} → {}",
+        VERSION
+    ))
 }
 
 /// Starts the new program (the caller then quits).
 pub fn restart(exe: &Path) -> Result<(), String> {
     // the new program says the update worked (see App::build)
-    Command::new(exe).env(UPDATED_FROM, VERSION).spawn().map(|_| ()).map_err(|e| e.to_string())
+    Command::new(exe)
+        .env(UPDATED_FROM, VERSION)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -372,7 +547,10 @@ mod tests {
     fn aide_en_cas_d_echec() {
         let h = |e: &str| failure_help(e);
         assert!(h("curl: (6) Could not resolve host: github.com").contains("internet"));
-        assert!(h("pkexec: Error executing command as another user: Request dismissed").contains("mot de passe"));
+        assert!(
+            h("pkexec: Error executing command as another user: Request dismissed")
+                .contains("mot de passe")
+        );
         assert!(h("apt-get: E: Could not get lock /var/lib/dpkg/lock-frontend").contains("occupé"));
         assert!(h("/usr/bin/vanadium-nc: Permission denied (os error 13)").contains("droit"));
         assert!(h("No space left on device (os error 28)").contains("disque"));
@@ -386,9 +564,14 @@ mod tests {
     /// The program started after an update says it worked (and only then).
     #[test]
     fn message_de_reussite() {
-        assert!(updated_note(Some("0.0.1")).is_some_and(|m| m.contains("0.0.1") && m.contains(VERSION)));
+        assert!(
+            updated_note(Some("0.0.1")).is_some_and(|m| m.contains("0.0.1") && m.contains(VERSION))
+        );
         assert!(updated_note(None).is_none());
-        assert!(updated_note(Some(VERSION)).is_none(), "same version: nothing was updated");
+        assert!(
+            updated_note(Some(VERSION)).is_none(),
+            "same version: nothing was updated"
+        );
     }
 
     /// #50: on a fresh Debian, neither gh nor curl is there (Ubuntu has curl): the check
@@ -397,12 +580,18 @@ mod tests {
     #[test]
     fn debian_outils_manquants() {
         let script = include_str!("../packaging/linux/build-deb.sh");
-        let dep = script.lines().find(|l| l.starts_with("Depends:")).expect("Depends");
+        let dep = script
+            .lines()
+            .find(|l| l.starts_with("Depends:"))
+            .expect("Depends");
         assert!(dep.contains("curl") && dep.contains("pkexec"), "{dep}");
         // what check() returns when both programs are missing
         let e1 = run("vanadium-nc-absent-gh", &[]).unwrap_err();
         let e2 = run("vanadium-nc-absent-curl", &[]).unwrap_err();
-        assert!(e1.contains("No such file or directory") && e2.contains("No such file or directory"), "{e1}");
+        assert!(
+            e1.contains("No such file or directory") && e2.contains("No such file or directory"),
+            "{e1}"
+        );
         let h = failure_help("gh: No such file or directory (os error 2) / curl: No such file or directory (os error 2)");
         assert!(h.contains("sudo apt install curl"), "{h}");
     }
@@ -420,15 +609,35 @@ mod tests {
     fn paquet_selon_installation() {
         assert_eq!(suffix_for(Install::Deb, false, false, false), "_amd64.deb");
         assert_eq!(suffix_for(Install::Deb, false, false, true), "_arm64.deb");
-        assert_eq!(suffix_for(Install::AppImage, false, false, false), "-x86_64.AppImage");
-        assert_eq!(suffix_for(Install::Archive, true, false, false), "windows-x86_64.zip");
-        assert_eq!(suffix_for(Install::Archive, false, true, true), "macos-universal.tar.gz");
-        assert_eq!(suffix_for(Install::Archive, false, false, true), "linux-arm64-raspberry-pi.tar.gz");
+        assert_eq!(
+            suffix_for(Install::AppImage, false, false, false),
+            "-x86_64.AppImage"
+        );
+        assert_eq!(
+            suffix_for(Install::Archive, true, false, false),
+            "windows-x86_64.zip"
+        );
+        assert_eq!(
+            suffix_for(Install::Archive, false, true, true),
+            "macos-universal.tar.gz"
+        );
+        assert_eq!(
+            suffix_for(Install::Archive, false, false, true),
+            "linux-arm64-raspberry-pi.tar.gz"
+        );
         // release assets: the .deb of the Pi is not taken for a PC, the setup.exe never
-        let urls = ["vanadium-nc_0.2.0_arm64.deb", "vanadium-nc_0.2.0_amd64.deb", "vanadium-nc-0.2.0-windows-x86_64-setup.exe", "vanadium-nc-0.2.0-windows-x86_64.zip"];
+        let urls = [
+            "vanadium-nc_0.2.0_arm64.deb",
+            "vanadium-nc_0.2.0_amd64.deb",
+            "vanadium-nc-0.2.0-windows-x86_64-setup.exe",
+            "vanadium-nc-0.2.0-windows-x86_64.zip",
+        ];
         let pick = |suffix: &str| urls.iter().find(|u| u.ends_with(suffix)).copied();
         assert_eq!(pick("_amd64.deb"), Some("vanadium-nc_0.2.0_amd64.deb"));
-        assert_eq!(pick("windows-x86_64.zip"), Some("vanadium-nc-0.2.0-windows-x86_64.zip"));
+        assert_eq!(
+            pick("windows-x86_64.zip"),
+            Some("vanadium-nc-0.2.0-windows-x86_64.zip")
+        );
         // from the build folder (cargo): an archive install
         assert_eq!(install_kind(), Install::Archive);
     }

@@ -54,7 +54,10 @@ impl Cyc {
             Cyc::G83 => ("débourrage", "peck drilling"),
             Cyc::G85 => ("alésage, retour en avance", "boring, feed out"),
             Cyc::G86 => ("alésage, arrêt broche", "boring, spindle stop"),
-            Cyc::G89 => ("alésage, temporisation, retour en avance", "boring, dwell, feed out"),
+            Cyc::G89 => (
+                "alésage, temporisation, retour en avance",
+                "boring, dwell, feed out",
+            ),
         }
     }
 
@@ -103,7 +106,18 @@ pub struct Modal {
 
 impl Default for Modal {
     fn default() -> Self {
-        Self { inch: false, abs: true, plane: 17, motion: 0, feed: None, pos: [None; 3], spindle: 5, s: 0.0, g99: false, cycle: None }
+        Self {
+            inch: false,
+            abs: true,
+            plane: 17,
+            motion: 0,
+            feed: None,
+            pos: [None; 3],
+            spindle: 5,
+            s: 0.0,
+            g99: false,
+            cycle: None,
+        }
     }
 }
 
@@ -112,7 +126,10 @@ fn get(w: &[(char, f64)], c: char) -> Option<f64> {
 }
 
 fn gs(w: &[(char, f64)]) -> Vec<i32> {
-    w.iter().filter(|(c, _)| *c == 'G').map(|(_, v)| (v * 10.0).round() as i32).collect()
+    w.iter()
+        .filter(|(c, _)| *c == 'G')
+        .map(|(_, v)| (v * 10.0).round() as i32)
+        .collect()
 }
 
 /// Short number: "12.5", "-0.25", "3".
@@ -166,7 +183,9 @@ impl Gen<'_> {
         }
     }
     fn feed_z(&mut self, target: f64, f: Option<f64>) {
-        let fw = f.map(|f| format!("F{}", num(f / self.u(), 3))).unwrap_or_default();
+        let fw = f
+            .map(|f| format!("F{}", num(f / self.u(), 3)))
+            .unwrap_or_default();
         let l = format!("G1{}{fw}", self.zword(target));
         self.out.push(l);
         self.z = target;
@@ -225,7 +244,25 @@ impl Modal {
         let g = gs(w);
         let u = self.u();
         let axes = |w: &[(char, f64)]| [get(w, 'X'), get(w, 'Y'), get(w, 'Z')];
-        if g.iter().any(|c| matches!(c, 280 | 281 | 300 | 301 | 540 | 550 | 560 | 570 | 580 | 590 | 591 | 592 | 593 | 921 | 922)) {
+        if g.iter().any(|c| {
+            matches!(
+                c,
+                280 | 281
+                    | 300
+                    | 301
+                    | 540
+                    | 550
+                    | 560
+                    | 570
+                    | 580
+                    | 590
+                    | 591
+                    | 592
+                    | 593
+                    | 921
+                    | 922
+            )
+        }) {
             self.pos = [None; 3];
             return;
         }
@@ -274,13 +311,22 @@ impl Modal {
     /// Ok(Some(lines)): generated lines; Ok(None): line sent as is.
     // self.u() is read before the cycle is borrowed mutably (hence is_some + unwrap)
     #[allow(clippy::unnecessary_unwrap)]
-    pub fn line(&mut self, w: &[(char, f64)], text: &str, emulate: bool) -> Result<Option<Vec<String>>, String> {
+    pub fn line(
+        &mut self,
+        w: &[(char, f64)],
+        text: &str,
+        emulate: bool,
+    ) -> Result<Option<Vec<String>>, String> {
         self.modal_words(w);
         let g = gs(w);
         let new_cyc = g.iter().find_map(|c| Cyc::from10(*c));
         let g80 = g.contains(&800);
-        let other_motion = g.iter().any(|c| matches!(c, 0 | 10 | 20 | 30 | 382 | 383 | 384 | 385));
-        let has_axis = w.iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'R' | 'Q' | 'P' | 'L'));
+        let other_motion = g
+            .iter()
+            .any(|c| matches!(c, 0 | 10 | 20 | 30 | 382 | 383 | 384 | 385));
+        let has_axis = w
+            .iter()
+            .any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'R' | 'Q' | 'P' | 'L'));
 
         if let Some(k) = new_cyc {
             let prev = self.cycle.take();
@@ -344,11 +390,23 @@ impl Modal {
         let en = crate::i18n::en();
         let e = |fr: &str, eng: &str| format!("{} : {}", k.name(), if en { eng } else { fr });
         if self.plane != 17 {
-            return Err(e(&format!("plan G{} actif : cycles de perçage en G17 seulement", self.plane), &format!("plane G{} active: drilling cycles in G17 only", self.plane)));
+            return Err(e(
+                &format!(
+                    "plan G{} actif : cycles de perçage en G17 seulement",
+                    self.plane
+                ),
+                &format!("plane G{} active: drilling cycles in G17 only", self.plane),
+            ));
         }
-        let Some(f) = self.feed else { return Err(e("avance F non définie", "feed F not set")) };
-        let Some(r) = c.r else { return Err(e("plan de retrait R non défini", "retract plane R not set")) };
-        let Some(z) = c.z else { return Err(e("profondeur Z non définie", "depth Z not set")) };
+        let Some(f) = self.feed else {
+            return Err(e("avance F non définie", "feed F not set"));
+        };
+        let Some(r) = c.r else {
+            return Err(e("plan de retrait R non défini", "retract plane R not set"));
+        };
+        let Some(z) = c.z else {
+            return Err(e("profondeur Z non définie", "depth Z not set"));
+        };
         if k.pecks() && !c.q.is_some_and(|q| q > 0.0) {
             return Err(e("Q (palier) absent ou nul", "Q (peck) missing or zero"));
         }
@@ -359,16 +417,35 @@ impl Modal {
         // Start Z: known, or virtual frame (only useful in G91)
         let z_known = self.pos[2].is_some();
         let z0 = self.pos[2].unwrap_or(0.0);
-        let (r_abs, bottom) = if self.abs { (r, z) } else { (z0 + r, z0 + r + z) };
+        let (r_abs, bottom) = if self.abs {
+            (r, z)
+        } else {
+            (z0 + r, z0 + r + z)
+        };
         if bottom >= r_abs - 1e-9 {
             return Err(e("Z doit être sous R", "Z must be below R"));
         }
-        let initial = if self.abs { c.initial_z } else { Some(c.initial_z.unwrap_or(z0)) };
-        let ret = if self.g99 { r_abs } else { initial.map_or(r_abs, |i| i.max(r_abs)) };
+        let initial = if self.abs {
+            c.initial_z
+        } else {
+            Some(c.initial_z.unwrap_or(z0))
+        };
+        let ret = if self.g99 {
+            r_abs
+        } else {
+            initial.map_or(r_abs, |i| i.max(r_abs))
+        };
 
-        let mut g = Gen { m: self, out: vec![], z: z0 };
+        let mut g = Gen {
+            m: self,
+            out: vec![],
+            z: z0,
+        };
         // words of the line that are not part of the cycle (M3, S, T, M8...)
-        let rest = strip(text, w, |c, v| (c == 'G' && is_cycle_g(v)) || matches!(c, 'X' | 'Y' | 'Z' | 'R' | 'Q' | 'P' | 'L' | 'F' | 'N'));
+        let rest = strip(text, w, |c, v| {
+            (c == 'G' && is_cycle_g(v))
+                || matches!(c, 'X' | 'Y' | 'Z' | 'R' | 'Q' | 'P' | 'L' | 'F' | 'N')
+        });
         if !rest.is_empty() {
             g.out.push(rest);
         }
@@ -447,7 +524,11 @@ impl Modal {
         // position after the hole(s)
         for (k, v) in [xw, yw].into_iter().enumerate() {
             if let Some(v) = v {
-                self.pos[k] = if self.abs { Some(v * u) } else { self.pos[k].map(|p| p + v * u * reps as f64) };
+                self.pos[k] = if self.abs {
+                    Some(v * u)
+                } else {
+                    self.pos[k].map(|p| p + v * u * reps as f64)
+                };
             }
         }
         self.pos[2] = (z_known || self.abs).then_some(zend);
@@ -480,7 +561,13 @@ mod tests {
     /// Translates the whole program; one Expansion per source line.
     fn run(prog: &[&str]) -> Vec<Expansion> {
         let mut t = Translator::new(Capabilities::default());
-        prog.iter().enumerate().map(|(i, l)| t.translate(i, l).unwrap_or_else(|p| panic!("ligne {i} : {}", p.reason))).collect()
+        prog.iter()
+            .enumerate()
+            .map(|(i, l)| {
+                t.translate(i, l)
+                    .unwrap_or_else(|p| panic!("ligne {i} : {}", p.reason))
+            })
+            .collect()
     }
 
     fn lines(e: &Expansion) -> Vec<&str> {
@@ -534,13 +621,23 @@ mod tests {
         assert_eq!(lines(&ex[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G0Z10"]);
         assert!(ex[2].description.starts_with("G81"));
         let ex = hole("G99G81X10Y5Z-5R2F100");
-        assert_eq!(lines(&ex[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G0Z2"], "G99 : retour à R");
+        assert_eq!(
+            lines(&ex[2]),
+            ["G0X10Y5", "G0Z2", "G1Z-5F100", "G0Z2"],
+            "G99 : retour à R"
+        );
     }
 
     #[test]
     fn g82_temporisation() {
-        assert_eq!(lines(&hole("G82X10Y5Z-5R2P0.5F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P0.5", "G0Z10"]);
-        assert_eq!(lines(&hole("G99G82X10Y5Z-5R2P0.5F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P0.5", "G0Z2"]);
+        assert_eq!(
+            lines(&hole("G82X10Y5Z-5R2P0.5F100")[2]),
+            ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P0.5", "G0Z10"]
+        );
+        assert_eq!(
+            lines(&hole("G99G82X10Y5Z-5R2P0.5F100")[2]),
+            ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P0.5", "G0Z2"]
+        );
     }
 
     #[test]
@@ -549,7 +646,10 @@ mod tests {
         let ex = hole("G83X10Y5Z-5R2Q2F100");
         assert_eq!(
             lines(&ex[2]),
-            ["G0X10Y5", "G0Z2", "G1Z0F100", "G0Z2", "G0Z0.25", "G1Z-2", "G0Z2", "G0Z-1.75", "G1Z-4", "G0Z2", "G0Z-3.75", "G1Z-5", "G0Z10"]
+            [
+                "G0X10Y5", "G0Z2", "G1Z0F100", "G0Z2", "G0Z0.25", "G1Z-2", "G0Z2", "G0Z-1.75",
+                "G1Z-4", "G0Z2", "G0Z-3.75", "G1Z-5", "G0Z10"
+            ]
         );
         let ex = hole("G99G83X10Y5Z-5R2Q2F100");
         assert_eq!(lines(&ex[2]).last(), Some(&"G0Z2"), "G99 : retour à R");
@@ -561,39 +661,90 @@ mod tests {
     fn g73_brise_copeaux() {
         assert_eq!(
             lines(&hole("G73X10Y5Z-5R2Q2F100")[2]),
-            ["G0X10Y5", "G0Z2", "G1Z0F100", "G0Z0.25", "G1Z-2", "G0Z-1.75", "G1Z-4", "G0Z-3.75", "G1Z-5", "G0Z10"]
+            [
+                "G0X10Y5", "G0Z2", "G1Z0F100", "G0Z0.25", "G1Z-2", "G0Z-1.75", "G1Z-4", "G0Z-3.75",
+                "G1Z-5", "G0Z10"
+            ]
         );
-        assert_eq!(lines(&hole("G99G73X10Y5Z-5R2Q2F100")[2]).last(), Some(&"G0Z2"));
+        assert_eq!(
+            lines(&hole("G99G73X10Y5Z-5R2Q2F100")[2]).last(),
+            Some(&"G0Z2")
+        );
     }
 
     #[test]
     fn g85_g89_retour_en_avance() {
-        assert_eq!(lines(&hole("G85X10Y5Z-5R2F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G1Z2", "G0Z10"]);
-        assert_eq!(lines(&hole("G99G85X10Y5Z-5R2F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G1Z2"]);
-        assert_eq!(lines(&hole("G89X10Y5Z-5R2P1F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P1", "G1Z2", "G0Z10"]);
-        assert_eq!(lines(&hole("G99G89X10Y5Z-5R2P1F100")[2]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P1", "G1Z2"]);
+        assert_eq!(
+            lines(&hole("G85X10Y5Z-5R2F100")[2]),
+            ["G0X10Y5", "G0Z2", "G1Z-5F100", "G1Z2", "G0Z10"]
+        );
+        assert_eq!(
+            lines(&hole("G99G85X10Y5Z-5R2F100")[2]),
+            ["G0X10Y5", "G0Z2", "G1Z-5F100", "G1Z2"]
+        );
+        assert_eq!(
+            lines(&hole("G89X10Y5Z-5R2P1F100")[2]),
+            ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P1", "G1Z2", "G0Z10"]
+        );
+        assert_eq!(
+            lines(&hole("G99G89X10Y5Z-5R2P1F100")[2]),
+            ["G0X10Y5", "G0Z2", "G1Z-5F100", "G4P1", "G1Z2"]
+        );
     }
 
     #[test]
     fn g86_arret_et_remise_en_marche_broche() {
-        let p = ["G21G90G17", "M4S1200", "G0X0Y0Z10", "G86X10Y5Z-5R2F100", "G99X20"];
+        let p = [
+            "G21G90G17",
+            "M4S1200",
+            "G0X0Y0Z10",
+            "G86X10Y5Z-5R2F100",
+            "G99X20",
+        ];
         let ex = run(&p);
         on_sim(&ex);
-        assert_eq!(lines(&ex[3]), ["G0X10Y5", "G0Z2", "G1Z-5F100", "M5", "G0Z10", "M4S1200"]);
+        assert_eq!(
+            lines(&ex[3]),
+            ["G0X10Y5", "G0Z2", "G1Z-5F100", "M5", "G0Z10", "M4S1200"]
+        );
         // G99 on the modal line: return to R; same direction and same S
-        assert_eq!(lines(&ex[4]), ["G0X20", "G0Z2", "G1Z-5F100", "M5", "G0Z2", "M4S1200"]);
+        assert_eq!(
+            lines(&ex[4]),
+            ["G0X20", "G0Z2", "G1Z-5F100", "M5", "G0Z2", "M4S1200"]
+        );
     }
 
     #[test]
     fn cycle_modal_trois_trous_puis_g80() {
-        let p = ["G21G90G17", "G0X0Y0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "X30", "G80", "G0Z10"];
+        let p = [
+            "G21G90G17",
+            "G0X0Y0Z10",
+            "G99G83X10Y0Z-5R2Q3F100",
+            "X20",
+            "X30",
+            "G80",
+            "G0Z10",
+        ];
         let ex = run(&p);
         on_sim(&ex);
         assert_eq!(lines(&ex[2])[..3], ["G0X10Y0", "G0Z2", "G1Z-1F100"]);
         // each hole: its own Expansion, attached to its source line
         assert_eq!((ex[3].source, ex[4].source), (3, 4));
         assert_eq!(ex[3].mode, Mode::Emulated);
-        assert_eq!(lines(&ex[3]), ["G0X20", "G1Z-1F100", "G0Z2", "G0Z-0.75", "G1Z-4", "G0Z2", "G0Z-3.75", "G1Z-5", "G0Z2"]);
+        assert_eq!(
+            lines(&ex[3]),
+            [
+                "G0X20",
+                "G1Z-1F100",
+                "G0Z2",
+                "G0Z-0.75",
+                "G1Z-4",
+                "G0Z2",
+                "G0Z-3.75",
+                "G1Z-5",
+                "G0Z2"
+            ]
+        );
         assert_eq!(lines(&ex[4])[0], "G0X30");
         assert!(ex[5].lines.is_empty(), "G80 : rien n'est envoyé");
         assert_eq!((ex[6].mode, lines(&ex[6])), (Mode::Native, vec!["G0Z10"]));
@@ -618,7 +769,21 @@ mod tests {
     fn g20_et_g21_degagement() {
         let ex = run(&["G20G90G17", "G0X0Y0Z0.5", "G83X1Y1Z-0.3R0.1Q0.15F10"]);
         on_sim(&ex);
-        assert_eq!(lines(&ex[2]), ["G0X1Y1", "G0Z0.1", "G1Z-0.05F10", "G0Z0.1", "G0Z-0.04", "G1Z-0.2", "G0Z0.1", "G0Z-0.19", "G1Z-0.3", "G0Z0.5"]);
+        assert_eq!(
+            lines(&ex[2]),
+            [
+                "G0X1Y1",
+                "G0Z0.1",
+                "G1Z-0.05F10",
+                "G0Z0.1",
+                "G0Z-0.04",
+                "G1Z-0.2",
+                "G0Z0.1",
+                "G0Z-0.19",
+                "G1Z-0.3",
+                "G0Z0.5"
+            ]
+        );
         let ex = run(&["G21G90G17", "G0X0Y0Z5", "G83X1Y1Z-3R1Q1.5F200"]);
         assert_eq!(lines(&ex[2])[4], "G0Z-0.25", "0,25 mm en G21");
     }
@@ -626,9 +791,17 @@ mod tests {
     #[test]
     fn erreurs_claires() {
         let t = Translator::new(Capabilities::default());
-        let pb = |p: &[&str]| t.check(p).into_iter().map(|p| (p.line, p.reason)).collect::<Vec<_>>();
+        let pb = |p: &[&str]| {
+            t.check(p)
+                .into_iter()
+                .map(|p| (p.line, p.reason))
+                .collect::<Vec<_>>()
+        };
         let r = pb(&["G0Z10", "G81X0Y0Z5R2F100"]);
-        assert!(r.len() == 1 && r[0].1.contains("Z doit être sous R"), "{r:?}");
+        assert!(
+            r.len() == 1 && r[0].1.contains("Z doit être sous R"),
+            "{r:?}"
+        );
         let r = pb(&["G0Z10", "G83X0Y0Z-5R2F100"]);
         assert!(r[0].1.contains("Q (palier) absent ou nul"), "{r:?}");
         let r = pb(&["G0Z10", "G83X0Y0Z-5R2Q0F100"]);
@@ -638,18 +811,29 @@ mod tests {
         let r = pb(&["G0Z10", "G81X0Y0Z-5R2"]);
         assert!(r[0].1.contains("F non définie"), "{r:?}");
         let r = pb(&["G0Z10", "G84X0Y0Z-5R2F100"]);
-        assert!(r[0].1.contains("taraudage : nécessite synchro broche"), "{r:?}");
+        assert!(
+            r[0].1.contains("taraudage : nécessite synchro broche"),
+            "{r:?}"
+        );
         // correct program: nothing
         assert!(pb(&["G0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "G80", "M30"]).is_empty());
     }
 
     #[test]
     fn faux_grblhal_ligne_telle_quelle() {
-        let hal = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,0]", "[NEWOPT:ENUMS,RT+,HOME,TC]", "[FIRMWARE:grblHAL]"]);
+        let hal = Capabilities::from_lines([
+            "[OPT:VNMSL,35,1024,3,0]",
+            "[NEWOPT:ENUMS,RT+,HOME,TC]",
+            "[FIRMWARE:grblHAL]",
+        ]);
         let mut t = Translator::new(hal);
         let p = ["G0X0Y0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "G80"];
         assert!(t.check(&p).is_empty());
-        let ex: Vec<Expansion> = p.iter().enumerate().map(|(i, l)| t.translate(i, l).unwrap()).collect();
+        let ex: Vec<Expansion> = p
+            .iter()
+            .enumerate()
+            .map(|(i, l)| t.translate(i, l).unwrap())
+            .collect();
         for (e, l) in ex.iter().zip(p) {
             assert_eq!((e.mode, lines(e)), (Mode::Native, vec![l]));
         }
@@ -658,13 +842,24 @@ mod tests {
 
     #[test]
     fn reprise_sur_une_ligne_de_trou() {
-        let p = ["G21G90G17", "G0X0Y0Z10", "G99G83X10Y0Z-5R2Q3F100", "X20", "X30", "G80"];
+        let p = [
+            "G21G90G17",
+            "G0X0Y0Z10",
+            "G99G83X10Y0Z-5R2Q3F100",
+            "X20",
+            "X30",
+            "G80",
+        ];
         // state rebuilt from the start, machine raised to Z50 by the preamble
         let mut t = Translator::new(Capabilities::default());
         t.replay(&p[..3]);
         t.set_pos([10.0, 0.0, 50.0]);
         let e = t.translate(3, p[3]).unwrap();
-        assert_eq!(lines(&e)[..3], ["G0X20", "G0Z2", "G1Z-1F100"], "trou refait au complet");
+        assert_eq!(
+            lines(&e)[..3],
+            ["G0X20", "G0Z2", "G1Z-1F100"],
+            "trou refait au complet"
+        );
         assert_eq!(t.expansion_at(&p, 4).unwrap().unwrap().lines[0], "G0X30");
     }
 }

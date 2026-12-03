@@ -2,8 +2,8 @@
 //! cycles (fast then slow). All values are in mm and the
 //! routine forces G21 (then restores G20 if the program is in inches).
 
-use crate::i18n::tr;
 use crate::config::ProbeParams;
+use crate::i18n::tr;
 use std::collections::{HashMap, VecDeque};
 
 pub type Vals = HashMap<String, [f64; 3]>;
@@ -13,7 +13,10 @@ pub enum Step {
     /// G-code line.
     G(String),
     /// Probing: the [PRB] position is kept under `key`.
-    Probe { gcode: String, key: String },
+    Probe {
+        gcode: String,
+        key: String,
+    },
     /// Wait for the end of the moves.
     Sync,
     /// Wait for CYCLE START from the operator.
@@ -54,7 +57,12 @@ impl Routine {
         if inch_modal && !restored {
             v.push_back(Step::G("G20".into()));
         }
-        Self { name, steps: v, vals: HashMap::new(), wait: Wait::None }
+        Self {
+            name,
+            steps: v,
+            vals: HashMap::new(),
+            wait: Wait::None,
+        }
     }
 }
 
@@ -90,9 +98,15 @@ pub fn probe_axis(axis: usize, dir: f64, dist: f64, p: &ProbeParams, key: &str) 
     let a = AX[axis];
     vec![
         g("G91"),
-        Step::Probe { gcode: format!("G38.2{a}{}F{:.0}", f4(dir * dist), p.fast), key: format!("{key}_rapide") },
+        Step::Probe {
+            gcode: format!("G38.2{a}{}F{:.0}", f4(dir * dist), p.fast),
+            key: format!("{key}_rapide"),
+        },
         g(format!("G0{a}{}", f4(-dir * p.backoff))),
-        Step::Probe { gcode: format!("G38.2{a}{}F{:.0}", f4(dir * p.backoff * 2.0), p.slow), key: key.to_string() },
+        Step::Probe {
+            gcode: format!("G38.2{a}{}F{:.0}", f4(dir * p.backoff * 2.0), p.slow),
+            key: key.to_string(),
+        },
         g(format!("G0{a}{}", f4(-dir * p.backoff))),
         g("G90"),
     ]
@@ -109,7 +123,12 @@ pub fn surface_z(c: &PCtx) -> Vec<Step> {
         let z = vals.get("z").ok_or(tr("mesure Z manquante"))?[2] - plate;
         Ok(vec![
             g(wcs_line(wcs, &[('Z', z - g92[2] - tlo)])),
-            Step::Msg(t!("Z0 du G{} = surface (Z machine {:.3})", "Z0 of G{} = surface (machine Z {:.3})", 53 + wcs, z)),
+            Step::Msg(t!(
+                "Z0 du G{} = surface (Z machine {:.3})",
+                "Z0 of G{} = surface (machine Z {:.3})",
+                53 + wcs,
+                z
+            )),
         ])
     })));
     v
@@ -123,7 +142,14 @@ pub fn edge(c: &PCtx, axis: usize, dir: f64) -> Vec<Step> {
         let e = vals.get("e").ok_or(tr("aucune mesure"))?[axis] + dir * r;
         Ok(vec![
             g(wcs_line(wcs, &[(AX[axis], e - g92[axis])])),
-            Step::Msg(t!("Arête {} à {:.3} (machine) : {}0 du G{}", "Edge {} at {:.3} (machine): {}0 of G{}", AX[axis], e, AX[axis], 53 + wcs)),
+            Step::Msg(t!(
+                "Arête {} à {:.3} (machine) : {}0 du G{}",
+                "Edge {} at {:.3} (machine): {}0 of G{}",
+                AX[axis],
+                e,
+                AX[axis],
+                53 + wcs
+            )),
         ])
     })));
     v
@@ -158,8 +184,22 @@ pub fn corner(c: &PCtx, dx: f64, dy: f64) -> Vec<Step> {
         let x = vals.get("x").ok_or(tr("mesure X manquante"))?[0] + dx * r;
         let y = vals.get("y").ok_or(tr("mesure Y manquante"))?[1] + dy * r;
         Ok(vec![
-            g(wcs_line(wcs, &[('X', x - g92[0]), ('Y', y - g92[1]), ('Z', z - g92[2] - tlo)])),
-            Step::Msg(t!("Coin X{:.3} Y{:.3} Z{:.3} (machine) : XYZ0 du G{}", "Corner X{:.3} Y{:.3} Z{:.3} (machine): XYZ0 of G{}", x, y, z, 53 + wcs)),
+            g(wcs_line(
+                wcs,
+                &[
+                    ('X', x - g92[0]),
+                    ('Y', y - g92[1]),
+                    ('Z', z - g92[2] - tlo),
+                ],
+            )),
+            Step::Msg(t!(
+                "Coin X{:.3} Y{:.3} Z{:.3} (machine) : XYZ0 du G{}",
+                "Corner X{:.3} Y{:.3} Z{:.3} (machine): XYZ0 of G{}",
+                x,
+                y,
+                z,
+                53 + wcs
+            )),
         ])
     })));
     v
@@ -211,7 +251,12 @@ pub fn boss(c: &PCtx) -> Vec<Step> {
     let reach = p.dia_est / 2.0 + p.out;
     let down = p.clear + p.depth;
     let mut v = Vec::new();
-    for (axis, side, key) in [(0usize, 1.0f64, "xp"), (0, -1.0, "xm"), (1, 1.0, "yp"), (1, -1.0, "ym")] {
+    for (axis, side, key) in [
+        (0usize, 1.0f64, "xp"),
+        (0, -1.0, "xm"),
+        (1, 1.0, "yp"),
+        (1, -1.0, "ym"),
+    ] {
         let a = AX[axis];
         v.push(g("G91"));
         v.push(g(format!("G0{a}{}", f4(side * reach))));
@@ -223,13 +268,18 @@ pub fn boss(c: &PCtx) -> Vec<Step> {
     }
     let (wcs, g92) = (c.wcs, c.g92);
     v.push(Step::Compute(Box::new(move |vals| {
-        let get = |k: &str, i: usize| vals.get(k).map(|v| v[i]).ok_or(t!("mesure {k} manquante", "{k} measurement missing"));
+        let get = |k: &str, i: usize| {
+            vals.get(k)
+                .map(|v| v[i])
+                .ok_or(t!("mesure {k} manquante", "{k} measurement missing"))
+        };
         let (xp, xm, yp, ym) = (get("xp", 0)?, get("xm", 0)?, get("yp", 1)?, get("ym", 1)?);
         let (cx, cy) = ((xp + xm) / 2.0, (yp + ym) / 2.0);
         Ok(vec![
             g(wcs_line(wcs, &[('X', cx - g92[0]), ('Y', cy - g92[1])])),
             Step::Msg(t!(
-                "Centre de bossage X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm : XY0 du G{}", "Boss center X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm: XY0 of G{}",
+                "Centre de bossage X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm : XY0 du G{}",
+                "Boss center X{:.3} Y{:.3} (machine), Ø X {:.3} / Ø Y {:.3} mm: XY0 of G{}",
                 cx,
                 cy,
                 xp - xm - 2.0 * r,
@@ -343,7 +393,10 @@ pub fn warmup_macro(tpl: &str, v: &WarmupVars) -> Vec<Step> {
 pub fn has_axis_move(steps: &[Step]) -> bool {
     steps.iter().any(|s| match s {
         Step::G(l) | Step::Probe { gcode: l, .. } => {
-            !l.starts_with('$') && crate::gcode::words(&crate::gcode::clean_line(l)).iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C'))
+            !l.starts_with('$')
+                && crate::gcode::words(&crate::gcode::clean_line(l))
+                    .iter()
+                    .any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C'))
         }
         _ => false,
     })
@@ -356,7 +409,9 @@ pub fn dwell_total(steps: &[Step]) -> f64 {
         .filter_map(|s| match s {
             Step::G(l) => {
                 let w = crate::gcode::words(&crate::gcode::clean_line(l));
-                w.iter().any(|(c, v)| *c == 'G' && (*v - 4.0).abs() < 1e-6).then(|| w.iter().find(|(c, _)| *c == 'P').map_or(0.0, |p| p.1))
+                w.iter()
+                    .any(|(c, v)| *c == 'G' && (*v - 4.0).abs() < 1e-6)
+                    .then(|| w.iter().find(|(c, _)| *c == 'P').map_or(0.0, |p| p.1))
             }
             _ => None,
         })
@@ -366,7 +421,11 @@ pub fn dwell_total(steps: &[Step]) -> f64 {
 /// Probing wrapped in the PROBE START and PROBE END macros. Variables: {WCS} (1 = G54...),
 /// {TIP_D} ball diameter, {CLEAR} Z clearance (mm).
 pub fn probe_with_macros(start: &str, end: &str, steps: Vec<Step>, p: &ProbeParams) -> Vec<Step> {
-    let sub = |l: &str| l.replace("{WCS}", &p.wcs.to_string()).replace("{TIP_D}", &f4(p.tip_d)).replace("{CLEAR}", &f4(p.clear));
+    let sub = |l: &str| {
+        l.replace("{WCS}", &p.wcs.to_string())
+            .replace("{TIP_D}", &f4(p.tip_d))
+            .replace("{CLEAR}", &f4(p.clear))
+    };
     let mut v = macro_steps(start, &sub);
     v.extend(steps);
     v.extend(macro_steps(end, &sub));
@@ -381,7 +440,10 @@ pub fn tool_change_macro(tpl: &str, v: &M6Vars, resume: bool) -> Vec<Step> {
         None => {
             let tool = v.tool;
             out.push(g("G49"));
-            out.push(Step::Msg(t!("T{tool} n'est pas dans la table : aucune correction de longueur (G49)", "T{tool} is not in the table: no length offset (G49)")));
+            out.push(Step::Msg(t!(
+                "T{tool} n'est pas dans la table : aucune correction de longueur (G49)",
+                "T{tool} is not in the table: no length offset (G49)"
+            )));
         }
     }
     out.push(Step::SetTool(v.tool));
@@ -394,7 +456,17 @@ pub fn tool_change_macro(tpl: &str, v: &M6Vars, resume: bool) -> Vec<Step> {
 /// Manual tool change (no magazine), default macro.
 #[cfg(test)]
 pub fn tool_change(tool: u32, h: Option<f64>, desc: &str, tc: [f64; 3], resume: bool) -> Vec<Step> {
-    tool_change_macro(&m6_default(), &M6Vars { tool, h, desc, tc, safe_z: tc[2] }, resume)
+    tool_change_macro(
+        &m6_default(),
+        &M6Vars {
+            tool,
+            h,
+            desc,
+            tc,
+            safe_z: tc[2],
+        },
+        resume,
+    )
 }
 
 /// Text of a step, for display (MACROS, SUB-PROGRAM).
@@ -404,7 +476,10 @@ pub fn step_text(s: &Step) -> String {
         Step::Probe { gcode, key } => format!("{gcode}  (PROBE → {key})"),
         Step::Sync => "SYNC".into(),
         Step::Prompt(m) => format!("PROMPT {m}"),
-        Step::Compute(_) => t!("(calcul à partir des mesures)", "(compute from the measurements)"),
+        Step::Compute(_) => t!(
+            "(calcul à partir des mesures)",
+            "(compute from the measurements)"
+        ),
         Step::SetTool(t) => t!("(outil actif : T{t})", "(active tool: T{t})"),
         Step::ResumeFile => t!("(reprise du programme)", "(resume program)"),
         Step::Msg(m) => format!("MSG {m}"),
@@ -416,7 +491,13 @@ mod tests {
     use super::*;
 
     fn ctx() -> PCtx {
-        PCtx { p: ProbeParams::default(), wcs: 1, g92: [0.0; 3], tlo: 0.0, start: [-100.0, -100.0, -20.0] }
+        PCtx {
+            p: ProbeParams::default(),
+            wcs: 1,
+            g92: [0.0; 3],
+            tlo: 0.0,
+            start: [-100.0, -100.0, -20.0],
+        }
     }
 
     /// Runs the Compute steps with fake measurements and returns the G10 lines.
@@ -444,7 +525,10 @@ mod tests {
         vals.insert("x".into(), [-111.0, 0.0, 0.0]);
         vals.insert("y".into(), [0.0, -121.0, 0.0]);
         let g10 = resolve(corner(&c, 1.0, 1.0).into(), &vals);
-        assert_eq!(g10, vec!["G10L2P1X-110.0000Y-120.0000Z-30.0000".to_string()]);
+        assert_eq!(
+            g10,
+            vec!["G10L2P1X-110.0000Y-120.0000Z-30.0000".to_string()]
+        );
     }
 
     #[test]
@@ -461,7 +545,11 @@ mod tests {
 
     #[test]
     fn routine_pouces() {
-        let r = Routine::new("t".into(), tool_change(2, Some(1.0), "", [0.0; 3], true), true);
+        let r = Routine::new(
+            "t".into(),
+            tool_change(2, Some(1.0), "", [0.0; 3], true),
+            true,
+        );
         let names: Vec<String> = r
             .steps
             .iter()
@@ -479,8 +567,17 @@ mod tests {
     #[test]
     fn macro_m6_modifiee() {
         let tpl = "(ma macro)\nM5\nG53 G0 Z{TC_Z}\nSYNC\nPROMPT Mets T{T} ({DESC}) H={H}\nG4 P1\n";
-        let v = M6Vars { tool: 3, h: Some(12.5), desc: "fraise 6", tc: [-10.0, -20.0, -2.0], safe_z: -2.0 };
-        let s: Vec<String> = tool_change_macro(tpl, &v, true).iter().map(step_text).collect();
+        let v = M6Vars {
+            tool: 3,
+            h: Some(12.5),
+            desc: "fraise 6",
+            tc: [-10.0, -20.0, -2.0],
+            safe_z: -2.0,
+        };
+        let s: Vec<String> = tool_change_macro(tpl, &v, true)
+            .iter()
+            .map(step_text)
+            .collect();
         assert_eq!(s[0], "M5");
         assert_eq!(s[1], "G53G0Z-2.0000");
         assert_eq!(s[2], "SYNC");
@@ -489,36 +586,91 @@ mod tests {
         assert_eq!(s[5], "G43.1Z12.5000");
         assert!(s[7].contains("reprise"));
         // the default macro gives the same steps as before
-        let d: Vec<String> = tool_change(2, None, "", [0.0; 3], false).iter().map(step_text).collect();
-        assert_eq!(&d[..4], &["M5", "M9", "G53G0Z0.0000", "G53G0X0.0000Y0.0000"]);
+        let d: Vec<String> = tool_change(2, None, "", [0.0; 3], false)
+            .iter()
+            .map(step_text)
+            .collect();
+        assert_eq!(
+            &d[..4],
+            &["M5", "M9", "G53G0Z0.0000", "G53G0X0.0000Y0.0000"]
+        );
         assert!(d.contains(&"G49".to_string()));
     }
 
     /// Default WARM-UP macro: the same lines as the old fixed warm-up, spindle only.
     #[test]
     fn macro_rechauffement_defaut() {
-        let v = WarmupVars { smax: 24000.0, step_s: 120.0, safe_z: -2.0 };
-        let s: Vec<String> = warmup_macro(&warmup_default(), &v).iter().map(step_text).collect();
-        let g: Vec<&str> = s.iter().map(|x| x.as_str()).filter(|x| !x.starts_with("MSG") && *x != "SYNC").collect();
-        assert_eq!(g, ["S6000M3", "G4P120.0", "S12000M3", "G4P120.0", "S18000M3", "G4P120.0", "S24000M3", "G4P120.0", "M5"]);
+        let v = WarmupVars {
+            smax: 24000.0,
+            step_s: 120.0,
+            safe_z: -2.0,
+        };
+        let s: Vec<String> = warmup_macro(&warmup_default(), &v)
+            .iter()
+            .map(step_text)
+            .collect();
+        let g: Vec<&str> = s
+            .iter()
+            .map(|x| x.as_str())
+            .filter(|x| !x.starts_with("MSG") && *x != "SYNC")
+            .collect();
+        assert_eq!(
+            g,
+            [
+                "S6000M3", "G4P120.0", "S12000M3", "G4P120.0", "S18000M3", "G4P120.0", "S24000M3",
+                "G4P120.0", "M5"
+            ]
+        );
         assert!(s.last().unwrap().starts_with("MSG"));
-        assert!(!has_axis_move(&warmup_macro(&warmup_default(), &v)), "no axis move by default");
+        assert!(
+            !has_axis_move(&warmup_macro(&warmup_default(), &v)),
+            "no axis move by default"
+        );
         assert!((dwell_total(&warmup_macro(&warmup_default(), &v)) - 480.0).abs() < 1e-9);
         // edited macro: variables and axis words
-        let e = warmup_macro("S{SMAX} M3\nG0 X10 (graisse)\nG53 G0 Z{SAFE_Z}\nG4 P{STEP_S}\n", &v);
+        let e = warmup_macro(
+            "S{SMAX} M3\nG0 X10 (graisse)\nG53 G0 Z{SAFE_Z}\nG4 P{STEP_S}\n",
+            &v,
+        );
         let t: Vec<String> = e.iter().map(step_text).collect();
-        assert_eq!(t, ["S24000M3", "G0X10(graisse)", "G53G0Z-2.0000", "G4P120.0"]);
+        assert_eq!(
+            t,
+            ["S24000M3", "G0X10(graisse)", "G53G0Z-2.0000", "G4P120.0"]
+        );
         assert!(has_axis_move(&e));
-        assert!(!has_axis_move(&warmup_macro("S1000 M3 (X axis note)\nG4 P2\n", &v)), "words in comments ignored");
+        assert!(
+            !has_axis_move(&warmup_macro("S1000 M3 (X axis note)\nG4 P2\n", &v)),
+            "words in comments ignored"
+        );
     }
 
     #[test]
     fn macros_palpage() {
         let p = ProbeParams::default();
-        let v = probe_with_macros("PROMPT Branche le palpeur (G5{WCS})\n(note)\n", "", vec![Step::Sync], &p);
+        let v = probe_with_macros(
+            "PROMPT Branche le palpeur (G5{WCS})\n(note)\n",
+            "",
+            vec![Step::Sync],
+            &p,
+        );
         let t: Vec<String> = v.iter().map(step_text).collect();
-        assert_eq!(t, vec![format!("PROMPT Branche le palpeur (G5{})", p.wcs), "SYNC".to_string()]);
+        assert_eq!(
+            t,
+            vec![
+                format!("PROMPT Branche le palpeur (G5{})", p.wcs),
+                "SYNC".to_string()
+            ]
+        );
         // default macros: only comments, probing doesn't change
-        assert_eq!(probe_with_macros(&probe_start_default(), &probe_end_default(), vec![Step::Sync], &p).len(), 1);
+        assert_eq!(
+            probe_with_macros(
+                &probe_start_default(),
+                &probe_end_default(),
+                vec![Step::Sync],
+                &p
+            )
+            .len(),
+            1
+        );
     }
 }

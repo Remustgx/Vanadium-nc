@@ -37,24 +37,47 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, YamlError> {
             continue;
         }
         if body.contains('\t') {
-            return err(n, crate::t!("tabulation : utiliser des espaces", "tab: use spaces"));
+            return err(
+                n,
+                crate::t!("tabulation : utiliser des espaces", "tab: use spaces"),
+            );
         }
         let indent = body.len() - body.trim_start().len();
         let t = body.trim();
         if t.starts_with("- ") || t == "-" {
-            return err(n, crate::t!("les listes YAML ne sont pas gérées", "YAML lists are not handled"));
+            return err(
+                n,
+                crate::t!(
+                    "les listes YAML ne sont pas gérées",
+                    "YAML lists are not handled"
+                ),
+            );
         }
         let Some((k, v)) = t.split_once(':') else {
-            return err(n, crate::t!("« : » manquant (nom: valeur)", "missing “:” (name: value)"));
+            return err(
+                n,
+                crate::t!("« : » manquant (nom: valeur)", "missing “:” (name: value)"),
+            );
         };
         let k = k.trim();
         if k.is_empty() || k.contains(' ') {
             return err(n, crate::t!("nom invalide « {k} »", "invalid name “{k}”"));
         }
         match prev {
-            None if indent > 0 => return err(n, crate::t!("indentation inattendue", "unexpected indentation")),
+            None if indent > 0 => {
+                return err(
+                    n,
+                    crate::t!("indentation inattendue", "unexpected indentation"),
+                )
+            }
             Some((pi, true)) if indent > pi => {
-                return err(n, crate::t!("une valeur ne peut pas contenir d'autres valeurs", "a value can't contain other values"));
+                return err(
+                    n,
+                    crate::t!(
+                        "une valeur ne peut pas contenir d'autres valeurs",
+                        "a value can't contain other values"
+                    ),
+                );
             }
             Some((pi, false)) if indent > pi => {
                 // first child of the previous section: it is not a leaf any more
@@ -70,7 +93,10 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, YamlError> {
         }
         if let Some((i, _)) = stack.last() {
             if indent <= *i {
-                return err(n, crate::t!("indentation incohérente", "inconsistent indentation"));
+                return err(
+                    n,
+                    crate::t!("indentation incohérente", "inconsistent indentation"),
+                );
             }
         }
         let mut path: String = stack.iter().map(|(_, s)| format!("{s}/")).collect();
@@ -83,7 +109,11 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, YamlError> {
         if !is_value {
             stack.push((indent, k.to_string()));
         }
-        out.push(Entry { path, value: v, line: n });
+        out.push(Entry {
+            path,
+            value: v,
+            line: n,
+        });
         indents.push(indent);
         prev = Some((indent, is_value));
     }
@@ -175,9 +205,18 @@ pub fn set_command(path: &str, value: &str) -> String {
 pub fn as_grbl_settings(entries: &[Entry]) -> Vec<(u32, f64)> {
     let mut v = Vec::new();
     for (i, ax) in ["x", "y", "z", "a", "b", "c"].iter().enumerate() {
-        for (base, key) in [(100, "steps_per_mm"), (110, "max_rate_mm_per_min"), (120, "acceleration_mm_per_sec2"), (130, "max_travel_mm")] {
+        for (base, key) in [
+            (100, "steps_per_mm"),
+            (110, "max_rate_mm_per_min"),
+            (120, "acceleration_mm_per_sec2"),
+            (130, "max_travel_mm"),
+        ] {
             let path = format!("axes/{ax}/{key}");
-            if let Some(x) = entries.iter().find(|e| e.path.eq_ignore_ascii_case(&path)).and_then(|e| e.value.parse::<f64>().ok()) {
+            if let Some(x) = entries
+                .iter()
+                .find(|e| e.path.eq_ignore_ascii_case(&path))
+                .and_then(|e| e.value.parse::<f64>().ok())
+            {
                 v.push((base + i as u32, x));
             }
         }
@@ -220,16 +259,33 @@ probe:
         assert_eq!(get("name"), Some("VANADIUM sim"));
         assert_eq!(get("axes/x/steps_per_mm"), Some("80.000"));
         assert_eq!(get("axes/x/homing/cycle"), Some("2"));
-        assert_eq!(get("axes/z/steps_per_mm"), Some("400.000"), "comment removed");
+        assert_eq!(
+            get("axes/z/steps_per_mm"),
+            Some("400.000"),
+            "comment removed"
+        );
         assert_eq!(get("axes/shared_stepper_disable_pin"), Some("NO_PIN"));
         // empty section kept, sections with children are not entries
         assert_eq!(get("probe"), Some(""));
         assert_eq!(get("axes"), None);
         assert_eq!(get("axes/x"), None);
         // written back and read again: same values
-        assert_eq!(parse(&render(&e)).unwrap().iter().map(|x| (&x.path, &x.value)).collect::<Vec<_>>(), e.iter().map(|x| (&x.path, &x.value)).collect::<Vec<_>>());
+        assert_eq!(
+            parse(&render(&e))
+                .unwrap()
+                .iter()
+                .map(|x| (&x.path, &x.value))
+                .collect::<Vec<_>>(),
+            e.iter().map(|x| (&x.path, &x.value)).collect::<Vec<_>>()
+        );
         let g = as_grbl_settings(&e);
-        assert!(g.contains(&(100, 80.0)) && g.contains(&(110, 5000.0)) && g.contains(&(120, 100.0)) && g.contains(&(130, 300.0)) && g.contains(&(102, 400.0)));
+        assert!(
+            g.contains(&(100, 80.0))
+                && g.contains(&(110, 5000.0))
+                && g.contains(&(120, 100.0))
+                && g.contains(&(130, 300.0))
+                && g.contains(&(102, 400.0))
+        );
     }
 
     #[test]
@@ -247,14 +303,26 @@ probe:
         // one value changed
         let t = SAMPLE.replace("steps_per_mm: 80.000", "steps_per_mm: 81.5");
         let d = diff(&board, &parse(&t).unwrap());
-        assert_eq!(d.changed, vec![("axes/x/steps_per_mm".to_string(), "81.5".to_string())]);
+        assert_eq!(
+            d.changed,
+            vec![("axes/x/steps_per_mm".to_string(), "81.5".to_string())]
+        );
         assert!(d.unknown.is_empty() && d.missing.is_empty());
-        assert_eq!(set_command(&d.changed[0].0, &d.changed[0].1), "$/axes/x/steps_per_mm=81.5");
+        assert_eq!(
+            set_command(&d.changed[0].0, &d.changed[0].1),
+            "$/axes/x/steps_per_mm=81.5"
+        );
         // unknown field (typo)
         let t = SAMPLE.replace("idle_ms: 255", "idle_ms: 255\n  idel_ms: 10");
-        assert_eq!(diff(&board, &parse(&t).unwrap()).unknown, vec!["stepping/idel_ms"]);
+        assert_eq!(
+            diff(&board, &parse(&t).unwrap()).unknown,
+            vec!["stepping/idel_ms"]
+        );
         // incomplete: a value removed
         let t = SAMPLE.replace("    max_travel_mm: 300.000\n", "");
-        assert_eq!(diff(&board, &parse(&t).unwrap()).missing, vec!["axes/x/max_travel_mm"]);
+        assert_eq!(
+            diff(&board, &parse(&t).unwrap()).missing,
+            vec!["axes/x/max_travel_mm"]
+        );
     }
 }

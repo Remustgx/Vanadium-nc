@@ -123,8 +123,16 @@ impl Capabilities {
         if self.firmware == Firmware::Smoothie {
             return;
         }
-        let Some(inner) = line.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')) else { return };
-        let Some((key, val)) = inner.split_once(':') else { return };
+        let Some(inner) = line
+            .trim()
+            .strip_prefix('[')
+            .and_then(|l| l.strip_suffix(']'))
+        else {
+            return;
+        };
+        let Some((key, val)) = inner.split_once(':') else {
+            return;
+        };
         match key {
             "VER" => {
                 // FluidNC: "[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :...]"
@@ -134,7 +142,9 @@ impl Capabilities {
                 if rest.to_ascii_lowercase().contains("fluidnc") {
                     let ver = rest.split_whitespace().nth(1).unwrap_or("").to_string();
                     self.set_fluidnc(ver, rest.to_ascii_lowercase().contains("wifi"));
-                } else if self.firmware == Firmware::Grbl && (num.starts_with("1.2") || num.starts_with("1.3")) {
+                } else if self.firmware == Firmware::Grbl
+                    && (num.starts_with("1.2") || num.starts_with("1.3"))
+                {
                     // Grbl_ESP32 numbers itself 1.2 / 1.3 (GRBL 1.1 stopped at 1.1)
                     self.set_esp32();
                 }
@@ -144,7 +154,12 @@ impl Capabilities {
                     self.set_hal();
                 }
             }
-            "MSG" if self.firmware == Firmware::Grbl && val.to_ascii_lowercase().contains("grbl_esp32") => self.set_esp32(),
+            "MSG"
+                if self.firmware == Firmware::Grbl
+                    && val.to_ascii_lowercase().contains("grbl_esp32") =>
+            {
+                self.set_esp32()
+            }
             "OPT" => {
                 let f: Vec<&str> = val.split(',').collect();
                 if let Some(rx) = f.get(2).and_then(|v| v.trim().parse::<usize>().ok()) {
@@ -182,7 +197,10 @@ impl Capabilities {
                         self.axes = n;
                     }
                 }
-                if let Some(l) = it.next().filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphabetic())) {
+                if let Some(l) = it
+                    .next()
+                    .filter(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphabetic()))
+                {
                     self.axis_letters = l.to_ascii_uppercase();
                 }
             }
@@ -220,7 +238,11 @@ impl Capabilities {
     /// left to VANADIUM (they depend on the YAML config, not on $I).
     fn set_fluidnc(&mut self, ver: String, wifi: bool) {
         self.firmware = Firmware::FluidNc;
-        self.variant = if ver.is_empty() { "FluidNC".into() } else { format!("FluidNC {ver}") };
+        self.variant = if ver.is_empty() {
+            "FluidNC".into()
+        } else {
+            format!("FluidNC {ver}")
+        };
         self.settings = SettingsStyle::Yaml;
         self.dollar_settings = false;
         self.wifi = wifi;
@@ -236,9 +258,15 @@ impl Capabilities {
         }
         if self.firmware == Firmware::Grbl {
             if self.axis_letters.len() >= 5 || self.rx_buffer >= 255 {
-                self.variant = if self.axis_letters.len() >= 5 { "grbl-Mega-5X".into() } else { "grbl-Mega".into() };
+                self.variant = if self.axis_letters.len() >= 5 {
+                    "grbl-Mega-5X".into()
+                } else {
+                    "grbl-Mega".into()
+                };
             }
-            let known = self.version.is_empty() || self.version.starts_with("1.1") || self.version.starts_with("0.9");
+            let known = self.version.is_empty()
+                || self.version.starts_with("1.1")
+                || self.version.starts_with("0.9");
             if !known {
                 self.warning = Some(crate::t!(
                     "Variante GRBL inconnue ({}) : valeurs prudentes de GRBL 1.1",
@@ -261,8 +289,20 @@ impl Capabilities {
 
     /// One-line summary for the console.
     pub fn summary(&self) -> String {
-        let mut s = format!("{} {} · {} axes · RX {}", self.variant, self.version, self.axes, self.rx_buffer);
-        for (on, name) in [(self.native_m6, "M6"), (self.tool_table, "TOOLS"), (self.drill_cycles, "G81-89"), (self.spindle_sync, "SPINDLE SYNC"), (self.extra_wcs, "G59.1-G59.3"), (self.sd_card, "SD"), (self.wifi, "WIFI"), (self.settings == SettingsStyle::Yaml, "YAML")] {
+        let mut s = format!(
+            "{} {} · {} axes · RX {}",
+            self.variant, self.version, self.axes, self.rx_buffer
+        );
+        for (on, name) in [
+            (self.native_m6, "M6"),
+            (self.tool_table, "TOOLS"),
+            (self.drill_cycles, "G81-89"),
+            (self.spindle_sync, "SPINDLE SYNC"),
+            (self.extra_wcs, "G59.1-G59.3"),
+            (self.sd_card, "SD"),
+            (self.wifi, "WIFI"),
+            (self.settings == SettingsStyle::Yaml, "YAML"),
+        ] {
             if on {
                 s += " · ";
                 s += name;
@@ -302,10 +342,20 @@ mod tests {
         assert_eq!(c.axes, 4);
         assert_eq!(c.axis_letters, "XYZA");
         // GRBL Mega 5X of an MPCNC: X and Y doubled
-        let m = Capabilities::from_lines(["[VER:1.1l.20190605:]", "[AXS:5:XYZXY]", "[OPT:VNM,35,255,48]"]);
-        assert_eq!((m.firmware, m.axes, m.axis_letters.as_str(), m.rx_buffer), (Firmware::Grbl, 5, "XYZXY", 255));
+        let m = Capabilities::from_lines([
+            "[VER:1.1l.20190605:]",
+            "[AXS:5:XYZXY]",
+            "[OPT:VNM,35,255,48]",
+        ]);
+        assert_eq!(
+            (m.firmware, m.axes, m.axis_letters.as_str(), m.rx_buffer),
+            (Firmware::Grbl, 5, "XYZXY", 255)
+        );
         assert!(c.native_m6 && c.drill_cycles && c.single_block && c.optional_stop);
-        assert!(!c.tool_table && !c.spindle_sync, "décidé sur NEWOPT / OPT, pas sur la version");
+        assert!(
+            !c.tool_table && !c.spindle_sync,
+            "décidé sur NEWOPT / OPT, pas sur la version"
+        );
         let ss = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,100]", "[NEWOPT:SS]"]);
         assert!(ss.spindle_sync && ss.tool_table && !ss.native_m6);
     }
@@ -325,7 +375,12 @@ mod tests {
 
     #[test]
     fn detection_grbl_esp32() {
-        let c = Capabilities::from_lines(["[VER:1.3a.20210424:]", "[OPT:VNMHSL,15,128,0]", "[MSG: Machine: Test Drive]", "ok"]);
+        let c = Capabilities::from_lines([
+            "[VER:1.3a.20210424:]",
+            "[OPT:VNMHSL,15,128,0]",
+            "[MSG: Machine: Test Drive]",
+            "ok",
+        ]);
         assert_eq!(c.firmware, Firmware::GrblEsp32);
         assert_eq!((c.settings, c.rx_buffer), (SettingsStyle::Numbered, 128));
         assert!(c.wifi && c.sd_card && c.dollar_settings);
@@ -337,13 +392,22 @@ mod tests {
 
     #[test]
     fn detection_fluidnc() {
-        let c = Capabilities::from_lines(["[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :]", "[OPT:PHS]", "[CLUSTER:16]", "[MSG:INFO: Machine: Sim]", "ok"]);
+        let c = Capabilities::from_lines([
+            "[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :]",
+            "[OPT:PHS]",
+            "[CLUSTER:16]",
+            "[MSG:INFO: Machine: Sim]",
+            "ok",
+        ]);
         assert_eq!(c.firmware, Firmware::FluidNc);
         assert_eq!(c.version, "3.7");
         assert_eq!(c.variant, "FluidNC v3.7.8");
         assert_eq!(c.settings, SettingsStyle::Yaml);
         assert!(!c.dollar_settings && c.wifi && c.sd_card);
-        assert_eq!(c.rx_buffer, 128, "no RX size in [OPT]: the safe value stays");
+        assert_eq!(
+            c.rx_buffer, 128,
+            "no RX size in [OPT]: the safe value stays"
+        );
         assert!(!c.native_m6 && !c.drill_cycles);
         // FluidNC over USB only (no wifi in the build)
         let u = Capabilities::from_lines(["[VER:3.9 FluidNC v3.9.1 (noradio) :]", "[OPT:PHS]"]);
@@ -353,19 +417,50 @@ mod tests {
 
     #[test]
     fn detection_mega_et_inconnue() {
-        let m = Capabilities::from_lines(["[VER:1.1l.20190605:]", "[AXS:5:XYZXY]", "[OPT:VNM,35,255,48]"]);
+        let m = Capabilities::from_lines([
+            "[VER:1.1l.20190605:]",
+            "[AXS:5:XYZXY]",
+            "[OPT:VNM,35,255,48]",
+        ]);
         assert_eq!(m.variant, "grbl-Mega-5X");
         assert_eq!(m.settings, SettingsStyle::Numbered);
-        assert_eq!(Capabilities::from_lines(["[VER:1.1h.20190825:]", "[OPT:V,15,255]"]).variant, "grbl-Mega");
+        assert_eq!(
+            Capabilities::from_lines(["[VER:1.1h.20190825:]", "[OPT:V,15,255]"]).variant,
+            "grbl-Mega"
+        );
         // speaks GRBL but unknown version: GRBL 1.1 safe values, with a warning
-        let u = Capabilities::from_lines(["[VER:4.2x.SOMETHING:]", "[OPT:V,15,128]", "[WEIRD:1]", "[JSON:{\"a\":1}]"]);
+        let u = Capabilities::from_lines([
+            "[VER:4.2x.SOMETHING:]",
+            "[OPT:V,15,128]",
+            "[WEIRD:1]",
+            "[JSON:{\"a\":1}]",
+        ]);
         assert_eq!(u.firmware, Firmware::Grbl);
         assert_eq!(u.rx_buffer, 128);
-        assert!(u.warning.as_deref().is_some_and(|w| w.contains("4.2x")), "{:?}", u.warning);
+        assert!(
+            u.warning.as_deref().is_some_and(|w| w.contains("4.2x")),
+            "{:?}",
+            u.warning
+        );
         // grblHAL: options from NEWOPT, not from the name
-        let h = Capabilities::from_lines(["[VER:1.1f.20240101:]", "[OPT:VNMSL,35,1024,3,0]", "[NEWOPT:ENUMS,SD,WIFI]", "[FIRMWARE:grblHAL]"]);
-        assert!(h.sd_card && h.wifi && h.setting_descriptions && h.splines_scaling && h.line_max.is_none());
-        let e = Capabilities::from_lines(["[VER:1.1f.20240101:]", "[NEWOPT:ENUMS,ETH]", "[FIRMWARE:grblHAL]"]);
+        let h = Capabilities::from_lines([
+            "[VER:1.1f.20240101:]",
+            "[OPT:VNMSL,35,1024,3,0]",
+            "[NEWOPT:ENUMS,SD,WIFI]",
+            "[FIRMWARE:grblHAL]",
+        ]);
+        assert!(
+            h.sd_card
+                && h.wifi
+                && h.setting_descriptions
+                && h.splines_scaling
+                && h.line_max.is_none()
+        );
+        let e = Capabilities::from_lines([
+            "[VER:1.1f.20240101:]",
+            "[NEWOPT:ENUMS,ETH]",
+            "[FIRMWARE:grblHAL]",
+        ]);
         assert!(!e.wifi, "Ethernet is not WiFi");
     }
 }

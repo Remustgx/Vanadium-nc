@@ -25,7 +25,10 @@ pub fn tr(fr: &str) -> &str {
         return fr;
     }
     static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    MAP.get_or_init(|| TABLE.iter().copied().collect()).get(fr).copied().unwrap_or(fr)
+    MAP.get_or_init(|| TABLE.iter().copied().collect())
+        .get(fr)
+        .copied()
+        .unwrap_or(fr)
 }
 
 /// Text with values: `t!("fr {}", "en {}", v)`.
@@ -619,7 +622,9 @@ mod tests {
         let mut n = 0;
         for src in sources {
             for part in src.split("tr(\"").skip(1) {
-                let Some(end) = part.find("\")") else { continue };
+                let Some(end) = part.find("\")") else {
+                    continue;
+                };
                 let lit = part[..end].replace("\\n", "\n");
                 n += 1;
                 if !map.contains_key(lit.as_str()) {

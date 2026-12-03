@@ -5,22 +5,24 @@
 
 use crate::backup;
 use crate::calib;
-use crate::i18n::tr;
 use crate::config::{self, Settings, Tool};
-use crate::gcode::{self, Analysis};
-use crate::keys;
-use crate::report;
-use crate::update;
-use crate::theme;
 use crate::core::translate::{Expansion, Mode, Pos, Problem, Translator};
-use crate::core::Capabilities;
 use crate::core::usermacro::{self, UserMacro};
+use crate::core::Capabilities;
+use crate::gcode::{self, Analysis};
+use crate::i18n::tr;
+use crate::keys;
 use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT, TCP_PORT};
 use crate::protocol::{self, rt, Modal, Msg, Status};
+use crate::report;
 use crate::routines::{self, PCtx, Routine, Step, Wait};
-use crate::vps::{self, Anchor, Drill, FacePattern, Side, Template};
+use crate::theme;
 use crate::touch::{self as tc, NumSpec, ACCENT, CARD, CARD_HI, DIM, FIELD, LINE, TEXT};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
+use crate::update;
+use crate::vps::{self, Anchor, Drill, FacePattern, Side, Template};
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder, Vec2,
+};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
@@ -42,8 +44,12 @@ fn md_links(l: &str) -> String {
     let mut out = String::new();
     let mut rest = l;
     while let Some(a) = rest.find('[') {
-        let Some(b) = rest[a..].find("](").map(|b| a + b) else { break };
-        let Some(c) = rest[b..].find(')').map(|c| b + c) else { break };
+        let Some(b) = rest[a..].find("](").map(|b| a + b) else {
+            break;
+        };
+        let Some(c) = rest[b..].find(')').map(|c| b + c) else {
+            break;
+        };
         out += &rest[..a];
         out += &rest[a + 1..b];
         rest = &rest[c + 1..];
@@ -130,8 +136,51 @@ fn step_label(idx: usize, inch: bool) -> String {
 }
 
 /// Jog of axis `axis` (0..6, X..C): mm, or degrees for A B C (G21: never scaled by G20).
+/// Realtime bytes that give the overrides (feed, rapids, spindle, %) back after a reset.
+fn ov_bytes(ov: [u32; 3]) -> Vec<u8> {
+    let steps = |from100: i64, b10: [u8; 2], b1: [u8; 2]| {
+        let mut v = vec![];
+        let (n10, n1) = (from100 / 10, from100 % 10);
+        v.extend(std::iter::repeat_n(
+            if n10 > 0 { b10[0] } else { b10[1] },
+            n10.unsigned_abs() as usize,
+        ));
+        v.extend(std::iter::repeat_n(
+            if n1 > 0 { b1[0] } else { b1[1] },
+            n1.unsigned_abs() as usize,
+        ));
+        v
+    };
+    let mut v = vec![];
+    if ov[0] != 100 {
+        v.push(rt::FEED_100);
+        v.extend(steps(
+            ov[0] as i64 - 100,
+            [rt::FEED_PLUS_10, rt::FEED_MINUS_10],
+            [0x93, 0x94],
+        ));
+    }
+    match ov[1] {
+        50 => v.push(rt::RAPID_50),
+        25 => v.push(rt::RAPID_25),
+        _ => {}
+    }
+    if ov[2] != 100 {
+        v.push(rt::SPINDLE_100);
+        v.extend(steps(
+            ov[2] as i64 - 100,
+            [rt::SPINDLE_PLUS_10, rt::SPINDLE_MINUS_10],
+            [0x9C, 0x9D],
+        ));
+    }
+    v
+}
+
 fn jog_cmd(axis: usize, dist_mm: f64, feed_mm: f64) -> Cmd {
-    Cmd::Line(format!("$J=G91G21{}{:.4}F{:.0}", LETTERS[axis], dist_mm, feed_mm))
+    Cmd::Line(format!(
+        "$J=G91G21{}{:.4}F{:.0}",
+        LETTERS[axis], dist_mm, feed_mm
+    ))
 }
 
 /// Rotary jog steps (degrees), same index as the linear steps.
@@ -145,7 +194,11 @@ fn rot_step_label(idx: usize) -> String {
 fn fmt_deg(v: f64, continuous: bool) -> String {
     let v = if continuous { v.rem_euclid(360.0) } else { v };
     // -0.000 / 360.000 after the modulo read as 0.000
-    let v = if v.abs() < 5e-4 || (continuous && (360.0 - v) < 5e-4) { 0.0 } else { v };
+    let v = if v.abs() < 5e-4 || (continuous && (360.0 - v) < 5e-4) {
+        0.0
+    } else {
+        v
+    };
     format!("{v:.3}°")
 }
 
@@ -180,14 +233,26 @@ pub fn pos_layout(n: usize, w: f32, h: f32, buttons_w: f32) -> PosLayout {
     // header row + axis rows (2 points apart), card margins 20
     let row_for = |rows: usize| ((h - 20.0) / (rows + 1) as f32 - 2.0).clamp(30.0, 42.0);
     let one = n <= 3 || 20.0 + (n + 1) as f32 * 32.0 <= h;
-    let (cols, row_h) = if one { (1, row_for(n)) } else { (2, row_for(3)) };
+    let (cols, row_h) = if one {
+        (1, row_for(n))
+    } else {
+        (2, row_for(3))
+    };
     let font = font_for(cols, row_h);
     // two columns too narrow: one column (the page scrolls rather than shrinking the digits)
     if cols == 2 && font < 15.0 {
         let r = row_for(n);
-        return PosLayout { cols: 1, row_h: r, font: font_for(1, r).clamp(15.0, 26.0) };
+        return PosLayout {
+            cols: 1,
+            row_h: r,
+            font: font_for(1, r).clamp(15.0, 26.0),
+        };
     }
-    PosLayout { cols, row_h, font: font.clamp(15.0, 26.0) }
+    PosLayout {
+        cols,
+        row_h,
+        font: font.clamp(15.0, 26.0),
+    }
 }
 
 /// Length field in display units, stored in mm (numeric keypad).
@@ -206,7 +271,10 @@ fn len_edit(ui: &mut egui::Ui, title: &str, v: &mut f64, inch: bool) -> bool {
 fn feed_edit(ui: &mut egui::Ui, title: &str, v: &mut f64, inch: bool) {
     let u = unit_f(inch);
     let mut d = *v / u;
-    let spec = NumSpec::new(title, if inch { 1 } else { 0 }).suffix(if inch { tr("po/min") } else { "mm/min" }).range(0.1, 100000.0).width(140.0);
+    let spec = NumSpec::new(title, if inch { 1 } else { 0 })
+        .suffix(if inch { tr("po/min") } else { "mm/min" })
+        .range(0.1, 100000.0)
+        .width(140.0);
     if tc::num_field(ui, &mut d, &spec) {
         *v = d * u;
     }
@@ -225,7 +293,11 @@ fn dist_seg(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
     let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
     let l2 = dot(ab, ab);
-    let t = if l2 < 1e-12 { 0.0 } else { (dot(ap, ab) / l2).clamp(0.0, 1.0) };
+    let t = if l2 < 1e-12 {
+        0.0
+    } else {
+        (dot(ap, ab) / l2).clamp(0.0, 1.0)
+    };
     norm([ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t])
 }
 
@@ -233,11 +305,21 @@ fn dist_seg(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
 /// 40 px minimum targets, larger text, wide scroll bars.
 fn touch_style(mut style: egui::Style) -> egui::Style {
     use egui::TextStyle as T;
-    style.text_styles.insert(T::Body, FontId::proportional(16.0));
-    style.text_styles.insert(T::Button, FontId::proportional(16.0));
-    style.text_styles.insert(T::Monospace, FontId::monospace(15.0));
-    style.text_styles.insert(T::Heading, FontId::proportional(21.0));
-    style.text_styles.insert(T::Small, FontId::proportional(13.0));
+    style
+        .text_styles
+        .insert(T::Body, FontId::proportional(16.0));
+    style
+        .text_styles
+        .insert(T::Button, FontId::proportional(16.0));
+    style
+        .text_styles
+        .insert(T::Monospace, FontId::monospace(15.0));
+    style
+        .text_styles
+        .insert(T::Heading, FontId::proportional(21.0));
+    style
+        .text_styles
+        .insert(T::Small, FontId::proportional(13.0));
     let sp = &mut style.spacing;
     sp.item_spacing = vec2(8.0, 8.0);
     sp.button_padding = vec2(12.0, 8.0);
@@ -246,11 +328,14 @@ fn touch_style(mut style: egui::Style) -> egui::Style {
     sp.icon_width_inner = 14.0;
     sp.icon_spacing = 8.0;
     sp.combo_height = 420.0;
-    sp.scroll = egui::style::ScrollStyle { bar_width: 16.0, handle_min_length: 48.0, ..egui::style::ScrollStyle::solid() };
+    sp.scroll = egui::style::ScrollStyle {
+        bar_width: 16.0,
+        handle_min_length: 48.0,
+        ..egui::style::ScrollStyle::solid()
+    };
     style.interaction.tooltip_delay = 0.6;
     style
 }
-
 
 /// SUB-PROGRAM panel.
 struct SubInfo {
@@ -265,7 +350,10 @@ fn routine_step_label(s: &Step) -> String {
     match s {
         Step::G(g) => g.clone(),
         Step::Probe { gcode, .. } => format!("{gcode}  (PROBE)"),
-        Step::Sync => t!("(attendre la fin des mouvements)", "(wait for motion to finish)"),
+        Step::Sync => t!(
+            "(attendre la fin des mouvements)",
+            "(wait for motion to finish)"
+        ),
         Step::Prompt(m) => format!("▶ CYCLE START : {m}"),
         Step::Compute(_) => t!("(calcul)", "(compute)"),
         Step::SetTool(t) => format!("T{t}"),
@@ -279,7 +367,9 @@ fn mark_lines(job: &mut egui::text::LayoutJob, text: &str, lines: &HashSet<usize
     if lines.is_empty() {
         return;
     }
-    let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
     let line_of = |b: usize| starts.partition_point(|&s| s <= b).saturating_sub(1);
     for sec in &mut job.sections {
         if lines.contains(&line_of(sec.byte_range.start)) {
@@ -298,10 +388,14 @@ fn note_fill(level: NoteLevel) -> Color32 {
 }
 
 fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::none().fill(fill).inner_margin(10.0).rounding(8.0).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui)
-    });
+    egui::Frame::none()
+        .fill(fill)
+        .inner_margin(10.0)
+        .rounding(8.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        });
     ui.add_space(4.0);
 }
 
@@ -411,7 +505,15 @@ struct Calib {
 
 impl Default for Calib {
     fn default() -> Self {
-        Self { axis: 'X', dist: 100.0, feed: 500.0, measured: [100.0; 9], sq_d: 200.0, sq_w: 500.0, sq: [200.0, 200.0, 200.0 * std::f64::consts::SQRT_2] }
+        Self {
+            axis: 'X',
+            dist: 100.0,
+            feed: 500.0,
+            measured: [100.0; 9],
+            sq_d: 200.0,
+            sq_w: 500.0,
+            sq: [200.0, 200.0, 200.0 * std::f64::consts::SQRT_2],
+        }
     }
 }
 
@@ -445,7 +547,10 @@ const EDIT_MACROS: [(&str, &str, fn() -> String); 4] = [
 ];
 
 fn macro_default(id: &str) -> String {
-    EDIT_MACROS.iter().find(|m| m.0 == id).map_or_else(String::new, |m| (m.2)())
+    EDIT_MACROS
+        .iter()
+        .find(|m| m.0 == id)
+        .map_or_else(String::new, |m| (m.2)())
 }
 
 /// MEMORY views.
@@ -487,10 +592,20 @@ const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
         "Moteurs et signaux",
         &[
             (0, "Durée d'impulsion de pas", PK::Int, "µs"),
-            (1, "Délai avant mise en veille des moteurs (255 = toujours actifs)", PK::Int, "ms"),
+            (
+                1,
+                "Délai avant mise en veille des moteurs (255 = toujours actifs)",
+                PK::Int,
+                "ms",
+            ),
             (2, "Inverser le signal de pas", PK::Mask, ""),
             (3, "Inverser la direction", PK::Mask, ""),
-            (4, "Inverser le signal d'activation des pilotes", PK::Bool, ""),
+            (
+                4,
+                "Inverser le signal d'activation des pilotes",
+                PK::Bool,
+                "",
+            ),
             (5, "Inverser les fins de course", PK::Bool, ""),
             (6, "Inverser le palpeur", PK::Bool, ""),
         ],
@@ -498,10 +613,25 @@ const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
     (
         "Rapports et trajectoire",
         &[
-            (10, "Masque du rapport d'état (1 = MPos, 2 = tampon)", PK::Int, ""),
-            (11, "Déviation de jonction (vitesse dans les coins)", PK::Num, "mm"),
+            (
+                10,
+                "Masque du rapport d'état (1 = MPos, 2 = tampon)",
+                PK::Int,
+                "",
+            ),
+            (
+                11,
+                "Déviation de jonction (vitesse dans les coins)",
+                PK::Num,
+                "mm",
+            ),
             (12, "Tolérance des arcs", PK::Num, "mm"),
-            (13, "Rapports en pouces (laisser à 0 pour ce logiciel)", PK::Bool, ""),
+            (
+                13,
+                "Rapports en pouces (laisser à 0 pour ce logiciel)",
+                PK::Bool,
+                "",
+            ),
         ],
     ),
     (
@@ -510,7 +640,12 @@ const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
             (20, "Limites logicielles (exige le homing)", PK::Bool, ""),
             (21, "Limites matérielles (interrupteurs)", PK::Bool, ""),
             (22, "Cycle de homing", PK::Bool, ""),
-            (23, "Direction du homing (coché = vers le négatif)", PK::Mask, ""),
+            (
+                23,
+                "Direction du homing (coché = vers le négatif)",
+                PK::Mask,
+                "",
+            ),
             (24, "Avance de homing fine", PK::Num, "mm/min"),
             (25, "Avance de recherche du homing", PK::Num, "mm/min"),
             (26, "Anti-rebond des interrupteurs", PK::Int, "ms"),
@@ -520,39 +655,77 @@ const GRBL_PARAMS: &[(&str, &[(u32, &str, PK, &str)])] = &[
     (
         "Broche",
         &[
-            (30, "Vitesse de broche maximale (PWM 100 %)", PK::Num, "tr/min"),
+            (
+                30,
+                "Vitesse de broche maximale (PWM 100 %)",
+                PK::Num,
+                "tr/min",
+            ),
             (31, "Vitesse de broche minimale", PK::Num, "tr/min"),
-            (32, "Mode laser (garder à 0 pour une fraiseuse)", PK::Bool, ""),
+            (
+                32,
+                "Mode laser (garder à 0 pour une fraiseuse)",
+                PK::Bool,
+                "",
+            ),
         ],
     ),
     (
         "Axes : pas par mm",
-        &[(100, "X", PK::Num, "pas/mm"), (101, "Y", PK::Num, "pas/mm"), (102, "Z", PK::Num, "pas/mm")],
+        &[
+            (100, "X", PK::Num, "pas/mm"),
+            (101, "Y", PK::Num, "pas/mm"),
+            (102, "Z", PK::Num, "pas/mm"),
+        ],
     ),
     (
         "Axes : vitesse maximale",
-        &[(110, "X", PK::Num, "mm/min"), (111, "Y", PK::Num, "mm/min"), (112, "Z", PK::Num, "mm/min")],
+        &[
+            (110, "X", PK::Num, "mm/min"),
+            (111, "Y", PK::Num, "mm/min"),
+            (112, "Z", PK::Num, "mm/min"),
+        ],
     ),
     (
         "Axes : accélération",
-        &[(120, "X", PK::Num, "mm/s²"), (121, "Y", PK::Num, "mm/s²"), (122, "Z", PK::Num, "mm/s²")],
+        &[
+            (120, "X", PK::Num, "mm/s²"),
+            (121, "Y", PK::Num, "mm/s²"),
+            (122, "Z", PK::Num, "mm/s²"),
+        ],
     ),
     (
         "Axes : course maximale",
-        &[(130, "X", PK::Num, "mm"), (131, "Y", PK::Num, "mm"), (132, "Z", PK::Num, "mm")],
+        &[
+            (130, "X", PK::Num, "mm"),
+            (131, "Y", PK::Num, "mm"),
+            (132, "Z", PK::Num, "mm"),
+        ],
     ),
 ];
 
 fn known_param(n: u32) -> bool {
-    GRBL_PARAMS.iter().any(|(_, l)| l.iter().any(|p| p.0 == n)) || GRBLHAL_PARAMS.iter().any(|p| p.0 == n) || (100..140).contains(&n)
+    GRBL_PARAMS.iter().any(|(_, l)| l.iter().any(|p| p.0 == n))
+        || GRBLHAL_PARAMS.iter().any(|p| p.0 == n)
+        || (100..140).contains(&n)
 }
 
 /// Common grblHAL settings (shown only if the board sends them).
 const GRBLHAL_PARAMS: &[(u32, &str, PK, &str)] = &[
-    (14, "Inverser les entrées de commande (cycle start, feed hold, reset)", PK::Int, ""),
+    (
+        14,
+        "Inverser les entrées de commande (cycle start, feed hold, reset)",
+        PK::Int,
+        "",
+    ),
     (15, "Inverser les sorties d'arrosage", PK::Int, ""),
     (16, "Inverser les sorties de broche", PK::Int, ""),
-    (17, "Désactiver le pull-up des entrées de commande", PK::Int, ""),
+    (
+        17,
+        "Désactiver le pull-up des entrées de commande",
+        PK::Int,
+        "",
+    ),
     (18, "Désactiver le pull-up des fins de course", PK::Mask, ""),
     (19, "Désactiver le pull-up du palpeur", PK::Bool, ""),
     (28, "Retrait du cycle G73", PK::Num, "mm"),
@@ -561,7 +734,12 @@ const GRBLHAL_PARAMS: &[(u32, &str, PK, &str)] = &[
     (35, "PWM broche : valeur minimale", PK::Num, "%"),
     (36, "PWM broche : valeur maximale", PK::Num, "%"),
     (37, "Moteurs gardés actifs (masque)", PK::Mask, ""),
-    (39, "Commandes temps réel imprimables (?, !, ~)", PK::Bool, ""),
+    (
+        39,
+        "Commandes temps réel imprimables (?, !, ~)",
+        PK::Bool,
+        "",
+    ),
     (40, "Jog limité par les limites logicielles", PK::Bool, ""),
     (43, "Nombre de passes de homing", PK::Int, ""),
     (44, "Homing : axes du cycle 1", PK::Mask, ""),
@@ -586,7 +764,12 @@ fn axis_name(letters: &str, k: usize) -> String {
 fn param_notes(g: &BTreeMap<u32, f64>, letters: &str, rpm: f64) -> Vec<String> {
     let mut v = Vec::new();
     let l: Vec<char> = letters.chars().collect();
-    let names = ["pas par mm ($10x)", "vitesse max ($11x)", "accélération ($12x)", "course ($13x)"];
+    let names = [
+        "pas par mm ($10x)",
+        "vitesse max ($11x)",
+        "accélération ($12x)",
+        "course ($13x)",
+    ];
     // 2nd motor of an axis (MPCNC, Mega 5X): same settings as the 1st, otherwise the axis racks
     for k in 0..l.len() {
         if let Some(j) = l[..k].iter().position(|c| *c == l[k]) {
@@ -609,10 +792,16 @@ fn param_notes(g: &BTreeMap<u32, f64>, letters: &str, rpm: f64) -> Vec<String> {
         }
     }
     if g.get(&20) == Some(&1.0) && g.get(&22) != Some(&1.0) {
-        v.push(t!("$20=1 (limites logicielles) exige le homing ($22=1).", "$20=1 (soft limits) requires homing ($22=1)."));
+        v.push(t!(
+            "$20=1 (limites logicielles) exige le homing ($22=1).",
+            "$20=1 (soft limits) requires homing ($22=1)."
+        ));
     }
     if g.get(&13) == Some(&1.0) {
-        v.push(t!("$13=1 : rapports en pouces. Ce logiciel attend des mm : mets $13=0.", "$13=1: reports in inches. This software expects mm: set $13=0."));
+        v.push(t!(
+            "$13=1 : rapports en pouces. Ce logiciel attend des mm : mets $13=0.",
+            "$13=1: reports in inches. This software expects mm: set $13=0."
+        ));
     }
     if let Some(m) = g.get(&30) {
         if rpm > *m + 0.5 {
@@ -644,7 +833,8 @@ fn dry_block_of(clean: &[String]) -> Option<String> {
     let (i, code) = clean.iter().enumerate().find_map(|(i, l)| {
         gcode::words(l).iter().find_map(|(c, v)| {
             let g = (v * 10.0).round() as i32;
-            (*c == 'G' && (matches!(g, 382..=385 | 100 | 920 | 921 | 922 | 923))).then(|| (i, format!("G{}", gcode_num(*v))))
+            (*c == 'G' && (matches!(g, 382..=385 | 100 | 920 | 921 | 922 | 923)))
+                .then(|| (i, format!("G{}", gcode_num(*v))))
         })
     })?;
     Some(t!(
@@ -664,7 +854,6 @@ struct Prog {
     dry_no: Option<String>,
 }
 
-
 #[derive(Clone, Copy)]
 struct Gfx {
     yaw: f32,
@@ -677,25 +866,57 @@ struct Gfx {
 
 /// The 8 corners of a box.
 fn box_corners(lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]; 8] {
-    std::array::from_fn(|i| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }])
+    std::array::from_fn(|i| {
+        [
+            if i & 1 == 0 { lo[0] } else { hi[0] },
+            if i & 2 == 0 { lo[1] } else { hi[1] },
+            if i & 4 == 0 { lo[2] } else { hi[2] },
+        ]
+    })
 }
 
 /// Drilled holes drawn as cylinders of radius `r` mm (#53): a ring at the top, a ring at
 /// the bottom and 4 walls, never smaller than 4 px on screen (MACHINE view of a small part).
-fn draw_holes(p: &egui::Painter, holes: &[gcode::Hole], r: f32, to_s: &dyn Fn([f32; 3]) -> egui::Pos2, col: &dyn Fn(&gcode::Hole) -> Color32) {
+fn draw_holes(
+    p: &egui::Painter,
+    holes: &[gcode::Hole],
+    r: f32,
+    to_s: &dyn Fn([f32; 3]) -> egui::Pos2,
+    col: &dyn Fn(&gcode::Hole) -> Color32,
+) {
     const N: usize = 24;
     for h in holes {
         let c = to_s([h.x, h.y, h.bottom]);
-        let edge = to_s([h.x + r, h.y, h.bottom]).distance(c).max(to_s([h.x, h.y + r, h.bottom]).distance(c));
-        let rr = if edge < 4.0 { r * 4.0 / edge.max(1e-3) } else { r };
-        let ring = |z: f32| -> Vec<egui::Pos2> { (0..=N).map(|k| k as f32 * std::f32::consts::TAU / N as f32).map(|a| to_s([h.x + rr * a.cos(), h.y + rr * a.sin(), z])).collect() };
+        let edge = to_s([h.x + r, h.y, h.bottom])
+            .distance(c)
+            .max(to_s([h.x, h.y + r, h.bottom]).distance(c));
+        let rr = if edge < 4.0 {
+            r * 4.0 / edge.max(1e-3)
+        } else {
+            r
+        };
+        let ring = |z: f32| -> Vec<egui::Pos2> {
+            (0..=N)
+                .map(|k| k as f32 * std::f32::consts::TAU / N as f32)
+                .map(|a| to_s([h.x + rr * a.cos(), h.y + rr * a.sin(), z]))
+                .collect()
+        };
         let st = Stroke::new(1.5_f32, col(h));
         p.add(egui::Shape::line(ring(h.bottom), st));
-        p.add(egui::Shape::line(ring(h.top), Stroke::new(1.0_f32, col(h).gamma_multiply(0.6))));
+        p.add(egui::Shape::line(
+            ring(h.top),
+            Stroke::new(1.0_f32, col(h).gamma_multiply(0.6)),
+        ));
         for k in 0..4 {
             let a = k as f32 * std::f32::consts::FRAC_PI_2;
             let (dx, dy) = (rr * a.cos(), rr * a.sin());
-            p.line_segment([to_s([h.x + dx, h.y + dy, h.top]), to_s([h.x + dx, h.y + dy, h.bottom])], Stroke::new(1.0_f32, col(h).gamma_multiply(0.6)));
+            p.line_segment(
+                [
+                    to_s([h.x + dx, h.y + dy, h.top]),
+                    to_s([h.x + dx, h.y + dy, h.bottom]),
+                ],
+                Stroke::new(1.0_f32, col(h).gamma_multiply(0.6)),
+            );
         }
     }
 }
@@ -735,7 +956,9 @@ struct UpdateState {
 impl UpdateState {
     /// A newer version than this one is available.
     fn available(&self) -> Option<&update::Latest> {
-        self.latest.as_ref().filter(|l| update::newer(update::VERSION, &l.version))
+        self.latest
+            .as_ref()
+            .filter(|l| update::newer(update::VERSION, &l.version))
     }
 }
 
@@ -850,7 +1073,13 @@ impl ImportPlan {
     fn new(path: PathBuf, bundle: backup::Bundle) -> Self {
         let b = &bundle;
         // work offsets go into the controller: only when asked
-        let take = [b.settings.is_some(), b.tools.is_some(), !b.macros.is_empty(), b.shop.is_some(), false];
+        let take = [
+            b.settings.is_some(),
+            b.tools.is_some(),
+            !b.macros.is_empty(),
+            b.shop.is_some(),
+            false,
+        ];
         Self { path, bundle, take }
     }
 }
@@ -869,7 +1098,9 @@ impl Browser {
     fn new(dir: PathBuf, purpose: BrowseFor, name: String) -> Self {
         // absolute, so PARENT never ends on "" (#45)
         let dir = std::path::absolute(&dir).unwrap_or(dir);
-        let gcode = [".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci"];
+        let gcode = [
+            ".nc", ".ngc", ".gcode", ".tap", ".cnc", ".txt", ".gc", ".nci",
+        ];
         let params = [".vanadium"];
         let drawings = [".dxf", ".svg"];
         let exts: &[&str] = match purpose {
@@ -887,13 +1118,26 @@ impl Browser {
                         }
                         let is_dir = e.path().is_dir();
                         let low = name.to_lowercase();
-                        (is_dir || purpose == BrowseFor::Attach || exts.iter().any(|x| low.ends_with(x))).then_some((name, is_dir))
+                        (is_dir
+                            || purpose == BrowseFor::Attach
+                            || exts.iter().any(|x| low.ends_with(x)))
+                        .then_some((name, is_dir))
                     })
                     .collect()
             })
             .unwrap_or_default();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-        Self { dir, entries, purpose, name, src: None, back: vec![] }
+        entries.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+        Self {
+            dir,
+            entries,
+            purpose,
+            name,
+            src: None,
+            back: vec![],
+        }
     }
 
     /// Opens `dir`, the current folder goes on the BACK history.
@@ -1063,10 +1307,16 @@ impl Editor {
         if self.find.is_empty() {
             return false;
         }
-        match find_ci(&self.text, &self.find, self.cursor.1).or_else(|| find_ci(&self.text, &self.find, 0)) {
+        match find_ci(&self.text, &self.find, self.cursor.1)
+            .or_else(|| find_ci(&self.text, &self.find, 0))
+        {
             Some((a, b)) => {
                 self.select(a, b);
-                self.status = t!("Trouvé ligne {}", "Found at line {}", line_of_char(&self.text, a) + 1);
+                self.status = t!(
+                    "Trouvé ligne {}",
+                    "Found at line {}",
+                    line_of_char(&self.text, a) + 1
+                );
                 true
             }
             None => {
@@ -1082,10 +1332,16 @@ impl Editor {
             return false;
         }
         let end = self.text.chars().count();
-        match rfind_ci(&self.text, &self.find, self.cursor.0).or_else(|| rfind_ci(&self.text, &self.find, end)) {
+        match rfind_ci(&self.text, &self.find, self.cursor.0)
+            .or_else(|| rfind_ci(&self.text, &self.find, end))
+        {
             Some((a, b)) => {
                 self.select(a, b);
-                self.status = t!("Trouvé ligne {}", "Found at line {}", line_of_char(&self.text, a) + 1);
+                self.status = t!(
+                    "Trouvé ligne {}",
+                    "Found at line {}",
+                    line_of_char(&self.text, a) + 1
+                );
                 true
             }
             None => {
@@ -1169,7 +1425,9 @@ fn word_hits(s: &str, pat: &str) -> Vec<usize> {
     let alpha_start = p.starts_with(|c: char| c.is_ascii_alphabetic());
     hay.match_indices(&p)
         .map(|(i, _)| i)
-        .filter(|&i| !num_end || !hay[i + p.len()..].starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+        .filter(|&i| {
+            !num_end || !hay[i + p.len()..].starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        })
         .filter(|&i| !alpha_start || !hay[..i].ends_with(|c: char| c.is_ascii_alphabetic()))
         .collect()
 }
@@ -1197,7 +1455,15 @@ fn find_line(lines: &[String], pat: &str, from: usize, down: bool) -> Option<usi
     if pat.is_empty() || n == 0 {
         return None;
     }
-    (1..=n).map(|k| if down { (from + k) % n } else { (from + n * 2 - k) % n }).find(|&i| !word_hits(&lines[i], pat).is_empty())
+    (1..=n)
+        .map(|k| {
+            if down {
+                (from + k) % n
+            } else {
+                (from + n * 2 - k) % n
+            }
+        })
+        .find(|&i| !word_hits(&lines[i], pat).is_empty())
 }
 
 fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
@@ -1227,7 +1493,11 @@ enum ConfirmAct {
     Delete(PathBuf),
     /// Delete the programs ticked in LIST PROG (#29)
     DeleteMany(Vec<PathBuf>),
-    Restart { start: usize, pre: Vec<String>, tool: u32 },
+    Restart {
+        start: usize,
+        pre: Vec<String>,
+        tool: u32,
+    },
     /// GO TO lines (G53, mm) that need a confirmation (Z down).
     Goto(Vec<String>),
     /// Install the latest version and restart.
@@ -1236,6 +1506,12 @@ enum ConfirmAct {
     SetHomePos(u32),
     /// Return from an operator pause (these lines), then resume the program.
     PauseReturn(Vec<String>),
+    /// FEED HOLD + JOG: preamble (return + rest of the cut block), then the program from `start`.
+    HoldReturn {
+        start: usize,
+        pre: Vec<String>,
+        tool: u32,
+    },
     ResetCounter(Counter),
     ClearHistory,
     /// RUN of custom macro M1xx (#19).
@@ -1246,7 +1522,10 @@ enum ConfirmAct {
     /// the program never starts by itself: CYCLE START again (#42).
     Warmup,
     /// M6 to a worn tool: OK = go on, cancel = stop the program.
-    WornTool { tool: u32, line: usize },
+    WornTool {
+        tool: u32,
+        line: usize,
+    },
     /// RESET of the wear of a tool (new cutter).
     ResetWear(u32),
     /// FluidNC: these $/path=value lines, then the config is read again.
@@ -1269,6 +1548,19 @@ struct OpPause {
     unreliable: Option<String>,
     /// Return routine running.
     returning: bool,
+    /// FEED HOLD + JOG: the controller buffer was emptied (reset), the program goes on
+    /// with a new start after the cut block.
+    hold: Option<HoldCut>,
+}
+
+/// Block cut by a FEED HOLD followed by a jog.
+struct HoldCut {
+    /// Source line of the cut block.
+    line: usize,
+    /// Rest of that block from the stop point (`gcode::hold_rest`).
+    rest: String,
+    /// Stop point, work coordinates (mm, DRY RUN Z included).
+    stop_w: [f64; 3],
 }
 
 /// Lines that may not be sent during an operator pause (the return would not
@@ -1283,12 +1575,19 @@ fn pause_forbidden(line: &str) -> Option<String> {
         let why = match (k, g) {
             ('G', 100) => Some(t!("G10 change un offset", "G10 changes an offset")),
             ('G', 920..=923) => Some(t!("G92 change l'origine", "G92 changes the origin")),
-            ('G', 430..=439 | 490) => Some(t!("la longueur d'outil (TLO) ne doit pas changer", "the tool length (TLO) must not change")),
+            ('G', 430..=439 | 490) => Some(t!(
+                "la longueur d'outil (TLO) ne doit pas changer",
+                "the tool length (TLO) must not change"
+            )),
             ('M', 60) | ('T', _) => Some(t!("pas de changement d'outil", "no tool change")),
             _ => None,
         };
         if let Some(w) = why {
-            return Some(t!("PAUSE : « {} » bloqué, {w}", "PAUSE: “{}” blocked, {w}", line.trim()));
+            return Some(t!(
+                "PAUSE : « {} » bloqué, {w}",
+                "PAUSE: “{}” blocked, {w}",
+                line.trim()
+            ));
         }
     }
     None
@@ -1309,14 +1608,23 @@ struct PauseReturn {
 /// 3. spindle and coolant as at the pause, dwell for the spindle to spin up,
 /// 4. rapid Z down to the clearance, slow feed to the exact point,
 /// 5. full modal state of the program restored (G91 included), F of the program.
-fn pause_return_lines(at: [f64; 3], cur: [f64; 3], gc: &[String], feed_raw: f64, r: &PauseReturn) -> Vec<String> {
+fn pause_return_lines(
+    at: [f64; 3],
+    cur: [f64; 3],
+    gc: &[String],
+    feed_raw: f64,
+    r: &PauseReturn,
+) -> Vec<String> {
     let has = |w: &str| gc.iter().any(|x| x == w);
     let mut v = vec!["G94G21".to_string()];
     let zc = at[2] + r.clear;
     let zs = cur[2].max(zc).min(r.z_max.max(at[2]).max(cur[2]));
     v.push(format!("G53G0Z{zs:.3}"));
     v.push(format!("G53G0X{:.3}Y{:.3}", at[0], at[1]));
-    let s = gc.iter().find_map(|w| w.strip_prefix('S').and_then(|x| x.parse::<f64>().ok())).unwrap_or(0.0);
+    let s = gc
+        .iter()
+        .find_map(|w| w.strip_prefix('S').and_then(|x| x.parse::<f64>().ok()))
+        .unwrap_or(0.0);
     if has("M3") || has("M4") {
         v.push(format!("S{s:.0}{}", if has("M4") { "M4" } else { "M3" }));
         if r.dwell > 0.0 {
@@ -1342,8 +1650,22 @@ fn pause_return_lines(at: [f64; 3], cur: [f64; 3], gc: &[String], feed_raw: f64,
     v.push(format!("G53G1Z{:.3}F{:.0}", at[2], r.slow));
     // modal state of the program: motion, plane, units, distance, feed mode, work offset
     let keep = |w: &str| {
-        matches!(w, "G0" | "G1" | "G2" | "G3" | "G80" | "G17" | "G18" | "G19" | "G20" | "G21" | "G90" | "G91" | "G93" | "G94")
-            || (w.starts_with("G5") && w != "G53")
+        matches!(
+            w,
+            "G0" | "G1"
+                | "G2"
+                | "G3"
+                | "G80"
+                | "G17"
+                | "G18"
+                | "G19"
+                | "G20"
+                | "G21"
+                | "G90"
+                | "G91"
+                | "G93"
+                | "G94"
+        ) || (w.starts_with("G5") && w != "G53")
     };
     let mut m: String = gc.iter().filter(|w| keep(w)).map(String::as_str).collect();
     if feed_raw > 0.0 && !has("G93") {
@@ -1372,12 +1694,21 @@ enum HomeSet {
 /// Same rule for both buttons: machine Idle, homing done since the connection
 /// (GRBL already refuses most commands without homing when $22=1; this is the
 /// safety net). Homing disabled ($22=0): a warning instead of a block.
-fn home_set_rule(connected: bool, streaming: bool, state: &str, homed: bool, s22: Option<f64>) -> HomeSet {
+fn home_set_rule(
+    connected: bool,
+    streaming: bool,
+    state: &str,
+    homed: bool,
+    s22: Option<f64>,
+) -> HomeSet {
     if !connected {
         return HomeSet::Blocked(t!("Non connecté", "Not connected"));
     }
     if streaming || state != "Idle" {
-        return HomeSet::Blocked(t!("Machine pas en Idle ({state})", "Machine not Idle ({state})"));
+        return HomeSet::Blocked(t!(
+            "Machine pas en Idle ({state})",
+            "Machine not Idle ({state})"
+        ));
     }
     if s22 == Some(0.0) {
         return HomeSet::Warn(t!(
@@ -1386,7 +1717,10 @@ fn home_set_rule(connected: bool, streaming: bool, state: &str, homed: bool, s22
         ));
     }
     if !homed {
-        return HomeSet::Blocked(t!("Faire le homing d'abord (pas de homing depuis la connexion)", "Home the machine first (no homing since the connection)"));
+        return HomeSet::Blocked(t!(
+            "Faire le homing d'abord (pas de homing depuis la connexion)",
+            "Home the machine first (no homing since the connection)"
+        ));
     }
     HomeSet::Ok
 }
@@ -1698,6 +2032,13 @@ pub struct App {
     /// Operator pause (end of block) and pause asked but not reached yet.
     op_pause: Option<OpPause>,
     pause_asked: bool,
+    /// FEED HOLD + JOG: reset sent to empty the controller buffer, its end of program
+    /// and its restart are not a stop of the program.
+    hold_reset: bool,
+    /// Overrides (feed, rapids, spindle) before that reset, given back after it.
+    hold_ov: [u32; 3],
+    /// Jog refused in this FEED HOLD (said once).
+    hold_refused: bool,
     /// Lines refused by `send` during a pause (logged at the next frame).
     refused: std::cell::RefCell<Vec<String>>,
     /// Handwheel turned recently: (page, axis) at that time, and when.
@@ -1847,7 +2188,11 @@ impl App {
                 .collect(),
             macro_sel: MacroSel::Edit("m6"),
             // the tests never read the operator's macros (and the set is global)
-            umacros: if cfg!(test) { BTreeMap::new() } else { config::load_user_macros() },
+            umacros: if cfg!(test) {
+                BTreeMap::new()
+            } else {
+                config::load_user_macros()
+            },
             udraft: None,
             calib: Calib::default(),
             caps: Capabilities::default(),
@@ -1900,7 +2245,13 @@ impl App {
             vps_c: vps::Common::default(),
             vps_cache: None,
             // VPS: framed on the part (MACHINE shows the whole travel)
-            vps_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: true },
+            vps_gfx: Gfx {
+                yaw: 0.0,
+                pitch: 90f32.to_radians(),
+                zoom: 1.0,
+                pan: Vec2::ZERO,
+                part: true,
+            },
             vps_drawing: None,
             vps_drawing_rev: 0,
             vps_import_err: None,
@@ -1911,12 +2262,33 @@ impl App {
             wheel_live: None,
             op_pause: None,
             pause_asked: false,
+            hold_reset: false,
+            hold_ov: [100; 3],
+            hold_refused: false,
             refused: Default::default(),
             h_angle: 0.0,
             continuous: false,
-            gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
-            mem_gfx: Gfx { yaw: (-35f32).to_radians(), pitch: 35f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
-            mdi_gfx: Gfx { yaw: 0.0, pitch: 90f32.to_radians(), zoom: 1.0, pan: Vec2::ZERO, part: false },
+            gfx: Gfx {
+                yaw: (-35f32).to_radians(),
+                pitch: 35f32.to_radians(),
+                zoom: 1.0,
+                pan: Vec2::ZERO,
+                part: false,
+            },
+            mem_gfx: Gfx {
+                yaw: (-35f32).to_radians(),
+                pitch: 35f32.to_radians(),
+                zoom: 1.0,
+                pan: Vec2::ZERO,
+                part: false,
+            },
+            mdi_gfx: Gfx {
+                yaw: 0.0,
+                pitch: 90f32.to_radians(),
+                zoom: 1.0,
+                pan: Vec2::ZERO,
+                part: false,
+            },
             mem_view: MemView::Program,
             mdi_graphics: false,
             mdi_an: None,
@@ -1975,7 +2347,10 @@ impl App {
         if let Some(m) = update::updated_note(std::env::var(update::UPDATED_FROM).ok().as_deref()) {
             app.log(m.clone());
             app.hist("SYSTÈME", 0, m.clone());
-            app.report_note = Some(ReportNote { text: m, url: String::new() });
+            app.report_note = Some(ReportNote {
+                text: m,
+                url: String::new(),
+            });
         }
         if !app.settings.port.is_empty() {
             app.port = app.settings.port.clone();
@@ -1997,13 +2372,20 @@ impl App {
             let dir = crate::shop::data_dir(&app.settings.data_dir);
             app.shop = crate::shop::Shop::load(&dir).unwrap_or_else(|| {
                 // first start: the old part counter of settings.txt is kept
-                crate::shop::Shop { parts: app.settings.parts, ..Default::default() }
+                crate::shop::Shop {
+                    parts: app.settings.parts,
+                    ..Default::default()
+                }
             });
             app.history = crate::shop::hist_load(&dir);
             app.shop.maint_defaults(crate::shop::unix_now());
             let due = app.shop.maint_due(crate::shop::unix_now());
             if !due.is_empty() {
-                app.log(t!("[Entretien dû : {}]", "[Maintenance due: {}]", due.join(", ")));
+                app.log(t!(
+                    "[Entretien dû : {}]",
+                    "[Maintenance due: {}]",
+                    due.join(", ")
+                ));
             }
         }
         if !cfg!(test) {
@@ -2083,6 +2465,13 @@ impl App {
         }
     }
 
+    /// Sent even during a pause (the software's own lines: TLO back after a reset…).
+    fn send_free(&self, c: Cmd) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(c);
+        }
+    }
+
     fn send(&self, c: Cmd) {
         // operator pause: no change of offset, G92, TLO or tool (the return routine itself may)
         if let (Some(p), Cmd::Line(l) | Cmd::Hidden(l)) = (&self.op_pause, &c) {
@@ -2110,7 +2499,12 @@ impl App {
     }
 
     fn send_opts(&self) {
-        self.send(Cmd::SetOpts { sb: self.sb, opt: self.opt, bd: self.bd, m6_native: self.settings.m6_native });
+        self.send(Cmd::SetOpts {
+            sb: self.sb,
+            opt: self.opt,
+            bd: self.bd,
+            m6_native: self.settings.m6_native,
+        });
     }
 
     fn log(&mut self, s: impl Into<String>) {
@@ -2122,11 +2516,21 @@ impl App {
 
     fn hist(&mut self, kind: &'static str, code: u32, text: String) {
         let (prog, line) = match &self.prog {
-            Some(p) if self.streaming && !self.mdi_running => (p.name.clone(), Some(self.active_line() + 1)),
+            Some(p) if self.streaming && !self.mdi_running => {
+                (p.name.clone(), Some(self.active_line() + 1))
+            }
             Some(p) => (p.name.clone(), None),
             None => (String::new(), None),
         };
-        self.history.push(crate::shop::HistEntry { date: crate::shop::now_local(), kind: kind.to_string(), code, text, prog, line, mpos: self.st.mpos });
+        self.history.push(crate::shop::HistEntry {
+            date: crate::shop::now_local(),
+            kind: kind.to_string(),
+            code,
+            text,
+            prog,
+            line,
+            mpos: self.st.mpos,
+        });
         crate::shop::trim_hist(&mut self.history);
         self.hist_dirty = true;
     }
@@ -2143,13 +2547,161 @@ impl App {
 
     /// TOOL table diameters (Ø + Ø wear) and the tool in the spindle, for G41 / G42 (#32).
     fn tool_radii(&self) -> crate::core::comp::ToolRadii {
-        crate::core::comp::ToolRadii { dia: self.tools.iter().map(|t| (t.num, t.dia + t.dia_wear)).collect(), current: self.settings.current_tool }
+        crate::core::comp::ToolRadii {
+            dia: self
+                .tools
+                .iter()
+                .map(|t| (t.num, t.dia + t.dia_wear))
+                .collect(),
+            current: self.settings.current_tool,
+        }
     }
 
     fn can_move(&self) -> bool {
         // operator pause: the program is stopped (Idle), jogging is allowed
-        let paused = self.op_pause.as_ref().is_some_and(|p| p.at.is_some() && !p.returning);
-        self.connected() && (!self.streaming || paused) && self.routine.is_none()
+        let paused = self
+            .op_pause
+            .as_ref()
+            .is_some_and(|p| p.at.is_some() && !p.returning);
+        self.connected()
+            && (!self.streaming || paused || self.hold_jog_ready())
+            && self.routine.is_none()
+    }
+
+    /// FEED HOLD finished (Hold:0) during the MEMORY program: the first jog turns it
+    /// into a pause with a return (GRBL refuses $J in Hold).
+    fn hold_jog_ready(&self) -> bool {
+        self.connected()
+            && self.streaming
+            && !self.mdi_running
+            && self.routine.is_none()
+            && self.op_pause.is_none()
+            && !self.hold_reset
+            && self.prog.is_some()
+            && self.st.state == "Hold"
+            && self.st.sub == "0"
+    }
+
+    /// A jog asked: false if it must not be sent now. In a finished FEED HOLD, the
+    /// first jog turns the hold into a pause (the jog itself is not sent: the
+    /// controller restarts, jogging works once it is Idle).
+    fn jog_gate(&mut self) -> bool {
+        if !self.hold_jog_ready() {
+            return true;
+        }
+        self.hold_to_pause();
+        false
+    }
+
+    /// FEED HOLD → pause with jog: finds the cut block, keeps the stop point, empties the
+    /// controller buffer (reset: no alarm and no position lost once Hold:0, checked in
+    /// GRBL 1.1, grblHAL and FluidNC). Refused (CYCLE START goes on normally) when the
+    /// block can't be cut or the stop point is not sure.
+    fn hold_to_pause(&mut self) {
+        let Some(p) = &self.prog else { return };
+        let dz = self.dry_run.unwrap_or(0.0);
+        let w = self.st.wpos;
+        let stop = [w[0], w[1], w[2] - dz];
+        let line = self.exec_line.filter(|l| {
+            // the stop point must be on that block
+            p.an.segs
+                .iter()
+                .filter(|s| s.line as usize == *l)
+                .any(|s| dist_seg(stop, s.a.map(|v| v as f64), s.b.map(|v| v as f64)) < 0.05)
+        });
+        let res = match line {
+            None => Err(t!(
+                "point d'arrêt pas trouvé sur le parcours",
+                "stop point not found on the toolpath"
+            )),
+            Some(n) if gcode::comp_active_at(&p.clean, n) => Err(t!(
+                "compensation G41/G42 active",
+                "G41/G42 compensation active"
+            )),
+            Some(n)
+                if p.clean.iter().take(n + 1).any(|l| {
+                    gcode::words(l)
+                        .iter()
+                        .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 920)
+                }) =>
+            {
+                Err(t!(
+                    "G92 dans le programme (perdu au vidage de la carte)",
+                    "G92 in the program (lost when the controller is emptied)"
+                ))
+            }
+            Some(n) if dz != 0.0 && !gcode::scan_to(&p.clean, n + 1).abs => {
+                Err(t!("DRY RUN en G91", "DRY RUN in G91"))
+            }
+            Some(n) => gcode::hold_rest(&p.clean, n, stop, dz).map(|r| (n, r)),
+        };
+        match res {
+            Err(why) => {
+                if !self.hold_refused {
+                    self.hold_refused = true;
+                    let m = t!(
+                        "FEED HOLD : jog impossible ici ({why}). CYCLE START continue le programme ; refaire FEED HOLD plus loin.",
+                        "FEED HOLD: no jog here ({why}). CYCLE START goes on with the program; FEED HOLD again further on."
+                    );
+                    self.log(format!("[{m}]"));
+                    self.hist("PAUSE", 0, m.clone());
+                    self.jog_note = Some((m, Instant::now()));
+                }
+            }
+            Ok((n, rest)) => {
+                self.op_pause = Some(OpPause {
+                    next: n + 1,
+                    at: Some(self.st.mpos),
+                    at_rot: self.st.rm,
+                    gc: None,
+                    unreliable: None,
+                    returning: false,
+                    hold: Some(HoldCut {
+                        line: n,
+                        rest,
+                        stop_w: w,
+                    }),
+                });
+                self.hold_reset = true;
+                self.hold_ov = self.st.ov;
+                self.send_free(Cmd::SoftReset);
+                let m = t!(
+                    "FEED HOLD + JOG : arrêt dans la ligne {}, point retenu. Mémoire de la carte vidée, broche relancée. CYCLE START = retour et reprise.",
+                    "FEED HOLD + JOG: stopped in line {}, point kept. Controller buffer emptied, spindle restarted. CYCLE START = return and resume.",
+                    n + 1
+                );
+                self.log(format!("[{m}]"));
+                self.hist("PAUSE", 0, m);
+            }
+        }
+    }
+
+    /// After the FEED HOLD + JOG reset: spindle, coolant and overrides as they were.
+    fn hold_after_reset(&mut self) {
+        let Some((p, cut)) = self
+            .prog
+            .as_ref()
+            .zip(self.op_pause.as_ref().and_then(|o| o.hold.as_ref()))
+        else {
+            return;
+        };
+        let sc = gcode::scan_to(&p.clean, cut.line + 1);
+        let mut lines = vec![];
+        if sc.spindle == 3 || sc.spindle == 4 {
+            lines.push(format!("S{:.0}M{}", sc.s, sc.spindle));
+        }
+        if sc.flood {
+            lines.push("M8".into());
+        }
+        if sc.mist {
+            lines.push("M7".into());
+        }
+        for b in ov_bytes(self.hold_ov) {
+            self.send_free(Cmd::Realtime(b));
+        }
+        for l in lines {
+            self.send_free(Cmd::Line(l));
+        }
     }
 
     /// Boards plugged in (USB), then network and simulators. Called every 2 s while
@@ -2167,20 +2719,34 @@ impl App {
             self.port = self.boards[0].0.clone();
         }
         if !self.ports.contains(&self.port) {
-            self.port = self.boards.first().map(|(p, _)| p.clone()).unwrap_or_else(|| SIM_PORT.to_string());
+            self.port = self
+                .boards
+                .first()
+                .map(|(p, _)| p.clone())
+                .unwrap_or_else(|| SIM_PORT.to_string());
         }
     }
 
     /// Name shown for a port: board name, or the port itself.
     fn port_label(&self, p: &str) -> String {
-        self.boards.iter().find(|(b, _)| b == p).map(|(_, l)| l.clone()).unwrap_or_else(|| p.to_string())
+        self.boards
+            .iter()
+            .find(|(b, _)| b == p)
+            .map(|(_, l)| l.clone())
+            .unwrap_or_else(|| p.to_string())
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
         let target = match self.port.as_str() {
             SIM_PORT => Target::Sim,
             SIM_HAL_PORT => Target::SimHal,
-            p if link::SIM_FAMILY.iter().any(|(n, _)| *n == p) => Target::SimKind(link::SIM_FAMILY.iter().find(|(n, _)| *n == p).map(|(_, k)| *k).unwrap_or(crate::sim::SimKind::Mega5x)),
+            p if link::SIM_FAMILY.iter().any(|(n, _)| *n == p) => Target::SimKind(
+                link::SIM_FAMILY
+                    .iter()
+                    .find(|(n, _)| *n == p)
+                    .map(|(_, k)| *k)
+                    .unwrap_or(crate::sim::SimKind::Mega5x),
+            ),
             TCP_PORT => Target::Tcp(self.settings.tcp_addr.trim().to_string()),
             _ => Target::Serial(self.port.clone(), self.baud),
         };
@@ -2200,13 +2766,20 @@ impl App {
         match std::fs::read(path) {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
                 if let Some(d) = path.parent() {
                     self.settings.last_dir = d.to_string_lossy().to_string();
                 }
                 self.load_text(name, Some(path.to_path_buf()), &text);
             }
-            Err(e) => self.log(t!("[Impossible d'ouvrir {} : {e}]", "[Cannot open {}: {e}]", path.display())),
+            Err(e) => self.log(t!(
+                "[Impossible d'ouvrir {} : {e}]",
+                "[Cannot open {}: {e}]",
+                path.display()
+            )),
         }
     }
 
@@ -2219,13 +2792,39 @@ impl App {
         }
         let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-        let an = gcode::analyze_tools(&clean, self.settings.rapid, self.kin(), self.settings.serial, Some(&self.tool_radii()));
-        let how = if an.with_accel { t!(" (vitesses et accélérations du contrôleur)", " (controller speeds and accelerations)") } else { String::new() };
-        self.log(t!("[MEMORY : {name}, {} lignes, durée estimée {}{how}]", "[MEMORY: {name}, {} lines, estimated time {}{how}]", raw.len(), fmt_secs(an.total)));
-        self.edit.set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
+        let an = gcode::analyze_tools(
+            &clean,
+            self.settings.rapid,
+            self.kin(),
+            self.settings.serial,
+            Some(&self.tool_radii()),
+        );
+        let how = if an.with_accel {
+            t!(
+                " (vitesses et accélérations du contrôleur)",
+                " (controller speeds and accelerations)"
+            )
+        } else {
+            String::new()
+        };
+        self.log(t!(
+            "[MEMORY : {name}, {} lignes, durée estimée {}{how}]",
+            "[MEMORY: {name}, {} lines, estimated time {}{how}]",
+            raw.len(),
+            fmt_secs(an.total)
+        ));
+        self.edit
+            .set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
         self.mem_rev = self.edit.rev;
         let dry_no = dry_block_of(&clean);
-        self.prog = Some(Prog { name, path, raw, clean, an, dry_no });
+        self.prog = Some(Prog {
+            name,
+            path,
+            raw,
+            clean,
+            an,
+            dry_no,
+        });
         self.recheck_mem();
         self.restart_line = 0;
         self.mem_cache = None;
@@ -2237,12 +2836,19 @@ impl App {
     /// LIST PROG › EDIT: the program goes into MEMORY and EDIT (one program).
     fn edit_open(&mut self, path: &Path) {
         if self.streaming {
-            self.edit.status = t!("Programme en cours : MEMORY ne peut pas être changé", "Program running: MEMORY cannot be changed");
+            self.edit.status = t!(
+                "Programme en cours : MEMORY ne peut pas être changé",
+                "Program running: MEMORY cannot be changed"
+            );
             return;
         }
         self.load_file(path);
         if self.edit.path.as_deref() == Some(path) {
-            self.edit.status = t!("Ouvert dans EDIT et MEMORY : {}", "Open in EDIT and MEMORY: {}", self.edit.name);
+            self.edit.status = t!(
+                "Ouvert dans EDIT et MEMORY : {}",
+                "Open in EDIT and MEMORY: {}",
+                self.edit.name
+            );
         }
     }
 
@@ -2262,10 +2868,23 @@ impl App {
             return;
         }
         let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
-        let an = gcode::analyze_tools(&clean, self.settings.rapid, self.kin(), self.settings.serial, Some(&self.tool_radii()));
+        let an = gcode::analyze_tools(
+            &clean,
+            self.settings.rapid,
+            self.kin(),
+            self.settings.serial,
+            Some(&self.tool_radii()),
+        );
         let n = raw.len();
         let dry_no = dry_block_of(&clean);
-        self.prog = Some(Prog { name: e.name.clone(), path: e.path.clone(), raw, clean, an, dry_no });
+        self.prog = Some(Prog {
+            name: e.name.clone(),
+            path: e.path.clone(),
+            raw,
+            clean,
+            an,
+            dry_no,
+        });
         self.recheck_mem();
         // the start line stays if it still exists (RESTART after a correction)
         if self.restart_line >= n {
@@ -2289,7 +2908,10 @@ impl App {
         }
         match std::fs::write(path, &text) {
             Ok(()) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
                 if let Some(d) = path.parent() {
                     self.settings.last_dir = d.to_string_lossy().to_string();
                 }
@@ -2314,22 +2936,44 @@ impl App {
         let last = PathBuf::from(&self.settings.last_dir);
         let d = match purpose {
             BrowseFor::Import | BrowseFor::Export | BrowseFor::Params | BrowseFor::Drawing => last,
-            BrowseFor::SaveAs => self.edit.path.as_ref().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(|| self.prog_dir()),
+            BrowseFor::SaveAs => self
+                .edit
+                .path
+                .as_ref()
+                .and_then(|p| p.parent().map(|x| x.to_path_buf()))
+                .unwrap_or_else(|| self.prog_dir()),
             // screenshots are in ~/Pictures/Screenshots on Ubuntu
             BrowseFor::Attach => {
                 let home = config::home();
-                ["Pictures/Screenshots", "Images/Captures d’écran", "Pictures", "Images"].iter().map(|d| home.join(d)).find(|d| d.is_dir()).unwrap_or(home)
+                [
+                    "Pictures/Screenshots",
+                    "Images/Captures d’écran",
+                    "Pictures",
+                    "Images",
+                ]
+                .iter()
+                .map(|d| home.join(d))
+                .find(|d| d.is_dir())
+                .unwrap_or(home)
             }
         };
         let d = if d.is_dir() { d } else { config::home() };
-        let name = if purpose == BrowseFor::SaveAs { self.edit.name.clone() } else { String::new() };
+        let name = if purpose == BrowseFor::SaveAs {
+            self.edit.name.clone()
+        } else {
+            String::new()
+        };
         self.browser = Some(Browser::new(d, purpose, name));
     }
 
     fn discard_confirm(&mut self, action: ConfirmAct) {
         self.confirm = Some(Confirm {
             title: tr("Modifications non enregistrées").into(),
-            text: t!("« {} » a été modifié dans EDIT.\n\nAbandonner les modifications ?", "“{}” was modified in EDIT.\n\nDiscard the changes?", self.edit.name),
+            text: t!(
+                "« {} » a été modifié dans EDIT.\n\nAbandonner les modifications ?",
+                "“{}” was modified in EDIT.\n\nDiscard the changes?",
+                self.edit.name
+            ),
             action,
         });
     }
@@ -2352,7 +2996,8 @@ impl App {
             let hi = p.an.max[k] + self.st.wco[k] + dz;
             if lo < self.settings.env_min[k] - 0.001 || hi > self.settings.env_max[k] + 0.001 {
                 v.push(t!(
-                    "{} : programme de {} à {} (machine), course de {} à {}", "{}: program from {} to {} (machine), travel from {} to {}",
+                    "{} : programme de {} à {} (machine), course de {} à {}",
+                    "{}: program from {} to {} (machine), travel from {} to {}",
                     AXES[k],
                     fmt_len(lo, inch),
                     fmt_len(hi, inch),
@@ -2381,7 +3026,12 @@ impl App {
         }
         if st.env_auto {
             for k in 0..3 {
-                if let Some(v) = self.grbl.get(&(130 + k as u32)).copied().filter(|v| *v > 0.0) {
+                if let Some(v) = self
+                    .grbl
+                    .get(&(130 + k as u32))
+                    .copied()
+                    .filter(|v| *v > 0.0)
+                {
                     st.env_min[k] = -v;
                     st.env_max[k] = 0.0;
                 }
@@ -2406,7 +3056,11 @@ impl App {
                 }
             }
         }
-        Some(gcode::Kin { vmax, accel, junction: self.grbl.get(&11).copied().unwrap_or(0.01) })
+        Some(gcode::Kin {
+            vmax,
+            accel,
+            junction: self.grbl.get(&11).copied().unwrap_or(0.01),
+        })
     }
 
     /// Sends G20 / G21 per the MM / INCH button, only with the machine idle and
@@ -2440,10 +3094,13 @@ impl App {
     fn recheck_edit(&mut self) {
         let key = (self.edit.rev, self.caps_gen);
         // while typing: check 0.3 s after the last key (large programs)
-        let typing = self.edit.last_change.elapsed() < Duration::from_millis(300) && self.edit_checked.is_some_and(|(_, g)| g == self.caps_gen);
+        let typing = self.edit.last_change.elapsed() < Duration::from_millis(300)
+            && self.edit_checked.is_some_and(|(_, g)| g == self.caps_gen);
         if self.edit_checked != Some(key) && !typing {
             let lines: Vec<String> = self.edit.text.split('\n').map(str::to_string).collect();
-            self.edit_problems = Translator::new(self.caps.clone()).with_tools(self.tool_radii()).check(&lines);
+            self.edit_problems = Translator::new(self.caps.clone())
+                .with_tools(self.tool_radii())
+                .check(&lines);
             self.edit_checked = Some(key);
         }
     }
@@ -2451,7 +3108,16 @@ impl App {
     /// EDIT CHECK: what GRBL does not support, and what the software adds (G80 before a G47).
     fn edit_check(caps: &Capabilities, lines: &[String]) -> Vec<gcode::Issue> {
         let mut v = gcode::check_axes(lines, caps.rotary());
-        v.extend(Translator::new(caps.clone()).warnings(lines).into_iter().map(|p| gcode::Issue { line: p.line, level: gcode::Level::Warn, msg: p.reason }));
+        v.extend(
+            Translator::new(caps.clone())
+                .warnings(lines)
+                .into_iter()
+                .map(|p| gcode::Issue {
+                    line: p.line,
+                    level: gcode::Level::Warn,
+                    msg: p.reason,
+                }),
+        );
         v.sort_by_key(|i| i.line);
         v
     }
@@ -2461,8 +3127,16 @@ impl App {
         if self.problems.is_empty() {
             return None;
         }
-        let n = self.problems.iter().map(|p| p.line).collect::<HashSet<_>>().len();
-        Some(t!("PROGRAMME BLOQUÉ — {n} lignes incompatibles", "PROGRAM BLOCKED — {n} incompatible lines"))
+        let n = self
+            .problems
+            .iter()
+            .map(|p| p.line)
+            .collect::<HashSet<_>>()
+            .len();
+        Some(t!(
+            "PROGRAMME BLOQUÉ — {n} lignes incompatibles",
+            "PROGRAM BLOCKED — {n} incompatible lines"
+        ))
     }
 
     /// A program is never streamed to a board on WiFi (dropped packets = ruined part):
@@ -2491,7 +3165,11 @@ impl App {
             self.hist("PROGRAMME", 0, w);
             return;
         }
-        if let Some(w) = self.prog.as_ref().and_then(|p| self.macro_home_block(&p.clean[start.min(p.clean.len())..])) {
+        if let Some(w) = self
+            .prog
+            .as_ref()
+            .and_then(|p| self.macro_home_block(&p.clean[start.min(p.clean.len())..]))
+        {
             self.log(format!("[{w}]"));
             self.hist("PROGRAMME", 0, w);
             return;
@@ -2500,17 +3178,38 @@ impl App {
         self.fault = None;
         let Some(p) = &self.prog else { return };
         let lines = p.clean.clone();
-        let first_seg = p.an.segs.iter().position(|sg| sg.line as usize >= start).unwrap_or(p.an.segs.len());
+        let first_seg =
+            p.an.segs
+                .iter()
+                .position(|sg| sg.line as usize >= start)
+                .unwrap_or(p.an.segs.len());
         self.send_opts();
         // DRY RUN asked (#31): only for a start of the MEMORY program
-        let dz = self.pending_dry.take().filter(|_| start == 0 && preamble.is_empty()).unwrap_or(0.0);
-        self.send(Cmd::StartFile { lines, start, preamble, tool, z_shift: dz, serial: self.settings.serial, tools: self.tool_radii() });
+        let dz = self
+            .pending_dry
+            .take()
+            .filter(|_| start == 0 && preamble.is_empty())
+            .unwrap_or(0.0);
+        self.send(Cmd::StartFile {
+            lines,
+            start,
+            preamble,
+            tool,
+            z_shift: dz,
+            serial: self.settings.serial,
+            tools: self.tool_radii(),
+        });
         self.run_serial = self.settings.serial;
         self.sub_tr = None;
         self.sub_cache = None;
         self.dry_run = (dz > 0.0).then_some(dz);
         if dz > 0.0 {
-            let m = t!("DRY RUN : Z +{} {} au-dessus du zéro pièce", "DRY RUN: Z +{} {} above the work zero", fmt_len(dz, self.settings.inch), ulabel(self.settings.inch));
+            let m = t!(
+                "DRY RUN : Z +{} {} au-dessus du zéro pièce",
+                "DRY RUN: Z +{} {} above the work zero",
+                fmt_len(dz, self.settings.inch),
+                ulabel(self.settings.inch)
+            );
             self.log(format!("[{m}]"));
             self.hist("PROGRAMME", 0, m);
         }
@@ -2522,7 +3221,11 @@ impl App {
         self.exec_line = None;
         self.exec_seg = first_seg;
         self.track_prev = self.st.wpos;
-        self.log(t!("[CYCLE START, ligne {}]", "[CYCLE START, line {}]", start + 1));
+        self.log(t!(
+            "[CYCLE START, ligne {}]",
+            "[CYCLE START, line {}]",
+            start + 1
+        ));
     }
 
     fn cycle_start(&mut self) {
@@ -2557,7 +3260,10 @@ impl App {
         // like on a Haas: a program only starts from MEMORY (or MDI above) (#20)
         if self.screen != Screen::Memory {
             if !self.streaming && self.routine.is_none() {
-                let m = t!("CYCLE START : passe en MEMORY ou MDI pour lancer un programme", "CYCLE START: go to MEMORY or MDI to start a program");
+                let m = t!(
+                    "CYCLE START : passe en MEMORY ou MDI pour lancer un programme",
+                    "CYCLE START: go to MEMORY or MDI to start a program"
+                );
                 self.log(format!("[{m}]"));
                 self.hist("PROGRAMME", 0, m.clone());
                 self.start_note = Some((m, Instant::now()));
@@ -2571,7 +3277,11 @@ impl App {
     /// Start of the MEMORY program (CYCLE START or DRY RUN): warm-up proposal, travel
     /// check, then the program. A DRY RUN asked (`pending_dry`) goes with it.
     fn start_memory(&mut self) {
-        if !self.streaming && self.routine.is_none() && self.prog.is_some() && self.st.state == "Idle" {
+        if !self.streaming
+            && self.routine.is_none()
+            && self.prog.is_some()
+            && self.st.state == "Idle"
+        {
             if self.warmup_needed() {
                 let h = self.settings.warmup_after_h;
                 let steps = self.warmup_steps();
@@ -2588,14 +3298,21 @@ impl App {
                 if let Some(w) = self.warmup_refusal() {
                     text += &format!("\n⚠ {w}");
                 } else if routines::has_axis_move(&steps) {
-                    text += &t!("\n⚠ La macro déplace les axes : zone dégagée, porte fermée.", "\n⚠ The macro moves the axes: area clear, door closed.");
+                    text += &t!(
+                        "\n⚠ La macro déplace les axes : zone dégagée, porte fermée.",
+                        "\n⚠ The macro moves the axes: area clear, door closed."
+                    );
                 } else {
                     text += &t!(
                         "\nBroche seulement, aucun mouvement d'axe.\n⚠ Aucun outil en contact, porte fermée.",
                         "\nSpindle only, no axis move.\n⚠ No tool touching anything, door closed."
                     );
                 }
-                self.confirm = Some(Confirm { title: t!("Réchauffement machine", "Machine warm-up"), text, action: ConfirmAct::Warmup });
+                self.confirm = Some(Confirm {
+                    title: t!("Réchauffement machine", "Machine warm-up"),
+                    text,
+                    action: ConfirmAct::Warmup,
+                });
                 return;
             }
             if let Some(w) = self.limit_check_dz(self.pending_dry.unwrap_or(0.0)) {
@@ -2635,11 +3352,28 @@ impl App {
     fn pause_cycle_start(&mut self) {
         let Some(p) = &self.op_pause else { return };
         if self.st.state != "Idle" {
-            self.log(t!("[PAUSE : attendre que la machine soit à l'arrêt (Idle)]", "[PAUSE: wait for the machine to be stopped (Idle)]"));
+            self.log(t!(
+                "[PAUSE : attendre que la machine soit à l'arrêt (Idle)]",
+                "[PAUSE: wait for the machine to be stopped (Idle)]"
+            ));
             return;
         }
         let next = p.next;
-        let why = p.unreliable.clone().or_else(|| p.at.is_none().then(|| t!("position de pause inconnue", "pause position unknown"))).or_else(|| p.gc.is_none().then(|| t!("état modal ($G) non lu", "modal state ($G) not read")));
+        if let Some(cut) = &p.hold {
+            self.hold_cycle_start(p.unreliable.clone(), cut.line, cut.stop_w, cut.rest.clone());
+            return;
+        }
+        let why = p
+            .unreliable
+            .clone()
+            .or_else(|| {
+                p.at.is_none()
+                    .then(|| t!("position de pause inconnue", "pause position unknown"))
+            })
+            .or_else(|| {
+                p.gc.is_none()
+                    .then(|| t!("état modal ($G) non lu", "modal state ($G) not read"))
+            });
         if let Some(w) = why {
             let t = t!(
                 "Retour automatique impossible ({w}) : programme annulé, reprise préparée à la ligne {} (RESTART)",
@@ -2653,11 +3387,25 @@ impl App {
             self.restart_line = next;
             return;
         }
-        let (Some(at), Some(gc)) = (p.at, p.gc.clone()) else { return };
-        let feed_raw = self.prog.as_ref().map_or(0.0, |pr| gcode::scan_to(&pr.clean, next).feed_raw);
-        let r = PauseReturn { clear: self.settings.pause_clear, slow: self.settings.pause_slow, dwell: self.settings.pause_dwell, z_max: self.settings.env_max[2] };
+        let (Some(at), Some(gc)) = (p.at, p.gc.clone()) else {
+            return;
+        };
+        let feed_raw = self
+            .prog
+            .as_ref()
+            .map_or(0.0, |pr| gcode::scan_to(&pr.clean, next).feed_raw);
+        let r = PauseReturn {
+            clear: self.settings.pause_clear,
+            slow: self.settings.pause_slow,
+            dwell: self.settings.pause_dwell,
+            z_max: self.settings.env_max[2],
+        };
         // rotary axes present: back to their angle at the pause (jogged during the pause or not)
-        let rot: Vec<(char, f64)> = self.axes().iter().filter_map(|x| x.rot().map(|k| (x.letter, p.at_rot[k]))).collect();
+        let rot: Vec<(char, f64)> = self
+            .axes()
+            .iter()
+            .filter_map(|x| x.rot().map(|k| (x.letter, p.at_rot[k])))
+            .collect();
         let mut lines = pause_return_lines(at, self.st.mpos, &gc, feed_raw, &r);
         if !rot.is_empty() {
             // right after the Z clearance move (line 1): the part turns with the tool up
@@ -2672,8 +3420,121 @@ impl App {
         for l in &lines {
             text += &format!("    {l}\n");
         }
-        text += &t!("\nZ monte d'abord, XY ne passe jamais sous le Z de pause.", "\nZ goes up first, XY never goes below the pause Z.");
-        self.confirm = Some(Confirm { title: tr("Retour de pause").into(), text, action: ConfirmAct::PauseReturn(lines) });
+        text += &t!(
+            "\nZ monte d'abord, XY ne passe jamais sous le Z de pause.",
+            "\nZ goes up first, XY never goes below the pause Z."
+        );
+        self.confirm = Some(Confirm {
+            title: tr("Retour de pause").into(),
+            text,
+            action: ConfirmAct::PauseReturn(lines),
+        });
+    }
+
+    /// CYCLE START after FEED HOLD + JOG: Z up, back over the stop point, spindle and
+    /// coolant, down to it (the RESTART preamble), rest of the cut block, then the
+    /// program from the next line (after a confirmation showing the moves).
+    fn hold_cycle_start(
+        &mut self,
+        unreliable: Option<String>,
+        line: usize,
+        stop_w: [f64; 3],
+        rest: String,
+    ) {
+        let Some(p) = &self.prog else { return };
+        if let Some(w) = unreliable {
+            let t = t!(
+                "Retour automatique impossible ({w}) : programme annulé, reprise préparée à la ligne {} (RESTART)",
+                "Automatic return impossible ({w}): program cancelled, restart prepared at line {} (RESTART)",
+                line + 1
+            );
+            self.log(format!("[{t}]"));
+            self.hist("PAUSE", 0, t);
+            self.op_pause = None;
+            self.streaming = false;
+            self.cycle_t = None;
+            self.exec_line = None;
+            self.restart_line = line;
+            return;
+        }
+        let mut sc = gcode::scan_to(&p.clean, line + 1);
+        let abs = sc.abs;
+        sc.abs = true;
+        sc.pos_mm = stop_w;
+        let mut pre = gcode::restart_preamble(
+            &sc,
+            self.settings.safe_z,
+            self.tool_h(sc.tool),
+            self.settings.restart_clear,
+        );
+        pre.push(rest);
+        if sc.inch {
+            pre.push("G20".into());
+        }
+        if !abs {
+            pre.push("G91".into());
+        }
+        let mut text = t!(
+            "Retour au point d'arrêt, fin de la ligne {}, puis reprise à la ligne {} :\n\n",
+            "Return to the stop point, end of line {}, then resume at line {}:\n\n",
+            line + 1,
+            line + 2
+        );
+        for l in &pre {
+            text += &format!("    {l}\n");
+        }
+        text += &t!(
+            "\nZ monte d'abord (Z sûr), puis XY, puis descente au point d'arrêt.",
+            "\nZ goes up first (safe Z), then XY, then down to the stop point."
+        );
+        let tool = sc.tool;
+        self.confirm = Some(Confirm {
+            title: tr("Retour de pause").into(),
+            text,
+            action: ConfirmAct::HoldReturn {
+                start: line + 1,
+                pre,
+                tool,
+            },
+        });
+    }
+
+    /// The program goes on after FEED HOLD + JOG: same cycle (time, part, DRY RUN).
+    fn hold_resume(&mut self, start: usize, pre: Vec<String>, tool: u32) {
+        let Some(p) = &self.prog else { return };
+        let lines = p.clean.clone();
+        // the tracking starts again on the cut block (its rest is sent first)
+        let first_seg =
+            p.an.segs
+                .iter()
+                .position(|sg| sg.line as usize + 1 >= start)
+                .unwrap_or(p.an.segs.len());
+        self.op_pause = None;
+        self.send_opts();
+        let dz = self.dry_run.unwrap_or(0.0);
+        self.send(Cmd::StartFile {
+            lines,
+            start,
+            preamble: pre,
+            tool,
+            z_shift: dz,
+            serial: self.settings.serial,
+            tools: self.tool_radii(),
+        });
+        self.streaming = true;
+        self.paused = false;
+        self.sent = start;
+        self.acked = start;
+        self.exec_line = None;
+        self.exec_seg = first_seg;
+        self.track_prev = self.st.wpos;
+        let m = t!(
+            "Retour de pause lancé : reprise à la ligne {}",
+            "Pause return started: resume at line {}",
+            start + 1
+        );
+        self.log(format!("[{m}]"));
+        self.hist("PAUSE", 0, m);
     }
 
     fn prepare_restart(&mut self) {
@@ -2702,22 +3563,38 @@ impl App {
             }
         }
         let h = self.tool_h(sc.tool);
-        let pre = gcode::restart_preamble(&sc, self.settings.safe_z, h, self.settings.restart_clear);
-        let mut text = t!("Reprise à la ligne {} :\n    {}\n\nPréambule envoyé avant :\n", "Restart at line {}:\n    {}\n\nPreamble sent first:\n", n + 1, p.raw[n].trim());
+        let pre =
+            gcode::restart_preamble(&sc, self.settings.safe_z, h, self.settings.restart_clear);
+        let mut text = t!(
+            "Reprise à la ligne {} :\n    {}\n\nPréambule envoyé avant :\n",
+            "Restart at line {}:\n    {}\n\nPreamble sent first:\n",
+            n + 1,
+            p.raw[n].trim()
+        );
         for l in &pre {
             text += &format!("    {l}\n");
         }
         if sc.tool != self.settings.current_tool {
             text += &t!(
-                "\n⚠ Le programme utilise T{} à cet endroit, l'outil dans la broche est T{}.", "\n⚠ The program uses T{} here, the tool in the spindle is T{}.",
-                sc.tool, self.settings.current_tool
+                "\n⚠ Le programme utilise T{} à cet endroit, l'outil dans la broche est T{}.",
+                "\n⚠ The program uses T{} here, the tool in the spindle is T{}.",
+                sc.tool,
+                self.settings.current_tool
             );
         }
         if !sc.abs {
             text += tr("\n⚠ Mode incrémental (G91) actif à cet endroit : reprise risquée.");
         }
         let tool = sc.tool;
-        self.confirm = Some(Confirm { title: tr("Reprise de programme").into(), text, action: ConfirmAct::Restart { start: n, pre, tool } });
+        self.confirm = Some(Confirm {
+            title: tr("Reprise de programme").into(),
+            text,
+            action: ConfirmAct::Restart {
+                start: n,
+                pre,
+                tool,
+            },
+        });
     }
 
     // ---- Routines -----------------------------------------------------------
@@ -2731,7 +3608,10 @@ impl App {
             return;
         }
         if self.op_pause.as_ref().is_some_and(|p| !p.returning) {
-            let w = t!("PAUSE : « {name} » interdit pendant la pause (jog seulement)", "PAUSE: “{name}” not allowed during the pause (jog only)");
+            let w = t!(
+                "PAUSE : « {name} » interdit pendant la pause (jog seulement)",
+                "PAUSE: “{name}” not allowed during the pause (jog only)"
+            );
             self.log(format!("[{w}]"));
             self.hist("PAUSE", 0, w);
             return;
@@ -2742,24 +3622,52 @@ impl App {
 
     fn tool_change(&mut self, t: u32, from_file: bool, inch: Option<bool>) {
         let h = self.tool_h(t);
-        let desc = self.tools.iter().find(|x| x.num == t).map(|x| x.desc.clone()).unwrap_or_default();
+        let desc = self
+            .tools
+            .iter()
+            .find(|x| x.num == t)
+            .map(|x| x.desc.clone())
+            .unwrap_or_default();
         // M6 macro: the one from MACHINE > MACROS if it was edited
         let tpl = self.macro_text("m6");
-        let v = routines::M6Vars { tool: t, h, desc: &desc, tc: self.settings.tc_pos, safe_z: self.settings.safe_z };
+        let v = routines::M6Vars {
+            tool: t,
+            h,
+            desc: &desc,
+            tc: self.settings.tc_pos,
+            safe_z: self.settings.safe_z,
+        };
         let steps = routines::tool_change_macro(&tpl, &v, from_file);
         let inch = inch.unwrap_or_else(|| self.modal.inch());
-        self.start_routine(t!("Changement d'outil T{t}", "Tool change T{t}"), steps, inch);
+        self.start_routine(
+            t!("Changement d'outil T{t}", "Tool change T{t}"),
+            steps,
+            inch,
+        );
     }
 
     fn on_m6(&mut self, tool: u32, line: usize) {
         if tool != 0 && tool == self.settings.current_tool {
-            self.log(t!("[M6 : T{tool} est déjà dans la broche]", "[M6: T{tool} is already in the spindle]"));
+            self.log(t!(
+                "[M6 : T{tool} est déjà dans la broche]",
+                "[M6: T{tool} is already in the spindle]"
+            ));
             self.send(Cmd::ResumeFile);
             return;
         }
         // worn tool: the program is already stopped at the M6, the operator chooses
-        if let Some(w) = self.shop.tools.get(&tool).and_then(|t| t.wear()).filter(|w| *w >= 1.0) {
-            let m = t!("Outil T{tool} usé ({:.0} % de sa durée de vie)", "Tool T{tool} worn ({:.0} % of its life)", w * 100.0);
+        if let Some(w) = self
+            .shop
+            .tools
+            .get(&tool)
+            .and_then(|t| t.wear())
+            .filter(|w| *w >= 1.0)
+        {
+            let m = t!(
+                "Outil T{tool} usé ({:.0} % de sa durée de vie)",
+                "Tool T{tool} worn ({:.0} % of its life)",
+                w * 100.0
+            );
             self.log(format!("[⚠ {m}]"));
             self.hist("OUTIL", tool, m.clone());
             self.confirm = Some(Confirm {
@@ -2779,7 +3687,9 @@ impl App {
         let inch = if self.mdi_running {
             gcode::scan_to(&self.mdi_lines, line).inch
         } else {
-            self.prog.as_ref().is_some_and(|p| gcode::scan_to(&p.clean, line).inch)
+            self.prog
+                .as_ref()
+                .is_some_and(|p| gcode::scan_to(&p.clean, line).inch)
         };
         self.tool_change(tool, true, Some(inch));
     }
@@ -2799,13 +3709,19 @@ impl App {
 
     fn tick_routine(&mut self) {
         for _ in 0..64 {
-            let Some(mut r) = self.routine.take() else { return };
+            let Some(mut r) = self.routine.take() else {
+                return;
+            };
             if !matches!(r.wait, Wait::None) {
                 self.routine = Some(r);
                 return;
             }
             let Some(step) = r.steps.pop_front() else {
-                self.log(t!("[Routine terminée : {}]", "[Routine finished: {}]", r.name));
+                self.log(t!(
+                    "[Routine terminée : {}]",
+                    "[Routine finished: {}]",
+                    r.name
+                ));
                 self.send(Cmd::Hidden("$#".into()));
                 return;
             };
@@ -2895,7 +3811,10 @@ impl App {
         let h = match self.settings.z_ref {
             None => {
                 self.settings.z_ref = Some(z);
-                self.log(t!("[Référence Z fixée à {z:.3} (machine) avec T{num}]", "[Z reference set to {z:.3} (machine) with T{num}]"));
+                self.log(t!(
+                    "[Référence Z fixée à {z:.3} (machine) avec T{num}]",
+                    "[Z reference set to {z:.3} (machine) with T{num}]"
+                ));
                 0.0
             }
             Some(r) => z - r,
@@ -2913,7 +3832,12 @@ impl App {
     /// (SINGLE BLOCK, M6 and end of motion handled), without touching MEMORY.
     /// System commands ($) are sent directly.
     fn run_mdi(&mut self) {
-        let raw: Vec<String> = self.mdi.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let raw: Vec<String> = self
+            .mdi
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
         if raw.is_empty() {
             return;
         }
@@ -2932,11 +3856,17 @@ impl App {
             return;
         }
         if sys > 0 {
-            self.log(tr("[MDI : les commandes $ doivent être seules (sans G-code dans le même programme)]"));
+            self.log(tr(
+                "[MDI : les commandes $ doivent être seules (sans G-code dans le même programme)]",
+            ));
             return;
         }
         if self.st.state != "Idle" {
-            self.log(t!("[MDI : la machine doit être au repos (Idle), état actuel : {}]", "[MDI: the machine must be Idle, current state: {}]", self.st.state));
+            self.log(t!(
+                "[MDI : la machine doit être au repos (Idle), état actuel : {}]",
+                "[MDI: the machine must be Idle, current state: {}]",
+                self.st.state
+            ));
             return;
         }
         let lines: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
@@ -2947,27 +3877,47 @@ impl App {
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
-        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0, serial: self.settings.serial, tools: self.tool_radii() });
+        self.send(Cmd::StartFile {
+            lines,
+            start: 0,
+            preamble: vec![],
+            tool,
+            z_shift: 0.0,
+            serial: self.settings.serial,
+            tools: self.tool_radii(),
+        });
         self.streaming = true;
         self.paused = false;
         self.mdi_running = true;
-        self.log(t!("[MDI : CYCLE START, {} ligne(s)]", "[MDI: CYCLE START, {} line(s)]", raw.len()));
+        self.log(t!(
+            "[MDI : CYCLE START, {} ligne(s)]",
+            "[MDI: CYCLE START, {} line(s)]",
+            raw.len()
+        ));
     }
 
     fn key_jog(&mut self, axis: usize, dir: f64) {
-        if !self.can_move() {
+        if !self.can_move() || !self.jog_gate() {
             return;
         }
         let feed = self.settings.jog_feed;
         if self.continuous {
             let m = self.ax_m(axis);
             let room = if axis < 3 {
-                (if dir > 0.0 { self.settings.env_max[axis] - m } else { m - self.settings.env_min[axis] }) - 0.5
+                (if dir > 0.0 {
+                    self.settings.env_max[axis] - m
+                } else {
+                    m - self.settings.env_min[axis]
+                }) - 0.5
             } else if self.ax_cont(axis) {
                 3600.0 // continuous rotation: 10 turns, stopped when the button is released
             } else {
                 let k = axis - 3;
-                (if dir > 0.0 { self.settings.rot_max[k] - m } else { m - self.settings.rot_min[k] }) - 0.01
+                (if dir > 0.0 {
+                    self.settings.rot_max[k] - m
+                } else {
+                    m - self.settings.rot_min[k]
+                }) - 0.01
             };
             if room > 0.05 {
                 self.send(jog_cmd(axis, dir * room, feed));
@@ -2987,7 +3937,8 @@ impl App {
         let dt = self.shop_t.elapsed().as_secs_f64().min(1.0);
         self.shop_t = Instant::now();
         let st = &self.st;
-        let spindle = self.connected() && (st.acc.contains('S') || st.acc.contains('C') || st.spindle > 0.0);
+        let spindle =
+            self.connected() && (st.acc.contains('S') || st.acc.contains('C') || st.spindle > 0.0);
         if self.connected() {
             self.shop.power_s += dt;
         }
@@ -3006,7 +3957,11 @@ impl App {
             t.cut_s += dt;
             if let (Some(b), Some(w)) = (before, t.wear()) {
                 if b < crate::shop::WEAR_WARN && w >= crate::shop::WEAR_WARN {
-                    let m = t!("Outil T{tool} à {:.0} % de sa durée de vie", "Tool T{tool} at {:.0} % of its life", w * 100.0);
+                    let m = t!(
+                        "Outil T{tool} à {:.0} % de sa durée de vie",
+                        "Tool T{tool} at {:.0} % of its life",
+                        w * 100.0
+                    );
                     self.log(format!("[⚠ {m}]"));
                     self.hist("OUTIL", tool, m);
                 }
@@ -3014,16 +3969,28 @@ impl App {
         }
         if self.hist_dirty && !cfg!(target_arch = "wasm32") && !cfg!(test) && !self.dry {
             self.hist_dirty = false;
-            if let Err(e) = crate::shop::hist_save(&crate::shop::data_dir(&self.settings.data_dir), &self.history) {
-                self.log(t!("[Historique : sauvegarde impossible : {e}]", "[History: save failed: {e}]"));
+            if let Err(e) = crate::shop::hist_save(
+                &crate::shop::data_dir(&self.settings.data_dir),
+                &self.history,
+            ) {
+                self.log(t!(
+                    "[Historique : sauvegarde impossible : {e}]",
+                    "[History: save failed: {e}]"
+                ));
             }
         }
         let due = self.shop_dirty || self.shop_saved.elapsed() >= Duration::from_secs(60);
         if due && !cfg!(target_arch = "wasm32") && !cfg!(test) && !self.dry {
             self.shop_saved = Instant::now();
             self.shop_dirty = false;
-            if let Err(e) = self.shop.save(&crate::shop::data_dir(&self.settings.data_dir)) {
-                self.log(t!("[Données d'atelier : sauvegarde impossible : {e}]", "[Shop data: save failed: {e}]"));
+            if let Err(e) = self
+                .shop
+                .save(&crate::shop::data_dir(&self.settings.data_dir))
+            {
+                self.log(t!(
+                    "[Données d'atelier : sauvegarde impossible : {e}]",
+                    "[Shop data: save failed: {e}]"
+                ));
             }
         }
     }
@@ -3032,12 +3999,20 @@ impl App {
     fn warmup_needed(&self) -> bool {
         let h = self.settings.warmup_after_h;
         let idle = (crate::shop::unix_now() - self.shop.last_spindle) as f64;
-        self.settings.warmup_on && h > 0.0 && !self.warmup_skipped && self.settings.spindle_max > 0.0 && idle > h * 3600.0
+        self.settings.warmup_on
+            && h > 0.0
+            && !self.warmup_skipped
+            && self.settings.spindle_max > 0.0
+            && idle > h * 3600.0
     }
 
     /// Steps of the WARM-UP macro (MACHINE > MACROS) with today's settings.
     fn warmup_steps(&self) -> Vec<Step> {
-        let v = routines::WarmupVars { smax: self.settings.spindle_max, step_s: self.settings.warmup_step_min * 60.0, safe_z: self.settings.safe_z };
+        let v = routines::WarmupVars {
+            smax: self.settings.spindle_max,
+            step_s: self.settings.warmup_step_min * 60.0,
+            safe_z: self.settings.safe_z,
+        };
         routines::warmup_macro(&self.macro_text("warmup"), &v)
     }
 
@@ -3083,7 +4058,11 @@ impl App {
     fn placing_preview(&self) -> Option<(String, std::ops::Range<usize>)> {
         let p = self.placing.as_ref()?;
         let src = self.place_src(p.target);
-        let mut lines: Vec<String> = if src.is_empty() { vec![] } else { src.split('\n').map(str::to_string).collect() };
+        let mut lines: Vec<String> = if src.is_empty() {
+            vec![]
+        } else {
+            src.split('\n').map(str::to_string).collect()
+        };
         let n = p.at.min(lines.len());
         lines.insert(n, t!("INSERTION ICI", "INSERT HERE"));
         Some((lines.join("\n"), n..n + 1))
@@ -3100,7 +4079,13 @@ impl App {
                 self.edit.replace_text(text);
                 self.edit.goto_line(n);
                 self.edit.status = t!("Parcours VPS inséré ligne {} (déjà dans MEMORY ; SAVE pour l'écrire dans le fichier)", "VPS toolpath inserted at line {} (already in MEMORY; SAVE to write it to the file)", n + 1);
-                self.log(t!("[VPS : {} inséré dans {} ligne {}]", "[VPS: {} inserted into {} at line {}]", p.title, self.edit.name, n + 1));
+                self.log(t!(
+                    "[VPS : {} inséré dans {} ligne {}]",
+                    "[VPS: {} inserted into {} at line {}]",
+                    p.title,
+                    self.edit.name,
+                    n + 1
+                ));
             }
             PlaceIn::Mdi => self.mdi = vps::insert_block(&self.mdi, &p.lines, &p.title, at).0,
         }
@@ -3116,13 +4101,35 @@ impl App {
             add(L::Error, K::Fault, t!("ALARME : {f}", "ALARM: {f}"));
         }
         if let Some(n) = self.alarm {
-            add(L::Error, K::Alarm, format!("ALARM:{n}  {}", protocol::alarm_text(n)));
+            add(
+                L::Error,
+                K::Alarm,
+                format!("ALARM:{n}  {}", protocol::alarm_text(n)),
+            );
         }
-        if let Some(b) = self.blocked().filter(|_| matches!(self.screen, Screen::Memory | Screen::Edit | Screen::ListProg)) {
+        if let Some(b) = self.blocked().filter(|_| {
+            matches!(
+                self.screen,
+                Screen::Memory | Screen::Edit | Screen::ListProg
+            )
+        }) {
             add(L::Error, K::Blocked, b);
         }
-        if !self.warnings.is_empty() && matches!(self.screen, Screen::Memory | Screen::Edit | Screen::ListProg) {
-            add(L::Warn, K::Warnings, self.warnings.iter().map(|w| w.reason.as_str()).collect::<Vec<_>>().join("  ·  "));
+        if !self.warnings.is_empty()
+            && matches!(
+                self.screen,
+                Screen::Memory | Screen::Edit | Screen::ListProg
+            )
+        {
+            add(
+                L::Warn,
+                K::Warnings,
+                self.warnings
+                    .iter()
+                    .map(|w| w.reason.as_str())
+                    .collect::<Vec<_>>()
+                    .join("  ·  "),
+            );
         }
         if let Some(r) = &self.routine {
             let text = match &r.wait {
@@ -3132,33 +4139,81 @@ impl App {
             add(L::Warn, K::Routine, text);
         }
         if let Some(p) = &self.op_pause {
-            let level = if p.unreliable.is_some() { L::Error } else { L::Warn };
-            let text = if p.returning {
-                t!("RETOUR DE PAUSE en cours (RESET = arrêt et annulation)", "PAUSE RETURN running (RESET = stop and cancel)")
+            let level = if p.unreliable.is_some() {
+                L::Error
             } else {
-                t!("PAUSE : jog permis, retour automatique au Cycle Start", "PAUSE: jog allowed, automatic return on Cycle Start")
+                L::Warn
+            };
+            let text = if p.returning {
+                t!(
+                    "RETOUR DE PAUSE en cours (RESET = arrêt et annulation)",
+                    "PAUSE RETURN running (RESET = stop and cancel)"
+                )
+            } else if p.hold.is_some() {
+                t!("FEED HOLD + JOG : jog permis, CYCLE START = retour au point d'arrêt et reprise", "FEED HOLD + JOG: jog allowed, CYCLE START = back to the stop point and resume")
+            } else {
+                t!(
+                    "PAUSE : jog permis, retour automatique au Cycle Start",
+                    "PAUSE: jog allowed, automatic return on Cycle Start"
+                )
             };
             add(level, K::OpPause, text);
         }
+        if self.hold_jog_ready() && !self.hold_refused {
+            add(
+                L::Warn,
+                K::PauseAsked,
+                t!("FEED HOLD : CYCLE START reprend. Un jog passe en pause avec retour au point d'arrêt.", "FEED HOLD: CYCLE START resumes. A jog turns it into a pause with a return to the stop point."),
+            );
+        }
         if self.pause_asked {
-            add(L::Warn, K::PauseAsked, t!("PAUSE demandée : arrêt à la fin du bloc en cours…", "PAUSE asked: stopping at the end of the current block…"));
+            add(
+                L::Warn,
+                K::PauseAsked,
+                t!(
+                    "PAUSE demandée : arrêt à la fin du bloc en cours…",
+                    "PAUSE asked: stopping at the end of the current block…"
+                ),
+            );
         }
         if self.paused {
-            add(L::Warn, K::SingleBlock, tr("SINGLE BLOCK : CYCLE START pour la ligne suivante").into());
+            add(
+                L::Warn,
+                K::SingleBlock,
+                tr("SINGLE BLOCK : CYCLE START pour la ligne suivante").into(),
+            );
         }
         if let Some(dz) = self.dry_run {
             let inch = self.settings.inch;
-            add(L::Warn, K::DryRun, t!("DRY RUN : Z +{} {} au-dessus du zéro pièce", "DRY RUN: Z +{} {} above the work zero", fmt_len(dz, inch), ulabel(inch)));
+            add(
+                L::Warn,
+                K::DryRun,
+                t!(
+                    "DRY RUN : Z +{} {} au-dessus du zéro pièce",
+                    "DRY RUN: Z +{} {} above the work zero",
+                    fmt_len(dz, inch),
+                    ulabel(inch)
+                ),
+            );
         }
         if let Some((m, _)) = &self.start_note {
             add(L::Warn, K::StartRefused, m.clone());
         }
         if let Some(due) = self.maint_banner() {
-            add(L::Warn, K::Maintenance, t!("ENTRETIEN DÛ : {}", "MAINTENANCE DUE: {}", due.join(", ")));
+            add(
+                L::Warn,
+                K::Maintenance,
+                t!("ENTRETIEN DÛ : {}", "MAINTENANCE DUE: {}", due.join(", ")),
+            );
         }
-        let locked_page = matches!(self.screen, Screen::Offset | Screen::Tool | Screen::Vps) || (self.screen == Screen::Machine && self.mach_sub != MachSub::Alarms);
+        let locked_page = matches!(self.screen, Screen::Offset | Screen::Tool | Screen::Vps)
+            || (self.screen == Screen::Machine && self.mach_sub != MachSub::Alarms);
         if self.streaming && locked_page {
-            add(L::Warn, K::Locked, tr("🔒 Programme en cours : modifications bloquées").into());
+            add(
+                L::Warn,
+                K::Locked,
+                tr("🔒 Programme en cours : modifications bloquées").into(),
+            );
         }
         if let Some(n) = &self.report_note {
             add(L::Info, K::Report, n.text.clone());
@@ -3167,7 +4222,10 @@ impl App {
             add(L::Info, K::Firmware, format!("MSG : {m}"));
         }
         // a routine waiting for the operator (insert the tool...) comes first: it is what to do now
-        let prompt = self.routine.as_ref().is_some_and(|r| matches!(r.wait, Wait::Prompt(_)));
+        let prompt = self
+            .routine
+            .as_ref()
+            .is_some_and(|r| matches!(r.wait, Wait::Prompt(_)));
         v.sort_by_key(|n| (!(prompt && n.kind == K::Routine), n.level));
         v
     }
@@ -3258,7 +4316,15 @@ impl App {
                     self.alarm = None;
                 }
                 if s.state.starts_with("Door") && !self.st.state.starts_with("Door") {
-                    self.hist("PORTE", 0, t!("Porte de sécurité ouverte ({})", "Safety door open ({})", s.state));
+                    self.hist(
+                        "PORTE",
+                        0,
+                        t!(
+                            "Porte de sécurité ouverte ({})",
+                            "Safety door open ({})",
+                            s.state
+                        ),
+                    );
                 }
                 if let Some(p) = self.op_pause.as_mut() {
                     if p.at.is_none() && s.state == "Idle" {
@@ -3266,7 +4332,8 @@ impl App {
                         p.at_rot = s.rm;
                     }
                     if s.state == "Alarm" && p.unreliable.is_none() {
-                        p.unreliable = Some(t!("alarme pendant la pause", "alarm during the pause"));
+                        p.unreliable =
+                            Some(t!("alarme pendant la pause", "alarm during the pause"));
                     }
                 }
                 let idle = s.state == "Idle";
@@ -3279,19 +4346,28 @@ impl App {
                 }
                 if idle && self.st.state == "Home" && !self.powered_up {
                     self.powered_up = true;
-                    self.log(t!("[ZERO RETURN terminé : machine prête]", "[ZERO RETURN done: machine ready]"));
+                    self.log(t!(
+                        "[ZERO RETURN terminé : machine prête]",
+                        "[ZERO RETURN done: machine ready]"
+                    ));
+                }
+                if s.state != "Hold" {
+                    self.hold_refused = false;
                 }
                 self.st = s;
                 self.apply_guesses();
-                if self.streaming && !self.mdi_running {
+                if self.streaming && !self.mdi_running && self.op_pause.is_none() {
                     self.track_exec();
                 }
                 if idle && self.need_tlo {
                     self.need_tlo = false;
                     let t = self.settings.current_tool;
                     if let Some(h) = self.tool_h(t) {
-                        self.send(Cmd::Line(format!("G21G43.1Z{h:.4}")));
-                        self.log(t!("[Correction de T{t} réappliquée : H {h:.4} mm]", "[T{t} offset reapplied: H {h:.4} mm]"));
+                        self.send_free(Cmd::Line(format!("G21G43.1Z{h:.4}")));
+                        self.log(t!(
+                            "[Correction de T{t} réappliquée : H {h:.4} mm]",
+                            "[T{t} offset reapplied: H {h:.4} mm]"
+                        ));
                     }
                 }
             }
@@ -3374,14 +4450,28 @@ impl App {
                 Pause::ToolChange { tool, line } => self.on_m6(tool, line),
                 Pause::Operator { next } => {
                     self.pause_asked = false;
-                    self.op_pause = Some(OpPause { next, at: None, at_rot: [0.0; 3], gc: None, unreliable: None, returning: false });
+                    self.op_pause = Some(OpPause {
+                        next,
+                        at: None,
+                        at_rot: [0.0; 3],
+                        gc: None,
+                        unreliable: None,
+                        returning: false,
+                        hold: None,
+                    });
                     // modal state of the controller now (all lines are parsed)
                     self.send(Cmd::Hidden("$G".into()));
-                    let t = t!("Pause en fin de bloc : arrêt avant la ligne {}", "End-of-block pause: stopped before line {}", next + 1);
+                    let t = t!(
+                        "Pause en fin de bloc : arrêt avant la ligne {}",
+                        "End-of-block pause: stopped before line {}",
+                        next + 1
+                    );
                     self.log(format!("[{t}]"));
                     self.hist("PAUSE", 0, t);
                 }
             },
+            // FEED HOLD + JOG: the stream ended by our own reset, the program goes on
+            Event::FileEnd { .. } if self.hold_reset => {}
             Event::FileEnd { ok, msg } if self.mdi_running => {
                 self.streaming = false;
                 self.paused = false;
@@ -3400,17 +4490,33 @@ impl App {
                 // a DRY RUN is not a part (#31)
                 let dry = self.dry_run.take().is_some();
                 if dry && ok {
-                    self.hist("PROGRAMME", 0, t!("DRY RUN terminé (pas compté comme pièce)", "DRY RUN finished (not counted as a part)"));
+                    self.hist(
+                        "PROGRAMME",
+                        0,
+                        t!(
+                            "DRY RUN terminé (pas compté comme pièce)",
+                            "DRY RUN finished (not counted as a part)"
+                        ),
+                    );
                 }
                 if ok {
                     // one part only if the program really ends on M30 / M2
-                    if let Some(p) = self.prog.as_ref().filter(|p| !dry && p.clean.iter().any(|l| gcode::has_m(l, 30.0) || gcode::has_m(l, 2.0))) {
+                    if let Some(p) = self.prog.as_ref().filter(|p| {
+                        !dry && p
+                            .clean
+                            .iter()
+                            .any(|l| gcode::has_m(l, 30.0) || gcode::has_m(l, 2.0))
+                    }) {
                         let name = p.name.clone();
                         self.shop.part_done(&name);
                         self.settings.parts = self.shop.parts;
                         self.shop_dirty = true;
                         if self.shop.goal_reached() {
-                            let w = t!("Objectif atteint : {} pièces", "Goal reached: {} parts", self.shop.batch);
+                            let w = t!(
+                                "Objectif atteint : {} pièces",
+                                "Goal reached: {} parts",
+                                self.shop.batch
+                            );
                             self.log(format!("[{w}]"));
                             self.hist("COMPTEUR", 0, w);
                         }
@@ -3428,13 +4534,19 @@ impl App {
                 self.maint_hidden = false;
                 let due = self.shop.maint_due(crate::shop::unix_now());
                 if !due.is_empty() {
-                    self.log(t!("[Entretien dû : {}]", "[Maintenance due: {}]", due.join(", ")));
+                    self.log(t!(
+                        "[Entretien dû : {}]",
+                        "[Maintenance due: {}]",
+                        due.join(", ")
+                    ));
                 }
             }
             Event::Alarm(n) => {
                 self.alarm = Some(n);
                 if let Some(p) = self.op_pause.as_mut() {
-                    p.unreliable.get_or_insert_with(|| t!("alarme pendant la pause", "alarm during the pause"));
+                    p.unreliable.get_or_insert_with(|| {
+                        t!("alarme pendant la pause", "alarm during the pause")
+                    });
                 }
                 self.hist("ALARME", n, protocol::alarm_text(n).to_string());
                 if self.routine.take().is_some() {
@@ -3448,6 +4560,11 @@ impl App {
                 }
                 self.log(format!("error:{code} : {t}"));
                 self.hist("ERREUR", code, t);
+            }
+            Event::Reset if self.hold_reset => {
+                self.hold_reset = false;
+                self.need_tlo = self.settings.current_tool != 0;
+                self.hold_after_reset();
             }
             Event::Reset => {
                 self.dry_run = None;
@@ -3472,6 +4589,7 @@ impl App {
             Event::Disconnected => {
                 self.op_pause = None;
                 self.pause_asked = false;
+                self.hold_reset = false;
                 self.rapid5 = false;
                 self.homed = false;
                 self.homing_sent = false;
@@ -3492,7 +4610,11 @@ impl App {
                 self.dry_run = None;
                 self.pending_dry = None;
                 // the error that caused it (just before), not an old one of the session
-                self.conn_error = self.last_error.take().filter(|(_, t)| t.elapsed() < Duration::from_secs(2)).map(|(e, _)| e);
+                self.conn_error = self
+                    .last_error
+                    .take()
+                    .filter(|(_, t)| t.elapsed() < Duration::from_secs(2))
+                    .map(|(e, _)| e);
                 self.log(tr("[Déconnecté]"));
             }
         }
@@ -3508,8 +4630,19 @@ impl App {
         // Setting a shortcut (SETTING): the next key is recorded.
         if let Some((act, slot)) = self.key_capture {
             for e in &events {
-                if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = e {
-                    self.settings.keys.set(act, slot, Some(keys::Combo::from_event(*key, *modifiers)));
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } = e
+                {
+                    self.settings.keys.set(
+                        act,
+                        slot,
+                        Some(keys::Combo::from_event(*key, *modifiers)),
+                    );
                     self.key_capture = None;
                     break;
                 }
@@ -3518,7 +4651,16 @@ impl App {
         }
         let typing = ctx.wants_keyboard_input();
         for e in events {
-            let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { continue };
+            let egui::Event::Key {
+                key,
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } = e
+            else {
+                continue;
+            };
             // placing a VPS block (#34): these keys move / accept / cancel it, nothing else
             if self.placing.is_some() && pressed {
                 let k = match key {
@@ -3540,12 +4682,15 @@ impl App {
             }
             if !pressed {
                 // end of the "dead man" continuous jog
-                if self.continuous && !typing && self.settings.keys.find_jog_release(key).is_some() {
+                if self.continuous && !typing && self.settings.keys.find_jog_release(key).is_some()
+                {
                     a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
                 }
                 continue;
             }
-            let Some(act) = self.settings.keys.find(key, modifiers) else { continue };
+            let Some(act) = self.settings.keys.find(key, modifiers) else {
+                continue;
+            };
             // While typing, only shortcuts with Ctrl or Alt work.
             if typing && !(modifiers.ctrl || modifiers.command || modifiers.alt) {
                 continue;
@@ -3582,7 +4727,13 @@ impl App {
     fn key_hint(&self, ui: &egui::Ui, r: &egui::Response, act: keys::Action) {
         let k = self.key_label(act);
         if !k.is_empty() {
-            ui.painter().text(r.rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, k, FontId::proportional(10.5), Color32::from_rgb(215, 222, 232));
+            ui.painter().text(
+                r.rect.center_bottom() - vec2(0.0, 4.0),
+                Align2::CENTER_BOTTOM,
+                k,
+                FontId::proportional(10.5),
+                Color32::from_rgb(215, 222, 232),
+            );
         }
     }
 
@@ -3603,11 +4754,24 @@ impl App {
         let moving = norm(mv) > 0.002;
         // Near window: current block + next motion block
         let cur_line = segs[self.exec_seg].line;
-        let next_line = segs[self.exec_seg..].iter().map(|sg| sg.line).find(|l| *l > cur_line).unwrap_or(cur_line);
-        let near_end = segs[self.exec_seg..].iter().position(|sg| sg.line > next_line).map_or(segs.len(), |k| self.exec_seg + k);
+        let next_line = segs[self.exec_seg..]
+            .iter()
+            .map(|sg| sg.line)
+            .find(|l| *l > cur_line)
+            .unwrap_or(cur_line);
+        let near_end = segs[self.exec_seg..]
+            .iter()
+            .position(|sg| sg.line > next_line)
+            .map_or(segs.len(), |k| self.exec_seg + k);
         // Wide window: everything GRBL has already accepted
         let limit = self.acked as u32;
-        let far_end = segs[self.exec_seg..].iter().take(20_000).position(|sg| sg.line > limit).map_or((self.exec_seg + 20_000).min(segs.len()), |k| self.exec_seg + k);
+        let far_end = segs[self.exec_seg..]
+            .iter()
+            .take(20_000)
+            .position(|sg| sg.line > limit)
+            .map_or((self.exec_seg + 20_000).min(segs.len()), |k| {
+                self.exec_seg + k
+            });
         let score = |j: usize| -> f64 {
             let sg = &segs[j];
             let a = sg.a.map(|v| v as f64);
@@ -3655,7 +4819,11 @@ impl App {
             return None;
         }
         // G47 (#43): one line = many strokes, the active move is the stroke itself
-        if p.clean.get(line as usize).is_some_and(|l| gcode::words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470)) {
+        if p.clean.get(line as usize).is_some_and(|l| {
+            gcode::words(l)
+                .iter()
+                .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470)
+        }) {
             return Some((segs[i].a.map(|v| v as f64), segs[i].b.map(|v| v as f64)));
         }
         while i > 0 && segs[i - 1].line == line {
@@ -3674,9 +4842,20 @@ impl App {
         if self.mem_cache.as_ref().is_none_or(|(l, _)| *l != line) {
             let n = (line + 1).min(p.clean.len());
             let sc = gcode::scan_to(&p.clean, n);
-            let next_tool = p.clean.iter().skip(n).take(200_000).find_map(|l| gcode::t_word(l).filter(|t| *t != sc.tool));
+            let next_tool = p
+                .clean
+                .iter()
+                .skip(n)
+                .take(200_000)
+                .find_map(|l| gcode::t_word(l).filter(|t| *t != sc.tool));
             let u = if sc.inch { 25.4 } else { 1.0 };
-            let info = MemInfo { feed_mm: sc.feed_raw * u, s: sc.s, spindle: sc.spindle, tool: sc.tool, next_tool };
+            let info = MemInfo {
+                feed_mm: sc.feed_raw * u,
+                s: sc.s,
+                spindle: sc.spindle,
+                tool: sc.tool,
+                next_tool,
+            };
             self.mem_cache = Some((line, info));
         }
         self.mem_cache.as_ref().map(|(_, i)| i)
@@ -3697,7 +4876,14 @@ impl App {
                 UiAct::Reset => {
                     if self.streaming {
                         let what = if self.mdi_running { "MDI" } else { "MEMORY" };
-                        self.hist("ARRÊT", 0, t!("RESET pendant le programme ({what})", "RESET while running ({what})"));
+                        self.hist(
+                            "ARRÊT",
+                            0,
+                            t!(
+                                "RESET pendant le programme ({what})",
+                                "RESET while running ({what})"
+                            ),
+                        );
                     }
                     self.send(Cmd::SoftReset);
                     self.placing = None;
@@ -3711,9 +4897,17 @@ impl App {
                     self.paused = false;
                     // RESET during a pause or its return: stop and cancel, no resume
                     if self.op_pause.take().is_some() {
-                        self.hist("PAUSE", 0, t!("RESET : pause annulée, pas de reprise", "RESET: pause cancelled, no resume"));
+                        self.hist(
+                            "PAUSE",
+                            0,
+                            t!(
+                                "RESET : pause annulée, pas de reprise",
+                                "RESET: pause cancelled, no resume"
+                            ),
+                        );
                     }
                     self.pause_asked = false;
+                    self.hold_reset = false;
                 }
                 UiAct::ToggleSB => {
                     self.sb = !self.sb;
@@ -3753,7 +4947,8 @@ impl App {
                     if self.edit.dirty {
                         self.discard_confirm(ConfirmAct::EditNew);
                     } else {
-                        self.edit.set_doc("nouveau.nc".into(), None, String::new(), true);
+                        self.edit
+                            .set_doc("nouveau.nc".into(), None, String::new(), true);
                     }
                 }
                 UiAct::EditOpen(p) => {
@@ -3796,14 +4991,20 @@ impl App {
                     let mut lines: Vec<String> = e.text.split('\n').map(str::to_string).collect();
                     if let Some(l) = lines.get(n) {
                         let t = l.trim();
-                        let already = t.starts_with('(') && t.ends_with(')') && t.matches('(').count() == 1;
+                        let already =
+                            t.starts_with('(') && t.ends_with(')') && t.matches('(').count() == 1;
                         if !t.is_empty() && !already {
                             // GRBL doesn't accept nested parentheses in a comment
-                            let body: String = t.chars().filter(|c| *c != '(' && *c != ')').collect();
+                            let body: String =
+                                t.chars().filter(|c| *c != '(' && *c != ')').collect();
                             lines[n] = t!("({body} — désactivé)", "({body} — disabled)");
                             e.replace_text(lines.join("\n"));
                             e.goto_line(n);
-                            e.status = t!("Ligne {} mise en commentaire", "Line {} commented out", n + 1);
+                            e.status = t!(
+                                "Ligne {} mise en commentaire",
+                                "Line {} commented out",
+                                n + 1
+                            );
                         }
                     }
                 }
@@ -3841,17 +5042,37 @@ impl App {
                 UiAct::AskYamlApply => {
                     use crate::core::yaml;
                     match yaml::parse(&self.yaml_text) {
-                        Err(e) => self.yaml_note = Some(t!("Rien envoyé : ligne {} : {}", "Nothing sent: line {}: {}", e.line + 1, e.msg)),
+                        Err(e) => {
+                            self.yaml_note = Some(t!(
+                                "Rien envoyé : ligne {} : {}",
+                                "Nothing sent: line {}: {}",
+                                e.line + 1,
+                                e.msg
+                            ))
+                        }
                         Ok(ed) => {
                             let d = yaml::diff(&self.yaml, &ed);
                             if !d.unknown.is_empty() {
                                 // never sent: a typo would be refused by the board, or worse
-                                self.yaml_note = Some(t!("Rien envoyé : champ(s) inconnu(s) de la carte : {}", "Nothing sent: field(s) unknown to the board: {}", d.unknown.join(", ")));
+                                self.yaml_note = Some(t!(
+                                    "Rien envoyé : champ(s) inconnu(s) de la carte : {}",
+                                    "Nothing sent: field(s) unknown to the board: {}",
+                                    d.unknown.join(", ")
+                                ));
                             } else if d.changed.is_empty() {
-                                self.yaml_note = Some(t!("Aucune valeur changée", "No value changed"));
+                                self.yaml_note =
+                                    Some(t!("Aucune valeur changée", "No value changed"));
                             } else {
-                                let lines: Vec<String> = d.changed.iter().map(|(p, v)| yaml::set_command(p, v)).collect();
-                                let mut text = t!("Envoyer ces {} valeur(s) à la carte ?\n\n", "Send these {} value(s) to the board?\n\n", lines.len());
+                                let lines: Vec<String> = d
+                                    .changed
+                                    .iter()
+                                    .map(|(p, v)| yaml::set_command(p, v))
+                                    .collect();
+                                let mut text = t!(
+                                    "Envoyer ces {} valeur(s) à la carte ?\n\n",
+                                    "Send these {} value(s) to the board?\n\n",
+                                    lines.len()
+                                );
                                 for l in &lines {
                                     text += &format!("    {l}\n");
                                 }
@@ -3862,8 +5083,15 @@ impl App {
                                         d.missing.join("\n    ")
                                     );
                                 }
-                                text += &t!("\nPuis SAVE TO BOARD pour les garder.", "\nThen SAVE TO BOARD to keep them.");
-                                self.confirm = Some(Confirm { title: t!("Config FluidNC", "FluidNC config"), text, action: ConfirmAct::YamlApply(lines) });
+                                text += &t!(
+                                    "\nPuis SAVE TO BOARD pour les garder.",
+                                    "\nThen SAVE TO BOARD to keep them."
+                                );
+                                self.confirm = Some(Confirm {
+                                    title: t!("Config FluidNC", "FluidNC config"),
+                                    text,
+                                    action: ConfirmAct::YamlApply(lines),
+                                });
                             }
                         }
                     }
@@ -3880,18 +5108,39 @@ impl App {
                     });
                 }
                 UiAct::OpPause => {
-                    let can = self.streaming && !self.mdi_running && self.routine.is_none() && self.op_pause.is_none() && !self.paused && !self.pause_asked;
+                    let can = self.streaming
+                        && !self.mdi_running
+                        && self.routine.is_none()
+                        && self.op_pause.is_none()
+                        && !self.paused
+                        && !self.pause_asked;
                     if can && matches!(self.st.state.as_str(), "Run" | "Idle") {
                         self.send(Cmd::PauseFile);
                         self.pause_asked = true;
                         let line = self.active_line() + 1;
-                        self.log(t!("[PAUSE demandée (ligne {line}) : arrêt à la fin du bloc]", "[PAUSE asked (line {line}): stop at the end of the block]"));
-                        self.hist("PAUSE", 0, t!("Pause demandée à la ligne {line}", "Pause asked at line {line}"));
+                        self.log(t!(
+                            "[PAUSE demandée (ligne {line}) : arrêt à la fin du bloc]",
+                            "[PAUSE asked (line {line}): stop at the end of the block]"
+                        ));
+                        self.hist(
+                            "PAUSE",
+                            0,
+                            t!(
+                                "Pause demandée à la ligne {line}",
+                                "Pause asked at line {line}"
+                            ),
+                        );
                     }
                 }
                 UiAct::AskSetHome(n) => {
                     // the rule again: the state may have changed since the frame
-                    if let HomeSet::Blocked(w) = home_set_rule(self.connected(), self.streaming, &self.st.state, self.homed, self.grbl.get(&22).copied()) {
+                    if let HomeSet::Blocked(w) = home_set_rule(
+                        self.connected(),
+                        self.streaming,
+                        &self.st.state,
+                        self.homed,
+                        self.grbl.get(&22).copied(),
+                    ) {
                         self.log(format!("[SET G{n} : {w}]"));
                         continue;
                     }
@@ -3915,11 +5164,26 @@ impl App {
                         continue;
                     }
                     let (empty, at) = match target {
-                        PlaceIn::Edit => (self.edit.text.trim().is_empty(), line_of_char(&self.edit.text, self.edit.cursor.1)),
-                        PlaceIn::Mdi => (self.mdi.trim().is_empty(), self.mdi.trim_end_matches('\n').split('\n').count()),
+                        PlaceIn::Edit => (
+                            self.edit.text.trim().is_empty(),
+                            line_of_char(&self.edit.text, self.edit.cursor.1),
+                        ),
+                        PlaceIn::Mdi => (
+                            self.mdi.trim().is_empty(),
+                            self.mdi.trim_end_matches('\n').split('\n').count(),
+                        ),
                     };
-                    self.screen = if target == PlaceIn::Edit { Screen::Edit } else { Screen::Mdi };
-                    self.placing = Some(Placing { target, title, lines, at });
+                    self.screen = if target == PlaceIn::Edit {
+                        Screen::Edit
+                    } else {
+                        Screen::Mdi
+                    };
+                    self.placing = Some(Placing {
+                        target,
+                        title,
+                        lines,
+                        at,
+                    });
                     // nothing to place it among: inserted right away
                     if empty {
                         self.place_accept();
@@ -3936,7 +5200,11 @@ impl App {
                 UiAct::VpsToListProg(name, text) => {
                     // free name in the machine folder: part.nc, part-2.nc, ...
                     let dir = PathBuf::from(&self.settings.prog_dir);
-                    let (stem, ext) = name.rsplit_once('.').map_or((name.clone(), "nc".to_string()), |(a, b)| (a.to_string(), b.to_string()));
+                    let (stem, ext) = name
+                        .rsplit_once('.')
+                        .map_or((name.clone(), "nc".to_string()), |(a, b)| {
+                            (a.to_string(), b.to_string())
+                        });
                     let mut file = format!("{stem}.{ext}");
                     let mut k = 2;
                     while dir.join(&file).exists() {
@@ -3946,12 +5214,18 @@ impl App {
                     let _ = std::fs::create_dir_all(&dir);
                     match std::fs::write(dir.join(&file), &text) {
                         Ok(()) => {
-                            self.log(t!("[VPS : {file} enregistré dans LIST PROG]", "[VPS: {file} saved to LIST PROG]"));
+                            self.log(t!(
+                                "[VPS : {file} enregistré dans LIST PROG]",
+                                "[VPS: {file} saved to LIST PROG]"
+                            ));
                             self.lp_scan();
                             self.lp_select(file);
                             self.screen = Screen::ListProg;
                         }
-                        Err(e) => self.log(t!("[VPS : impossible d'enregistrer {file} : {e}]", "[VPS: cannot save {file}: {e}]")),
+                        Err(e) => self.log(t!(
+                            "[VPS : impossible d'enregistrer {file} : {e}]",
+                            "[VPS: cannot save {file}: {e}]"
+                        )),
                     }
                 }
                 UiAct::SaveAsPath(p) => {
@@ -3959,7 +5233,11 @@ impl App {
                     if p.exists() && Some(&p) != self.edit.path.as_ref() {
                         self.confirm = Some(Confirm {
                             title: tr("Remplacer le fichier ?").into(),
-                            text: t!("{}\nexiste déjà.\n\nLe remplacer par le programme d'EDIT ?", "{}\nalready exists.\n\nReplace it with the EDIT program?", p.display()),
+                            text: t!(
+                                "{}\nexiste déjà.\n\nLe remplacer par le programme d'EDIT ?",
+                                "{}\nalready exists.\n\nReplace it with the EDIT program?",
+                                p.display()
+                            ),
                             action: ConfirmAct::Overwrite(p),
                         });
                     } else {
@@ -3976,10 +5254,22 @@ impl App {
                     }
                 }
                 UiAct::PrepareRestart => self.prepare_restart(),
-                UiAct::Confirm(false) if matches!(self.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::WornTool { .. })) => {
-                    if let Some(Confirm { action: ConfirmAct::WornTool { tool, .. }, .. }) = self.confirm.take() {
+                UiAct::Confirm(false)
+                    if matches!(
+                        self.confirm.as_ref().map(|c| &c.action),
+                        Some(ConfirmAct::WornTool { .. })
+                    ) =>
+                {
+                    if let Some(Confirm {
+                        action: ConfirmAct::WornTool { tool, .. },
+                        ..
+                    }) = self.confirm.take()
+                    {
                         self.send(Cmd::AbortFile);
-                        let m = t!("Programme arrêté : outil T{tool} usé", "Program stopped: tool T{tool} worn");
+                        let m = t!(
+                            "Programme arrêté : outil T{tool} usé",
+                            "Program stopped: tool T{tool} worn"
+                        );
                         self.log(format!("[{m}]"));
                         self.hist("OUTIL", tool, m);
                     }
@@ -3995,23 +5285,45 @@ impl App {
                                     let t = self.settings.current_tool;
                                     self.start_file(0, vec![], t);
                                 }
-                                ConfirmAct::Restart { start, pre, tool } => self.start_file(start, pre, tool),
-                                ConfirmAct::EditNew => self.edit.set_doc("nouveau.nc".into(), None, String::new(), true),
+                                ConfirmAct::Restart { start, pre, tool } => {
+                                    self.start_file(start, pre, tool)
+                                }
+                                ConfirmAct::EditNew => self.edit.set_doc(
+                                    "nouveau.nc".into(),
+                                    None,
+                                    String::new(),
+                                    true,
+                                ),
                                 ConfirmAct::EditOpen(p) => self.edit_open(&p),
                                 ConfirmAct::Overwrite(p) => self.edit_write(&p),
                                 ConfirmAct::Import(p) => self.lp_import(&p, true),
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
                                 ConfirmAct::DeleteMany(v) => self.lp_delete_many(&v),
                                 ConfirmAct::Update => self.start_update_install(),
+                                ConfirmAct::HoldReturn { start, pre, tool } => {
+                                    self.hold_resume(start, pre, tool)
+                                }
                                 ConfirmAct::PauseReturn(lines) => {
                                     if let Some(p) = self.op_pause.as_mut() {
                                         p.returning = true;
-                                        let mut steps: Vec<Step> = lines.into_iter().map(Step::G).collect();
+                                        let mut steps: Vec<Step> =
+                                            lines.into_iter().map(Step::G).collect();
                                         steps.push(Step::Sync);
-                                        steps.push(Step::Msg(t!("Retour de pause terminé : reprise du programme", "Pause return done: program resumed")));
+                                        steps.push(Step::Msg(t!(
+                                            "Retour de pause terminé : reprise du programme",
+                                            "Pause return done: program resumed"
+                                        )));
                                         steps.push(Step::ResumeFile);
-                                        self.hist("PAUSE", 0, t!("Retour de pause lancé", "Pause return started"));
-                                        self.start_routine(tr("RETOUR DE PAUSE").into(), steps, false);
+                                        self.hist(
+                                            "PAUSE",
+                                            0,
+                                            t!("Retour de pause lancé", "Pause return started"),
+                                        );
+                                        self.start_routine(
+                                            tr("RETOUR DE PAUSE").into(),
+                                            steps,
+                                            false,
+                                        );
                                     }
                                 }
                                 ConfirmAct::Warmup => {
@@ -4023,15 +5335,33 @@ impl App {
                                     } else {
                                         let steps = self.warmup_steps();
                                         let total = routines::dwell_total(&steps);
-                                        self.hist("MACHINE", 0, t!("Réchauffement machine lancé", "Machine warm-up started"));
-                                        self.start_routine(t!("RÉCHAUFFEMENT MACHINE", "MACHINE WARM-UP"), steps, false);
+                                        self.hist(
+                                            "MACHINE",
+                                            0,
+                                            t!(
+                                                "Réchauffement machine lancé",
+                                                "Machine warm-up started"
+                                            ),
+                                        );
+                                        self.start_routine(
+                                            t!("RÉCHAUFFEMENT MACHINE", "MACHINE WARM-UP"),
+                                            steps,
+                                            false,
+                                        );
                                         if self.routine.is_some() {
                                             self.warmup = Some((Instant::now(), total));
                                         }
                                     }
                                 }
                                 ConfirmAct::WornTool { tool, line } => {
-                                    self.hist("OUTIL", tool, t!("T{tool} usé : continué par l'opérateur", "T{tool} worn: continued by the operator"));
+                                    self.hist(
+                                        "OUTIL",
+                                        tool,
+                                        t!(
+                                            "T{tool} usé : continué par l'opérateur",
+                                            "T{tool} worn: continued by the operator"
+                                        ),
+                                    );
                                     self.on_m6_go(tool, line);
                                 }
                                 ConfirmAct::ResetWear(t) => {
@@ -4040,7 +5370,11 @@ impl App {
                                         l.uses = 0;
                                     }
                                     self.shop_dirty = true;
-                                    self.hist("OUTIL", t, t!("Usure de T{t} remise à zéro", "Wear of T{t} reset"));
+                                    self.hist(
+                                        "OUTIL",
+                                        t,
+                                        t!("Usure de T{t} remise à zéro", "Wear of T{t} reset"),
+                                    );
                                 }
                                 ConfirmAct::RunMacro(n) => self.run_user_macro(n),
                                 ConfirmAct::DeleteMacro(n) => self.delete_user_macro(n),
@@ -4063,7 +5397,11 @@ impl App {
                                         }
                                     }
                                     self.shop_dirty = true;
-                                    self.hist("COMPTEUR", 0, t!("Remise à zéro : {c:?}", "Reset: {c:?}"));
+                                    self.hist(
+                                        "COMPTEUR",
+                                        0,
+                                        t!("Remise à zéro : {c:?}", "Reset: {c:?}"),
+                                    );
                                 }
                                 ConfirmAct::YamlApply(lines) => {
                                     for l in lines {
@@ -4071,18 +5409,38 @@ impl App {
                                     }
                                     self.send(Cmd::YamlRead);
                                     self.yaml_note = None;
-                                    self.hist("RÉGLAGE", 0, t!("Config FluidNC modifiée (éditeur)", "FluidNC config changed (editor)"));
+                                    self.hist(
+                                        "RÉGLAGE",
+                                        0,
+                                        t!(
+                                            "Config FluidNC modifiée (éditeur)",
+                                            "FluidNC config changed (editor)"
+                                        ),
+                                    );
                                 }
                                 ConfirmAct::YamlSave(f) => {
                                     self.send(Cmd::Line(format!("$CD={f}")));
-                                    self.log(t!("[Config FluidNC écrite dans {f}]", "[FluidNC config written to {f}]"));
-                                    self.hist("RÉGLAGE", 0, t!("Config FluidNC écrite dans {f}", "FluidNC config written to {f}"));
+                                    self.log(t!(
+                                        "[Config FluidNC écrite dans {f}]",
+                                        "[FluidNC config written to {f}]"
+                                    ));
+                                    self.hist(
+                                        "RÉGLAGE",
+                                        0,
+                                        t!(
+                                            "Config FluidNC écrite dans {f}",
+                                            "FluidNC config written to {f}"
+                                        ),
+                                    );
                                 }
                                 ConfirmAct::SetHomePos(n) => {
                                     self.send(Cmd::Line(format!("G{n}.1")));
                                     // read $# again: the G28 / G30 line is updated
                                     self.send(Cmd::Hidden("$#".into()));
-                                    self.log(t!("[G{n} mémorisé à la position machine actuelle]", "[G{n} stored at the current machine position]"));
+                                    self.log(t!(
+                                        "[G{n} mémorisé à la position machine actuelle]",
+                                        "[G{n} stored at the current machine position]"
+                                    ));
                                 }
                                 ConfirmAct::Goto(lines) => {
                                     for l in lines {
@@ -4098,7 +5456,10 @@ impl App {
                 UiAct::AskUpdate => {
                     if let Some(l) = self.upd.available().cloned() {
                         if self.streaming || self.routine.is_some() {
-                            self.log(t!("[Mise à jour : attends la fin du programme]", "[Update: wait for the program to end]"));
+                            self.log(t!(
+                                "[Mise à jour : attends la fin du programme]",
+                                "[Update: wait for the program to end]"
+                            ));
                         } else {
                             self.confirm = Some(Confirm {
                                 title: format!("UPDATE {}", l.version),
@@ -4138,7 +5499,12 @@ impl App {
                     self.edit_checked = None;
                     self.sub_cache = None;
                     self.sub_tr = None;
-                    let (rapid, serial, k, tools) = (self.settings.rapid, self.settings.serial, self.kin(), self.tool_radii());
+                    let (rapid, serial, k, tools) = (
+                        self.settings.rapid,
+                        self.settings.serial,
+                        self.kin(),
+                        self.tool_radii(),
+                    );
                     if let Some(p) = self.prog.as_mut() {
                         p.an = gcode::analyze_tools(&p.clean, rapid, k, serial, Some(&tools));
                     }
@@ -4148,7 +5514,16 @@ impl App {
                 }
                 UiAct::AddTool => {
                     let n = self.tools.iter().map(|t| t.num).max().unwrap_or(0) + 1;
-                    self.tools.push(Tool { num: n, desc: String::new(), dia: 6.0, h: 0.0, flutes: 2, material: "Carbure".into(), dia_wear: 0.0, h_wear: 0.0 });
+                    self.tools.push(Tool {
+                        num: n,
+                        desc: String::new(),
+                        dia: 6.0,
+                        h: 0.0,
+                        flutes: 2,
+                        material: "Carbure".into(),
+                        dia_wear: 0.0,
+                        h_wear: 0.0,
+                    });
                 }
                 UiAct::RemoveTool(i) => {
                     if i < self.tools.len() {
@@ -4170,7 +5545,11 @@ impl App {
                             ok = true;
                         }
                     }
-                    self.log(if ok { tr("[Course machine lue de $130 à $132]") } else { tr("[Réglages $130 à $132 pas encore reçus]") });
+                    self.log(if ok {
+                        tr("[Course machine lue de $130 à $132]")
+                    } else {
+                        tr("[Réglages $130 à $132 pas encore reçus]")
+                    });
                 }
                 UiAct::TakeTc => self.settings.tc_pos = self.st.mpos,
                 UiAct::Jog(ax, d) => self.key_jog(ax, d),
@@ -4184,11 +5563,27 @@ impl App {
                 }
                 UiAct::ResetParts(c) => {
                     let what = match c {
-                        Counter::Batch => t!("le lot ({} pièces)", "the batch ({} parts)", self.shop.batch),
-                        Counter::Prog => t!("le compteur du programme « {} »", "the counter of “{}”", self.prog.as_ref().map_or(String::new(), |p| p.name.clone())),
-                        Counter::Total => t!("le compteur total ({} pièces)", "the total counter ({} parts)", self.shop.parts),
+                        Counter::Batch => t!(
+                            "le lot ({} pièces)",
+                            "the batch ({} parts)",
+                            self.shop.batch
+                        ),
+                        Counter::Prog => t!(
+                            "le compteur du programme « {} »",
+                            "the counter of “{}”",
+                            self.prog.as_ref().map_or(String::new(), |p| p.name.clone())
+                        ),
+                        Counter::Total => t!(
+                            "le compteur total ({} pièces)",
+                            "the total counter ({} parts)",
+                            self.shop.parts
+                        ),
                     };
-                    self.confirm = Some(Confirm { title: t!("Remise à zéro", "Reset"), text: t!("Remettre à zéro {what} ?", "Reset {what}?"), action: ConfirmAct::ResetCounter(c) });
+                    self.confirm = Some(Confirm {
+                        title: t!("Remise à zéro", "Reset"),
+                        text: t!("Remettre à zéro {what} ?", "Reset {what}?"),
+                        action: ConfirmAct::ResetCounter(c),
+                    });
                 }
                 UiAct::ClearHistory => {
                     self.confirm = Some(Confirm {
@@ -4200,7 +5595,14 @@ impl App {
                 UiAct::WarmupSkip => {
                     self.confirm = None;
                     self.warmup_skipped = true;
-                    self.hist("MACHINE", 0, t!("Réchauffement machine ignoré par l'opérateur", "Machine warm-up skipped by the operator"));
+                    self.hist(
+                        "MACHINE",
+                        0,
+                        t!(
+                            "Réchauffement machine ignoré par l'opérateur",
+                            "Machine warm-up skipped by the operator"
+                        ),
+                    );
                     // like after the warm-up: CYCLE START again starts the program (#42)
                     self.pending_dry = None;
                 }
@@ -4214,10 +5616,14 @@ impl App {
                 UiAct::ExportHistory => {
                     // dated copy in the data folder, then the export browser (USB key...)
                     let dir = crate::shop::data_dir(&self.settings.data_dir);
-                    let f = dir.join(format!("historique-{}.csv", crate::shop::now_local().replace([' ', ':'], "-")));
+                    let f = dir.join(format!(
+                        "historique-{}.csv",
+                        crate::shop::now_local().replace([' ', ':'], "-")
+                    ));
                     match crate::shop::atomic_write(&f, &crate::shop::hist_to_csv(&self.history)) {
                         Ok(()) => {
-                            self.lp.msg = t!("Historique écrit : {}", "History written: {}", f.display());
+                            self.lp.msg =
+                                t!("Historique écrit : {}", "History written: {}", f.display());
                             self.browse(BrowseFor::Export);
                             if let Some(b) = &mut self.browser {
                                 b.src = Some(f);
@@ -4237,26 +5643,43 @@ impl App {
                         self.send(Cmd::Line(format!("${k}={}", fmt_param(*v))));
                     }
                     self.send(Cmd::Hidden("$$".into()));
-                    self.log(t!("[{} paramètre(s) machine écrit(s)]", "[{} machine parameter(s) written]", changes.len()));
+                    self.log(t!(
+                        "[{} paramètre(s) machine écrit(s)]",
+                        "[{} machine parameter(s) written]",
+                        changes.len()
+                    ));
                 }
                 UiAct::RevertGrbl => self.grbl_edit = self.grbl.clone(),
-                UiAct::ExportParams => match self.write_params(&config::dir(), "vanadium-parametres") {
-                    // dated file in the settings folder, then COPY OUT (USB key...)
-                    Ok(f) => {
-                        self.log(t!("[Paramètres exportés : {}]", "[Parameters exported: {}]", f.display()));
-                        self.browse(BrowseFor::Export);
-                        if let Some(b) = &mut self.browser {
-                            b.src = Some(f);
+                UiAct::ExportParams => {
+                    match self.write_params(&config::dir(), "vanadium-parametres") {
+                        // dated file in the settings folder, then COPY OUT (USB key...)
+                        Ok(f) => {
+                            self.log(t!(
+                                "[Paramètres exportés : {}]",
+                                "[Parameters exported: {}]",
+                                f.display()
+                            ));
+                            self.browse(BrowseFor::Export);
+                            if let Some(b) = &mut self.browser {
+                                b.src = Some(f);
+                            }
                         }
+                        Err(e) => self.log(t!("[Export impossible : {e}]", "[Export failed: {e}]")),
                     }
-                    Err(e) => self.log(t!("[Export impossible : {e}]", "[Export failed: {e}]")),
-                },
+                }
                 UiAct::ImportParams => self.browse(BrowseFor::Params),
                 UiAct::ParamsFile(p) => {
                     self.browser = None;
-                    match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| backup::Bundle::parse(&t)) {
+                    match std::fs::read_to_string(&p)
+                        .map_err(|e| e.to_string())
+                        .and_then(|t| backup::Bundle::parse(&t))
+                    {
                         Ok(bundle) => self.import_plan = Some(ImportPlan::new(p, bundle)),
-                        Err(e) => self.log(t!("[Import impossible ({}) : {e}]", "[Import failed ({}): {e}]", p.display())),
+                        Err(e) => self.log(t!(
+                            "[Import impossible ({}) : {e}]",
+                            "[Import failed ({}): {e}]",
+                            p.display()
+                        )),
                     }
                 }
                 UiAct::ApplyImport => {
@@ -4265,7 +5688,16 @@ impl App {
                         for l in &done {
                             self.log(format!("[{l}]"));
                         }
-                        self.hist("SYSTÈME", 0, t!("Paramètres importés depuis {} : {}", "Parameters imported from {}: {}", plan.path.display(), done.join(" · ")));
+                        self.hist(
+                            "SYSTÈME",
+                            0,
+                            t!(
+                                "Paramètres importés depuis {} : {}",
+                                "Parameters imported from {}: {}",
+                                plan.path.display(),
+                                done.join(" · ")
+                            ),
+                        );
                     }
                 }
                 UiAct::ExportGrbl => {
@@ -4274,20 +5706,39 @@ impl App {
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
                     let path = config::dir().join(format!("grbl-parametres-{secs}.txt"));
-                    let text: String = self.grbl.iter().map(|(k, v)| format!("${k}={}\n", fmt_param(*v))).collect();
-                    let res = std::fs::create_dir_all(config::dir()).and_then(|_| std::fs::write(&path, text));
+                    let text: String = self
+                        .grbl
+                        .iter()
+                        .map(|(k, v)| format!("${k}={}\n", fmt_param(*v)))
+                        .collect();
+                    let res = std::fs::create_dir_all(config::dir())
+                        .and_then(|_| std::fs::write(&path, text));
                     match res {
-                        Ok(()) => self.log(t!("[Copie des paramètres : {}]", "[Parameter copy: {}]", path.display())),
+                        Ok(()) => self.log(t!(
+                            "[Copie des paramètres : {}]",
+                            "[Parameter copy: {}]",
+                            path.display()
+                        )),
                         Err(e) => self.log(t!("[Copie impossible : {e}]", "[Copy failed: {e}]")),
                     }
                 }
             }
         }
         for c in a.cmds {
+            let jog = matches!(&c, Cmd::Wheel { .. })
+                || matches!(&c, Cmd::Line(l) if l.starts_with("$J"));
+            if jog && !self.jog_gate() {
+                continue;
+            }
             if matches!(&c, Cmd::Line(l) if l == "$H") {
                 self.homing_sent = true;
                 if let Some(p) = self.op_pause.as_mut() {
-                    p.unreliable.get_or_insert_with(|| t!("homing refait pendant la pause", "homing done again during the pause"));
+                    p.unreliable.get_or_insert_with(|| {
+                        t!(
+                            "homing refait pendant la pause",
+                            "homing done again during the pause"
+                        )
+                    });
                 }
             }
             self.guess_from(&c);
@@ -4295,7 +5746,6 @@ impl App {
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Drawing
@@ -4326,16 +5776,33 @@ fn stat(ui: &mut egui::Ui, label: &str, value: String, col: Color32) {
 
 fn vsep(ui: &mut egui::Ui, h: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(9.0, h), Sense::hover());
-    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0_f32, LINE));
+    ui.painter().line_segment(
+        [r.center_top(), r.center_bottom()],
+        Stroke::new(1.0_f32, LINE),
+    );
 }
 
 /// MEM screen tile: big value, gauge, detail lines.
-fn tile(ui: &mut egui::Ui, title: &str, value: &str, unit: &str, vcol: Color32, gauge: Option<(f32, Color32)>, lines: &[(String, Color32)]) {
+fn tile(
+    ui: &mut egui::Ui,
+    title: &str,
+    value: &str,
+    unit: &str,
+    vcol: Color32,
+    gauge: Option<(f32, Color32)>,
+    lines: &[(String, Color32)],
+) {
     tc::card(ui, title, |ui| {
         ui.set_min_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(value).monospace().size(30.0).strong().color(vcol));
+            ui.label(
+                RichText::new(value)
+                    .monospace()
+                    .size(30.0)
+                    .strong()
+                    .color(vcol),
+            );
             ui.label(RichText::new(unit).size(14.0).color(DIM));
         });
         match gauge {
@@ -4353,9 +5820,19 @@ fn tile(ui: &mut egui::Ui, title: &str, value: &str, unit: &str, vcol: Color32, 
 }
 
 fn chip(ui: &mut egui::Ui, text: &str, col: Color32) {
-    egui::Frame::none().fill(CARD_HI).rounding(6.0).inner_margin(egui::Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
-        ui.label(RichText::new(text).monospace().size(15.0).strong().color(col));
-    });
+    egui::Frame::none()
+        .fill(CARD_HI)
+        .rounding(6.0)
+        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .monospace()
+                    .size(15.0)
+                    .strong()
+                    .color(col),
+            );
+        });
 }
 
 impl eframe::App for App {
@@ -4369,7 +5846,10 @@ impl App {
     pub fn frame(&mut self, ctx: &egui::Context) {
         crate::i18n::set_english(self.settings.english);
         // #37: a smaller window shrinks the whole interface instead of cutting it
-        let z = fit_zoom(ctx.screen_rect().size() * ctx.zoom_factor(), self.caps.axis_list().len());
+        let z = fit_zoom(
+            ctx.screen_rect().size() * ctx.zoom_factor(),
+            self.caps.axis_list().len(),
+        );
         if (z - ctx.zoom_factor()).abs() > 0.002 {
             ctx.set_zoom_factor(z);
         }
@@ -4395,7 +5875,8 @@ impl App {
         if self.reanalyze && self.kin().is_some() {
             self.reanalyze = false;
             let k = self.kin();
-            let (rapid, serial, tools) = (self.settings.rapid, self.settings.serial, self.tool_radii());
+            let (rapid, serial, tools) =
+                (self.settings.rapid, self.settings.serial, self.tool_radii());
             if let Some(p) = self.prog.as_mut() {
                 p.an = gcode::analyze_tools(&p.clean, rapid, k, serial, Some(&tools));
                 self.mem_cache = None;
@@ -4431,28 +5912,30 @@ impl App {
         // after the bottom panel: the column of mode keys sits between the top bar and the panel
         self.nav_bar(ctx);
         self.probes.clear();
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0)).show(ctx, |ui| {
-            self.page_rect = ui.max_rect();
-            // Program running (CYCLE START): nothing can be changed, only viewed (message in the zone, #36).
-            let lock = self.streaming;
-            match self.screen {
-                Screen::Edit => self.screen_edit(ui, &mut a),
-                Screen::Memory => self.screen_memory(ui, &mut a),
-                Screen::Mdi => self.screen_mdi(ui, &mut a),
-                Screen::Jog => self.screen_jog(ui, &mut a),
-                Screen::Offset => {
-                    ui.add_enabled_ui(!lock, |ui| self.screen_offset(ui, &mut a));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0))
+            .show(ctx, |ui| {
+                self.page_rect = ui.max_rect();
+                // Program running (CYCLE START): nothing can be changed, only viewed (message in the zone, #36).
+                let lock = self.streaming;
+                match self.screen {
+                    Screen::Edit => self.screen_edit(ui, &mut a),
+                    Screen::Memory => self.screen_memory(ui, &mut a),
+                    Screen::Mdi => self.screen_mdi(ui, &mut a),
+                    Screen::Jog => self.screen_jog(ui, &mut a),
+                    Screen::Offset => {
+                        ui.add_enabled_ui(!lock, |ui| self.screen_offset(ui, &mut a));
+                    }
+                    Screen::Tool => {
+                        ui.add_enabled_ui(!lock, |ui| self.screen_tools(ui, &mut a));
+                    }
+                    Screen::Vps => {
+                        ui.add_enabled_ui(!lock, |ui| self.screen_vps(ui, &mut a));
+                    }
+                    Screen::ListProg => self.screen_listprog(ui, &mut a),
+                    Screen::Machine => self.screen_machine_tab(ui, &mut a),
                 }
-                Screen::Tool => {
-                    ui.add_enabled_ui(!lock, |ui| self.screen_tools(ui, &mut a));
-                }
-                Screen::Vps => {
-                    ui.add_enabled_ui(!lock, |ui| self.screen_vps(ui, &mut a));
-                }
-                Screen::ListProg => self.screen_listprog(ui, &mut a),
-                Screen::Machine => self.screen_machine_tab(ui, &mut a),
-            }
-        });
+            });
         self.windows(ctx, &mut a);
         if power_up {
             // small POWER UP window over the interface; it closes once homing is done
@@ -4462,7 +5945,11 @@ impl App {
         self.apply(a, ctx);
         // placing a VPS block: cancelled when leaving its page or when a program runs (#34)
         if let Some(p) = &self.placing {
-            let page = if p.target == PlaceIn::Edit { Screen::Edit } else { Screen::Mdi };
+            let page = if p.target == PlaceIn::Edit {
+                Screen::Edit
+            } else {
+                Screen::Mdi
+            };
             if self.screen != page || self.streaming {
                 self.placing = None;
             }
@@ -4472,7 +5959,9 @@ impl App {
         let idle = self.st.state == "Idle" || self.st.state == "Alarm";
         if self.connected()
             && idle
-            && (self.screen == Screen::Offset || (self.screen == Screen::Machine && self.mach_sub == MachSub::Current) || (self.screen == Screen::Vps && self.vps_tab == VpsTab::Probe))
+            && (self.screen == Screen::Offset
+                || (self.screen == Screen::Machine && self.mach_sub == MachSub::Current)
+                || (self.screen == Screen::Vps && self.vps_tab == VpsTab::Probe))
             && self.last_offsets_req.elapsed() > Duration::from_secs(2)
         {
             self.send(Cmd::Hidden("$#".into()));
@@ -4489,21 +5978,49 @@ impl App {
 
     /// Machine state block, in the state color (Idle, Run, Hold, Alarm...).
     fn state_block(&self, ui: &mut egui::Ui) {
-        let state = if self.st.sub.is_empty() { self.st.state.clone() } else { format!("{}:{}", self.st.state, self.st.sub) };
-        let state = if self.connected() { state } else { "OFFLINE".to_string() };
-        let col = if self.connected() { theme::couleur_etat(&self.st.state) } else { theme::GRIS };
+        let state = if self.st.sub.is_empty() {
+            self.st.state.clone()
+        } else {
+            format!("{}:{}", self.st.state, self.st.sub)
+        };
+        let state = if self.connected() {
+            state
+        } else {
+            "OFFLINE".to_string()
+        };
+        let col = if self.connected() {
+            theme::couleur_etat(&self.st.state)
+        } else {
+            theme::GRIS
+        };
         let (rect, _) = ui.allocate_exact_size(vec2(170.0, 36.0), Sense::hover());
         let p = ui.painter();
         p.rect_filled(rect, 3.0, col);
-        let txt = if col == theme::ETAT_HOLD { Color32::BLACK } else { Color32::WHITE };
-        p.text(rect.center(), Align2::CENTER_CENTER, state.to_uppercase(), FontId::proportional(18.0), txt);
+        let txt = if col == theme::ETAT_HOLD {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            state.to_uppercase(),
+            FontId::proportional(18.0),
+            txt,
+        );
     }
 
     /// Name of the active page, shown in the middle of the top bar.
     fn page_title(&self) -> String {
-        let name = MAIN_SCREENS.iter().find(|(s, _)| *s == self.screen).map_or("", |(_, l)| l);
+        let name = MAIN_SCREENS
+            .iter()
+            .find(|(s, _)| *s == self.screen)
+            .map_or("", |(_, l)| l);
         if self.screen == Screen::Machine {
-            let sub = MACH_SUBS.iter().find(|(s, _)| *s == self.mach_sub).map_or("", |(_, l)| l);
+            let sub = MACH_SUBS
+                .iter()
+                .find(|(s, _)| *s == self.mach_sub)
+                .map_or("", |(_, l)| l);
             format!("{name}  ›  {sub}")
         } else {
             name.to_string()
@@ -4514,7 +6031,9 @@ impl App {
     /// Row 2: RESET ALARM, connection, SINGLE BLOCK / OPTION STOP / BLOCK DELETE.
     fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let c = self.connected();
-        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(10.0, 8.0));
+        let frame = egui::Frame::none()
+            .fill(tc::PANEL)
+            .inner_margin(egui::Margin::symmetric(10.0, 8.0));
         egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
             let row = ui.horizontal(|ui| {
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
@@ -4597,38 +6116,68 @@ impl App {
 
     /// Startup screen: logo, version, port choice and Connect.
     fn splash(&mut self, ctx: &egui::Context, a: &mut Acts) {
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(theme::FOND)).show(ctx, |ui| {
-            let h = ui.available_height();
-            ui.vertical_centered(|ui| {
-                ui.add_space((h - 560.0).max(0.0) / 2.0);
-                ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-logo-sombre.png")).fit_to_exact_size(vec2(480.0, 480.0 * 660.0 / 1020.0)));
-                ui.horizontal(|ui| {
-                    let ver = format!("Version {}", env!("CARGO_PKG_VERSION"));
-                    let w = ui.fonts(|f| f.layout_no_wrap(format!("{ver}  BETA"), FontId::proportional(16.0), TEXT).size().x);
-                    ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                    ui.label(RichText::new(ver).size(16.0).color(theme::TEXTE_DOUX));
-                    ui.label(RichText::new("BETA").size(16.0).strong().color(tc::LAMP)).on_hover_text(beta_hint());
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(theme::FOND))
+            .show(ctx, |ui| {
+                let h = ui.available_height();
+                ui.vertical_centered(|ui| {
+                    ui.add_space((h - 560.0).max(0.0) / 2.0);
+                    ui.add(
+                        egui::Image::new(egui::include_image!(
+                            "../assets/vanadium-logo-sombre.png"
+                        ))
+                        .fit_to_exact_size(vec2(480.0, 480.0 * 660.0 / 1020.0)),
+                    );
+                    ui.horizontal(|ui| {
+                        let ver = format!("Version {}", env!("CARGO_PKG_VERSION"));
+                        let w = ui.fonts(|f| {
+                            f.layout_no_wrap(
+                                format!("{ver}  BETA"),
+                                FontId::proportional(16.0),
+                                TEXT,
+                            )
+                            .size()
+                            .x
+                        });
+                        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
+                        ui.label(RichText::new(ver).size(16.0).color(theme::TEXTE_DOUX));
+                        ui.label(RichText::new("BETA").size(16.0).strong().color(tc::LAMP))
+                            .on_hover_text(beta_hint());
+                    });
+                    ui.label(
+                        RichText::new(beta_hint())
+                            .size(13.0)
+                            .color(theme::TEXTE_DOUX),
+                    );
+                    ui.add_space(24.0);
+                    let w = 520.0;
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
+                        self.port_picker(ui, a);
+                    });
+                    ui.add_space(14.0);
+                    if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
+                        .on_hover_text(tr(
+                            "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
+                        ))
+                        .clicked()
+                    {
+                        self.splash_done = true;
+                    }
+                    if let Some(e) = &self.conn_error {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!("⚠ {e}"))
+                                .size(16.0)
+                                .strong()
+                                .color(AMBER),
+                        );
+                    } else if let Some(l) = self.console.back() {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(l).size(14.0).color(DIM));
+                    }
                 });
-                ui.label(RichText::new(beta_hint()).size(13.0).color(theme::TEXTE_DOUX));
-                ui.add_space(24.0);
-                let w = 520.0;
-                ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                    self.port_picker(ui, a);
-                });
-                ui.add_space(14.0);
-                if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true).on_hover_text(tr("Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)")).clicked() {
-                    self.splash_done = true;
-                }
-                if let Some(e) = &self.conn_error {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new(format!("⚠ {e}")).size(16.0).strong().color(AMBER));
-                } else if let Some(l) = self.console.back() {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new(l).size(14.0).color(DIM));
-                }
             });
-        });
     }
 
     /// Keyboard on the POWER UP screen: RESET, FEED HOLD, and CYCLE START = HOME ALL.
@@ -4637,7 +6186,13 @@ impl App {
             i.events
                 .iter()
                 .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } => Some((*key, *modifiers)),
                     _ => None,
                 })
                 .collect()
@@ -4648,7 +6203,9 @@ impl App {
             match self.settings.keys.find(k, m) {
                 Some(keys::Action::Reset) => a.ui.push(UiAct::Reset),
                 Some(keys::Action::FeedHold) => a.cmds.push(Cmd::Realtime(rt::FEED_HOLD)),
-                Some(keys::Action::CycleStart) if self.grbl_ready && !homing && !hom_off => a.cmds.push(Cmd::Line("$H".into())),
+                Some(keys::Action::CycleStart) if self.grbl_ready && !homing && !hom_off => {
+                    a.cmds.push(Cmd::Line("$H".into()))
+                }
                 _ => {}
             }
         }
@@ -4663,11 +6220,15 @@ impl App {
         let h22 = self.grbl.get(&22).copied();
         let hom_off = h22.is_some_and(|v| v == 0.0);
         // the interface stays visible behind, darkened and impossible to touch
-        egui::Area::new(egui::Id::new("power-up-veil")).order(egui::Order::Middle).fixed_pos(pos2(0.0, 0.0)).show(ctx, |ui| {
-            let r = ctx.screen_rect();
-            ui.allocate_rect(r, Sense::click_and_drag());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
-        });
+        egui::Area::new(egui::Id::new("power-up-veil"))
+            .order(egui::Order::Middle)
+            .fixed_pos(pos2(0.0, 0.0))
+            .show(ctx, |ui| {
+                let r = ctx.screen_rect();
+                ui.allocate_rect(r, Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(r, 0.0, Color32::from_black_alpha(170));
+            });
         egui::Window::new(RichText::new("POWER UP — ZERO RETURN").strong())
             .id(egui::Id::new("power-up"))
             .order(egui::Order::Foreground)
@@ -4770,27 +6331,47 @@ impl App {
         let extras = no_board || self.show_more || on_extra;
         let shown = self.port_label(&self.port);
         let before = self.port.clone();
-        egui::ComboBox::from_id_salt("port").width(230.0).selected_text(RichText::new(shown).strong()).show_ui(ui, |ui| {
-            if no_board {
-                ui.label(RichText::new(t!("Aucune carte branchée", "No board plugged in")).color(DIM));
-            }
-            for (p, label) in self.boards.clone() {
-                ui.selectable_value(&mut self.port, p, RichText::new(label).size(17.0));
-            }
-            if extras {
-                ui.separator();
-                for p in [TCP_PORT, SIM_PORT, SIM_HAL_PORT].into_iter().chain(link::SIM_FAMILY.iter().map(|(n, _)| *n)) {
-                    ui.selectable_value(&mut self.port, p.to_string(), RichText::new(p).size(17.0).color(if p == TCP_PORT { TEXT } else { DIM }));
+        egui::ComboBox::from_id_salt("port")
+            .width(230.0)
+            .selected_text(RichText::new(shown).strong())
+            .show_ui(ui, |ui| {
+                if no_board {
+                    ui.label(
+                        RichText::new(t!("Aucune carte branchée", "No board plugged in"))
+                            .color(DIM),
+                    );
                 }
-            }
-        });
+                for (p, label) in self.boards.clone() {
+                    ui.selectable_value(&mut self.port, p, RichText::new(label).size(17.0));
+                }
+                if extras {
+                    ui.separator();
+                    for p in [TCP_PORT, SIM_PORT, SIM_HAL_PORT]
+                        .into_iter()
+                        .chain(link::SIM_FAMILY.iter().map(|(n, _)| *n))
+                    {
+                        ui.selectable_value(
+                            &mut self.port,
+                            p.to_string(),
+                            RichText::new(p).size(17.0).color(if p == TCP_PORT {
+                                TEXT
+                            } else {
+                                DIM
+                            }),
+                        );
+                    }
+                }
+            });
         if self.port != before {
             self.port_user_pick = true;
         }
         if !no_board {
             let label = if self.show_more { "LESS" } else { "MORE…" };
             if tc::btn(ui, label, vec2(80.0, 40.0), CARD_HI, true)
-                .on_hover_text(t!("Montrer aussi le réseau et les simulateurs", "Also show the network and the simulators"))
+                .on_hover_text(t!(
+                    "Montrer aussi le réseau et les simulateurs",
+                    "Also show the network and the simulators"
+                ))
                 .clicked()
             {
                 self.show_more = !self.show_more;
@@ -4798,14 +6379,30 @@ impl App {
         }
         if self.port == TCP_PORT {
             // networked grblHAL board: address instead of baud rate
-            ui.add(egui::TextEdit::singleline(&mut self.settings.tcp_addr).hint_text("192.168.5.1:23").desired_width(170.0).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center))
-                .on_hover_text(t!("Adresse IP de la carte grblHAL (port 23 si absent)", "IP address of the grblHAL board (port 23 if omitted)"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings.tcp_addr)
+                    .hint_text("192.168.5.1:23")
+                    .desired_width(170.0)
+                    .min_size(vec2(0.0, 40.0))
+                    .vertical_align(egui::Align::Center),
+            )
+            .on_hover_text(t!(
+                "Adresse IP de la carte grblHAL (port 23 si absent)",
+                "IP address of the grblHAL board (port 23 if omitted)"
+            ));
         } else {
-            egui::ComboBox::from_id_salt("baud").width(86.0).selected_text(self.baud.to_string()).show_ui(ui, |ui| {
-                for b in [115200u32, 250000, 57600] {
-                    ui.selectable_value(&mut self.baud, b, RichText::new(b.to_string()).size(17.0));
-                }
-            });
+            egui::ComboBox::from_id_salt("baud")
+                .width(86.0)
+                .selected_text(self.baud.to_string())
+                .show_ui(ui, |ui| {
+                    for b in [115200u32, 250000, 57600] {
+                        ui.selectable_value(
+                            &mut self.baud,
+                            b,
+                            RichText::new(b.to_string()).size(17.0),
+                        );
+                    }
+                });
         }
         if tc::btn(ui, "CONNECT", vec2(130.0, 40.0), GREEN, true).clicked() {
             a.ui.push(UiAct::Connect);
@@ -4814,25 +6411,42 @@ impl App {
 
     /// Column of mode keys (EDIT, MEMORY...) on the left, or on the right (SETTING).
     fn nav_bar(&mut self, ctx: &egui::Context) {
-        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(8.0, 8.0));
-        let panel = if self.settings.nav_right { egui::SidePanel::right("nav") } else { egui::SidePanel::left("nav") };
-        panel.resizable(false).exact_width(150.0).frame(frame).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            let n = MAIN_SCREENS.len() as f32;
-            let h = ((ui.available_height() - 6.0 * (n - 1.0)) / n).floor().clamp(44.0, 80.0);
-            let w = ui.available_width();
-            for (i, (s, label)) in MAIN_SCREENS.into_iter().enumerate() {
-                let badge = self.tab_badge(s);
-                let key = self.key_label(keys::Action::Tab(i as u8));
-                if tc::mode_key(ui, label, &key, self.screen == s, badge, vec2(w, h)).clicked() {
-                    self.screen = s;
+        let frame = egui::Frame::none()
+            .fill(tc::PANEL)
+            .inner_margin(egui::Margin::symmetric(8.0, 8.0));
+        let panel = if self.settings.nav_right {
+            egui::SidePanel::right("nav")
+        } else {
+            egui::SidePanel::left("nav")
+        };
+        panel
+            .resizable(false)
+            .exact_width(150.0)
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let n = MAIN_SCREENS.len() as f32;
+                let h = ((ui.available_height() - 6.0 * (n - 1.0)) / n)
+                    .floor()
+                    .clamp(44.0, 80.0);
+                let w = ui.available_width();
+                for (i, (s, label)) in MAIN_SCREENS.into_iter().enumerate() {
+                    let badge = self.tab_badge(s);
+                    let key = self.key_label(keys::Action::Tab(i as u8));
+                    if tc::mode_key(ui, label, &key, self.screen == s, badge, vec2(w, h)).clicked()
+                    {
+                        self.screen = s;
+                    }
                 }
-            }
-        });
+            });
     }
 
     fn tab_badge(&self, s: Screen) -> Option<Color32> {
-        let run_col = if self.paused || self.st.state == "Hold" { tc::LAMP } else { theme::ETAT_RUN };
+        let run_col = if self.paused || self.st.state == "Hold" {
+            tc::LAMP
+        } else {
+            theme::ETAT_RUN
+        };
         match s {
             Screen::Machine if self.alarm.is_some() => Some(theme::ETAT_ALARME),
             Screen::Memory if self.streaming && !self.mdi_running => Some(run_col),
@@ -4854,7 +6468,16 @@ impl App {
                     MachSub::Maintenance if maint_due => Some(AMBER),
                     _ => None,
                 };
-                if tc::tab(ui, label, "", self.mach_sub == sub, badge, vec2(172.0, 40.0)).clicked() {
+                if tc::tab(
+                    ui,
+                    label,
+                    "",
+                    self.mach_sub == sub,
+                    badge,
+                    vec2(172.0, 40.0),
+                )
+                .clicked()
+                {
                     self.mach_sub = sub;
                 }
             }
@@ -4887,7 +6510,12 @@ impl App {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.label(head(name));
-                ui.label(RichText::new(format!("{val} %")).size(19.0).strong().color(if val == 100 { TEXT } else { tc::LAMP }));
+                ui.label(
+                    RichText::new(format!("{val} %"))
+                        .size(19.0)
+                        .strong()
+                        .color(if val == 100 { TEXT } else { tc::LAMP }),
+                );
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -4904,7 +6532,9 @@ impl App {
         let c = self.connected();
         let free = self.can_move();
         let ov = self.st.ov;
-        let frame = egui::Frame::none().fill(tc::PANEL).inner_margin(egui::Margin::symmetric(10.0, 10.0));
+        let frame = egui::Frame::none()
+            .fill(tc::PANEL)
+            .inner_margin(egui::Margin::symmetric(10.0, 10.0));
         egui::TopBottomPanel::bottom("panel").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let bh = 78.0;
@@ -5024,12 +6654,21 @@ impl App {
     /// None if the travel is unknown or smaller than twice the margin.
     fn goto_limit(&self, axis: usize, plus: bool) -> Option<f64> {
         let m = self.settings.goto_margin.max(0.0);
-        let (lo, hi) = (self.settings.env_min[axis] + m, self.settings.env_max[axis] - m);
+        let (lo, hi) = (
+            self.settings.env_min[axis] + m,
+            self.settings.env_max[axis] - m,
+        );
         (hi > lo).then_some(if plus { hi } else { lo })
     }
 
     /// GO TO lines (G53 G0, mm): Z up first, then X / Y. `z_only`: only Z moves (to `z_plus`).
-    fn goto_lines(&self, x: Option<bool>, y: Option<bool>, z_plus: bool, z_only: bool) -> Option<Vec<String>> {
+    fn goto_lines(
+        &self,
+        x: Option<bool>,
+        y: Option<bool>,
+        z_plus: bool,
+        z_only: bool,
+    ) -> Option<Vec<String>> {
         let z = self.goto_limit(2, z_plus)?;
         let mut v = vec![format!("G53G0Z{z:.3}")];
         if z_only {
@@ -5152,18 +6791,32 @@ impl App {
         let lay = pos_layout(axes.len(), ui.available_width() - 24.0, max_h, buttons_w);
         let (vsize, cell_h) = (lay.font, lay.row_h);
         let bh = (cell_h - 2.0).max(28.0);
-        let val_w = ui.painter().layout_no_wrap("-0000.000°".into(), FontId::monospace(vsize), CYAN).size().x;
+        let val_w = ui
+            .painter()
+            .layout_no_wrap("-0000.000°".into(), FontId::monospace(vsize), CYAN)
+            .size()
+            .x;
         // value drawn at the height of the buttons, digits centered on them
         let val = |ui: &mut egui::Ui, text: String, probes: &mut Vec<Probe>, name: String| {
-            let g = ui.painter().layout_no_wrap(text, FontId::monospace(vsize), CYAN);
+            let g = ui
+                .painter()
+                .layout_no_wrap(text, FontId::monospace(vsize), CYAN);
             let (r, _) = ui.allocate_exact_size(vec2(val_w, bh), Sense::hover());
             // right-aligned; the font box keeps room under the digits: move them down a little
             let y = r.center().y - g.size().y / 2.0 + vsize * 0.06;
             let text_r = Rect::from_min_size(pos2(r.max.x - g.size().x, y), g.size());
             ui.painter().galley(text_r.min, g, CYAN);
-            probes.push(Probe { name, rect: text_r, touch: false });
+            probes.push(Probe {
+                name,
+                rect: text_r,
+                touch: false,
+            });
         };
-        let groups: Vec<Vec<Axis>> = if lay.cols == 2 { vec![axes[..3].to_vec(), axes[3..].to_vec()] } else { vec![axes.clone()] };
+        let groups: Vec<Vec<Axis>> = if lay.cols == 2 {
+            vec![axes[..3].to_vec(), axes[3..].to_vec()]
+        } else {
+            vec![axes.clone()]
+        };
         let mut probes = std::mem::take(&mut self.probes);
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
@@ -5287,7 +6940,8 @@ impl App {
         // card margins 20 + header 38 + hint 22 (not with the rotary row) + 4 + pad + rotary row
         let jog_h = 20.0 + 38.0 + 4.0 + grid_h + if rot_row { min + gap } else { 22.0 };
         // GO TO column: actions 52 + card (margins, title, homing note, 2 corner rows, axis row)
-        let goto_h = 52.0 + 8.0 + 20.0 + 22.0 + 8.0 + 44.0 + 8.0 + 2.0 * 50.0 + 6.0 + 4.0 + 44.0 + 8.0;
+        let goto_h =
+            52.0 + 8.0 + 20.0 + 22.0 + 8.0 + 44.0 + 8.0 + 2.0 * 50.0 + 6.0 + 4.0 + 44.0 + 8.0;
         let pos_h = (ui.available_height() - wheel_h.max(jog_h).max(goto_h) - 8.0 - 8.0).max(150.0);
         self.jog_rot_row = rot_row;
         egui::ScrollArea::vertical().id_salt("jog-page").auto_shrink([false; 2]).show(ui, |ui| {
@@ -5461,21 +7115,41 @@ impl App {
         }
         let side = self.touch_mm(15.0);
         let gap = self.touch_mm(3.0);
-        let acts = [keys::Action::AxisX, keys::Action::AxisY, keys::Action::AxisZ];
+        let acts = [
+            keys::Action::AxisX,
+            keys::Action::AxisY,
+            keys::Action::AxisZ,
+        ];
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = vec2(gap, gap);
             for col in axes.chunks(3) {
                 ui.vertical(|ui| {
                     for ax in col {
                         let i = ax.id;
-                        let r = tc::choice_r(ui, &mut self.h_axis, i, &LETTERS[i].to_string(), vec2(side, side));
+                        let r = tc::choice_r(
+                            ui,
+                            &mut self.h_axis,
+                            i,
+                            &LETTERS[i].to_string(),
+                            vec2(side, side),
+                        );
                         if let Some(act) = acts.get(i) {
                             let k = self.key_label(*act);
                             if !k.is_empty() && k != LETTERS[i].to_string() {
-                                ui.painter().text(r.rect.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, k, FontId::proportional(10.0), DIM);
+                                ui.painter().text(
+                                    r.rect.center_bottom() - vec2(0.0, 3.0),
+                                    Align2::CENTER_BOTTOM,
+                                    k,
+                                    FontId::proportional(10.0),
+                                    DIM,
+                                );
                             }
                         }
-                        self.probes.push(Probe { name: format!("manivelle {}", LETTERS[i]), rect: r.rect, touch: true });
+                        self.probes.push(Probe {
+                            name: format!("manivelle {}", LETTERS[i]),
+                            rect: r.rect,
+                            touch: true,
+                        });
                     }
                 });
             }
@@ -5493,7 +7167,12 @@ impl App {
     fn jog_pad(&mut self, ui: &mut egui::Ui, a: &mut Acts, free: bool) {
         let cont = self.continuous;
         let mut down: Option<(usize, f64)> = None;
-        let rot: Vec<usize> = self.axes().iter().filter(|x| x.rotary()).map(|x| x.id).collect();
+        let rot: Vec<usize> = self
+            .axes()
+            .iter()
+            .filter(|x| x.rotary())
+            .map(|x| x.id)
+            .collect();
         if !rot.contains(&self.rot_sel) {
             self.rot_sel = rot.first().copied().unwrap_or(3);
         }
@@ -5503,7 +7182,12 @@ impl App {
         let inline = rot.len() == 1 && !self.jog_rot_row;
         let ncols = if inline { 5.0 } else { 4.0 };
         // fixed size, centered: buttons are not stretched on a wide page
-        let sz = vec2(((avail - (ncols - 1.0) * gap) / ncols).floor().clamp(min, 96.0), min);
+        let sz = vec2(
+            ((avail - (ncols - 1.0) * gap) / ncols)
+                .floor()
+                .clamp(min, 96.0),
+            min,
+        );
         let pad_w = sz.x * ncols + (ncols - 1.0) * gap;
         ui.add_space(4.0);
         let indent = ((avail - pad_w) / 2.0).max(0.0);
@@ -5511,64 +7195,97 @@ impl App {
             .into_iter()
             .filter_map(|act| act.jog().map(|j| (j, self.key_label(act))))
             .collect();
-        let hint = |ax: usize, d: f64| hints.iter().find(|(j, _)| j.0 == ax && j.1 == d).map(|(_, l)| l.clone()).unwrap_or_default();
+        let hint = |ax: usize, d: f64| {
+            hints
+                .iter()
+                .find(|(j, _)| j.0 == ax && j.1 == d)
+                .map(|(_, l)| l.clone())
+                .unwrap_or_default()
+        };
         let r1 = if inline { Some(("A+", 3, 1.0)) } else { None };
-        let r3 = if inline { Some(("A−", 3, -1.0)) } else { None };
+        let r3 = if inline {
+            Some(("A−", 3, -1.0))
+        } else {
+            None
+        };
         #[allow(clippy::type_complexity)] // the jog pad, laid out as it looks
         let layout: [[Option<(&str, usize, f64)>; 5]; 3] = [
             [None, Some(("Y+", 1, 1.0)), None, Some(("Z+", 2, 1.0)), r1],
-            [Some(("X−", 0, -1.0)), Some(("■", 9, 0.0)), Some(("X+", 0, 1.0)), None, None],
+            [
+                Some(("X−", 0, -1.0)),
+                Some(("■", 9, 0.0)),
+                Some(("X+", 0, 1.0)),
+                None,
+                None,
+            ],
             [None, Some(("Y−", 1, -1.0)), None, Some(("Z−", 2, -1.0)), r3],
         ];
         let mut probes = std::mem::take(&mut self.probes);
         let mut clicks: Vec<(usize, f64)> = vec![];
         // one pad button; `ax` 9 = jog cancel
-        let mut button = |ui: &mut egui::Ui, t: &str, ax: usize, d: f64, size: Vec2, probes: &mut Vec<Probe>| {
-            let fill = if ax == 9 {
-                Color32::from_rgb(90, 40, 40)
-            } else if ax == 2 {
-                Color32::from_rgb(36, 50, 72)
-            } else if ax >= 3 {
-                Color32::from_rgb(64, 50, 30)
-            } else {
-                CARD_HI
+        let mut button =
+            |ui: &mut egui::Ui, t: &str, ax: usize, d: f64, size: Vec2, probes: &mut Vec<Probe>| {
+                let fill = if ax == 9 {
+                    Color32::from_rgb(90, 40, 40)
+                } else if ax == 2 {
+                    Color32::from_rgb(36, 50, 72)
+                } else if ax >= 3 {
+                    Color32::from_rgb(64, 50, 30)
+                } else {
+                    CARD_HI
+                };
+                let r = ui.add_enabled(
+                    free || ax == 9,
+                    egui::Button::new(RichText::new(t).strong().size(19.0).color(TEXT))
+                        .fill(fill)
+                        .rounding(8.0)
+                        .min_size(size)
+                        .sense(Sense::click_and_drag()),
+                );
+                probes.push(Probe {
+                    name: format!("jog {t}"),
+                    rect: r.rect,
+                    touch: true,
+                });
+                let k = if ax == 9 { String::new() } else { hint(ax, d) };
+                if !k.is_empty() {
+                    ui.painter().text(
+                        r.rect.center_bottom() - vec2(0.0, 3.0),
+                        Align2::CENTER_BOTTOM,
+                        k,
+                        FontId::proportional(10.0),
+                        DIM,
+                    );
+                }
+                if ax == 9 {
+                    if r.clicked() {
+                        a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
+                    }
+                } else if cont {
+                    if r.is_pointer_button_down_on() {
+                        down = Some((ax, d));
+                    }
+                } else if r.clicked() {
+                    clicks.push((ax, d));
+                }
             };
-            let r = ui.add_enabled(
-                free || ax == 9,
-                egui::Button::new(RichText::new(t).strong().size(19.0).color(TEXT)).fill(fill).rounding(8.0).min_size(size).sense(Sense::click_and_drag()),
-            );
-            probes.push(Probe { name: format!("jog {t}"), rect: r.rect, touch: true });
-            let k = if ax == 9 { String::new() } else { hint(ax, d) };
-            if !k.is_empty() {
-                ui.painter().text(r.rect.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, k, FontId::proportional(10.0), DIM);
-            }
-            if ax == 9 {
-                if r.clicked() {
-                    a.cmds.push(Cmd::Realtime(rt::JOG_CANCEL));
-                }
-            } else if cont {
-                if r.is_pointer_button_down_on() {
-                    down = Some((ax, d));
-                }
-            } else if r.clicked() {
-                clicks.push((ax, d));
-            }
-        };
         ui.horizontal(|ui| {
             ui.add_space(indent);
-            egui::Grid::new("jogpad").spacing(vec2(gap, gap)).show(ui, |ui| {
-                for row in layout {
-                    for cell in row.into_iter().take(ncols as usize) {
-                        match cell {
-                            Some((t, ax, d)) => button(ui, t, ax, d, sz, &mut probes),
-                            None => {
-                                ui.allocate_exact_size(sz, Sense::hover());
+            egui::Grid::new("jogpad")
+                .spacing(vec2(gap, gap))
+                .show(ui, |ui| {
+                    for row in layout {
+                        for cell in row.into_iter().take(ncols as usize) {
+                            match cell {
+                                Some((t, ax, d)) => button(ui, t, ax, d, sz, &mut probes),
+                                None => {
+                                    ui.allocate_exact_size(sz, Sense::hover());
+                                }
                             }
                         }
+                        ui.end_row();
                     }
-                    ui.end_row();
-                }
-            });
+                });
         });
         // rotary axes below the pad, one row: [A][B][C] (which one) [−][+];
         // too narrow for the choices: one button that goes to the next axis
@@ -5586,20 +7303,55 @@ impl App {
                 if full {
                     for id in &rot {
                         if rot.len() > 1 {
-                            let r = tc::choice_r(ui, &mut self.rot_sel, *id, &LETTERS[*id].to_string(), vec2(min, min));
-                            probes.push(Probe { name: format!("jog choix {}", LETTERS[*id]), rect: r.rect, touch: true });
+                            let r = tc::choice_r(
+                                ui,
+                                &mut self.rot_sel,
+                                *id,
+                                &LETTERS[*id].to_string(),
+                                vec2(min, min),
+                            );
+                            probes.push(Probe {
+                                name: format!("jog choix {}", LETTERS[*id]),
+                                rect: r.rect,
+                                touch: true,
+                            });
                         }
                     }
                 } else {
-                    let r = tc::btn(ui, &format!("{letter} ▸"), vec2(min, min), tc::ACCENT_BG, true).on_hover_text(tr("Axe rotatif suivant"));
-                    probes.push(Probe { name: "jog axe suivant".into(), rect: r.rect, touch: true });
+                    let r = tc::btn(
+                        ui,
+                        &format!("{letter} ▸"),
+                        vec2(min, min),
+                        tc::ACCENT_BG,
+                        true,
+                    )
+                    .on_hover_text(tr("Axe rotatif suivant"));
+                    probes.push(Probe {
+                        name: "jog axe suivant".into(),
+                        rect: r.rect,
+                        touch: true,
+                    });
                     if r.clicked() {
                         let at = rot.iter().position(|x| *x == sel).unwrap_or(0);
                         self.rot_sel = rot[(at + 1) % rot.len()];
                     }
                 }
-                button(ui, &format!("{letter}−"), sel, -1.0, vec2(min, min), &mut probes);
-                button(ui, &format!("{letter}+"), sel, 1.0, vec2(min, min), &mut probes);
+                button(
+                    ui,
+                    &format!("{letter}−"),
+                    sel,
+                    -1.0,
+                    vec2(min, min),
+                    &mut probes,
+                );
+                button(
+                    ui,
+                    &format!("{letter}+"),
+                    sel,
+                    1.0,
+                    vec2(min, min),
+                    &mut probes,
+                );
             });
         }
         self.probes = probes;
@@ -5631,7 +7383,9 @@ impl App {
 
     /// Handwheel: page, axis or focus changed while it turned → jog cancel.
     fn wheel_guard(&mut self, ctx: &egui::Context) {
-        let Some((screen, axis, t)) = self.wheel_live else { return };
+        let Some((screen, axis, t)) = self.wheel_live else {
+            return;
+        };
         let focused = ctx.input(|i| i.focused);
         if screen != self.screen || axis != self.h_axis || !focused {
             self.send(Cmd::WheelStop { hard: true });
@@ -5643,7 +7397,8 @@ impl App {
 
     fn handle_widget(&mut self, ui: &mut egui::Ui, a: &mut Acts, enabled: bool, max_side: f32) {
         let side = ui.available_width().clamp(120.0, 230.0).min(max_side);
-        let (resp, painter) = ui.allocate_painter(vec2(ui.available_width(), side), Sense::click_and_drag());
+        let (resp, painter) =
+            ui.allocate_painter(vec2(ui.available_width(), side), Sense::click_and_drag());
         let c = resp.rect.center();
         let r = (resp.rect.width().min(resp.rect.height()) / 2.0 - 4.0).min(115.0);
         painter.circle_filled(c, r + 3.0, Color32::from_rgb(20, 24, 30));
@@ -5653,18 +7408,41 @@ impl App {
             let ang = i as f32 / 50.0 * TAU + self.h_angle;
             let d = vec2(ang.cos(), ang.sin());
             let len = if i % 5 == 0 { 12.0 } else { 6.0 };
-            painter.line_segment([c + d * (r - 2.0), c + d * (r - len)], Stroke::new(1.0_f32, Color32::LIGHT_GRAY));
+            painter.line_segment(
+                [c + d * (r - 2.0), c + d * (r - len)],
+                Stroke::new(1.0_f32, Color32::LIGHT_GRAY),
+            );
         }
         let knob = c + vec2(self.h_angle.cos(), self.h_angle.sin()) * (r * 0.62);
         painter.circle_filled(knob, 11.0, Color32::from_rgb(205, 205, 215));
-        let col = if enabled { AXIS_COL[self.h_axis] } else { Color32::DARK_GRAY };
+        let col = if enabled {
+            AXIS_COL[self.h_axis]
+        } else {
+            Color32::DARK_GRAY
+        };
         // axis well visible while turning: ring in the axis color
-        if enabled && self.wheel_live.is_some_and(|(_, _, t)| t.elapsed() < Duration::from_millis(400)) {
+        if enabled
+            && self
+                .wheel_live
+                .is_some_and(|(_, _, t)| t.elapsed() < Duration::from_millis(400))
+        {
             painter.circle_stroke(c, r + 1.0, Stroke::new(5.0_f32, col));
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        painter.text(c - vec2(0.0, 9.0), Align2::CENTER_CENTER, LETTERS[self.h_axis], FontId::proportional(24.0), col);
-        painter.text(c + vec2(0.0, 13.0), Align2::CENTER_CENTER, self.ax_step_label(self.h_axis), FontId::monospace(13.0), TEXT);
+        painter.text(
+            c - vec2(0.0, 9.0),
+            Align2::CENTER_CENTER,
+            LETTERS[self.h_axis],
+            FontId::proportional(24.0),
+            col,
+        );
+        painter.text(
+            c + vec2(0.0, 13.0),
+            Align2::CENTER_CENTER,
+            self.ax_step_label(self.h_axis),
+            FontId::monospace(13.0),
+            TEXT,
+        );
 
         let mut clicks = 0i32;
         if resp.hovered() {
@@ -5710,7 +7488,15 @@ impl App {
             }
             if enabled && stop.is_ok() {
                 // capped by the handwheel feed and the axis max rate ($110-$115)
-                let vmax = if ax < 3 { self.kin().map_or(f64::MAX, |k| k.vmax[ax]) } else { self.grbl.get(&(110 + ax as u32)).copied().filter(|v| *v > 0.0).unwrap_or(f64::MAX) };
+                let vmax = if ax < 3 {
+                    self.kin().map_or(f64::MAX, |k| k.vmax[ax])
+                } else {
+                    self.grbl
+                        .get(&(110 + ax as u32))
+                        .copied()
+                        .filter(|v| *v > 0.0)
+                        .unwrap_or(f64::MAX)
+                };
                 a.cmds.push(Cmd::Wheel {
                     axis: LETTERS[ax],
                     dist,
@@ -5736,14 +7522,40 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
         self.notes_rect = rect;
         let p = ui.painter();
-        p.rect_filled(rect, 6.0, notes.first().map_or(CARD, |n| note_fill(n.level)));
+        p.rect_filled(
+            rect,
+            6.0,
+            notes.first().map_or(CARD, |n| note_fill(n.level)),
+        );
         if let Some(n) = notes.first() {
-            let more = if notes.len() > 1 { format!("+{}  ›", notes.len() - 1) } else { "›".into() };
-            let more_w = p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, more, FontId::proportional(16.0), Color32::WHITE).width();
-            let mut job = egui::text::LayoutJob::simple_singleline(n.text.clone(), FontId::proportional(16.0), Color32::WHITE);
-            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - more_w - 32.0).max(10.0));
+            let more = if notes.len() > 1 {
+                format!("+{}  ›", notes.len() - 1)
+            } else {
+                "›".into()
+            };
+            let more_w = p
+                .text(
+                    rect.right_center() - vec2(10.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    more,
+                    FontId::proportional(16.0),
+                    Color32::WHITE,
+                )
+                .width();
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                n.text.clone(),
+                FontId::proportional(16.0),
+                Color32::WHITE,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(
+                (rect.width() - more_w - 32.0).max(10.0),
+            );
             let g = ui.fonts(|f| f.layout_job(job));
-            ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            ui.painter().galley(
+                pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
+                g,
+                Color32::WHITE,
+            );
         }
         if resp.clicked() && !notes.is_empty() {
             self.notes_open = !self.notes_open;
@@ -5773,7 +7585,12 @@ impl App {
                 for n in &notes {
                     self.note_row(ui, n, a);
                 }
-                ui.label(RichText::new(tr("RESET efface les messages ; les autres restent tant que leur état dure.")).color(DIM));
+                ui.label(
+                    RichText::new(tr(
+                        "RESET efface les messages ; les autres restent tant que leur état dure.",
+                    ))
+                    .color(DIM),
+                );
             });
         if !open {
             self.notes_open = false;
@@ -5782,7 +7599,8 @@ impl App {
 
     /// One message of the MESSAGES window, with the buttons it had as a banner.
     fn note_row(&mut self, ui: &mut egui::Ui, n: &Note, a: &mut Acts) {
-        let white = |t: String, size: f32| RichText::new(t).strong().size(size).color(Color32::WHITE);
+        let white =
+            |t: String, size: f32| RichText::new(t).strong().size(size).color(Color32::WHITE);
         let dark = note_fill(n.level).gamma_multiply(0.6);
         banner_frame(ui, note_fill(n.level), |ui| {
             ui.label(white(n.text.clone(), 16.0));
@@ -5799,14 +7617,26 @@ impl App {
                 }
                 NoteKind::Blocked => {
                     ui.label(RichText::new(t!("CYCLE START et la reprise sont désactivés. Toucher une ligne pour l'ouvrir dans EDIT.", "CYCLE START and restart are disabled. Tap a line to open it in EDIT.")).color(Color32::WHITE));
-                    egui::ScrollArea::vertical().id_salt("blocked-list").max_height(110.0).show(ui, |ui| {
-                        for p in &self.problems {
-                            let t = t!("ligne {:<5}  {}", "line {:<5}  {}", p.line + 1, p.reason);
-                            if ui.add(egui::SelectableLabel::new(false, RichText::new(t).monospace().color(Color32::from_rgb(255, 205, 205)))).clicked() {
-                                a.ui.push(UiAct::GotoProblem(p.line));
+                    egui::ScrollArea::vertical()
+                        .id_salt("blocked-list")
+                        .max_height(110.0)
+                        .show(ui, |ui| {
+                            for p in &self.problems {
+                                let t =
+                                    t!("ligne {:<5}  {}", "line {:<5}  {}", p.line + 1, p.reason);
+                                if ui
+                                    .add(egui::SelectableLabel::new(
+                                        false,
+                                        RichText::new(t)
+                                            .monospace()
+                                            .color(Color32::from_rgb(255, 205, 205)),
+                                    ))
+                                    .clicked()
+                                {
+                                    a.ui.push(UiAct::GotoProblem(p.line));
+                                }
                             }
-                        }
-                    });
+                        });
                 }
                 NoteKind::Routine => {
                     if let Some(Wait::Prompt(m)) = self.routine.as_ref().map(|r| &r.wait) {
@@ -5816,9 +7646,17 @@ impl App {
                         // remaining time from the G4 dwells of the macro (axis moves not counted)
                         let el = t0.elapsed().as_secs_f64();
                         let w = if total > 0.0 {
-                            t!("Réchauffement machine  ·  reste ≈ {}", "Machine warm-up  ·  ≈ {} left", fmt_secs((total - el).max(0.0)))
+                            t!(
+                                "Réchauffement machine  ·  reste ≈ {}",
+                                "Machine warm-up  ·  ≈ {} left",
+                                fmt_secs((total - el).max(0.0))
+                            )
                         } else {
-                            t!("Réchauffement machine  ·  {}", "Machine warm-up  ·  {}", fmt_secs(el))
+                            t!(
+                                "Réchauffement machine  ·  {}",
+                                "Machine warm-up  ·  {}",
+                                fmt_secs(el)
+                            )
                         };
                         ui.label(white(w, 16.0));
                     }
@@ -5857,8 +7695,14 @@ impl App {
                     }
                 }
                 NoteKind::Report => {
-                    let url = self.report_note.as_ref().map(|r| r.url.clone()).unwrap_or_default();
-                    if !url.is_empty() && tc::btn(ui, "OPEN", vec2(100.0, 40.0), dark, true).clicked() {
+                    let url = self
+                        .report_note
+                        .as_ref()
+                        .map(|r| r.url.clone())
+                        .unwrap_or_default();
+                    if !url.is_empty()
+                        && tc::btn(ui, "OPEN", vec2(100.0, 40.0), dark, true).clicked()
+                    {
                         let _ = report::open_in_browser(&url);
                     }
                 }
@@ -5901,7 +7745,10 @@ impl App {
         // --- Controls: file, SINGLE BLOCK / OPTION STOP / BLOCK DELETE, resume
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, !run).on_hover_text(tr("Choisir un programme dans la machine")).clicked() {
+            if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, !run)
+                .on_hover_text(tr("Choisir un programme dans la machine"))
+                .clicked()
+            {
                 self.screen = Screen::ListProg;
             }
             let has_path = self.prog.as_ref().is_some_and(|p| p.path.is_some());
@@ -5909,20 +7756,48 @@ impl App {
                 a.ui.push(UiAct::Reload);
             }
             vsep(ui, 44.0);
-            for (v, t) in [(MemView::Program, "PROGRAM"), (MemView::Graphics, "GRAPHICS"), (MemView::Check, "PROGRAM CHECK")] {
-                tc::choice(ui, &mut self.mem_view, v, t, vec2(if v == MemView::Check { 160.0 } else { 120.0 }, 44.0));
+            for (v, t) in [
+                (MemView::Program, "PROGRAM"),
+                (MemView::Graphics, "GRAPHICS"),
+                (MemView::Check, "PROGRAM CHECK"),
+            ] {
+                tc::choice(
+                    ui,
+                    &mut self.mem_view,
+                    v,
+                    t,
+                    vec2(if v == MemView::Check { 160.0 } else { 120.0 }, 44.0),
+                );
             }
             vsep(ui, 44.0);
             let total = self.prog.as_ref().map_or(1, |p| p.raw.len().max(1));
             let mut line1 = (self.restart_line + 1) as u32;
             ui.label(tr("Ligne N"));
             ui.add_enabled_ui(!run, |ui| {
-                if tc::int_field(ui, &mut line1, &NumSpec::new(tr("Démarrer à la ligne"), 0).range(1.0, total as f64).width(90.0)) {
+                if tc::int_field(
+                    ui,
+                    &mut line1,
+                    &NumSpec::new(tr("Démarrer à la ligne"), 0)
+                        .range(1.0, total as f64)
+                        .width(90.0),
+                ) {
                     self.restart_line = line1.max(1) as usize - 1;
                 }
             });
-            let why = self.blocked().or_else(|| self.stream_block()).or_else(|| self.goal_block());
-            let r = tc::btn(ui, "RESTART…", vec2(110.0, 44.0), CARD_HI, !run && conn && why.is_none()).on_hover_text(tr("Démarrer à la ligne N : dégagement, modes, outil, broche, approche"));
+            let why = self
+                .blocked()
+                .or_else(|| self.stream_block())
+                .or_else(|| self.goal_block());
+            let r = tc::btn(
+                ui,
+                "RESTART…",
+                vec2(110.0, 44.0),
+                CARD_HI,
+                !run && conn && why.is_none(),
+            )
+            .on_hover_text(tr(
+                "Démarrer à la ligne N : dégagement, modes, outil, broche, approche",
+            ));
             let r = match why {
                 Some(w) => r.on_disabled_hover_text(w),
                 None => r,
@@ -5930,28 +7805,45 @@ impl App {
             if r.clicked() {
                 a.ui.push(UiAct::PrepareRestart);
             }
-            if tc::lamp(ui, "FOLLOW", self.follow, vec2(104.0, 44.0)).on_hover_text(tr("Suivre la ligne active")).clicked() {
+            if tc::lamp(ui, "FOLLOW", self.follow, vec2(104.0, 44.0))
+                .on_hover_text(tr("Suivre la ligne active"))
+                .clicked()
+            {
                 self.follow = !self.follow;
             }
         });
         if let Some(w) = self.limit_check() {
-            ui.label(RichText::new(t!("⚠ Hors course : {}", "⚠ Out of travel: {}", w.replace('\n', " | "))).color(Color32::from_rgb(255, 120, 80)));
+            ui.label(
+                RichText::new(t!(
+                    "⚠ Hors course : {}",
+                    "⚠ Out of travel: {}",
+                    w.replace('\n', " | ")
+                ))
+                .color(Color32::from_rgb(255, 120, 80)),
+            );
         }
         if self.prog.as_ref().is_some_and(|p| p.an.has_g53) {
-            ui.label(RichText::new(tr("Contient des G53 (coordonnées machine) : non dessinés.")).color(DIM));
+            ui.label(
+                RichText::new(tr("Contient des G53 (coordonnées machine) : non dessinés."))
+                    .color(DIM),
+            );
         }
 
         let rest = ui.available_rect_before_wrap();
         match self.mem_view {
             MemView::Program => {
                 let (list_r, sub_r) = Self::split_sub(rest, self.sub_info().is_some());
-                ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| self.memory_listing(ui));
+                ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| {
+                    self.memory_listing(ui)
+                });
                 if let Some(r) = sub_r {
                     ui.allocate_new_ui(UiBuilder::new().max_rect(r), |ui| self.sub_panel(ui));
                 }
             }
             MemView::Graphics => {
-                ui.allocate_new_ui(UiBuilder::new().max_rect(rest), |ui| self.memory_graphics(ui));
+                ui.allocate_new_ui(UiBuilder::new().max_rect(rest), |ui| {
+                    self.memory_graphics(ui)
+                });
             }
             MemView::Check => {
                 // PROGRAM CHECK: program + distance to go on the left, graphic on the right
@@ -5959,11 +7851,16 @@ impl App {
                 let lw = (rest.width() * 0.5).floor();
                 let dtg_h = 205.0 + 46.0;
                 let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
-                let list_r = Rect::from_min_size(left.min, vec2(lw, (left.height() - dtg_h - gap).max(120.0)));
+                let list_r = Rect::from_min_size(
+                    left.min,
+                    vec2(lw, (left.height() - dtg_h - gap).max(120.0)),
+                );
                 let dtg_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
                 let right = Rect::from_min_max(pos2(left.max.x + gap, rest.min.y), rest.max);
                 let (list_r, sub_r) = Self::split_sub(list_r, self.sub_info().is_some());
-                ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| self.memory_listing(ui));
+                ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| {
+                    self.memory_listing(ui)
+                });
                 if let Some(r) = sub_r {
                     ui.allocate_new_ui(UiBuilder::new().max_rect(r), |ui| self.sub_panel(ui));
                 }
@@ -5976,7 +7873,12 @@ impl App {
                     ui.horizontal_centered(|ui| {
                         ui.add_space(12.0);
                         ui.label(head(tr("AVANCE")));
-                        ui.label(RichText::new(real).monospace().size(24.0).color(if self.st.feed > 0.0 { CYAN } else { DIM }));
+                        ui.label(
+                            RichText::new(real)
+                                .monospace()
+                                .size(24.0)
+                                .color(if self.st.feed > 0.0 { CYAN } else { DIM }),
+                        );
                         ui.label(RichText::new(rest_txt).size(15.0).color(DIM));
                     });
                 });
@@ -6000,7 +7902,10 @@ impl App {
         }
         let w = (r.width() * 0.42).clamp(220.0, 360.0);
         let left = Rect::from_min_max(r.min, pos2(r.max.x - w - 10.0, r.max.y));
-        (left, Some(Rect::from_min_max(pos2(r.max.x - w, r.min.y), r.max)))
+        (
+            left,
+            Some(Rect::from_min_max(pos2(r.max.x - w, r.min.y), r.max)),
+        )
     }
 
     /// Content of the SUB-PROGRAM panel: routine (M6, probing) or current line
@@ -6012,7 +7917,13 @@ impl App {
             let done = total - left;
             let mut lines: Vec<String> = (0..done).map(|_| "✓".to_string()).collect();
             lines.extend(r.steps.iter().map(routine_step_label));
-            return Some(SubInfo { title: t!("SOUS-PROGRAMME — {}", "SUBPROGRAM — {}", r.name), lines, cur: Some(done), progress: format!("{}/{}", (done + 1).min(total), total), note: None });
+            return Some(SubInfo {
+                title: t!("SOUS-PROGRAMME — {}", "SUBPROGRAM — {}", r.name),
+                lines,
+                cur: Some(done),
+                progress: format!("{}/{}", (done + 1).min(total), total),
+                note: None,
+            });
         }
         if !self.streaming || self.mdi_running {
             return None;
@@ -6022,7 +7933,11 @@ impl App {
             Some((l, g, x)) if *l == line && *g == self.caps_gen => x.clone()?,
             _ => return None,
         };
-        let title = t!("SOUS-PROGRAMME — ligne {}", "SUBPROGRAM — line {}", line + 1);
+        let title = t!(
+            "SOUS-PROGRAMME — ligne {}",
+            "SUBPROGRAM — line {}",
+            line + 1
+        );
         match x.mode {
             Mode::Emulated => {
                 let n = x.lines.len();
@@ -6034,14 +7949,27 @@ impl App {
                     Some(at) if at.source == line => (at.sub + 1).min(n - 1),
                     _ => 0,
                 };
-                Some(SubInfo { title, lines: x.lines, cur: Some(cur), progress: format!("{}/{n}", cur + 1), note: Some(x.description) })
+                Some(SubInfo {
+                    title,
+                    lines: x.lines,
+                    cur: Some(cur),
+                    progress: format!("{}/{n}", cur + 1),
+                    note: Some(x.description),
+                })
             }
             Mode::Native if !x.description.is_empty() => Some(SubInfo {
                 title,
                 lines: x.lines,
                 cur: None,
                 progress: String::new(),
-                note: Some(format!("{} · {}", x.description, t!("exécuté par le contrôleur (natif)", "executed by the controller (native)"))),
+                note: Some(format!(
+                    "{} · {}",
+                    x.description,
+                    t!(
+                        "exécuté par le contrôleur (natif)",
+                        "executed by the controller (native)"
+                    )
+                )),
             }),
             Mode::Native => None,
         }
@@ -6071,7 +7999,10 @@ impl App {
         for (i, l) in p.clean.iter().enumerate().take(line).skip(st.0) {
             let _ = st.1.translate(i, l);
         }
-        let x = p.clean.get(line).and_then(|l| st.1.clone().translate(line, l).ok());
+        let x = p
+            .clean
+            .get(line)
+            .and_then(|l| st.1.clone().translate(line, l).ok());
         self.sub_tr = Some((line, self.caps_gen, st.1));
         self.sub_cache = Some((line, self.caps_gen, x));
     }
@@ -6083,22 +8014,36 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(head(&info.title));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(&info.progress).size(18.0).strong().color(CYAN));
+                    ui.label(
+                        RichText::new(&info.progress)
+                            .size(18.0)
+                            .strong()
+                            .color(CYAN),
+                    );
                 });
             });
             if let Some(n) = &info.note {
                 ui.label(RichText::new(n).color(DIM));
             }
-            egui::ScrollArea::vertical().id_salt("sub-lines").auto_shrink([false; 2]).show(ui, |ui| {
-                for (i, l) in info.lines.iter().enumerate() {
-                    let on = info.cur == Some(i);
-                    let txt = RichText::new(format!("{:>4}  {l}", i + 1)).monospace().color(if on { Color32::WHITE } else { TEXT });
-                    let r = ui.add(egui::Label::new(if on { txt.background_color(tc::ACCENT_BG) } else { txt }));
-                    if on && self.follow {
-                        r.scroll_to_me(Some(egui::Align::Center));
+            egui::ScrollArea::vertical()
+                .id_salt("sub-lines")
+                .auto_shrink([false; 2])
+                .show(ui, |ui| {
+                    for (i, l) in info.lines.iter().enumerate() {
+                        let on = info.cur == Some(i);
+                        let txt = RichText::new(format!("{:>4}  {l}", i + 1))
+                            .monospace()
+                            .color(if on { Color32::WHITE } else { TEXT });
+                        let r = ui.add(egui::Label::new(if on {
+                            txt.background_color(tc::ACCENT_BG)
+                        } else {
+                            txt
+                        }));
+                        if on && self.follow {
+                            r.scroll_to_me(Some(egui::Align::Center));
+                        }
                     }
-                }
-            });
+                });
         });
     }
 
@@ -6115,69 +8060,134 @@ impl App {
         let mut go: Option<bool> = None;
         let scroll = self.mem_scroll.take();
         let miss = self.mem_miss;
-        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ui.horizontal(|ui| {
-                ui.label(head(tr("PROGRAMME")));
-                // search a code (#54): ↓ next, ↑ previous, ENTER = next
-                ui.add_space(12.0);
-                let r = ui.add(egui::TextEdit::singleline(&mut find).hint_text(tr("Chercher (M01, T6…)")).font(FontId::monospace(15.0)).desired_width(150.0));
-                if r.has_focus() {
-                    let (dn, up) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)));
-                    go = if dn { Some(true) } else if up { Some(false) } else { None };
+        egui::Frame::none()
+            .fill(FIELD)
+            .rounding(10.0)
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .inner_margin(6.0)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.horizontal(|ui| {
+                    ui.label(head(tr("PROGRAMME")));
+                    // search a code (#54): ↓ next, ↑ previous, ENTER = next
+                    ui.add_space(12.0);
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut find)
+                            .hint_text(tr("Chercher (M01, T6…)"))
+                            .font(FontId::monospace(15.0))
+                            .desired_width(150.0),
+                    );
+                    if r.has_focus() {
+                        let (dn, up) = ui.input_mut(|i| {
+                            (
+                                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                            )
+                        });
+                        go = if dn {
+                            Some(true)
+                        } else if up {
+                            Some(false)
+                        } else {
+                            None
+                        };
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = Some(true);
+                        r.request_focus();
+                    }
+                    if tc::btn(ui, "PREV", vec2(66.0, 30.0), CARD_HI, !find.is_empty())
+                        .on_hover_text(tr("Précédent (↑ dans le champ)"))
+                        .clicked()
+                    {
+                        go = Some(false);
+                    }
+                    if tc::btn(ui, "NEXT", vec2(66.0, 30.0), CARD_HI, !find.is_empty())
+                        .on_hover_text(tr("Suivant (↓ dans le champ)"))
+                        .clicked()
+                    {
+                        go = Some(true);
+                    }
+                    if miss {
+                        ui.label(
+                            RichText::new(t!("« {} » introuvable", "“{}” not found", find))
+                                .color(AMBER),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(head(if run {
+                            tr("bloc en cours d'exécution")
+                        } else {
+                            tr("toucher une ligne = départ (ligne N)")
+                        }));
+                    });
+                });
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut sa = egui::ScrollArea::vertical().auto_shrink([false; 2]);
+                let visible = (ui.available_height() / row_h).floor().max(3.0);
+                if let Some(l) = scroll {
+                    sa = sa.vertical_scroll_offset(
+                        (l as f32 - (visible / 3.0).floor()).max(0.0) * row_h,
+                    );
+                } else if follow && run {
+                    let top = (cur as f32 - (visible / 3.0).floor()).max(0.0);
+                    sa = sa.vertical_scroll_offset(top * row_h);
                 }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    go = Some(true);
-                    r.request_focus();
-                }
-                if tc::btn(ui, "PREV", vec2(66.0, 30.0), CARD_HI, !find.is_empty()).on_hover_text(tr("Précédent (↑ dans le champ)")).clicked() {
-                    go = Some(false);
-                }
-                if tc::btn(ui, "NEXT", vec2(66.0, 30.0), CARD_HI, !find.is_empty()).on_hover_text(tr("Suivant (↓ dans le champ)")).clicked() {
-                    go = Some(true);
-                }
-                if miss {
-                    ui.label(RichText::new(t!("« {} » introuvable", "“{}” not found", find)).color(AMBER));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(head(if run { tr("bloc en cours d'exécution") } else { tr("toucher une ligne = départ (ligne N)") }));
+                sa.show_rows(ui, row_h, p.raw.len(), |ui, range| {
+                    for i in range {
+                        let (rect, resp) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                        let painter = ui.painter();
+                        let active = run && i == cur;
+                        if active {
+                            painter.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 102));
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    rect.min + vec2(0.0, 3.0),
+                                    vec2(4.0, row_h - 6.0),
+                                ),
+                                2.0,
+                                ACCENT,
+                            );
+                        } else if !run && i == restart {
+                            painter.rect_filled(rect, 5.0, Color32::from_rgb(78, 60, 16));
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    rect.min + vec2(0.0, 3.0),
+                                    vec2(4.0, row_h - 6.0),
+                                ),
+                                2.0,
+                                tc::LAMP,
+                            );
+                        } else if resp.hovered() {
+                            painter.rect_filled(rect, 5.0, CARD);
+                        }
+                        painter.text(
+                            pos2(rect.left() + 56.0, rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            (i + 1).to_string(),
+                            FontId::monospace(13.0),
+                            if active { TEXT } else { DIM },
+                        );
+                        let mut job = tc::gcode_job(
+                            &p.raw[i],
+                            FontId::monospace(if active { 17.5 } else { 15.5 }),
+                            run && i < cur,
+                        );
+                        job.wrap.max_rows = 1;
+                        job.wrap.max_width = rect.width() - 70.0;
+                        let galley = ui.fonts(|f| f.layout_job(job));
+                        painter.galley(
+                            pos2(rect.left() + 68.0, rect.center().y - galley.size().y / 2.0),
+                            galley,
+                            TEXT,
+                        );
+                        if resp.clicked() && !run {
+                            clicked = Some(i);
+                        }
+                    }
                 });
             });
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut sa = egui::ScrollArea::vertical().auto_shrink([false; 2]);
-            let visible = (ui.available_height() / row_h).floor().max(3.0);
-            if let Some(l) = scroll {
-                sa = sa.vertical_scroll_offset((l as f32 - (visible / 3.0).floor()).max(0.0) * row_h);
-            } else if follow && run {
-                let top = (cur as f32 - (visible / 3.0).floor()).max(0.0);
-                sa = sa.vertical_scroll_offset(top * row_h);
-            }
-            sa.show_rows(ui, row_h, p.raw.len(), |ui, range| {
-                for i in range {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                    let painter = ui.painter();
-                    let active = run && i == cur;
-                    if active {
-                        painter.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 102));
-                        painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 3.0), vec2(4.0, row_h - 6.0)), 2.0, ACCENT);
-                    } else if !run && i == restart {
-                        painter.rect_filled(rect, 5.0, Color32::from_rgb(78, 60, 16));
-                        painter.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 3.0), vec2(4.0, row_h - 6.0)), 2.0, tc::LAMP);
-                    } else if resp.hovered() {
-                        painter.rect_filled(rect, 5.0, CARD);
-                    }
-                    painter.text(pos2(rect.left() + 56.0, rect.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), FontId::monospace(13.0), if active { TEXT } else { DIM });
-                    let mut job = tc::gcode_job(&p.raw[i], FontId::monospace(if active { 17.5 } else { 15.5 }), run && i < cur);
-                    job.wrap.max_rows = 1;
-                    job.wrap.max_width = rect.width() - 70.0;
-                    let galley = ui.fonts(|f| f.layout_job(job));
-                    painter.galley(pos2(rect.left() + 68.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
-                    if resp.clicked() && !run {
-                        clicked = Some(i);
-                    }
-                }
-            });
-        });
         if let Some(i) = clicked {
             self.restart_line = i;
         }
@@ -6203,7 +8213,12 @@ impl App {
 
     /// Preset graphic views.
     fn view_buttons(ui: &mut egui::Ui, g: &mut Gfx, size: Vec2) {
-        for (name, yaw, pitch) in [("TOP", 0.0f32, 90.0f32), ("FRONT", 0.0, 0.0), ("SIDE", -90.0, 0.0), ("ISO", -35.0, 35.0)] {
+        for (name, yaw, pitch) in [
+            ("TOP", 0.0f32, 90.0f32),
+            ("FRONT", 0.0, 0.0),
+            ("SIDE", -90.0, 0.0),
+            ("ISO", -35.0, 35.0),
+        ] {
             if tc::btn(ui, name, size, CARD_HI, true).clicked() {
                 g.yaw = yaw.to_radians();
                 g.pitch = pitch.to_radians();
@@ -6212,17 +8227,35 @@ impl App {
             }
         }
         for (t, f) in [("−", 1.0 / 1.4), ("+", 1.4)] {
-            if tc::btn(ui, t, vec2(44.0, size.y), CARD_HI, true).on_hover_text(tr("Zoom")).clicked() {
+            if tc::btn(ui, t, vec2(44.0, size.y), CARD_HI, true)
+                .on_hover_text(tr("Zoom"))
+                .clicked()
+            {
                 g.zoom = (g.zoom * f).clamp(0.05, 80.0);
             }
         }
         // framing: whole machine travel, or only the toolpath
         let (label, tip) = if g.part {
-            ("MACHINE", t!("Voir toute la course de la machine", "Show the whole machine travel"))
+            (
+                "MACHINE",
+                t!(
+                    "Voir toute la course de la machine",
+                    "Show the whole machine travel"
+                ),
+            )
         } else {
             ("PART", t!("Zoomer sur le parcours", "Zoom on the toolpath"))
         };
-        if tc::btn(ui, label, vec2((size.x * 1.25).max(80.0), size.y), tc::ACCENT_BG, true).on_hover_text(tip).clicked() {
+        if tc::btn(
+            ui,
+            label,
+            vec2((size.x * 1.25).max(80.0), size.y),
+            tc::ACCENT_BG,
+            true,
+        )
+        .on_hover_text(tip)
+        .clicked()
+        {
             g.part = !g.part;
             g.zoom = 1.0;
             g.pan = Vec2::ZERO;
@@ -6243,10 +8276,21 @@ impl App {
         let run = self.streaming;
         let total = p.raw.len().max(1);
         let cur = self.active_line();
-        let elapsed = self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
-        let remain = if run { (an.total - an.time_end.get(cur).copied().unwrap_or(0.0)).max(0.0) } else { an.total };
+        let elapsed = self
+            .cycle_t
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let remain = if run {
+            (an.total - an.time_end.get(cur).copied().unwrap_or(0.0)).max(0.0)
+        } else {
+            an.total
+        };
         let frac = if !run {
-            if self.acked >= total { 1.0 } else { 0.0 }
+            if self.acked >= total {
+                1.0
+            } else {
+                0.0
+            }
         } else if an.total > 0.0 {
             1.0 - (remain / an.total) as f32
         } else {
@@ -6255,7 +8299,11 @@ impl App {
         let (mode, mcol) = if self.mdi_running {
             (tr("MDI EN COURS (MEMORY en attente)"), tc::LAMP)
         } else if !run {
-            if self.connected() { (tr("PRÊT"), Color32::from_rgb(70, 200, 90)) } else { (tr("HORS LIGNE"), DIM) }
+            if self.connected() {
+                (tr("PRÊT"), Color32::from_rgb(70, 200, 90))
+            } else {
+                (tr("HORS LIGNE"), DIM)
+            }
         } else if self.paused {
             ("SINGLE BLOCK", tc::LAMP)
         } else if self.st.state == "Hold" {
@@ -6268,27 +8316,80 @@ impl App {
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                egui::Frame::none().fill(tc::ACCENT_BG).rounding(6.0).inner_margin(egui::Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
-                    ui.label(RichText::new("MEMORY").size(18.0).strong().color(Color32::WHITE));
-                });
+                egui::Frame::none()
+                    .fill(tc::ACCENT_BG)
+                    .rounding(6.0)
+                    .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("MEMORY")
+                                .size(18.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                    });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     // EDIT = MEMORY: changes not written to the file yet
-                    let name = if self.edit.dirty { format!("{} ●", p.name) } else { p.name.clone() };
-                    ui.add(egui::Label::new(RichText::new(name).size(20.0).strong().color(TEXT)).truncate())
-                        .on_hover_text(if self.edit.dirty { t!("Modifié dans EDIT, pas encore enregistré dans le fichier (SAVE)", "Changed in EDIT, not saved to the file yet (SAVE)") } else { String::new() });
-                    ui.add(egui::Label::new(RichText::new(mode).size(13.5).strong().color(mcol)).extend());
+                    let name = if self.edit.dirty {
+                        format!("{} ●", p.name)
+                    } else {
+                        p.name.clone()
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(name).size(20.0).strong().color(TEXT))
+                            .truncate(),
+                    )
+                    .on_hover_text(if self.edit.dirty {
+                        t!(
+                            "Modifié dans EDIT, pas encore enregistré dans le fichier (SAVE)",
+                            "Changed in EDIT, not saved to the file yet (SAVE)"
+                        )
+                    } else {
+                        String::new()
+                    });
+                    ui.add(
+                        egui::Label::new(RichText::new(mode).size(13.5).strong().color(mcol))
+                            .extend(),
+                    );
                 });
                 ui.add_space(24.0);
                 ui.spacing_mut().item_spacing.x = 28.0;
                 let shown = if run { cur + 1 } else { self.restart_line + 1 };
-                stat(ui, if run { tr("LIGNE") } else { tr("DÉPART") }, format!("{shown} / {total}"), TEXT);
+                stat(
+                    ui,
+                    if run { tr("LIGNE") } else { tr("DÉPART") },
+                    format!("{shown} / {total}"),
+                    TEXT,
+                );
                 stat(ui, tr("ÉCOULÉ"), fmt_secs(elapsed), TEXT);
                 stat(ui, tr("RESTANT ≈"), fmt_secs(remain), tc::LAMP);
-                let pieces = if self.shop.goal > 0 { format!("{} / {}", self.shop.batch, self.shop.goal) } else { self.shop.parts.to_string() };
-                stat(ui, tr("PIÈCES"), pieces, if self.shop.goal_reached() { tc::LAMP } else { TEXT });
+                let pieces = if self.shop.goal > 0 {
+                    format!("{} / {}", self.shop.batch, self.shop.goal)
+                } else {
+                    self.shop.parts.to_string()
+                };
+                stat(
+                    ui,
+                    tr("PIÈCES"),
+                    pieces,
+                    if self.shop.goal_reached() {
+                        tc::LAMP
+                    } else {
+                        TEXT
+                    },
+                );
             });
-            tc::bar(ui, frac, 10.0, if run { ACCENT } else { Color32::from_rgb(60, 170, 90) });
+            tc::bar(
+                ui,
+                frac,
+                10.0,
+                if run {
+                    ACCENT
+                } else {
+                    Color32::from_rgb(60, 170, 90)
+                },
+            );
         });
     }
 
@@ -6301,16 +8402,24 @@ impl App {
         let wcs = self.modal.wcs();
         let axes = self.axes();
         // more axes: smaller rows so that the card keeps its place
-        let (fs, rh) = if axes.len() > 3 { (22.0, 32.0) } else { (28.0, 40.0) };
+        let (fs, rh) = if axes.len() > 3 {
+            (22.0, 32.0)
+        } else {
+            (28.0, 40.0)
+        };
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
             // the 3 columns share the whole width of the card (no empty space on the right)
             let cw = ((ui.available_width() - 48.0) / 3.0).floor();
             let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
-                ui.allocate_ui_with_layout(vec2(w, rh), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_min_width(w);
-                    add(ui);
-                });
+                ui.allocate_ui_with_layout(
+                    vec2(w, rh),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(w);
+                        add(ui);
+                    },
+                );
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -6332,32 +8441,67 @@ impl App {
                     Some((s, e)) if k < 3 => {
                         let d = e[k] - pos[k];
                         let len = (e[k] - s[k]).abs();
-                        let frac = if len > 1e-6 { 1.0 - (d.abs() / len).min(1.0) } else { 1.0 };
-                        (fmt_len(d, inch), if d.abs() > 0.0005 { tc::LAMP } else { TEXT }, Some(frac as f32))
+                        let frac = if len > 1e-6 {
+                            1.0 - (d.abs() / len).min(1.0)
+                        } else {
+                            1.0
+                        };
+                        (
+                            fmt_len(d, inch),
+                            if d.abs() > 0.0005 { tc::LAMP } else { TEXT },
+                            Some(frac as f32),
+                        )
                     }
                     _ => ("—".to_string(), DIM, None),
                 };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     cell(ui, 40.0, &mut |ui| {
-                        ui.label(RichText::new(LETTERS[k].to_string()).size(fs).strong().color(AXIS_COL[k]));
+                        ui.label(
+                            RichText::new(LETTERS[k].to_string())
+                                .size(fs)
+                                .strong()
+                                .color(AXIS_COL[k]),
+                        );
                     });
                     cell(ui, cw, &mut |ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.label(RichText::new(format!("{txt:>10}")).monospace().size(fs).color(col));
-                            let (r, _) = ui.allocate_exact_size(vec2((cw - 10.0).min(200.0), 4.0), Sense::hover());
+                            ui.label(
+                                RichText::new(format!("{txt:>10}"))
+                                    .monospace()
+                                    .size(fs)
+                                    .color(col),
+                            );
+                            let (r, _) = ui.allocate_exact_size(
+                                vec2((cw - 10.0).min(200.0), 4.0),
+                                Sense::hover(),
+                            );
                             if let Some(f) = frac {
                                 tc::paint_bar(ui.painter(), r, f, AXIS_COL[k].gamma_multiply(0.8));
                             }
                         });
                     });
                     cell(ui, cw, &mut |ui| {
-                        let w = if k < 3 { fmt_len(pos[k], inch) } else { self.ax_fmt(k, self.ax_w(k)) };
-                        ui.label(RichText::new(format!("{w:>9}")).monospace().size(fs).color(CYAN));
+                        let w = if k < 3 {
+                            fmt_len(pos[k], inch)
+                        } else {
+                            self.ax_fmt(k, self.ax_w(k))
+                        };
+                        ui.label(
+                            RichText::new(format!("{w:>9}"))
+                                .monospace()
+                                .size(fs)
+                                .color(CYAN),
+                        );
                     });
                     cell(ui, cw, &mut |ui| {
-                        ui.label(RichText::new(format!("{:>9}", self.ax_fmt(k, self.ax_m(k)))).monospace().size(fs).color(CYAN));
+                        ui.label(
+                            RichText::new(format!("{:>9}", self.ax_fmt(k, self.ax_m(k))))
+                                .monospace()
+                                .size(fs)
+                                .color(CYAN),
+                        );
                     });
                 });
             }
@@ -6369,12 +8513,31 @@ impl App {
     fn feed_line(&mut self) -> (String, String) {
         let inch = self.settings.inch;
         let u = unit_f(inch);
-        let line = if self.streaming { self.active_line() } else { self.restart_line };
+        let line = if self.streaming {
+            self.active_line()
+        } else {
+            self.restart_line
+        };
         let pf = self.mem_info(line).map_or(0.0, |i| i.feed_mm);
         let unit = if inch { tr("po/min") } else { "mm/min" };
-        let real = if inch { format!("{:.1} {unit}", self.st.feed / u) } else { format!("{:.0} {unit}", self.st.feed) };
-        let f = if inch { format!("{:.1}", pf / u) } else { format!("{pf:.0}") };
-        (real, t!("F{f} programmé  ·  corr. {} %", "F{f} programmed  ·  ovr. {} %", self.st.ov[0]))
+        let real = if inch {
+            format!("{:.1} {unit}", self.st.feed / u)
+        } else {
+            format!("{:.0} {unit}", self.st.feed)
+        };
+        let f = if inch {
+            format!("{:.1}", pf / u)
+        } else {
+            format!("{pf:.0}")
+        };
+        (
+            real,
+            t!(
+                "F{f} programmé  ·  corr. {} %",
+                "F{f} programmed  ·  ovr. {} %",
+                self.st.ov[0]
+            ),
+        )
     }
 
     /// Spindle, feed, tool, time and active code tiles.
@@ -6386,8 +8549,15 @@ impl App {
         ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
 
         // --- Block values
-        let line = if run { self.active_line() } else { self.restart_line };
-        let (pf, ps, pdir, ptool, next) = self.mem_info(line).map(|i| (i.feed_mm, i.s, i.spindle, i.tool, i.next_tool)).unwrap_or((0.0, 0.0, 5, 0, None));
+        let line = if run {
+            self.active_line()
+        } else {
+            self.restart_line
+        };
+        let (pf, ps, pdir, ptool, next) = self
+            .mem_info(line)
+            .map(|i| (i.feed_mm, i.s, i.spindle, i.tool, i.next_tool))
+            .unwrap_or((0.0, 0.0, 5, 0, None));
         let acc = self.st.acc.clone();
         let dir = if acc.contains('S') {
             ("FWD", Color32::from_rgb(90, 215, 120))
@@ -6398,13 +8568,22 @@ impl App {
         };
         let smax = self.settings.spindle_max.max(1.0);
         let cur_t = self.settings.current_tool;
-        let tool = self.tools.iter().find(|t| t.num == cur_t).map(|t| (t.desc.clone(), t.dia, t.h));
+        let tool = self
+            .tools
+            .iter()
+            .find(|t| t.num == cur_t)
+            .map(|t| (t.desc.clone(), t.dia, t.h));
         let total = self.prog.as_ref().map_or(0.0, |p| p.an.total);
         let remain = match &self.prog {
-            Some(p) if run => (p.an.total - p.an.time_end.get(line).copied().unwrap_or(0.0)).max(0.0),
+            Some(p) if run => {
+                (p.an.total - p.an.time_end.get(line).copied().unwrap_or(0.0)).max(0.0)
+            }
             _ => total,
         };
-        let elapsed = self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+        let elapsed = self
+            .cycle_t
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
 
         ui.columns(2, |c| {
             let prog_dir = match pdir {
@@ -6418,8 +8597,24 @@ impl App {
                 &format!("{:.0}", self.st.spindle),
                 tr("tr/min"),
                 if self.st.spindle > 0.0 { TEXT } else { DIM },
-                Some(((self.st.spindle / smax) as f32, Color32::from_rgb(90, 215, 205))),
-                &[(t!("S{:.0}{prog_dir} programmé", "S{:.0}{prog_dir} programmed", ps), TEXT), (t!("{}  ·  corr. {} %", "{}  ·  ovr. {} %", dir.0, ov[2]), if ov[2] == 100 { dir.1 } else { tc::LAMP })],
+                Some((
+                    (self.st.spindle / smax) as f32,
+                    Color32::from_rgb(90, 215, 205),
+                )),
+                &[
+                    (
+                        t!(
+                            "S{:.0}{prog_dir} programmé",
+                            "S{:.0}{prog_dir} programmed",
+                            ps
+                        ),
+                        TEXT,
+                    ),
+                    (
+                        t!("{}  ·  corr. {} %", "{}  ·  ovr. {} %", dir.0, ov[2]),
+                        if ov[2] == 100 { dir.1 } else { tc::LAMP },
+                    ),
+                ],
             );
             tile(
                 &mut c[1],
@@ -6429,25 +8624,76 @@ impl App {
                 if self.st.feed > 0.0 { TEXT } else { DIM },
                 Some((ov[0] as f32 / 200.0, Color32::from_rgb(120, 220, 140))),
                 &[
-                    (t!("F{} programmé", "F{} programmed", if inch { format!("{:.1}", pf / u) } else { format!("{pf:.0}") }), TEXT),
-                    (t!("corr. {} %  ·  rapides {} %", "ovr. {} %  ·  rapids {} %", ov[0], if self.rapid5 { 5 } else { ov[1] }), if ov[0] == 100 && ov[1] == 100 && !self.rapid5 { DIM } else { tc::LAMP }),
+                    (
+                        t!(
+                            "F{} programmé",
+                            "F{} programmed",
+                            if inch {
+                                format!("{:.1}", pf / u)
+                            } else {
+                                format!("{pf:.0}")
+                            }
+                        ),
+                        TEXT,
+                    ),
+                    (
+                        t!(
+                            "corr. {} %  ·  rapides {} %",
+                            "ovr. {} %  ·  rapids {} %",
+                            ov[0],
+                            if self.rapid5 { 5 } else { ov[1] }
+                        ),
+                        if ov[0] == 100 && ov[1] == 100 && !self.rapid5 {
+                            DIM
+                        } else {
+                            tc::LAMP
+                        },
+                    ),
                 ],
             );
         });
         ui.columns(2, |c| {
             let (desc, dia, h) = tool.clone().unwrap_or((String::new(), 0.0, 0.0));
-            let mut lines = vec![(if desc.is_empty() { tr("(pas de description)").to_string() } else { desc }, TEXT)];
-            lines.push((format!("Ø {}   ·   H {}", fmt_len(dia, inch), fmt_len(h, inch)), DIM));
+            let mut lines = vec![(
+                if desc.is_empty() {
+                    tr("(pas de description)").to_string()
+                } else {
+                    desc
+                },
+                TEXT,
+            )];
+            lines.push((
+                format!("Ø {}   ·   H {}", fmt_len(dia, inch), fmt_len(h, inch)),
+                DIM,
+            ));
             let nxt = match next {
                 Some(n) => t!("Suivant : T{n}", "Next: T{n}"),
                 None => tr("Suivant : —").into(),
             };
             lines.push((nxt, if next.is_some() { tc::LAMP } else { DIM }));
             if ptool != 0 && ptool != cur_t && run {
-                lines.push((t!("⚠ Le programme attend T{ptool}", "⚠ The program expects T{ptool}"), Color32::from_rgb(255, 120, 80)));
+                lines.push((
+                    t!(
+                        "⚠ Le programme attend T{ptool}",
+                        "⚠ The program expects T{ptool}"
+                    ),
+                    Color32::from_rgb(255, 120, 80),
+                ));
             }
-            tile(&mut c[0], tr("OUTIL"), &format!("T{cur_t}"), "", Color32::from_rgb(225, 135, 255), None, &lines);
-            let tfrac = if total > 0.0 && run { 1.0 - (remain / total) as f32 } else { 0.0 };
+            tile(
+                &mut c[0],
+                tr("OUTIL"),
+                &format!("T{cur_t}"),
+                "",
+                Color32::from_rgb(225, 135, 255),
+                None,
+                &lines,
+            );
+            let tfrac = if total > 0.0 && run {
+                1.0 - (remain / total) as f32
+            } else {
+                0.0
+            };
             tile(
                 &mut c[1],
                 tr("TEMPS"),
@@ -6458,7 +8704,16 @@ impl App {
                 &[
                     (t!("Écoulé {}", "Elapsed {}", fmt_secs(elapsed)), TEXT),
                     (t!("Total ≈ {}", "Total ≈ {}", fmt_secs(total)), DIM),
-                    (t!("Dernier cycle {}", "Last cycle {}", self.last_cycle.map(|d| fmt_secs(d.as_secs_f64())).unwrap_or_else(|| "—".into())), DIM),
+                    (
+                        t!(
+                            "Dernier cycle {}",
+                            "Last cycle {}",
+                            self.last_cycle
+                                .map(|d| fmt_secs(d.as_secs_f64()))
+                                .unwrap_or_else(|| "—".into())
+                        ),
+                        DIM,
+                    ),
                 ],
             );
         });
@@ -6516,9 +8771,12 @@ impl App {
             if resp.dragged_by(egui::PointerButton::Primary) {
                 let d = resp.drag_delta();
                 g.yaw += d.x * 0.01;
-                g.pitch = (g.pitch + d.y * 0.01).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+                g.pitch = (g.pitch + d.y * 0.01)
+                    .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
             }
-            if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
+            if resp.dragged_by(egui::PointerButton::Secondary)
+                || resp.dragged_by(egui::PointerButton::Middle)
+            {
                 g.pan += resp.drag_delta();
             }
         }
@@ -6541,11 +8799,24 @@ impl App {
         let (an, name) = if mdi {
             (self.mdi_an.as_ref().map(|x| &x.1), "MDI".to_string())
         } else {
-            (self.prog.as_ref().map(|p| &p.an), self.prog.as_ref().map_or(String::new(), |p| p.name.clone()))
+            (
+                self.prog.as_ref().map(|p| &p.an),
+                self.prog.as_ref().map_or(String::new(), |p| p.name.clone()),
+            )
         };
         let Some(an) = an.filter(|a| a.has_motion) else {
-            let t = if mdi { tr("Pas de mouvement dans le programme MDI") } else { tr("Aucun programme chargé") };
-            painter.text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(18.0), Color32::GRAY);
+            let t = if mdi {
+                tr("Pas de mouvement dans le programme MDI")
+            } else {
+                tr("Aucun programme chargé")
+            };
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                t,
+                FontId::proportional(18.0),
+                Color32::GRAY,
+            );
             return;
         };
         let (sy, cy) = g.yaw.sin_cos();
@@ -6569,8 +8840,15 @@ impl App {
         let env = self.env_work();
         // whole machine travel by default (toolpath at its real place), PART: toolpath only
         let fit: Vec<[f32; 3]> = match env.filter(|_| !g.part) {
-            Some((lo, hi)) => box_corners(lo, hi).into_iter().chain(corners.iter().copied()).collect(),
-            None => corners.iter().copied().chain(std::iter::once([0.0f32; 3])).collect(),
+            Some((lo, hi)) => box_corners(lo, hi)
+                .into_iter()
+                .chain(corners.iter().copied())
+                .collect(),
+            None => corners
+                .iter()
+                .copied()
+                .chain(std::iter::once([0.0f32; 3]))
+                .collect(),
         };
         let mut bx = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for c in &fit {
@@ -6584,7 +8862,10 @@ impl App {
         let center = rect.center() + g.pan;
         let to_s = |v: [f32; 3]| {
             let (x, y) = proj(v);
-            pos2(center.x + (x - mid.0) * scale, center.y - (y - mid.1) * scale)
+            pos2(
+                center.x + (x - mid.0) * scale,
+                center.y - (y - mid.1) * scale,
+            )
         };
         let painter = painter.with_clip_rect(rect.shrink(1.0));
 
@@ -6602,85 +8883,182 @@ impl App {
         let (env_lo, env_hi) = env.unwrap_or(([0.0; 3], [0.0; 3]));
         if has_env {
             let ec: Vec<[f32; 3]> = (0..8)
-                .map(|i| [if i & 1 == 0 { env_lo[0] } else { env_hi[0] }, if i & 2 == 0 { env_lo[1] } else { env_hi[1] }, if i & 4 == 0 { env_lo[2] } else { env_hi[2] }])
+                .map(|i| {
+                    [
+                        if i & 1 == 0 { env_lo[0] } else { env_hi[0] },
+                        if i & 2 == 0 { env_lo[1] } else { env_hi[1] },
+                        if i & 4 == 0 { env_lo[2] } else { env_hi[2] },
+                    ]
+                })
                 .collect();
             let st = Stroke::new(1.0_f32, theme::VANADIUM.gamma_multiply(0.55));
             for i in 0..8usize {
                 for b in [1usize, 2, 4] {
                     if i & b == 0 {
-                        painter.extend(egui::Shape::dashed_line(&[to_s(ec[i]), to_s(ec[i | b])], st, 6.0, 5.0));
+                        painter.extend(egui::Shape::dashed_line(
+                            &[to_s(ec[i]), to_s(ec[i | b])],
+                            st,
+                            6.0,
+                            5.0,
+                        ));
                     }
                 }
             }
         }
-        let outside = |v: [f32; 3]| has_env && (0..3).any(|k| v[k] < env_lo[k] - 0.01 || v[k] > env_hi[k] + 0.01);
+        let outside = |v: [f32; 3]| {
+            has_env && (0..3).any(|k| v[k] < env_lo[k] - 0.01 || v[k] > env_hi[k] + 0.01)
+        };
         // Axes at the work origin
-        let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(mx[2] - mn[2]).max(1.0) * 0.12;
+        let len = (mx[0] - mn[0])
+            .max(mx[1] - mn[1])
+            .max(mx[2] - mn[2])
+            .max(1.0)
+            * 0.12;
         let o = to_s([0.0; 3]);
         for k in 0..3 {
             let mut e = [0.0f32; 3];
             e[k] = len;
             let pe = to_s(e);
             painter.line_segment([o, pe], Stroke::new(2.0_f32, AXIS_COL[k]));
-            painter.text(pe, Align2::LEFT_BOTTOM, AXES[k], FontId::proportional(14.0), AXIS_COL[k]);
+            painter.text(
+                pe,
+                Align2::LEFT_BOTTOM,
+                AXES[k],
+                FontId::proportional(14.0),
+                AXIS_COL[k],
+            );
         }
         // Toolpath: done / current block / to do
         let mem_run = self.streaming && !self.mdi_running;
         let progress = !mdi && (mem_run || self.acked > 0);
-        let done = if mem_run { self.active_line() } else { self.acked } as u32;
+        let done = if mem_run {
+            self.active_line()
+        } else {
+            self.acked
+        } as u32;
         let cur_line = (mem_run && !mdi).then(|| self.active_line() as u32);
         for s in &an.segs {
             let (a, b) = (to_s(s.a), to_s(s.b));
             if Some(s.line) == cur_line {
-                painter.line_segment([a, b], Stroke::new(3.5_f32, Color32::from_rgb(255, 255, 255)));
+                painter.line_segment(
+                    [a, b],
+                    Stroke::new(3.5_f32, Color32::from_rgb(255, 255, 255)),
+                );
             } else if outside(s.a) || outside(s.b) {
                 // outside the machine travel
                 painter.line_segment([a, b], Stroke::new(2.0_f32, theme::ETAT_ALARME));
             } else if s.rapid {
-                painter.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)), 5.0, 4.0));
+                painter.extend(egui::Shape::dashed_line(
+                    &[a, b],
+                    Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)),
+                    5.0,
+                    4.0,
+                ));
             } else {
-                let col = if progress && s.line < done { Color32::from_rgb(60, 200, 90) } else { Color32::from_rgb(90, 170, 255) };
+                let col = if progress && s.line < done {
+                    Color32::from_rgb(60, 200, 90)
+                } else {
+                    Color32::from_rgb(90, 170, 255)
+                };
                 painter.line_segment([a, b], Stroke::new(1.5_f32, col));
             }
         }
         // drilled holes (#53): Ø of the first tool of the program, 3 mm if unknown
-        let hole_r = an.tools.first().and_then(|n| self.tools.iter().find(|t| t.num == *n)).map_or(1.5, |t| t.dia as f32 / 2.0).max(0.05);
-        let col = |h: &gcode::Hole| if progress && h.line < done { Color32::from_rgb(60, 200, 90) } else { Color32::from_rgb(90, 170, 255) };
+        let hole_r = an
+            .tools
+            .first()
+            .and_then(|n| self.tools.iter().find(|t| t.num == *n))
+            .map_or(1.5, |t| t.dia as f32 / 2.0)
+            .max(0.05);
+        let col = |h: &gcode::Hole| {
+            if progress && h.line < done {
+                Color32::from_rgb(60, 200, 90)
+            } else {
+                Color32::from_rgb(90, 170, 255)
+            }
+        };
         draw_holes(&painter, &gcode::holes(&an.segs), hole_r, &to_s, &col);
         // Tool: point + shank pointing up
         let wp = self.st.wpos.map(|v| v as f32);
         let t = to_s(wp);
         let top = to_s([wp[0], wp[1], wp[2] + len * 0.9]);
-        painter.line_segment([t, top], Stroke::new(4.0_f32, Color32::from_rgb(255, 90, 90).gamma_multiply(0.7)));
+        painter.line_segment(
+            [t, top],
+            Stroke::new(4.0_f32, Color32::from_rgb(255, 90, 90).gamma_multiply(0.7)),
+        );
         painter.circle_filled(t, 5.0, theme::ETAT_ALARME);
         painter.circle_stroke(t, 11.0, Stroke::new(1.5_f32, theme::ETAT_ALARME));
         let inch = self.settings.inch;
         if view == GView::Check {
-            painter.text(rect.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, tr("PARCOURS"), FontId::proportional(12.5), DIM);
-            painter.text(rect.right_bottom() + vec2(-12.0, -8.0), Align2::RIGHT_BOTTOM, tr("glisser : tourner · 2 doigts : zoom · double-toucher : recadrer"), FontId::proportional(11.5), DIM);
+            painter.text(
+                rect.left_top() + vec2(14.0, 9.0),
+                Align2::LEFT_TOP,
+                tr("PARCOURS"),
+                FontId::proportional(12.5),
+                DIM,
+            );
+            painter.text(
+                rect.right_bottom() + vec2(-12.0, -8.0),
+                Align2::RIGHT_BOTTOM,
+                tr("glisser : tourner · 2 doigts : zoom · double-toucher : recadrer"),
+                FontId::proportional(11.5),
+                DIM,
+            );
         } else {
             painter.text(
                 rect.left_top() + vec2(12.0, 10.0),
                 Align2::LEFT_TOP,
-                t!("{}   outil X{} Y{} Z{}", "{}   tool X{} Y{} Z{}", name, fmt_len(self.st.wpos[0], inch), fmt_len(self.st.wpos[1], inch), fmt_len(self.st.wpos[2], inch)),
+                t!(
+                    "{}   outil X{} Y{} Z{}",
+                    "{}   tool X{} Y{} Z{}",
+                    name,
+                    fmt_len(self.st.wpos[0], inch),
+                    fmt_len(self.st.wpos[1], inch),
+                    fmt_len(self.st.wpos[2], inch)
+                ),
                 FontId::monospace(14.0),
                 Color32::LIGHT_GRAY,
             );
         }
         // rotary axes: no real 5-axis kinematics yet; the values of the line, and a warning
         if !an.rot_at.is_empty() {
-            let line = if progress { done as usize } else if mdi { usize::MAX } else { self.restart_line };
+            let line = if progress {
+                done as usize
+            } else if mdi {
+                usize::MAX
+            } else {
+                self.restart_line
+            };
             let r = an.rot_of(line);
             let vals: Vec<String> = (0..3)
                 .filter(|k| an.rot_at.iter().any(|(_, v)| v[*k].is_some()))
-                .map(|k| format!("{} {}", LETTERS[3 + k], r[k].map_or("—".to_string(), |v| format!("{v:.3}°"))))
+                .map(|k| {
+                    format!(
+                        "{} {}",
+                        LETTERS[3 + k],
+                        r[k].map_or("—".to_string(), |v| format!("{v:.3}°"))
+                    )
+                })
                 .collect();
-            let line_txt = if line == usize::MAX { String::new() } else { t!("ligne {} : ", "line {}: ", line + 1) };
-            painter.text(rect.left_bottom() + vec2(12.0, -30.0), Align2::LEFT_BOTTOM, format!("{line_txt}{}", vals.join("   ")), FontId::monospace(14.0), AXIS_COL[3]);
+            let line_txt = if line == usize::MAX {
+                String::new()
+            } else {
+                t!("ligne {} : ", "line {}: ", line + 1)
+            };
+            painter.text(
+                rect.left_bottom() + vec2(12.0, -30.0),
+                Align2::LEFT_BOTTOM,
+                format!("{line_txt}{}", vals.join("   ")),
+                FontId::monospace(14.0),
+                AXIS_COL[3],
+            );
             painter.text(
                 rect.left_bottom() + vec2(12.0, -10.0),
                 Align2::LEFT_BOTTOM,
-                t!("⚠ aperçu 3D sans rotation : A B C ne sont pas dessinés", "⚠ 3D preview without rotation: A B C are not drawn"),
+                t!(
+                    "⚠ aperçu 3D sans rotation : A B C ne sont pas dessinés",
+                    "⚠ 3D preview without rotation: A B C are not drawn"
+                ),
                 FontId::proportional(13.0),
                 AMBER,
             );
@@ -6701,25 +9079,33 @@ impl App {
             ui.colored_label(Color32::WHITE, tr("— bloc en cours"));
             tc::dot(ui, theme::ETAT_ALARME);
             ui.colored_label(theme::ETAT_ALARME, tr("outil"));
-            ui.label(RichText::new(tr("· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer")).color(DIM));
+            ui.label(
+                RichText::new(tr(
+                    "· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer",
+                ))
+                .color(DIM),
+            );
         });
         let sz = ui.available_size();
         self.path_view(ui, sz, GView::Full);
     }
 
     fn screen_current(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        egui::ScrollArea::vertical().id_salt("current").auto_shrink([false; 2]).show(ui, |ui| {
-            // positions: distance to go, work and machine
-            tc::section(ui, "POSITION");
-            self.dtg_card(ui);
-            ui.add_space(6.0);
-            if self.prog.is_some() {
-                tc::section(ui, tr("BLOC EN COURS"));
-                self.mem_tiles(ui);
+        egui::ScrollArea::vertical()
+            .id_salt("current")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                // positions: distance to go, work and machine
+                tc::section(ui, "POSITION");
+                self.dtg_card(ui);
                 ui.add_space(6.0);
-            }
-            self.current_tables(ui, a);
-        });
+                if self.prog.is_some() {
+                    tc::section(ui, tr("BLOC EN COURS"));
+                    self.mem_tiles(ui);
+                    ui.add_space(6.0);
+                }
+                self.current_tables(ui, a);
+            });
     }
 
     fn current_tables(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
@@ -6727,21 +9113,27 @@ impl App {
         let total = self.prog.as_ref().map(|p| p.an.total).unwrap_or(0.0);
         let cur = self.active_line();
         let remain = match &self.prog {
-            Some(p) if self.streaming => (p.an.total - p.an.time_end.get(cur).copied().unwrap_or(0.0)).max(0.0),
+            Some(p) if self.streaming => {
+                (p.an.total - p.an.time_end.get(cur).copied().unwrap_or(0.0)).max(0.0)
+            }
             _ => total,
         };
         ui.columns(2, |cols| {
             tc::card(&mut cols[0], tr("CODES ACTIFS"), |ui| {
                 ui.set_min_width(ui.available_width());
-                egui::Grid::new("modal").striped(true).num_columns(3).spacing([14.0, 8.0]).show(ui, |ui| {
-                    for w in &self.modal.words {
-                        let (g, d) = protocol::describe(w);
-                        ui.label(RichText::new(g).color(DIM));
-                        ui.label(RichText::new(w).monospace().strong().size(17.0).color(CYAN));
-                        ui.label(d);
-                        ui.end_row();
-                    }
-                });
+                egui::Grid::new("modal")
+                    .striped(true)
+                    .num_columns(3)
+                    .spacing([14.0, 8.0])
+                    .show(ui, |ui| {
+                        for w in &self.modal.words {
+                            let (g, d) = protocol::describe(w);
+                            ui.label(RichText::new(g).color(DIM));
+                            ui.label(RichText::new(w).monospace().strong().size(17.0).color(CYAN));
+                            ui.label(d);
+                            ui.end_row();
+                        }
+                    });
                 if self.modal.words.is_empty() {
                     ui.label(tr("En attente de $G…"));
                 }
@@ -6750,67 +9142,102 @@ impl App {
             let ui = &mut cols[1];
             tc::card(ui, tr("MINUTERIES ET COMPTEURS"), |ui| {
                 ui.set_min_width(ui.available_width());
-                egui::Grid::new("timers").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                    ui.label(tr("Ce cycle"));
-                    ui.monospace(fmt_secs(self.cycle_t.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0)));
-                    ui.end_row();
-                    ui.label(tr("Dernier cycle"));
-                    ui.monospace(self.last_cycle.map(|d| fmt_secs(d.as_secs_f64())).unwrap_or_else(|| "—".into()));
-                    ui.end_row();
-                    ui.label(tr("Durée estimée du programme"));
-                    ui.monospace(fmt_secs(total));
-                    ui.end_row();
-                    ui.label(tr("Temps restant (estimé)"));
-                    let ov = self.st.ov[0].max(1);
-                    if ov == 100 {
-                        ui.monospace(fmt_secs(remain));
-                    } else {
-                        ui.monospace(t!("{}  (avance {ov} %)", "{}  (feed {ov} %)", fmt_secs(remain * 100.0 / ov as f64)));
-                    }
-                    ui.end_row();
-                    let sh = &mut self.shop;
-                    let prog = self.prog.as_ref().map(|p| p.name.clone());
-                    let rb = |ui: &mut egui::Ui, c: Counter, a: &mut Acts| {
-                        if tc::btn(ui, "RESET", vec2(90.0, 40.0), CARD_HI, true).clicked() {
-                            a.ui.push(UiAct::ResetParts(c));
+                egui::Grid::new("timers")
+                    .striped(true)
+                    .num_columns(2)
+                    .spacing([14.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(tr("Ce cycle"));
+                        ui.monospace(fmt_secs(
+                            self.cycle_t
+                                .map(|t| t.elapsed().as_secs_f64())
+                                .unwrap_or(0.0),
+                        ));
+                        ui.end_row();
+                        ui.label(tr("Dernier cycle"));
+                        ui.monospace(
+                            self.last_cycle
+                                .map(|d| fmt_secs(d.as_secs_f64()))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                        ui.end_row();
+                        ui.label(tr("Durée estimée du programme"));
+                        ui.monospace(fmt_secs(total));
+                        ui.end_row();
+                        ui.label(tr("Temps restant (estimé)"));
+                        let ov = self.st.ov[0].max(1);
+                        if ov == 100 {
+                            ui.monospace(fmt_secs(remain));
+                        } else {
+                            ui.monospace(t!(
+                                "{}  (avance {ov} %)",
+                                "{}  (feed {ov} %)",
+                                fmt_secs(remain * 100.0 / ov as f64)
+                            ));
                         }
-                    };
-                    ui.label(t!("Pièces : lot / objectif", "Parts: batch / goal"));
-                    ui.horizontal(|ui| {
-                        let col = if sh.goal_reached() { AMBER } else { TEXT };
-                        ui.monospace(RichText::new(if sh.goal > 0 { format!("{} / {}", sh.batch, sh.goal) } else { sh.batch.to_string() }).color(col));
-                        let mut g = sh.goal as f64;
-                        if tc::num_field(ui, &mut g, &NumSpec::new(&t!("Objectif du lot (0 = aucun)", "Batch goal (0 = none)"), 0).range(0.0, 100000.0).width(90.0)) {
-                            sh.goal = g.max(0.0) as u64;
-                            self.shop_dirty = true;
-                        }
-                        rb(ui, Counter::Batch, a);
-                    });
-                    ui.end_row();
-                    if let Some(n) = &prog {
-                        ui.label(t!("Pièces de ce programme (M30)", "Parts of this program (M30)"));
+                        ui.end_row();
+                        let sh = &mut self.shop;
+                        let prog = self.prog.as_ref().map(|p| p.name.clone());
+                        let rb = |ui: &mut egui::Ui, c: Counter, a: &mut Acts| {
+                            if tc::btn(ui, "RESET", vec2(90.0, 40.0), CARD_HI, true).clicked() {
+                                a.ui.push(UiAct::ResetParts(c));
+                            }
+                        };
+                        ui.label(t!("Pièces : lot / objectif", "Parts: batch / goal"));
                         ui.horizontal(|ui| {
-                            ui.monospace(sh.by_prog.get(n).copied().unwrap_or(0).to_string());
-                            rb(ui, Counter::Prog, a);
+                            let col = if sh.goal_reached() { AMBER } else { TEXT };
+                            ui.monospace(
+                                RichText::new(if sh.goal > 0 {
+                                    format!("{} / {}", sh.batch, sh.goal)
+                                } else {
+                                    sh.batch.to_string()
+                                })
+                                .color(col),
+                            );
+                            let mut g = sh.goal as f64;
+                            if tc::num_field(
+                                ui,
+                                &mut g,
+                                &NumSpec::new(
+                                    &t!("Objectif du lot (0 = aucun)", "Batch goal (0 = none)"),
+                                    0,
+                                )
+                                .range(0.0, 100000.0)
+                                .width(90.0),
+                            ) {
+                                sh.goal = g.max(0.0) as u64;
+                                self.shop_dirty = true;
+                            }
+                            rb(ui, Counter::Batch, a);
                         });
                         ui.end_row();
-                    }
-                    ui.label(t!("Pièces au total", "Total parts"));
-                    ui.horizontal(|ui| {
-                        ui.monospace(sh.parts.to_string());
-                        rb(ui, Counter::Total, a);
+                        if let Some(n) = &prog {
+                            ui.label(t!(
+                                "Pièces de ce programme (M30)",
+                                "Parts of this program (M30)"
+                            ));
+                            ui.horizontal(|ui| {
+                                ui.monospace(sh.by_prog.get(n).copied().unwrap_or(0).to_string());
+                                rb(ui, Counter::Prog, a);
+                            });
+                            ui.end_row();
+                        }
+                        ui.label(t!("Pièces au total", "Total parts"));
+                        ui.horizontal(|ui| {
+                            ui.monospace(sh.parts.to_string());
+                            rb(ui, Counter::Total, a);
+                        });
+                        ui.end_row();
+                        ui.label(t!("Broche (total)", "Spindle (total)"));
+                        ui.monospace(crate::shop::fmt_hours(sh.spindle_s));
+                        ui.end_row();
+                        ui.label(t!("Sous tension (connecté)", "Powered (connected)"));
+                        ui.monospace(crate::shop::fmt_hours(sh.power_s));
+                        ui.end_row();
+                        ui.label(t!("Usinage (total)", "Machining (total)"));
+                        ui.monospace(crate::shop::fmt_hours(sh.cut_s));
+                        ui.end_row();
                     });
-                    ui.end_row();
-                    ui.label(t!("Broche (total)", "Spindle (total)"));
-                    ui.monospace(crate::shop::fmt_hours(sh.spindle_s));
-                    ui.end_row();
-                    ui.label(t!("Sous tension (connecté)", "Powered (connected)"));
-                    ui.monospace(crate::shop::fmt_hours(sh.power_s));
-                    ui.end_row();
-                    ui.label(t!("Usinage (total)", "Machining (total)"));
-                    ui.monospace(crate::shop::fmt_hours(sh.cut_s));
-                    ui.end_row();
-                });
             });
             ui.add_space(6.0);
             let t = self.settings.current_tool;
@@ -6830,26 +9257,38 @@ impl App {
             };
             tc::card(ui, tr("OUTIL, BROCHE, ARROSAGE"), |ui| {
                 ui.set_min_width(ui.available_width());
-                egui::Grid::new("tool").striped(true).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                    ui.label(tr("Outil dans la broche"));
-                    ui.monospace(format!("T{t}"));
-                    ui.end_row();
-                    ui.label(tr("Longueur H (table)"));
-                    ui.monospace(self.tool_h(t).map(|h| fmt_len(h, inch)).unwrap_or_else(|| "—".into()));
-                    ui.end_row();
-                    ui.label(tr("TLO appliqué par GRBL"));
-                    ui.monospace(fmt_len(self.tlo, inch));
-                    ui.end_row();
-                    ui.label(tr("Broche"));
-                    ui.monospace(format!("{spin}  {:.0} tr/min", self.st.spindle));
-                    ui.end_row();
-                    ui.label(tr("Arrosage"));
-                    ui.monospace(cool);
-                    ui.end_row();
-                    ui.label(tr("Entrées actives (Pn)"));
-                    ui.monospace(if self.st.pins.is_empty() { tr("aucune").to_string() } else { self.st.pins.clone() });
-                    ui.end_row();
-                });
+                egui::Grid::new("tool")
+                    .striped(true)
+                    .num_columns(2)
+                    .spacing([14.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(tr("Outil dans la broche"));
+                        ui.monospace(format!("T{t}"));
+                        ui.end_row();
+                        ui.label(tr("Longueur H (table)"));
+                        ui.monospace(
+                            self.tool_h(t)
+                                .map(|h| fmt_len(h, inch))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                        ui.end_row();
+                        ui.label(tr("TLO appliqué par GRBL"));
+                        ui.monospace(fmt_len(self.tlo, inch));
+                        ui.end_row();
+                        ui.label(tr("Broche"));
+                        ui.monospace(format!("{spin}  {:.0} tr/min", self.st.spindle));
+                        ui.end_row();
+                        ui.label(tr("Arrosage"));
+                        ui.monospace(cool);
+                        ui.end_row();
+                        ui.label(tr("Entrées actives (Pn)"));
+                        ui.monospace(if self.st.pins.is_empty() {
+                            tr("aucune").to_string()
+                        } else {
+                            self.st.pins.clone()
+                        });
+                        ui.end_row();
+                    });
             });
         });
     }
@@ -7069,8 +9508,15 @@ impl App {
         );
         ui.horizontal(|ui| {
             match self.settings.z_ref {
-                Some(z) => ui.label(t!("Référence Z machine : {}", "Machine Z reference: {}", fmt_len(z, inch))),
-                None => ui.label(RichText::new(tr("Pas de référence : la prochaine MESURE la fixera.")).color(AMBER)),
+                Some(z) => ui.label(t!(
+                    "Référence Z machine : {}",
+                    "Machine Z reference: {}",
+                    fmt_len(z, inch)
+                )),
+                None => ui.label(
+                    RichText::new(tr("Pas de référence : la prochaine MESURE la fixera."))
+                        .color(AMBER),
+                ),
             };
             if tc::btn(ui, "RESET REFERENCE", vec2(260.0, 42.0), CARD_HI, true).clicked() {
                 a.ui.push(UiAct::ResetZref);
@@ -7168,7 +9614,9 @@ impl App {
     /// with a highlighted marker line where the block will go (#41). Arrows / click move it,
     /// ENTER accepts, ESC or RESET cancels.
     fn placing_view(&mut self, ui: &mut egui::Ui, a: &mut Acts, font: FontId) {
-        let Some((text, block)) = self.placing_preview() else { return };
+        let Some((text, block)) = self.placing_preview() else {
+            return;
+        };
         let at = block.start;
         banner_frame(ui, note_fill(NoteLevel::Warn), |ui| {
             ui.horizontal(|ui| {
@@ -7188,11 +9636,28 @@ impl App {
         let mut gut = egui::text::LayoutJob::default();
         for k in 0..n {
             let col = if block.contains(&k) { tc::LAMP } else { DIM };
-            let t = if k + 1 < n { format!("{:>5}\n", k + 1) } else { format!("{:>5}", k + 1) };
-            gut.append(&t, 0.0, egui::TextFormat { font_id: font.clone(), color: col, ..Default::default() });
+            let t = if k + 1 < n {
+                format!("{:>5}\n", k + 1)
+            } else {
+                format!("{:>5}", k + 1)
+            };
+            gut.append(
+                &t,
+                0.0,
+                egui::TextFormat {
+                    font_id: font.clone(),
+                    color: col,
+                    ..Default::default()
+                },
+            );
         }
         let mut job = tc::gcode_text_job(&text, font.clone());
-        mark_lines(&mut job, &text, &block.clone().collect(), note_fill(NoteLevel::Warn));
+        mark_lines(
+            &mut job,
+            &text,
+            &block.clone().collect(),
+            note_fill(NoteLevel::Warn),
+        );
         // the marker in plain white, not colored like G-code words
         for sec in &mut job.sections {
             if sec.format.background != Color32::TRANSPARENT {
@@ -7203,31 +9668,53 @@ impl App {
         let id = egui::Id::new("placing-at");
         let moved = ui.data(|d| d.get_temp::<usize>(id)) != Some(at);
         ui.data_mut(|d| d.insert_temp(id, at));
-        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(10.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::both().id_salt("placing-scroll").auto_shrink([false; 2]).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.label(gut);
-                    ui.add_space(12.0);
-                    let r = ui.add(egui::Label::new(job).sense(Sense::click()));
-                    if moved {
-                        let top = r.rect.top() + block.start as f32 * row_h;
-                        ui.scroll_to_rect(Rect::from_min_size(pos2(r.rect.left(), top), vec2(10.0, block.len() as f32 * row_h)), Some(egui::Align::Center));
-                    }
-                    if let Some(pos) = r.interact_pointer_pos().filter(|_| r.clicked()) {
-                        // line of the text without the block
-                        let k = ((pos.y - r.rect.top()) / row_h).floor().max(0.0) as usize;
-                        if !block.contains(&k) {
-                            a.ui.push(UiAct::PlaceAt(if k < block.start { k } else { k - block.len() }));
-                        }
-                    }
-                });
+        egui::Frame::none()
+            .fill(FIELD)
+            .rounding(10.0)
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::both()
+                    .id_salt("placing-scroll")
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.label(gut);
+                            ui.add_space(12.0);
+                            let r = ui.add(egui::Label::new(job).sense(Sense::click()));
+                            if moved {
+                                let top = r.rect.top() + block.start as f32 * row_h;
+                                ui.scroll_to_rect(
+                                    Rect::from_min_size(
+                                        pos2(r.rect.left(), top),
+                                        vec2(10.0, block.len() as f32 * row_h),
+                                    ),
+                                    Some(egui::Align::Center),
+                                );
+                            }
+                            if let Some(pos) = r.interact_pointer_pos().filter(|_| r.clicked()) {
+                                // line of the text without the block
+                                let k = ((pos.y - r.rect.top()) / row_h).floor().max(0.0) as usize;
+                                if !block.contains(&k) {
+                                    a.ui.push(UiAct::PlaceAt(if k < block.start {
+                                        k
+                                    } else {
+                                        k - block.len()
+                                    }));
+                                }
+                            }
+                        });
+                    });
             });
-        });
     }
 
     fn screen_edit(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        if self.placing.as_ref().is_some_and(|p| p.target == PlaceIn::Edit) {
+        if self
+            .placing
+            .as_ref()
+            .is_some_and(|p| p.target == PlaceIn::Edit)
+        {
             self.placing_view(ui, a, FontId::monospace(16.0));
             return;
         }
@@ -7245,11 +9732,22 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             let sz = vec2(118.0, 44.0);
             // programs only come in through LIST PROG (NEW, IMPORT, LOAD)
-            if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, true).on_hover_text(t!("Nouveau programme, importer ou ouvrir : dans LIST PROG", "New program, import or open: in LIST PROG")).clicked() {
+            if tc::btn(ui, "📂 LIST PROG", vec2(140.0, 44.0), tc::ACCENT_BG, true)
+                .on_hover_text(t!(
+                    "Nouveau programme, importer ou ouvrir : dans LIST PROG",
+                    "New program, import or open: in LIST PROG"
+                ))
+                .clicked()
+            {
                 a.ui.push(UiAct::GotoListProg);
             }
             let save_fill = if e.dirty { GREEN } else { CARD_HI };
-            if tc::btn(ui, "SAVE", vec2(136.0, 44.0), save_fill, can).on_hover_text(tr("Écrit le programme dans son fichier (MEMORY a déjà les modifications)")).clicked() {
+            if tc::btn(ui, "SAVE", vec2(136.0, 44.0), save_fill, can)
+                .on_hover_text(tr(
+                    "Écrit le programme dans son fichier (MEMORY a déjà les modifications)",
+                ))
+                .clicked()
+            {
                 a.ui.push(UiAct::EditSave);
             }
             if tc::btn(ui, "SAVE AS…", vec2(136.0, 44.0), CARD_HI, can).clicked() {
@@ -7263,17 +9761,35 @@ impl App {
                 e.redo();
             }
             vsep(ui, 44.0);
-            if tc::btn(ui, "✔ CHECK", vec2(130.0, 44.0), tc::ACCENT_BG, true).on_hover_text(tr("Signale ce que GRBL ne supporte pas")).clicked() {
+            if tc::btn(ui, "✔ CHECK", vec2(130.0, 44.0), tc::ACCENT_BG, true)
+                .on_hover_text(tr("Signale ce que GRBL ne supporte pas"))
+                .clicked()
+            {
                 let lines: Vec<String> = e.text.split('\n').map(|l| l.to_string()).collect();
                 let v = App::edit_check(&caps, &lines);
-                e.status = if v.is_empty() { tr("Vérification : aucun problème pour GRBL").into() } else { t!("Vérification : {} remarque(s)", "Check: {} remark(s)", v.len()) };
+                e.status = if v.is_empty() {
+                    tr("Vérification : aucun problème pour GRBL").into()
+                } else {
+                    t!(
+                        "Vérification : {} remarque(s)",
+                        "Check: {} remark(s)",
+                        v.len()
+                    )
+                };
                 e.issues = Some(v);
             }
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let field = |ui: &mut egui::Ui, v: &mut String, hint: &str| {
-                ui.add(egui::TextEdit::singleline(v).hint_text(hint).font(FontId::monospace(16.0)).min_size(vec2(0.0, 40.0)).vertical_align(egui::Align::Center).desired_width(170.0))
+                ui.add(
+                    egui::TextEdit::singleline(v)
+                        .hint_text(hint)
+                        .font(FontId::monospace(16.0))
+                        .min_size(vec2(0.0, 40.0))
+                        .vertical_align(egui::Align::Center)
+                        .desired_width(170.0),
+                )
             };
             let r = field(ui, &mut e.find, tr("Chercher (M01, T6…)"));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -7281,29 +9797,67 @@ impl App {
             }
             // ↓ next, ↑ previous, the field keeps the keyboard (#54)
             if r.has_focus() {
-                let (dn, up) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)));
+                let (dn, up) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                    )
+                });
                 if dn || up {
-                    if dn { e.find_next() } else { e.find_prev() };
+                    if dn {
+                        e.find_next()
+                    } else {
+                        e.find_prev()
+                    };
                     e.keep_focus = true;
                 }
             }
-            if tc::btn(ui, "PREV", vec2(80.0, 40.0), CARD_HI, !e.find.is_empty()).on_hover_text(tr("Précédent (↑ dans le champ)")).clicked() {
+            if tc::btn(ui, "PREV", vec2(80.0, 40.0), CARD_HI, !e.find.is_empty())
+                .on_hover_text(tr("Précédent (↑ dans le champ)"))
+                .clicked()
+            {
                 e.find_prev();
             }
-            if tc::btn(ui, "NEXT", vec2(80.0, 40.0), CARD_HI, !e.find.is_empty()).on_hover_text(tr("Suivant (↓ dans le champ)")).clicked() {
+            if tc::btn(ui, "NEXT", vec2(80.0, 40.0), CARD_HI, !e.find.is_empty())
+                .on_hover_text(tr("Suivant (↓ dans le champ)"))
+                .clicked()
+            {
                 e.find_next();
             }
             field(ui, &mut e.repl, tr("Remplacer par"));
-            if tc::btn(ui, "REPLACE", vec2(116.0, 40.0), CARD_HI, can && !e.find.is_empty()).clicked() {
+            if tc::btn(
+                ui,
+                "REPLACE",
+                vec2(116.0, 40.0),
+                CARD_HI,
+                can && !e.find.is_empty(),
+            )
+            .clicked()
+            {
                 e.replace_one();
             }
-            if tc::btn(ui, "ALL", vec2(70.0, 40.0), CARD_HI, can && !e.find.is_empty()).on_hover_text(tr("Tout remplacer")).clicked() {
+            if tc::btn(
+                ui,
+                "ALL",
+                vec2(70.0, 40.0),
+                CARD_HI,
+                can && !e.find.is_empty(),
+            )
+            .on_hover_text(tr("Tout remplacer"))
+            .clicked()
+            {
                 e.replace_all();
             }
             vsep(ui, 40.0);
             let nlines = e.text.split('\n').count();
             ui.label(tr("Ligne N"));
-            tc::int_field(ui, &mut e.goto, &NumSpec::new(tr("Aller à la ligne"), 0).range(1.0, nlines.max(1) as f64).width(84.0));
+            tc::int_field(
+                ui,
+                &mut e.goto,
+                &NumSpec::new(tr("Aller à la ligne"), 0)
+                    .range(1.0, nlines.max(1) as f64)
+                    .width(84.0),
+            );
             if tc::btn(ui, "GO", vec2(80.0, 40.0), CARD_HI, true).clicked() {
                 e.goto_line(e.goto.max(1) as usize - 1);
             }
@@ -7346,7 +9900,11 @@ impl App {
             tc::card(ui, "", |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(head(&t!("ÉMULATION — ligne {}", "EMULATION — line {}", n + 1)));
+                    ui.label(head(&t!(
+                        "ÉMULATION — ligne {}",
+                        "EMULATION — line {}",
+                        n + 1
+                    )));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tc::btn(ui, "CLOSE", vec2(80.0, 32.0), CARD_HI, true).clicked() {
                             close_emu = true;
@@ -7355,37 +9913,72 @@ impl App {
                 });
                 match r {
                     Err(p) => {
-                        ui.label(RichText::new(&p.reason).strong().color(Color32::from_rgb(255, 95, 95)));
+                        ui.label(
+                            RichText::new(&p.reason)
+                                .strong()
+                                .color(Color32::from_rgb(255, 95, 95)),
+                        );
                     }
                     Ok(x) if x.lines.is_empty() => {
-                        ui.label(RichText::new(t!("Rien n'est envoyé (ligne vide ou commentaire).", "Nothing is sent (empty line or comment).")).color(DIM));
+                        ui.label(
+                            RichText::new(t!(
+                                "Rien n'est envoyé (ligne vide ou commentaire).",
+                                "Nothing is sent (empty line or comment)."
+                            ))
+                            .color(DIM),
+                        );
                     }
                     Ok(x) => {
                         let mode = match x.mode {
-                            Mode::Native => t!("natif : exécuté par le contrôleur", "native: executed by the controller"),
-                            Mode::Emulated => t!("émulé : {} ligne(s) envoyée(s)", "emulated: {} line(s) sent", x.lines.len()),
+                            Mode::Native => t!(
+                                "natif : exécuté par le contrôleur",
+                                "native: executed by the controller"
+                            ),
+                            Mode::Emulated => t!(
+                                "émulé : {} ligne(s) envoyée(s)",
+                                "emulated: {} line(s) sent",
+                                x.lines.len()
+                            ),
                         };
-                        let d = if x.description.is_empty() { String::new() } else { format!("{}  ·  ", x.description) };
+                        let d = if x.description.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}  ·  ", x.description)
+                        };
                         ui.label(RichText::new(format!("{d}{mode}")).color(CYAN));
-                        egui::ScrollArea::vertical().id_salt("emu-lines").max_height(120.0).show(ui, |ui| {
-                            for (i, l) in x.lines.iter().enumerate() {
-                                ui.label(RichText::new(format!("{:>4}  {l}", i + 1)).monospace().color(TEXT));
-                            }
-                        });
+                        egui::ScrollArea::vertical()
+                            .id_salt("emu-lines")
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                for (i, l) in x.lines.iter().enumerate() {
+                                    ui.label(
+                                        RichText::new(format!("{:>4}  {l}", i + 1))
+                                            .monospace()
+                                            .color(TEXT),
+                                    );
+                                }
+                            });
                     }
                 }
             });
         }
 
         // --- Text area with line numbers
-        let issues_h = if e.issues.as_ref().is_some_and(|v| !v.is_empty()) { 170.0 } else { 0.0 };
+        let issues_h = if e.issues.as_ref().is_some_and(|v| !v.is_empty()) {
+            170.0
+        } else {
+            0.0
+        };
         let ed_h = (ui.available_height() - issues_h).max(120.0);
         let font = FontId::monospace(16.0);
         let row_h = ui.fonts(|f| f.row_height(&font));
         let id = egui::Id::new("edit-text");
         if let Some((s0, s1)) = e.pending_sel.take() {
             if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
-                let cr = egui::text::CCursorRange::two(egui::text::CCursor::new(s0), egui::text::CCursor::new(s1));
+                let cr = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(s0),
+                    egui::text::CCursor::new(s1),
+                );
                 st.cursor.set_char_range(Some(cr));
                 st.store(ui.ctx(), id);
             }
@@ -7406,60 +9999,84 @@ impl App {
             }
         }
         let hit = e.hit;
-        let mut sa = egui::ScrollArea::both().id_salt("edit-scroll").auto_shrink([false; 2]);
+        let mut sa = egui::ScrollArea::both()
+            .id_salt("edit-scroll")
+            .auto_shrink([false; 2]);
         if let Some(l) = e.scroll_to.take() {
             sa = sa.vertical_scroll_offset((l as f32 - 5.0).max(0.0) * row_h);
         }
         let margin_y = 6.0;
         let mut out_cursor = None;
         let mut typed = false;
-        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(4.0).show(ui, |ui| {
-            ui.set_height(ed_h - 10.0);
-            ui.set_width(ui.available_width());
-            sa.show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    // Line numbers (red = error, yellow = warning, blue = info)
-                    let mut gut = egui::text::LayoutJob::default();
-                    for n in 0..nlines {
-                        let col = match marks.get(&n) {
-                            Some(gcode::Level::Error) => Color32::from_rgb(255, 95, 95),
-                            Some(gcode::Level::Warn) => tc::LAMP,
-                            Some(gcode::Level::Info) => CYAN,
-                            None => DIM,
-                        };
-                        let t = if n + 1 < nlines { format!("{:>5}\n", n + 1) } else { format!("{:>5}", n + 1) };
-                        gut.append(&t, 0.0, egui::TextFormat { font_id: font.clone(), color: col, ..Default::default() });
-                    }
-                    ui.vertical(|ui| {
-                        ui.add_space(margin_y);
-                        ui.label(gut);
-                    });
-                    ui.add_space(6.0);
-                    let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| {
-                        let mut job = tc::gcode_text_job(text, font.clone());
-                        mark_lines(&mut job, text, &bad, Color32::from_rgb(105, 22, 22));
-                        if let Some(h) = hit {
-                            mark_lines(&mut job, text, &HashSet::from([h]), Color32::from_rgb(78, 60, 16));
+        egui::Frame::none()
+            .fill(FIELD)
+            .rounding(10.0)
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .inner_margin(4.0)
+            .show(ui, |ui| {
+                ui.set_height(ed_h - 10.0);
+                ui.set_width(ui.available_width());
+                sa.show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        // Line numbers (red = error, yellow = warning, blue = info)
+                        let mut gut = egui::text::LayoutJob::default();
+                        for n in 0..nlines {
+                            let col = match marks.get(&n) {
+                                Some(gcode::Level::Error) => Color32::from_rgb(255, 95, 95),
+                                Some(gcode::Level::Warn) => tc::LAMP,
+                                Some(gcode::Level::Info) => CYAN,
+                                None => DIM,
+                            };
+                            let t = if n + 1 < nlines {
+                                format!("{:>5}\n", n + 1)
+                            } else {
+                                format!("{:>5}", n + 1)
+                            };
+                            gut.append(
+                                &t,
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: font.clone(),
+                                    color: col,
+                                    ..Default::default()
+                                },
+                            );
                         }
-                        ui.fonts(|f| f.layout_job(job))
-                    };
-                    let out = egui::TextEdit::multiline(&mut e.text)
-                        .id(id)
-                        .code_editor()
-                        .frame(false)
-                        .interactive(can)
-                        .margin(egui::Margin::symmetric(6.0, margin_y))
-                        .desired_rows(1)
-                        .desired_width((ui.available_width() - 8.0).max(200.0))
-                        .min_size(vec2(0.0, ed_h - 24.0))
-                        .layouter(&mut layouter)
-                        .show(ui);
-                    typed = out.response.changed();
-                    out_cursor = out.cursor_range;
+                        ui.vertical(|ui| {
+                            ui.add_space(margin_y);
+                            ui.label(gut);
+                        });
+                        ui.add_space(6.0);
+                        let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| {
+                            let mut job = tc::gcode_text_job(text, font.clone());
+                            mark_lines(&mut job, text, &bad, Color32::from_rgb(105, 22, 22));
+                            if let Some(h) = hit {
+                                mark_lines(
+                                    &mut job,
+                                    text,
+                                    &HashSet::from([h]),
+                                    Color32::from_rgb(78, 60, 16),
+                                );
+                            }
+                            ui.fonts(|f| f.layout_job(job))
+                        };
+                        let out = egui::TextEdit::multiline(&mut e.text)
+                            .id(id)
+                            .code_editor()
+                            .frame(false)
+                            .interactive(can)
+                            .margin(egui::Margin::symmetric(6.0, margin_y))
+                            .desired_rows(1)
+                            .desired_width((ui.available_width() - 8.0).max(200.0))
+                            .min_size(vec2(0.0, ed_h - 24.0))
+                            .layouter(&mut layouter)
+                            .show(ui);
+                        typed = out.response.changed();
+                        out_cursor = out.cursor_range;
+                    });
                 });
             });
-        });
         if let Some(cr) = out_cursor {
             let (p0, p1) = (cr.primary.ccursor.index, cr.secondary.ccursor.index);
             e.cursor = (p0.min(p1), p0.max(p1));
@@ -7478,19 +10095,34 @@ impl App {
                     gcode::Level::Info => (c.0, c.1, c.2 + 1),
                 });
                 ui.label(RichText::new(t!("VÉRIFIER : {ne} erreur(s) · {nw} avertissement(s) · {ni} info(s) — toucher une ligne pour y aller", "CHECK: {ne} error(s) · {nw} warning(s) · {ni} info — tap a line to go there")).strong().color(DIM));
-                egui::ScrollArea::vertical().id_salt("edit-issues").max_height(issues_h - 30.0).auto_shrink([false; 2]).show(ui, |ui| {
-                    for i in v {
-                        let (tag, col) = match i.level {
-                            gcode::Level::Error => (tr("ERREUR"), Color32::from_rgb(255, 95, 95)),
-                            gcode::Level::Warn => (tr("ATTENTION"), tc::LAMP),
-                            gcode::Level::Info => ("INFO", CYAN),
-                        };
-                        let r = ui.add(egui::SelectableLabel::new(false, RichText::new(format!("{tag:<9}  ligne {:<5}  {}", i.line + 1, i.msg)).monospace().color(col)));
-                        if r.clicked() {
-                            goto = Some(i.line);
+                egui::ScrollArea::vertical()
+                    .id_salt("edit-issues")
+                    .max_height(issues_h - 30.0)
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        for i in v {
+                            let (tag, col) = match i.level {
+                                gcode::Level::Error => {
+                                    (tr("ERREUR"), Color32::from_rgb(255, 95, 95))
+                                }
+                                gcode::Level::Warn => (tr("ATTENTION"), tc::LAMP),
+                                gcode::Level::Info => ("INFO", CYAN),
+                            };
+                            let r = ui.add(egui::SelectableLabel::new(
+                                false,
+                                RichText::new(format!(
+                                    "{tag:<9}  ligne {:<5}  {}",
+                                    i.line + 1,
+                                    i.msg
+                                ))
+                                .monospace()
+                                .color(col),
+                            ));
+                            if r.clicked() {
+                                goto = Some(i.line);
+                            }
                         }
-                    }
-                });
+                    });
                 if let Some(l) = goto {
                     e.goto_line(l);
                 }
@@ -7506,8 +10138,20 @@ impl App {
             ui.label(RichText::new("VPS").size(22.0).strong().color(ACCENT));
             ui.label(RichText::new("Visual Programming System").color(DIM));
             ui.add_space(16.0);
-            tc::choice(ui, &mut self.vps_tab, VpsTab::Probe, "a) PROBING", vec2(170.0, 44.0));
-            tc::choice(ui, &mut self.vps_tab, VpsTab::Paths, "b) TOOLPATHS", vec2(170.0, 44.0));
+            tc::choice(
+                ui,
+                &mut self.vps_tab,
+                VpsTab::Probe,
+                "a) PROBING",
+                vec2(170.0, 44.0),
+            );
+            tc::choice(
+                ui,
+                &mut self.vps_tab,
+                VpsTab::Paths,
+                "b) TOOLPATHS",
+                vec2(170.0, 44.0),
+            );
         });
         ui.separator();
         match self.vps_tab {
@@ -7635,7 +10279,13 @@ impl App {
         ui.horizontal(|ui| {
             tc::section(ui, &t!("ENTRETIEN", "MAINTENANCE"));
             if tc::btn(ui, "+ ADD", vec2(120.0, 44.0), tc::ACCENT_BG, true).clicked() {
-                self.shop.maint.push(Maint { name: t!("Nouvel entretien", "New maintenance"), basis: Basis::CutHours, interval: 10.0, instructions: String::new(), last: self.shop.cut_s });
+                self.shop.maint.push(Maint {
+                    name: t!("Nouvel entretien", "New maintenance"),
+                    basis: Basis::CutHours,
+                    interval: 10.0,
+                    instructions: String::new(),
+                    last: self.shop.cut_s,
+                });
                 self.shop_dirty = true;
             }
         });
@@ -7648,49 +10298,114 @@ impl App {
         let mut done: Option<usize> = None;
         let mut remove: Option<usize> = None;
         let shop = self.shop.clone();
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            for i in 0..self.shop.maint.len() {
-                let level = shop.maint_level(&shop.maint[i], now);
-                let m = &mut self.shop.maint[i];
-                tc::card(ui, "", |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if ui.add_sized(vec2(260.0, 40.0), egui::TextEdit::singleline(&mut m.name).font(FontId::proportional(17.0)).vertical_align(egui::Align::Center)).changed() {
-                            self.shop_dirty = true;
-                        }
-                        ui.label(t!("tous les", "every"));
-                        if tc::num_field(ui, &mut m.interval, &NumSpec::new(&t!("Intervalle", "Interval"), 1).range(0.1, 100000.0).width(90.0)) {
-                            self.shop_dirty = true;
-                        }
-                        egui::ComboBox::from_id_salt(("maint-basis", i)).width(190.0).selected_text(RichText::new(m.basis.label()).size(16.0)).show_ui(ui, |ui| {
-                            for b in Basis::ALL {
-                                if ui.selectable_value(&mut m.basis, b, RichText::new(b.label()).size(17.0)).changed() {
-                                    // new basis: its counter starts from now
-                                    done = Some(i);
-                                }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                for i in 0..self.shop.maint.len() {
+                    let level = shop.maint_level(&shop.maint[i], now);
+                    let m = &mut self.shop.maint[i];
+                    tc::card(ui, "", |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_sized(
+                                    vec2(260.0, 40.0),
+                                    egui::TextEdit::singleline(&mut m.name)
+                                        .font(FontId::proportional(17.0))
+                                        .vertical_align(egui::Align::Center),
+                                )
+                                .changed()
+                            {
+                                self.shop_dirty = true;
+                            }
+                            ui.label(t!("tous les", "every"));
+                            if tc::num_field(
+                                ui,
+                                &mut m.interval,
+                                &NumSpec::new(&t!("Intervalle", "Interval"), 1)
+                                    .range(0.1, 100000.0)
+                                    .width(90.0),
+                            ) {
+                                self.shop_dirty = true;
+                            }
+                            egui::ComboBox::from_id_salt(("maint-basis", i))
+                                .width(190.0)
+                                .selected_text(RichText::new(m.basis.label()).size(16.0))
+                                .show_ui(ui, |ui| {
+                                    for b in Basis::ALL {
+                                        if ui
+                                            .selectable_value(
+                                                &mut m.basis,
+                                                b,
+                                                RichText::new(b.label()).size(17.0),
+                                            )
+                                            .changed()
+                                        {
+                                            // new basis: its counter starts from now
+                                            done = Some(i);
+                                        }
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            let col = if level >= 1.0 {
+                                Color32::from_rgb(230, 80, 60)
+                            } else if level >= 0.9 {
+                                AMBER
+                            } else {
+                                Color32::from_rgb(60, 170, 90)
+                            };
+                            ui.allocate_ui(vec2(260.0, 20.0), |ui| {
+                                tc::bar(ui, level.min(1.0) as f32, 14.0, col)
+                            });
+                            ui.label(
+                                RichText::new(if level >= 1.0 {
+                                    t!("DÛ ({:.0} %)", "DUE ({:.0} %)", level * 100.0)
+                                } else {
+                                    format!("{:.0} %", level * 100.0)
+                                })
+                                .strong()
+                                .color(col),
+                            );
+                            if tc::btn(
+                                ui,
+                                "DONE",
+                                vec2(110.0, 44.0),
+                                if level >= 1.0 { GREEN } else { CARD_HI },
+                                true,
+                            )
+                            .clicked()
+                            {
+                                done = Some(i);
+                            }
+                            if tc::btn(
+                                ui,
+                                "🗑",
+                                vec2(48.0, 44.0),
+                                Color32::from_rgb(90, 40, 40),
+                                true,
+                            )
+                            .on_hover_text(tr("Supprimer"))
+                            .clicked()
+                            {
+                                remove = Some(i);
                             }
                         });
-                    });
-                    ui.horizontal(|ui| {
-                        let col = if level >= 1.0 { Color32::from_rgb(230, 80, 60) } else if level >= 0.9 { AMBER } else { Color32::from_rgb(60, 170, 90) };
-                        ui.allocate_ui(vec2(260.0, 20.0), |ui| tc::bar(ui, level.min(1.0) as f32, 14.0, col));
-                        ui.label(RichText::new(if level >= 1.0 { t!("DÛ ({:.0} %)", "DUE ({:.0} %)", level * 100.0) } else { format!("{:.0} %", level * 100.0) }).strong().color(col));
-                        if tc::btn(ui, "DONE", vec2(110.0, 44.0), if level >= 1.0 { GREEN } else { CARD_HI }, true).clicked() {
-                            done = Some(i);
+                        if ui
+                            .add(
+                                egui::TextEdit::multiline(&mut m.instructions)
+                                    .hint_text(t!("Instructions", "Instructions"))
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY)
+                                    .font(FontId::proportional(15.0)),
+                            )
+                            .changed()
+                        {
+                            self.shop_dirty = true;
                         }
-                        if tc::btn(ui, "🗑", vec2(48.0, 44.0), Color32::from_rgb(90, 40, 40), true).on_hover_text(tr("Supprimer")).clicked() {
-                            remove = Some(i);
-                        }
                     });
-                    if ui
-                        .add(egui::TextEdit::multiline(&mut m.instructions).hint_text(t!("Instructions", "Instructions")).desired_rows(2).desired_width(f32::INFINITY).font(FontId::proportional(15.0)))
-                        .changed()
-                    {
-                        self.shop_dirty = true;
-                    }
-                });
-            }
-        });
+                }
+            });
         if let Some(i) = done {
             a.ui.push(UiAct::MaintDone(i));
         }
@@ -7705,17 +10420,51 @@ impl App {
     fn screen_alarms(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         ui.horizontal(|ui| {
             tc::section(ui, tr("ALARMES ET MESSAGES"));
-            if tc::btn(ui, "EXPORT CSV", vec2(160.0, 46.0), tc::ACCENT_BG, !self.history.is_empty()).clicked() {
+            if tc::btn(
+                ui,
+                "EXPORT CSV",
+                vec2(160.0, 46.0),
+                tc::ACCENT_BG,
+                !self.history.is_empty(),
+            )
+            .clicked()
+            {
                 a.ui.push(UiAct::ExportHistory);
             }
-            if tc::btn(ui, "CLEAR HISTORY", vec2(200.0, 46.0), CARD_HI, !self.history.is_empty()).clicked() {
+            if tc::btn(
+                ui,
+                "CLEAR HISTORY",
+                vec2(200.0, 46.0),
+                CARD_HI,
+                !self.history.is_empty(),
+            )
+            .clicked()
+            {
                 a.ui.push(UiAct::ClearHistory);
             }
-            ui.label(RichText::new(t!("{} / {} entrées", "{} / {} entries", self.history.len(), crate::shop::HIST_MAX)).color(DIM));
+            ui.label(
+                RichText::new(t!(
+                    "{} / {} entrées",
+                    "{} / {} entries",
+                    self.history.len(),
+                    crate::shop::HIST_MAX
+                ))
+                .color(DIM),
+            );
         });
         if let Some(n) = self.alarm {
-            ui.label(RichText::new(t!("Alarme active : ALARM:{n}, {}", "Active alarm: ALARM:{n}, {}", protocol::alarm_text(n))).strong().color(Color32::from_rgb(255, 90, 90)));
-            ui.label(tr("Pour repartir : $X (déverrouiller) ou ZERO RETURN ($H) si la position est perdue."));
+            ui.label(
+                RichText::new(t!(
+                    "Alarme active : ALARM:{n}, {}",
+                    "Active alarm: ALARM:{n}, {}",
+                    protocol::alarm_text(n)
+                ))
+                .strong()
+                .color(Color32::from_rgb(255, 90, 90)),
+            );
+            ui.label(tr(
+                "Pour repartir : $X (déverrouiller) ou ZERO RETURN ($H) si la position est perdue.",
+            ));
         }
         if !self.lp.msg.is_empty() {
             ui.label(RichText::new(&self.lp.msg).color(DIM));
@@ -7736,8 +10485,20 @@ impl App {
             for (k, label) in kinds {
                 tc::choice(ui, &mut self.hist_filter, k, &label, vec2(128.0, 44.0));
             }
-            tc::choice(ui, &mut self.hist_old_first, false, &t!("RÉCENT ↓", "NEWEST ↓"), vec2(130.0, 44.0));
-            tc::choice(ui, &mut self.hist_old_first, true, &t!("ANCIEN ↓", "OLDEST ↓"), vec2(130.0, 44.0));
+            tc::choice(
+                ui,
+                &mut self.hist_old_first,
+                false,
+                &t!("RÉCENT ↓", "NEWEST ↓"),
+                vec2(130.0, 44.0),
+            );
+            tc::choice(
+                ui,
+                &mut self.hist_old_first,
+                true,
+                &t!("ANCIEN ↓", "OLDEST ↓"),
+                vec2(130.0, 44.0),
+            );
         });
         let main = ["ALARME", "ERREUR", "ARRÊT", "PROGRAMME", "OUTIL", "PAUSE"];
         let keep = |k: &str, f: Option<&str>| match f {
@@ -7745,7 +10506,9 @@ impl App {
             Some("*") => !main.contains(&k),
             Some(f) => k == f,
         };
-        let mut idx: Vec<usize> = (0..self.history.len()).filter(|&i| keep(&self.history[i].kind, self.hist_filter)).collect();
+        let mut idx: Vec<usize> = (0..self.history.len())
+            .filter(|&i| keep(&self.history[i].kind, self.hist_filter))
+            .collect();
         if !self.hist_old_first {
             idx.reverse();
         }
@@ -7754,7 +10517,20 @@ impl App {
             tc::card(ui, "", |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{}  ·  {}  {}", h.date, tr(&h.kind), if h.code > 0 { h.code.to_string() } else { String::new() })).strong().size(17.0));
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  ·  {}  {}",
+                            h.date,
+                            tr(&h.kind),
+                            if h.code > 0 {
+                                h.code.to_string()
+                            } else {
+                                String::new()
+                            }
+                        ))
+                        .strong()
+                        .size(17.0),
+                    );
                     if tc::btn(ui, "✕", vec2(46.0, 40.0), CARD_HI, true).clicked() {
                         self.hist_sel = None;
                     }
@@ -7769,39 +10545,64 @@ impl App {
                 if let Some(w) = why {
                     ui.label(RichText::new(w).color(CYAN));
                 }
-                let line = h.line.map(|l| t!(", ligne {l}", ", line {l}")).unwrap_or_default();
+                let line = h
+                    .line
+                    .map(|l| t!(", ligne {l}", ", line {l}"))
+                    .unwrap_or_default();
                 if !h.prog.is_empty() {
                     ui.label(t!("Programme : {}{line}", "Program: {}{line}", h.prog));
                 }
-                ui.monospace(t!("Position machine : X {:.3}  Y {:.3}  Z {:.3}", "Machine position: X {:.3}  Y {:.3}  Z {:.3}", h.mpos[0], h.mpos[1], h.mpos[2]));
+                ui.monospace(t!(
+                    "Position machine : X {:.3}  Y {:.3}  Z {:.3}",
+                    "Machine position: X {:.3}  Y {:.3}  Z {:.3}",
+                    h.mpos[0],
+                    h.mpos[1],
+                    h.mpos[2]
+                ));
             });
         }
         ui.separator();
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            if idx.is_empty() {
-                ui.label(tr("Aucune alarme."));
-            }
-            for i in idx {
-                let h = &self.history[i];
-                let col = match h.kind.as_str() {
-                    "ALARME" | "ARRÊT" | "PORTE" => Color32::from_rgb(255, 90, 90),
-                    "ERREUR" | "PROGRAMME" | "ROUTINE" | "SYSTÈME" | "MDI" | "OUTIL" => AMBER,
-                    "MESURE" => Color32::from_rgb(120, 220, 120),
-                    _ => Color32::LIGHT_GRAY,
-                };
-                let code = if h.code > 0 { format!(" {}", h.code) } else { String::new() };
-                let line = h.line.map(|l| format!("  L{l}")).unwrap_or_default();
-                let t = format!("{}  {}{code}  {}{line}", h.date, tr(&h.kind), h.text);
-                let sel = self.hist_sel == Some(i);
-                if ui.add(egui::SelectableLabel::new(sel, RichText::new(t).size(15.5).color(col))).clicked() {
-                    self.hist_sel = if sel { None } else { Some(i) };
+        egui::ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                if idx.is_empty() {
+                    ui.label(tr("Aucune alarme."));
                 }
-            }
-        });
+                for i in idx {
+                    let h = &self.history[i];
+                    let col = match h.kind.as_str() {
+                        "ALARME" | "ARRÊT" | "PORTE" => Color32::from_rgb(255, 90, 90),
+                        "ERREUR" | "PROGRAMME" | "ROUTINE" | "SYSTÈME" | "MDI" | "OUTIL" => AMBER,
+                        "MESURE" => Color32::from_rgb(120, 220, 120),
+                        _ => Color32::LIGHT_GRAY,
+                    };
+                    let code = if h.code > 0 {
+                        format!(" {}", h.code)
+                    } else {
+                        String::new()
+                    };
+                    let line = h.line.map(|l| format!("  L{l}")).unwrap_or_default();
+                    let t = format!("{}  {}{code}  {}{line}", h.date, tr(&h.kind), h.text);
+                    let sel = self.hist_sel == Some(i);
+                    if ui
+                        .add(egui::SelectableLabel::new(
+                            sel,
+                            RichText::new(t).size(15.5).color(col),
+                        ))
+                        .clicked()
+                    {
+                        self.hist_sel = if sel { None } else { Some(i) };
+                    }
+                }
+            });
     }
 
     fn screen_mdi(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        if self.placing.as_ref().is_some_and(|p| p.target == PlaceIn::Mdi) {
+        if self
+            .placing
+            .as_ref()
+            .is_some_and(|p| p.target == PlaceIn::Mdi)
+        {
             self.placing_view(ui, a, FontId::monospace(19.0));
             return;
         }
@@ -7966,13 +10767,22 @@ impl App {
     }
 
     fn mdi_console(&self, ui: &mut egui::Ui) {
-        egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(8.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("mdi-console").stick_to_bottom(true).auto_shrink([false; 2]).show(ui, |ui| {
-                for l in &self.console {
-                    ui.monospace(l);
-                }
+        egui::Frame::none()
+            .fill(FIELD)
+            .rounding(10.0)
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .inner_margin(8.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("mdi-console")
+                    .stick_to_bottom(true)
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        for l in &self.console {
+                            ui.monospace(l);
+                        }
+                    });
             });
-        });
     }
 
     fn screen_setting(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
@@ -8197,17 +11007,38 @@ impl App {
         ui.label(RichText::new(tr("Tout se fait au toucher. Ces touches restent disponibles avec un clavier branché ; aucune touche F.")).color(DIM));
         ui.horizontal(|ui| {
             ui.label(tr("Écrire le raccourci sur les boutons"));
-            tc::choice(ui, &mut self.settings.show_keys, true, "SHOW", vec2(90.0, 40.0));
-            tc::choice(ui, &mut self.settings.show_keys, false, "HIDE", vec2(90.0, 40.0));
+            tc::choice(
+                ui,
+                &mut self.settings.show_keys,
+                true,
+                "SHOW",
+                vec2(90.0, 40.0),
+            );
+            tc::choice(
+                ui,
+                &mut self.settings.show_keys,
+                false,
+                "HIDE",
+                vec2(90.0, 40.0),
+            );
             ui.add_space(20.0);
-            if tc::btn(ui, "DEFAULTS", vec2(130.0, 40.0), CARD_HI, true).on_hover_text(tr("Remettre tous les raccourcis par défaut")).clicked() {
+            if tc::btn(ui, "DEFAULTS", vec2(130.0, 40.0), CARD_HI, true)
+                .on_hover_text(tr("Remettre tous les raccourcis par défaut"))
+                .clicked()
+            {
                 self.settings.keys = keys::KeyMap::default();
                 self.key_capture = None;
             }
         });
         if self.key_capture.is_some() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Appuie sur la touche (avec Ctrl, Alt ou Maj au besoin)…")).strong().color(tc::LAMP));
+                ui.label(
+                    RichText::new(tr(
+                        "Appuie sur la touche (avec Ctrl, Alt ou Maj au besoin)…",
+                    ))
+                    .strong()
+                    .color(tc::LAMP),
+                );
                 if tc::btn(ui, "CANCEL", vec2(110.0, 40.0), CARD_HI, true).clicked() {
                     self.key_capture = None;
                 }
@@ -8215,53 +11046,83 @@ impl App {
         }
         let conflicts = self.settings.keys.conflicts();
         let mut set: Option<(keys::Action, usize, Option<Option<keys::Combo>>)> = None;
-        egui::Grid::new("keys").striped(true).num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(head(tr("ACTION")));
-            ui.label(head(tr("RACCOURCI 1")));
-            ui.label(head(tr("RACCOURCI 2")));
-            ui.label("");
-            ui.end_row();
-            for act in keys::actions() {
-                ui.label(action_name(act));
-                let b = self.settings.keys.get(act);
-                for (slot, key) in b.iter().enumerate() {
-                    let capturing = self.key_capture == Some((act, slot));
-                    let text = if capturing { "…".to_string() } else { key.map(|c| c.text()).unwrap_or_else(|| "—".into()) };
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let fill = if capturing { tc::LAMP.gamma_multiply(0.6) } else { FIELD };
-                        if ui
-                            .add(egui::Button::new(RichText::new(&text).monospace().size(15.0).color(TEXT)).fill(fill).stroke(Stroke::new(1.0_f32, LINE)).min_size(vec2(150.0, 38.0)))
-                            .on_hover_text(tr("Toucher puis appuyer sur la nouvelle touche"))
-                            .clicked()
-                        {
-                            set = Some((act, slot, None));
-                        }
-                        if key.is_some() && tc::btn(ui, "✕", vec2(38.0, 38.0), CARD_HI, true).on_hover_text(tr("Retirer ce raccourci")).clicked() {
-                            set = Some((act, slot, Some(None)));
-                        }
-                    });
-                }
-                let clash: Vec<String> = conflicts
-                    .iter()
-                    .filter_map(|(x, y, c)| {
-                        if *x == act {
-                            Some(format!("{} ({})", action_name(*y), c.text()))
-                        } else if *y == act {
-                            Some(format!("{} ({})", action_name(*x), c.text()))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if clash.is_empty() {
-                    ui.label("");
-                } else {
-                    ui.label(RichText::new(t!("⚠ aussi utilisé par : {}", "⚠ also used by: {}", clash.join(", "))).color(Color32::from_rgb(255, 110, 90)));
-                }
+        egui::Grid::new("keys")
+            .striped(true)
+            .num_columns(4)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(head(tr("ACTION")));
+                ui.label(head(tr("RACCOURCI 1")));
+                ui.label(head(tr("RACCOURCI 2")));
+                ui.label("");
                 ui.end_row();
-            }
-        });
+                for act in keys::actions() {
+                    ui.label(action_name(act));
+                    let b = self.settings.keys.get(act);
+                    for (slot, key) in b.iter().enumerate() {
+                        let capturing = self.key_capture == Some((act, slot));
+                        let text = if capturing {
+                            "…".to_string()
+                        } else {
+                            key.map(|c| c.text()).unwrap_or_else(|| "—".into())
+                        };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let fill = if capturing {
+                                tc::LAMP.gamma_multiply(0.6)
+                            } else {
+                                FIELD
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(&text).monospace().size(15.0).color(TEXT),
+                                    )
+                                    .fill(fill)
+                                    .stroke(Stroke::new(1.0_f32, LINE))
+                                    .min_size(vec2(150.0, 38.0)),
+                                )
+                                .on_hover_text(tr("Toucher puis appuyer sur la nouvelle touche"))
+                                .clicked()
+                            {
+                                set = Some((act, slot, None));
+                            }
+                            if key.is_some()
+                                && tc::btn(ui, "✕", vec2(38.0, 38.0), CARD_HI, true)
+                                    .on_hover_text(tr("Retirer ce raccourci"))
+                                    .clicked()
+                            {
+                                set = Some((act, slot, Some(None)));
+                            }
+                        });
+                    }
+                    let clash: Vec<String> = conflicts
+                        .iter()
+                        .filter_map(|(x, y, c)| {
+                            if *x == act {
+                                Some(format!("{} ({})", action_name(*y), c.text()))
+                            } else if *y == act {
+                                Some(format!("{} ({})", action_name(*x), c.text()))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    if clash.is_empty() {
+                        ui.label("");
+                    } else {
+                        ui.label(
+                            RichText::new(t!(
+                                "⚠ aussi utilisé par : {}",
+                                "⚠ also used by: {}",
+                                clash.join(", ")
+                            ))
+                            .color(Color32::from_rgb(255, 110, 90)),
+                        );
+                    }
+                    ui.end_row();
+                }
+            });
         match set {
             Some((act, slot, None)) => self.key_capture = Some((act, slot)),
             Some((act, slot, Some(c))) => self.settings.keys.set(act, slot, c),
@@ -8278,7 +11139,8 @@ impl App {
                 for (k, v) in crate::core::yaml::as_grbl_settings(&e) {
                     self.on_event(Event::Setting(k, v));
                 }
-                self.yaml_edit.retain(|p, v| e.iter().any(|x| x.path == *p && x.value != *v));
+                self.yaml_edit
+                    .retain(|p, v| e.iter().any(|x| x.path == *p && x.value != *v));
                 if self.yaml_text.is_empty() || self.yaml_text == self.yaml_raw {
                     self.yaml_text = text.clone();
                 }
@@ -8286,7 +11148,12 @@ impl App {
                 self.yaml_raw = text;
             }
             Err(er) => {
-                let w = t!("Config FluidNC illisible (ligne {}) : {}", "Unreadable FluidNC config (line {}): {}", er.line + 1, er.msg);
+                let w = t!(
+                    "Config FluidNC illisible (ligne {}) : {}",
+                    "Unreadable FluidNC config (line {}): {}",
+                    er.line + 1,
+                    er.msg
+                );
                 self.log(format!("[{w}]"));
                 self.hist("SYSTÈME", 0, w);
             }
@@ -8305,11 +11172,32 @@ impl App {
             if tc::btn(ui, "READ ($CD)", vec2(130.0, 46.0), CARD_HI, c).clicked() {
                 a.cmds.push(Cmd::YamlRead);
             }
-            tc::choice(ui, &mut self.yaml_editor, false, &t!("ARBRE", "TREE"), vec2(110.0, 46.0));
-            tc::choice(ui, &mut self.yaml_editor, true, &t!("ÉDITEUR", "EDITOR"), vec2(120.0, 46.0));
-            if tc::btn(ui, "SAVE TO BOARD", vec2(170.0, 46.0), AMBER, can && !self.yaml.is_empty())
-                .on_hover_text(t!("Écrit la configuration en cours dans le fichier de la carte ($CD=fichier)", "Writes the running configuration to the board file ($CD=file)"))
-                .clicked()
+            tc::choice(
+                ui,
+                &mut self.yaml_editor,
+                false,
+                &t!("ARBRE", "TREE"),
+                vec2(110.0, 46.0),
+            );
+            tc::choice(
+                ui,
+                &mut self.yaml_editor,
+                true,
+                &t!("ÉDITEUR", "EDITOR"),
+                vec2(120.0, 46.0),
+            );
+            if tc::btn(
+                ui,
+                "SAVE TO BOARD",
+                vec2(170.0, 46.0),
+                AMBER,
+                can && !self.yaml.is_empty(),
+            )
+            .on_hover_text(t!(
+                "Écrit la configuration en cours dans le fichier de la carte ($CD=fichier)",
+                "Writes the running configuration to the board file ($CD=file)"
+            ))
+            .clicked()
             {
                 a.ui.push(UiAct::AskYamlSave);
             }
@@ -8320,7 +11208,13 @@ impl App {
         ))
         .color(DIM));
         if self.yaml.is_empty() {
-            ui.label(RichText::new(t!("Configuration pas encore lue : READ ($CD).", "Configuration not read yet: READ ($CD).")).color(AMBER));
+            ui.label(
+                RichText::new(t!(
+                    "Configuration pas encore lue : READ ($CD).",
+                    "Configuration not read yet: READ ($CD)."
+                ))
+                .color(AMBER),
+            );
             return;
         }
         if self.yaml_editor {
@@ -8354,53 +11248,97 @@ impl App {
             if let Some(n) = &self.yaml_note {
                 ui.label(RichText::new(n).color(AMBER));
             }
-            egui::ScrollArea::vertical().id_salt("yaml-editor").max_height(ui.available_height() - 10.0).show(ui, |ui| {
-                ui.add_enabled(can, egui::TextEdit::multiline(&mut self.yaml_text).code_editor().font(FontId::monospace(16.0)).desired_width(f32::INFINITY).desired_rows(24));
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("yaml-editor")
+                .max_height(ui.available_height() - 10.0)
+                .show(ui, |ui| {
+                    ui.add_enabled(
+                        can,
+                        egui::TextEdit::multiline(&mut self.yaml_text)
+                            .code_editor()
+                            .font(FontId::monospace(16.0))
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(24),
+                    );
+                });
             return;
         }
         let mut sets: Vec<(String, String)> = Vec::new();
         let entries = self.yaml.clone();
-        egui::ScrollArea::vertical().id_salt("yaml-tree").max_height(ui.available_height() - 10.0).show(ui, |ui| {
-            let mut groups: Vec<(String, Vec<&yaml::Entry>)> = Vec::new();
-            for e in &entries {
-                let top = e.path.split('/').next().unwrap_or("").to_string();
-                let top = if e.path.contains('/') { top } else { String::new() };
-                match groups.iter_mut().find(|(g, _)| *g == top) {
-                    Some((_, v)) => v.push(e),
-                    None => groups.push((top, vec![e])),
+        egui::ScrollArea::vertical()
+            .id_salt("yaml-tree")
+            .max_height(ui.available_height() - 10.0)
+            .show(ui, |ui| {
+                let mut groups: Vec<(String, Vec<&yaml::Entry>)> = Vec::new();
+                for e in &entries {
+                    let top = e.path.split('/').next().unwrap_or("").to_string();
+                    let top = if e.path.contains('/') {
+                        top
+                    } else {
+                        String::new()
+                    };
+                    match groups.iter_mut().find(|(g, _)| *g == top) {
+                        Some((_, v)) => v.push(e),
+                        None => groups.push((top, vec![e])),
+                    }
                 }
-            }
-            for (g, list) in groups {
-                let body = |ui: &mut egui::Ui| {
-                    egui::Grid::new(format!("yaml-{g}")).num_columns(3).spacing(vec2(12.0, 6.0)).striped(true).show(ui, |ui| {
-                        for e in list {
-                            let name = e.path.strip_prefix(&format!("{g}/")).unwrap_or(&e.path);
-                            ui.monospace(RichText::new(name).size(16.0));
-                            if e.value.is_empty() {
-                                ui.label(RichText::new(t!("(section vide)", "(empty section)")).color(DIM));
-                                ui.label("");
-                                ui.end_row();
-                                continue;
-                            }
-                            let v = self.yaml_edit.entry(e.path.clone()).or_insert_with(|| e.value.clone());
-                            ui.add_sized(vec2(220.0, 36.0), egui::TextEdit::singleline(v).font(FontId::monospace(16.0)).vertical_align(egui::Align::Center));
-                            let new = v.trim().to_string();
-                            let changed = !new.is_empty() && new != e.value;
-                            if tc::btn(ui, "SET", vec2(80.0, 36.0), if changed { AMBER } else { CARD_HI }, can && changed).clicked() {
-                                sets.push((e.path.clone(), new));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                };
-                if g.is_empty() {
-                    body(ui);
-                } else {
-                    egui::CollapsingHeader::new(RichText::new(&g).size(18.0).strong()).id_salt(format!("yh-{g}")).default_open(g == "axes").show(ui, body);
+                for (g, list) in groups {
+                    let body = |ui: &mut egui::Ui| {
+                        egui::Grid::new(format!("yaml-{g}"))
+                            .num_columns(3)
+                            .spacing(vec2(12.0, 6.0))
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for e in list {
+                                    let name =
+                                        e.path.strip_prefix(&format!("{g}/")).unwrap_or(&e.path);
+                                    ui.monospace(RichText::new(name).size(16.0));
+                                    if e.value.is_empty() {
+                                        ui.label(
+                                            RichText::new(t!("(section vide)", "(empty section)"))
+                                                .color(DIM),
+                                        );
+                                        ui.label("");
+                                        ui.end_row();
+                                        continue;
+                                    }
+                                    let v = self
+                                        .yaml_edit
+                                        .entry(e.path.clone())
+                                        .or_insert_with(|| e.value.clone());
+                                    ui.add_sized(
+                                        vec2(220.0, 36.0),
+                                        egui::TextEdit::singleline(v)
+                                            .font(FontId::monospace(16.0))
+                                            .vertical_align(egui::Align::Center),
+                                    );
+                                    let new = v.trim().to_string();
+                                    let changed = !new.is_empty() && new != e.value;
+                                    if tc::btn(
+                                        ui,
+                                        "SET",
+                                        vec2(80.0, 36.0),
+                                        if changed { AMBER } else { CARD_HI },
+                                        can && changed,
+                                    )
+                                    .clicked()
+                                    {
+                                        sets.push((e.path.clone(), new));
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    };
+                    if g.is_empty() {
+                        body(ui);
+                    } else {
+                        egui::CollapsingHeader::new(RichText::new(&g).size(18.0).strong())
+                            .id_salt(format!("yh-{g}"))
+                            .default_open(g == "axes")
+                            .show(ui, body);
+                    }
                 }
-            }
-        });
+            });
         if !sets.is_empty() {
             for (p, v) in sets {
                 a.cmds.push(Cmd::Line(yaml::set_command(&p, &v)));
@@ -8410,7 +11348,9 @@ impl App {
     }
 
     fn screen_params(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
-        let can = self.connected() && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
+        let can = self.connected()
+            && !self.streaming
+            && matches!(self.st.state.as_str(), "Idle" | "Alarm");
         let changed: usize = self
             .grbl_edit
             .iter()
@@ -8421,13 +11361,30 @@ impl App {
             if tc::btn(ui, "READ", vec2(100.0, 42.0), CARD_HI, self.tx.is_some()).clicked() {
                 a.cmds.push(Cmd::Hidden("$$".into()));
             }
-            if tc::btn(ui, &t!("ÉCRIRE ({changed})", "WRITE ({changed})"), vec2(130.0, 42.0), if changed > 0 { AMBER } else { GRAY }, can && changed > 0).clicked() {
+            if tc::btn(
+                ui,
+                &t!("ÉCRIRE ({changed})", "WRITE ({changed})"),
+                vec2(130.0, 42.0),
+                if changed > 0 { AMBER } else { GRAY },
+                can && changed > 0,
+            )
+            .clicked()
+            {
                 a.ui.push(UiAct::WriteGrbl);
             }
             if tc::btn(ui, "CANCEL", vec2(110.0, 42.0), CARD_HI, changed > 0).clicked() {
                 a.ui.push(UiAct::RevertGrbl);
             }
-            if tc::btn(ui, "EXPORT", vec2(120.0, 42.0), CARD_HI, !self.grbl.is_empty()).on_hover_text(tr("Exporter une copie")).clicked() {
+            if tc::btn(
+                ui,
+                "EXPORT",
+                vec2(120.0, 42.0),
+                CARD_HI,
+                !self.grbl.is_empty(),
+            )
+            .on_hover_text(tr("Exporter une copie"))
+            .clicked()
+            {
                 a.ui.push(UiAct::ExportGrbl);
             }
         });
@@ -8437,126 +11394,201 @@ impl App {
         );
         if self.grbl.is_empty() {
             ui.add_space(10.0);
-            ui.label(tr("Pas encore de paramètres reçus. Connecte la machine (ou SIMULATION), puis RELIRE."));
+            ui.label(tr(
+                "Pas encore de paramètres reçus. Connecte la machine (ou SIMULATION), puis RELIRE.",
+            ));
             return;
         }
         ui.separator();
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            let others: Vec<u32> = self.grbl.keys().copied().filter(|k| !known_param(*k)).collect();
-            #[allow(clippy::type_complexity)] // GRBL_PARAMS with owned texts
-            let mut groups: Vec<(String, Vec<(u32, String, PK, String)>)> = GRBL_PARAMS
-                .iter()
-                .map(|(g, l)| (g.to_string(), l.iter().map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string())).collect()))
-                .collect();
-            // axes 4, 5... (Mega 5X, grblHAL): added to the axis groups, named from $I
-            let letters = self.caps.axis_letters.clone();
-            for (_, list) in groups.iter_mut() {
-                let Some(base) = list.first().map(|p| p.0).filter(|b| matches!(b, 100 | 110 | 120 | 130)) else { continue };
-                for (k, p) in list.iter_mut().enumerate() {
-                    p.1 = axis_name(&letters, k);
-                }
-                let unit = list[0].3.clone();
-                for k in 3..10u32 {
-                    if self.grbl.contains_key(&(base + k)) {
-                        list.push((base + k, axis_name(&letters, k as usize), PK::Num, unit.clone()));
+        egui::ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                let others: Vec<u32> = self
+                    .grbl
+                    .keys()
+                    .copied()
+                    .filter(|k| !known_param(*k))
+                    .collect();
+                #[allow(clippy::type_complexity)] // GRBL_PARAMS with owned texts
+                let mut groups: Vec<(String, Vec<(u32, String, PK, String)>)> = GRBL_PARAMS
+                    .iter()
+                    .map(|(g, l)| {
+                        (
+                            g.to_string(),
+                            l.iter()
+                                .map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string()))
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                // axes 4, 5... (Mega 5X, grblHAL): added to the axis groups, named from $I
+                let letters = self.caps.axis_letters.clone();
+                for (_, list) in groups.iter_mut() {
+                    let Some(base) = list
+                        .first()
+                        .map(|p| p.0)
+                        .filter(|b| matches!(b, 100 | 110 | 120 | 130))
+                    else {
+                        continue;
+                    };
+                    for (k, p) in list.iter_mut().enumerate() {
+                        p.1 = axis_name(&letters, k);
+                    }
+                    let unit = list[0].3.clone();
+                    for k in 3..10u32 {
+                        if self.grbl.contains_key(&(base + k)) {
+                            list.push((
+                                base + k,
+                                axis_name(&letters, k as usize),
+                                PK::Num,
+                                unit.clone(),
+                            ));
+                        }
                     }
                 }
-            }
-            let hal: Vec<(u32, String, PK, String)> = GRBLHAL_PARAMS.iter().filter(|p| self.grbl.contains_key(&p.0)).map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string())).collect();
-            if !hal.is_empty() {
-                groups.push(("grblHAL".into(), hal));
-            }
-            // settings only the board knows: description sent by grblHAL ($ES), by group ($EG)
-            let mut by_group: BTreeMap<String, Vec<(u32, String, PK, String)>> = BTreeMap::new();
-            let mut rest = Vec::new();
-            for n in &others {
-                match self.hal_settings.get(n) {
-                    Some(h) => {
-                        let kind = match h.datatype {
-                            0 => PK::Bool,
-                            4 => PK::Mask,
-                            6 => PK::Num,
-                            _ => PK::Int,
-                        };
-                        let g = self.hal_groups.get(&h.group).cloned().unwrap_or_else(|| "grblHAL".into());
-                        by_group.entry(format!("grblHAL · {g}")).or_default().push((*n, h.name.clone(), kind, h.unit.clone()));
-                    }
-                    None => rest.push((*n, tr("Paramètre non documenté ici").to_string(), PK::Num, String::new())),
+                let hal: Vec<(u32, String, PK, String)> = GRBLHAL_PARAMS
+                    .iter()
+                    .filter(|p| self.grbl.contains_key(&p.0))
+                    .map(|(n, t, k, u)| (*n, t.to_string(), *k, u.to_string()))
+                    .collect();
+                if !hal.is_empty() {
+                    groups.push(("grblHAL".into(), hal));
                 }
-            }
-            groups.extend(by_group);
-            if !rest.is_empty() {
-                groups.push((tr("Autres").into(), rest));
-            }
-            // checking the board values
-            let notes = param_notes(&self.grbl, &letters, self.settings.rpm);
-            if !notes.is_empty() {
-                banner_frame(ui, Color32::from_rgb(90, 62, 10), |ui| {
-                    ui.label(RichText::new(t!("VÉRIFICATION DES PARAMÈTRES", "SETTINGS CHECK")).strong().color(Color32::WHITE));
-                    for n in &notes {
-                        ui.label(RichText::new(format!("• {n}")).color(Color32::WHITE));
+                // settings only the board knows: description sent by grblHAL ($ES), by group ($EG)
+                let mut by_group: BTreeMap<String, Vec<(u32, String, PK, String)>> =
+                    BTreeMap::new();
+                let mut rest = Vec::new();
+                for n in &others {
+                    match self.hal_settings.get(n) {
+                        Some(h) => {
+                            let kind = match h.datatype {
+                                0 => PK::Bool,
+                                4 => PK::Mask,
+                                6 => PK::Num,
+                                _ => PK::Int,
+                            };
+                            let g = self
+                                .hal_groups
+                                .get(&h.group)
+                                .cloned()
+                                .unwrap_or_else(|| "grblHAL".into());
+                            by_group.entry(format!("grblHAL · {g}")).or_default().push((
+                                *n,
+                                h.name.clone(),
+                                kind,
+                                h.unit.clone(),
+                            ));
+                        }
+                        None => rest.push((
+                            *n,
+                            tr("Paramètre non documenté ici").to_string(),
+                            PK::Num,
+                            String::new(),
+                        )),
                     }
-                });
-            }
-            let nmask = letters.chars().count().max(3);
-            for (gname, list) in groups {
-                if !list.iter().any(|p| self.grbl.contains_key(&p.0)) {
-                    continue;
                 }
-                ui.add_space(6.0);
-                ui.label(RichText::new(tr(&gname)).strong().size(17.0).color(CYAN));
-                egui::Grid::new(format!("g_{}", list[0].0)).striped(true).num_columns(4).spacing([14.0, 6.0]).min_col_width(60.0).show(ui, |ui| {
-                    for (n, text, kind, unit) in list {
-                        let Some(cur) = self.grbl.get(&n).copied() else { continue };
-                        let v = self.grbl_edit.entry(n).or_insert(cur);
-                        ui.label(RichText::new(format!("${n}")).monospace().strong());
-                        let text = tr(&text).to_string();
-                        // name given by the grblHAL board, as a tooltip
-                        let text = match self.hal_settings.get(&n) {
-                            Some(h) if h.name != text => format!("{text}  ·  {}", h.name),
-                            _ => text,
-                        };
-                        ui.label(&text);
-                        let title = format!("${n} · {text}");
-                        match kind {
-                            PK::Bool => {
-                                let mut b = *v != 0.0;
-                                let txt = if b { tr("oui") } else { tr("non") };
-                                if ui.checkbox(&mut b, txt).changed() {
-                                    *v = if b { 1.0 } else { 0.0 };
-                                }
-                            }
-                            PK::Mask => {
-                                ui.horizontal(|ui| {
-                                    let mut m = *v as u32;
-                                    for k in 0..nmask {
-                                        let bit = 1u32 << k;
-                                        let ax = axis_name(&letters, k);
-                                        let mut on = m & bit != 0;
-                                        if ui.checkbox(&mut on, ax).changed() {
-                                            m = if on { m | bit } else { m & !bit };
+                groups.extend(by_group);
+                if !rest.is_empty() {
+                    groups.push((tr("Autres").into(), rest));
+                }
+                // checking the board values
+                let notes = param_notes(&self.grbl, &letters, self.settings.rpm);
+                if !notes.is_empty() {
+                    banner_frame(ui, Color32::from_rgb(90, 62, 10), |ui| {
+                        ui.label(
+                            RichText::new(t!("VÉRIFICATION DES PARAMÈTRES", "SETTINGS CHECK"))
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        for n in &notes {
+                            ui.label(RichText::new(format!("• {n}")).color(Color32::WHITE));
+                        }
+                    });
+                }
+                let nmask = letters.chars().count().max(3);
+                for (gname, list) in groups {
+                    if !list.iter().any(|p| self.grbl.contains_key(&p.0)) {
+                        continue;
+                    }
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(tr(&gname)).strong().size(17.0).color(CYAN));
+                    egui::Grid::new(format!("g_{}", list[0].0))
+                        .striped(true)
+                        .num_columns(4)
+                        .spacing([14.0, 6.0])
+                        .min_col_width(60.0)
+                        .show(ui, |ui| {
+                            for (n, text, kind, unit) in list {
+                                let Some(cur) = self.grbl.get(&n).copied() else {
+                                    continue;
+                                };
+                                let v = self.grbl_edit.entry(n).or_insert(cur);
+                                ui.label(RichText::new(format!("${n}")).monospace().strong());
+                                let text = tr(&text).to_string();
+                                // name given by the grblHAL board, as a tooltip
+                                let text = match self.hal_settings.get(&n) {
+                                    Some(h) if h.name != text => format!("{text}  ·  {}", h.name),
+                                    _ => text,
+                                };
+                                ui.label(&text);
+                                let title = format!("${n} · {text}");
+                                match kind {
+                                    PK::Bool => {
+                                        let mut b = *v != 0.0;
+                                        let txt = if b { tr("oui") } else { tr("non") };
+                                        if ui.checkbox(&mut b, txt).changed() {
+                                            *v = if b { 1.0 } else { 0.0 };
                                         }
                                     }
-                                    *v = m as f64;
-                                });
+                                    PK::Mask => {
+                                        ui.horizontal(|ui| {
+                                            let mut m = *v as u32;
+                                            for k in 0..nmask {
+                                                let bit = 1u32 << k;
+                                                let ax = axis_name(&letters, k);
+                                                let mut on = m & bit != 0;
+                                                if ui.checkbox(&mut on, ax).changed() {
+                                                    m = if on { m | bit } else { m & !bit };
+                                                }
+                                            }
+                                            *v = m as f64;
+                                        });
+                                    }
+                                    PK::Int => {
+                                        tc::num_field(
+                                            ui,
+                                            v,
+                                            &NumSpec::new(title, 0)
+                                                .suffix(tr(&unit))
+                                                .range(0.0, 65535.0)
+                                                .width(140.0),
+                                        );
+                                    }
+                                    PK::Num => {
+                                        tc::num_field(
+                                            ui,
+                                            v,
+                                            &NumSpec::new(title, 3).suffix(tr(&unit)).width(140.0),
+                                        );
+                                    }
+                                }
+                                if (*v - cur).abs() > 1e-9 {
+                                    ui.label(
+                                        RichText::new(t!(
+                                            "modifié (GRBL : {})",
+                                            "modified (GRBL: {})",
+                                            fmt_param(cur)
+                                        ))
+                                        .color(AMBER),
+                                    );
+                                } else {
+                                    ui.label("");
+                                }
+                                ui.end_row();
                             }
-                            PK::Int => {
-                                tc::num_field(ui, v, &NumSpec::new(title, 0).suffix(tr(&unit)).range(0.0, 65535.0).width(140.0));
-                            }
-                            PK::Num => {
-                                tc::num_field(ui, v, &NumSpec::new(title, 3).suffix(tr(&unit)).width(140.0));
-                            }
-                        }
-                        if (*v - cur).abs() > 1e-9 {
-                            ui.label(RichText::new(t!("modifié (GRBL : {})", "modified (GRBL: {})", fmt_param(cur))).color(AMBER));
-                        } else {
-                            ui.label("");
-                        }
-                        ui.end_row();
-                    }
-                });
-            }
-        });
+                        });
+                }
+            });
     }
 
     /// Steps of a probing cycle with the current settings (preview, nothing is sent).
@@ -8564,7 +11596,13 @@ impl App {
         let p = self.settings.probe.clone();
         let wcs = p.wcs.clamp(1, 9);
         let g92 = self.offsets.get("G92").copied().unwrap_or([0.0; 3]);
-        let c = PCtx { p: p.clone(), wcs, g92, tlo: self.tlo, start: self.st.mpos };
+        let c = PCtx {
+            p: p.clone(),
+            wcs,
+            g92,
+            tlo: self.tlo,
+            start: self.st.mpos,
+        };
         let steps = match k {
             ProbeKind::SurfaceZ => routines::surface_z(&c),
             ProbeKind::Edge(ax, d) => routines::edge(&c, ax as usize, d as f64),
@@ -8573,7 +11611,12 @@ impl App {
             ProbeKind::Boss => routines::boss(&c),
         };
         // PROBE START / PROBE END macros around the cycle
-        routines::probe_with_macros(&self.macro_text("probe_start"), &self.macro_text("probe_end"), steps, &p)
+        routines::probe_with_macros(
+            &self.macro_text("probe_start"),
+            &self.macro_text("probe_end"),
+            steps,
+            &p,
+        )
     }
 
     /// The custom macros changed (#19): translators, checks and graphics follow.
@@ -8582,7 +11625,12 @@ impl App {
         if !cfg!(test) {
             usermacro::set_global(self.umacros.clone());
         }
-        let (rapid, serial, k, tools) = (self.settings.rapid, self.settings.serial, self.kin(), self.tool_radii());
+        let (rapid, serial, k, tools) = (
+            self.settings.rapid,
+            self.settings.serial,
+            self.kin(),
+            self.tool_radii(),
+        );
         if let Some(p) = self.prog.as_mut() {
             p.an = gcode::analyze_tools(&p.clean, rapid, k, serial, Some(&tools));
         }
@@ -8593,29 +11641,51 @@ impl App {
 
     /// Draft of the macro selected in MACHINE > MACROS (created from the saved one).
     fn user_draft(&mut self, n: u32) -> &mut MacroDraft {
-        if self.udraft.as_ref().is_none_or(|d| d.orig.unwrap_or(0) != n) {
+        if self
+            .udraft
+            .as_ref()
+            .is_none_or(|d| d.orig.unwrap_or(0) != n)
+        {
             let m = self.umacros.get(&n).cloned().unwrap_or_else(|| {
-                let free = (usermacro::FIRST..=usermacro::LAST).find(|k| !self.umacros.contains_key(k)).unwrap_or(usermacro::LAST);
-                UserMacro { num: free, title: String::new(), body: "(une ligne par bloc)\nM8\nG4 P5\nM9\n".into() }
+                let free = (usermacro::FIRST..=usermacro::LAST)
+                    .find(|k| !self.umacros.contains_key(k))
+                    .unwrap_or(usermacro::LAST);
+                UserMacro {
+                    num: free,
+                    title: String::new(),
+                    body: "(une ligne par bloc)\nM8\nG4 P5\nM9\n".into(),
+                }
             });
-            self.udraft = Some(MacroDraft { orig: self.umacros.contains_key(&n).then_some(n), m, note: None });
+            self.udraft = Some(MacroDraft {
+                orig: self.umacros.contains_key(&n).then_some(n),
+                m,
+                note: None,
+            });
         }
         self.udraft.as_mut().expect("draft")
     }
 
     /// SAVE of a custom macro: number free and in M100-M199, no nesting, no M6.
     fn save_user_macro(&mut self) -> Result<u32, String> {
-        let Some(d) = self.udraft.clone() else { return Err(String::new()) };
+        let Some(d) = self.udraft.clone() else {
+            return Err(String::new());
+        };
         let n = d.m.num;
         if !(usermacro::FIRST..=usermacro::LAST).contains(&n) {
-            return Err(t!("numéro entre M{} et M{}", "number between M{} and M{}", usermacro::FIRST, usermacro::LAST));
+            return Err(t!(
+                "numéro entre M{} et M{}",
+                "number between M{} and M{}",
+                usermacro::FIRST,
+                usermacro::LAST
+            ));
         }
         if d.orig != Some(n) && self.umacros.contains_key(&n) {
             return Err(t!("M{n} existe déjà", "M{n} already exists"));
         }
         usermacro::validate(&d.m.body)?;
         if !cfg!(test) && !self.dry {
-            config::save_macro(&usermacro::file_id(n), &usermacro::to_file(&d.m)).map_err(|e| e.to_string())?;
+            config::save_macro(&usermacro::file_id(n), &usermacro::to_file(&d.m))
+                .map_err(|e| e.to_string())?;
             if let Some(o) = d.orig.filter(|o| *o != n) {
                 let _ = config::delete_macro(&usermacro::file_id(o));
             }
@@ -8625,7 +11695,11 @@ impl App {
         }
         self.umacros.insert(n, d.m.clone());
         self.macro_sel = MacroSel::User(n);
-        self.udraft = Some(MacroDraft { orig: Some(n), m: d.m, note: None });
+        self.udraft = Some(MacroDraft {
+            orig: Some(n),
+            m: d.m,
+            note: None,
+        });
         self.macros_changed();
         Ok(n)
     }
@@ -8659,11 +11733,21 @@ impl App {
     fn run_user_macro(&mut self, n: u32) {
         let lines = vec![format!("M{n}")];
         let why = if !self.connected() {
-            Some(t!("[Macro M{n} : pas connecté]", "[Macro M{n}: not connected]"))
+            Some(t!(
+                "[Macro M{n} : pas connecté]",
+                "[Macro M{n}: not connected]"
+            ))
         } else if self.streaming || self.routine.is_some() {
-            Some(t!("[Macro M{n} : un programme est en cours]", "[Macro M{n}: a program is running]"))
+            Some(t!(
+                "[Macro M{n} : un programme est en cours]",
+                "[Macro M{n}: a program is running]"
+            ))
         } else if self.st.state != "Idle" {
-            Some(t!("[Macro M{n} : la machine doit être au repos (Idle), état actuel : {}]", "[Macro M{n}: the machine must be Idle, current state: {}]", self.st.state))
+            Some(t!(
+                "[Macro M{n} : la machine doit être au repos (Idle), état actuel : {}]",
+                "[Macro M{n}: the machine must be Idle, current state: {}]",
+                self.st.state
+            ))
         } else {
             self.macro_home_block(&lines).map(|w| format!("[{w}]"))
         };
@@ -8674,7 +11758,15 @@ impl App {
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
-        self.send(Cmd::StartFile { lines, start: 0, preamble: vec![], tool, z_shift: 0.0, serial: self.settings.serial, tools: self.tool_radii() });
+        self.send(Cmd::StartFile {
+            lines,
+            start: 0,
+            preamble: vec![],
+            tool,
+            z_shift: 0.0,
+            serial: self.settings.serial,
+            tools: self.tool_radii(),
+        });
         self.streaming = true;
         self.paused = false;
         self.mdi_running = true;
@@ -8683,18 +11775,33 @@ impl App {
 
     /// Saved text of a macro (or the default one).
     fn macro_text(&self, id: &str) -> String {
-        self.macros.get(id).and_then(|m| m.1.clone()).unwrap_or_else(|| macro_default(id))
+        self.macros
+            .get(id)
+            .and_then(|m| m.1.clone())
+            .unwrap_or_else(|| macro_default(id))
     }
 
     /// MACHINE > MACROS: software macros (like the macros of an industrial control). M6, PROBE START and
     /// PROBE END are editable; probing cycles are shown exactly as they will be sent.
     fn screen_macros(&mut self, ui: &mut egui::Ui) {
         let run = self.streaming || self.routine.is_some();
-        let mut list: Vec<(MacroSel, String)> = EDIT_MACROS.iter().map(|(id, n, _)| (MacroSel::Edit(id), n.to_string())).collect();
+        let mut list: Vec<(MacroSel, String)> = EDIT_MACROS
+            .iter()
+            .map(|(id, n, _)| (MacroSel::Edit(id), n.to_string()))
+            .collect();
         list.extend([
-            (MacroSel::Probe(ProbeKind::SurfaceZ), "PROBE CYCLE  SURFACE Z".to_string()),
-            (MacroSel::Probe(ProbeKind::Edge(0, 1)), "PROBE CYCLE  EDGE X+".into()),
-            (MacroSel::Probe(ProbeKind::Corner(1, 1)), "PROBE CYCLE  CORNER".into()),
+            (
+                MacroSel::Probe(ProbeKind::SurfaceZ),
+                "PROBE CYCLE  SURFACE Z".to_string(),
+            ),
+            (
+                MacroSel::Probe(ProbeKind::Edge(0, 1)),
+                "PROBE CYCLE  EDGE X+".into(),
+            ),
+            (
+                MacroSel::Probe(ProbeKind::Corner(1, 1)),
+                "PROBE CYCLE  CORNER".into(),
+            ),
             (MacroSel::Probe(ProbeKind::Bore), "PROBE CYCLE  BORE".into()),
             (MacroSel::Probe(ProbeKind::Boss), "PROBE CYCLE  BOSS".into()),
         ]);
@@ -8854,7 +11961,9 @@ impl App {
         }
         self.user_draft(n);
         let saved = self.umacros.get(&n).cloned();
-        let Some(d) = self.udraft.as_mut() else { return };
+        let Some(d) = self.udraft.as_mut() else {
+            return;
+        };
         let mut act = None;
         tc::section(ui, &t!("MACRO PERSO M{}", "CUSTOM MACRO M{}", d.m.num));
         ui.label(RichText::new(t!(
@@ -8862,36 +11971,92 @@ impl App {
             "Fixed G-code, one block per line. “M{}” in a program or in MDI runs these lines (drilling cycles emulated as in a program); RUN starts it from here. Axis moves allowed: they need ZERO RET ($H). Not allowed: another macro M100–M199, M6, M2, M30, M98, M99.",
             d.m.num
         )).color(DIM));
-        egui::Grid::new("umacro").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(t!("Numéro (M)", "Number (M)"));
-            ui.add_enabled_ui(!run, |ui| tc::int_field(ui, &mut d.m.num, &NumSpec::new(&t!("Numéro de la macro", "Macro number"), 0).range(usermacro::FIRST as f64, usermacro::LAST as f64).width(110.0)));
-            ui.end_row();
-            ui.label(t!("Titre", "Title"));
-            ui.add_enabled(!run, egui::TextEdit::singleline(&mut d.m.title).font(FontId::proportional(16.0)).min_size(vec2(0.0, 36.0)).desired_width(320.0));
-            ui.end_row();
-        });
-        let h = (ui.available_height() - 110.0).max(140.0);
-        egui::Frame::none().fill(FIELD).rounding(6.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
-            ui.add_enabled_ui(!run, |ui| {
-                ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(&mut d.m.body).code_editor().font(FontId::monospace(15.0)).frame(false));
+        egui::Grid::new("umacro")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label(t!("Numéro (M)", "Number (M)"));
+                ui.add_enabled_ui(!run, |ui| {
+                    tc::int_field(
+                        ui,
+                        &mut d.m.num,
+                        &NumSpec::new(&t!("Numéro de la macro", "Macro number"), 0)
+                            .range(usermacro::FIRST as f64, usermacro::LAST as f64)
+                            .width(110.0),
+                    )
+                });
+                ui.end_row();
+                ui.label(t!("Titre", "Title"));
+                ui.add_enabled(
+                    !run,
+                    egui::TextEdit::singleline(&mut d.m.title)
+                        .font(FontId::proportional(16.0))
+                        .min_size(vec2(0.0, 36.0))
+                        .desired_width(320.0),
+                );
+                ui.end_row();
             });
-        });
+        let h = (ui.available_height() - 110.0).max(140.0);
+        egui::Frame::none()
+            .fill(FIELD)
+            .rounding(6.0)
+            .stroke(Stroke::new(1.0_f32, LINE))
+            .inner_margin(6.0)
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!run, |ui| {
+                    ui.add_sized(
+                        vec2(ui.available_width(), h),
+                        egui::TextEdit::multiline(&mut d.m.body)
+                            .code_editor()
+                            .font(FontId::monospace(15.0))
+                            .frame(false),
+                    );
+                });
+            });
         let dirty = saved.as_ref() != Some(&d.m);
         if let Some((bad, msg)) = &d.note {
-            ui.label(RichText::new(msg).color(if *bad { Color32::from_rgb(255, 110, 90) } else { AMBER }));
+            ui.label(RichText::new(msg).color(if *bad {
+                Color32::from_rgb(255, 110, 90)
+            } else {
+                AMBER
+            }));
         }
         ui.horizontal(|ui| {
-            if tc::btn(ui, "SAVE", vec2(120.0, 44.0), if dirty { GREEN } else { CARD_HI }, dirty && !run).clicked() {
+            if tc::btn(
+                ui,
+                "SAVE",
+                vec2(120.0, 44.0),
+                if dirty { GREEN } else { CARD_HI },
+                dirty && !run,
+            )
+            .clicked()
+            {
                 act = Some(Do::Save);
             }
             if tc::btn(ui, "CANCEL", vec2(120.0, 44.0), CARD_HI, dirty).clicked() {
                 act = Some(Do::Cancel);
             }
-            if tc::btn(ui, "DELETE", vec2(120.0, 44.0), CARD_HI, saved.is_some() && !run).clicked() {
+            if tc::btn(
+                ui,
+                "DELETE",
+                vec2(120.0, 44.0),
+                CARD_HI,
+                saved.is_some() && !run,
+            )
+            .clicked()
+            {
                 act = Some(Do::Delete);
             }
-            let r = tc::btn(ui, "▶ RUN", vec2(120.0, 44.0), tc::ACCENT_BG, saved.is_some() && !dirty && !run);
-            if r.on_disabled_hover_text(t!("Enregistrer d'abord (SAVE)", "Save it first (SAVE)")).clicked() {
+            let r = tc::btn(
+                ui,
+                "▶ RUN",
+                vec2(120.0, 44.0),
+                tc::ACCENT_BG,
+                saved.is_some() && !dirty && !run,
+            );
+            if r.on_disabled_hover_text(t!("Enregistrer d'abord (SAVE)", "Save it first (SAVE)"))
+                .clicked()
+            {
                 act = Some(Do::Run);
             }
         });
@@ -8901,7 +12066,17 @@ impl App {
                     // what the controller cannot run: noted, the macro is kept
                     let lines = usermacro::lines(&self.umacros[&n].body);
                     let p = Translator::new(self.caps.clone()).check(&lines);
-                    let note = p.first().map(|p| (false, t!("⚠ ligne {} : {} (refusé à l'exécution sur ce contrôleur)", "⚠ line {}: {} (refused when run on this controller)", p.line + 1, p.reason)));
+                    let note = p.first().map(|p| {
+                        (
+                            false,
+                            t!(
+                                "⚠ ligne {} : {} (refusé à l'exécution sur ce contrôleur)",
+                                "⚠ line {}: {} (refused when run on this controller)",
+                                p.line + 1,
+                                p.reason
+                            ),
+                        )
+                    });
                     if let Some(d) = self.udraft.as_mut() {
                         d.note = note;
                     }
@@ -8924,14 +12099,26 @@ impl App {
             }
             Some(Do::Run) => {
                 if let Some(m) = saved {
-                    let mut text = t!("Lancer la macro M{} {} :\n\n", "Run macro M{} {}:\n\n", m.num, m.title);
+                    let mut text = t!(
+                        "Lancer la macro M{} {} :\n\n",
+                        "Run macro M{} {}:\n\n",
+                        m.num,
+                        m.title
+                    );
                     for l in usermacro::lines(&m.body).iter().take(14) {
                         text += &format!("  {l}\n");
                     }
                     if usermacro::moves_axes(&m.body) {
-                        text += &t!("\n⚠ La macro déplace les axes : zone dégagée, porte fermée.", "\n⚠ The macro moves the axes: area clear, door closed.");
+                        text += &t!(
+                            "\n⚠ La macro déplace les axes : zone dégagée, porte fermée.",
+                            "\n⚠ The macro moves the axes: area clear, door closed."
+                        );
                     }
-                    self.confirm = Some(Confirm { title: format!("M{}", m.num), text, action: ConfirmAct::RunMacro(m.num) });
+                    self.confirm = Some(Confirm {
+                        title: format!("M{}", m.num),
+                        text,
+                        action: ConfirmAct::RunMacro(m.num),
+                    });
                 }
             }
             None => {}
@@ -8942,7 +12129,9 @@ impl App {
     /// 3-point X/Y squaring, like the gSender wizard.
     fn screen_calibration(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let free = self.can_move() && self.st.state == "Idle";
-        let can_write = self.connected() && !self.streaming && matches!(self.st.state.as_str(), "Idle" | "Alarm");
+        let can_write = self.connected()
+            && !self.streaming
+            && matches!(self.st.state.as_str(), "Idle" | "Alarm");
         let letters: Vec<char> = self.caps.axis_letters.chars().collect();
         let mut uniq: Vec<char> = Vec::new();
         for c in &letters {
@@ -8950,7 +12139,11 @@ impl App {
                 uniq.push(*c);
             }
         }
-        let doubled: Vec<char> = uniq.iter().copied().filter(|c| letters.iter().filter(|x| *x == c).count() > 1).collect();
+        let doubled: Vec<char> = uniq
+            .iter()
+            .copied()
+            .filter(|c| letters.iter().filter(|x| *x == c).count() > 1)
+            .collect();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             // ---------------- 1) steps per mm
             tc::section(ui, &t!("1) PAS PAR MM (STEPS/MM)", "1) STEPS PER MM"));
@@ -9128,19 +12321,38 @@ impl App {
         self.report.step.clear();
         match res {
             Ok(sent) => {
-                self.log(t!("[Envoyé sur GitHub : {}]", "[Sent to GitHub: {}]", sent.url));
+                self.log(t!(
+                    "[Envoyé sur GitHub : {}]",
+                    "[Sent to GitHub: {}]",
+                    sent.url
+                ));
                 if !sent.missing.is_empty() {
                     // no write access to the repository: files are dropped into the issue by hand
-                    let names: Vec<String> = sent.missing.iter().map(|p| p.display().to_string()).collect();
-                    self.log(t!("[Fichiers à glisser dans le ticket : {}]", "[Files to drop into the issue: {}]", names.join(", ")));
+                    let names: Vec<String> = sent
+                        .missing
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    self.log(t!(
+                        "[Fichiers à glisser dans le ticket : {}]",
+                        "[Files to drop into the issue: {}]",
+                        names.join(", ")
+                    ));
                     let _ = report::open_in_browser(&sent.url);
                 }
                 let text = if sent.missing.is_empty() {
                     t!("✅ Rapport envoyé : {}", "✅ Report sent: {}", sent.url)
                 } else {
-                    t!("✅ Rapport envoyé : {} — glisse les fichiers joints dans le ticket ouvert", "✅ Report sent: {} — drop the attached files into the opened issue", sent.url)
+                    t!(
+                        "✅ Rapport envoyé : {} — glisse les fichiers joints dans le ticket ouvert",
+                        "✅ Report sent: {} — drop the attached files into the opened issue",
+                        sent.url
+                    )
                 };
-                self.report_note = Some(ReportNote { text, url: sent.url.clone() });
+                self.report_note = Some(ReportNote {
+                    text,
+                    url: sent.url.clone(),
+                });
                 self.report.open = false;
                 self.report.done = Some(Ok((sent.url, sent.missing)));
                 self.report.title.clear();
@@ -9152,12 +12364,18 @@ impl App {
             }
             // GitHub CLI not installed (or web version): the pre-filled form in the browser
             Err(e) if e == report::GH_MISSING => {
-                self.log(t!("[gh absent : formulaire GitHub ouvert dans le navigateur]", "[gh not installed: GitHub form opened in the browser]"));
+                self.log(t!(
+                    "[gh absent : formulaire GitHub ouvert dans le navigateur]",
+                    "[gh not installed: GitHub form opened in the browser]"
+                ));
                 self.browser_form(ctx);
             }
             // gh not logged in, no network to the API...: same fallback, the reason in the console
             Err(e) => {
-                self.log(t!("[Envoi direct impossible ({e}) : formulaire GitHub ouvert dans le navigateur]", "[Direct send failed ({e}): GitHub form opened in the browser]"));
+                self.log(t!(
+                    "[Envoi direct impossible ({e}) : formulaire GitHub ouvert dans le navigateur]",
+                    "[Direct send failed ({e}): GitHub form opened in the browser]"
+                ));
                 self.browser_form(ctx);
             }
         }
@@ -9177,12 +12395,18 @@ impl App {
                 } else {
                     t!("Formulaire GitHub ouvert dans le navigateur : glisse les fichiers joints, puis « Create »", "GitHub form opened in the browser: drop the attached files, then “Create”")
                 };
-                self.report_note = Some(ReportNote { text, url: String::new() });
+                self.report_note = Some(ReportNote {
+                    text,
+                    url: String::new(),
+                });
                 self.report.open = false;
                 self.report.done = Some(Ok((String::new(), r.files.clone())));
             }
             Err(e) => {
-                self.log(t!("[Navigateur introuvable ({e})]", "[No browser found ({e})]"));
+                self.log(t!(
+                    "[Navigateur introuvable ({e})]",
+                    "[No browser found ({e})]"
+                ));
                 self.report.done = Some(Err(t!(
                     "navigateur introuvable ({e}). Le rapport est copié : colle-le dans un nouveau ticket sur {}",
                     "no browser found ({e}). The report is copied: paste it into a new issue on {}",
@@ -9198,7 +12422,10 @@ impl App {
         }
         if cfg!(target_arch = "wasm32") {
             self.upd.started = true;
-            self.upd.status = t!("Version web : pas de mise à jour à installer.", "Web version: no update to install.");
+            self.upd.status = t!(
+                "Version web : pas de mise à jour à installer.",
+                "Web version: no update to install."
+            );
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -9211,7 +12438,9 @@ impl App {
     }
 
     fn start_update_install(&mut self) {
-        let Some(l) = self.upd.available().cloned() else { return };
+        let Some(l) = self.upd.available().cloned() else {
+            return;
+        };
         if cfg!(target_arch = "wasm32") {
             return;
         }
@@ -9230,7 +12459,11 @@ impl App {
         self.upd.installing = Some(rx);
         self.upd.failed = None;
         self.upd.step = Some((t!("Préparation…", "Preparing…"), None));
-        self.upd.status = t!("Téléchargement et installation de {}…", "Downloading and installing {}…", l.version);
+        self.upd.status = t!(
+            "Téléchargement et installation de {}…",
+            "Downloading and installing {}…",
+            l.version
+        );
         self.log(format!("[{}]", self.upd.status));
     }
 
@@ -9246,30 +12479,48 @@ impl App {
                     match r {
                         Ok(l) => {
                             self.upd.status = if update::newer(update::VERSION, &l.version) {
-                                t!("Nouvelle version {} disponible.", "New version {} available.", l.version)
+                                t!(
+                                    "Nouvelle version {} disponible.",
+                                    "New version {} available.",
+                                    l.version
+                                )
                             } else {
-                                t!("À jour (version {}).", "Up to date (version {}).", update::VERSION)
+                                t!(
+                                    "À jour (version {}).",
+                                    "Up to date (version {}).",
+                                    update::VERSION
+                                )
                             };
                             if update::newer(update::VERSION, &l.version) {
                                 self.log(format!("[{}]", self.upd.status));
                             }
                             // first start of this version: its release notes, once (#50)
-                            if l.version == update::VERSION && self.settings.seen_version != update::VERSION {
+                            if l.version == update::VERSION
+                                && self.settings.seen_version != update::VERSION
+                            {
                                 self.settings.seen_version = update::VERSION.to_string();
                                 self.save_settings();
-                                self.whats_new = Some(l.notes.clone()).filter(|n| !n.trim().is_empty());
+                                self.whats_new =
+                                    Some(l.notes.clone()).filter(|n| !n.trim().is_empty());
                             }
                             self.upd.latest = Some(l);
                         }
                         Err(e) => {
-                            self.upd.status = t!("Vérification impossible : {e}", "Check failed: {e}");
+                            self.upd.status =
+                                t!("Vérification impossible : {e}", "Check failed: {e}");
                             // in the console too, with what to do (it was silent, #50)
                             let help = update::failure_help(&e);
-                            self.log(format!("[{}] {}", self.upd.status, help.lines().next().unwrap_or("")));
+                            self.log(format!(
+                                "[{}] {}",
+                                self.upd.status,
+                                help.lines().next().unwrap_or("")
+                            ));
                         }
                     }
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(300)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(300))
+                }
                 Err(_) => self.upd.checking = None,
             }
         }
@@ -9295,7 +12546,10 @@ impl App {
         }
         match done {
             Some(Ok(exe)) => {
-                self.upd.step = Some((t!("✅ Installé : redémarrage…", "✅ Installed: restarting…"), Some(1.0)));
+                self.upd.step = Some((
+                    t!("✅ Installé : redémarrage…", "✅ Installed: restarting…"),
+                    Some(1.0),
+                ));
                 // settings saved, new program started, this one quits
                 let _ = config::save(&self.settings, &self.tools);
                 match update::restart(&exe) {
@@ -9303,7 +12557,10 @@ impl App {
                     Err(e) => {
                         self.upd.installing = None;
                         self.upd.step = None;
-                        let e = t!("Installé, mais redémarrage impossible ({e}) : relance le programme.", "Installed, but restart failed ({e}): start the program again.");
+                        let e = t!(
+                            "Installé, mais redémarrage impossible ({e}) : relance le programme.",
+                            "Installed, but restart failed ({e}): start the program again."
+                        );
                         self.upd.status = e.clone();
                         self.upd.failed = Some(e);
                     }
@@ -9326,25 +12583,38 @@ impl App {
             return;
         }
         let mut ok = false;
-        egui::Window::new(RichText::new(t!("MISE À JOUR", "UPDATE")).size(18.0).strong())
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.set_width(520.0);
-                if let Some(f) = &self.upd.failed {
-                    ui.label(RichText::new(t!("❌ Échec de la mise à jour", "❌ Update failed")).size(18.0).strong().color(theme::ETAT_ALARME));
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(f).color(TEXT));
-                    ui.add_space(10.0);
-                    ok = tc::btn(ui, "OK", vec2(120.0, 50.0), CARD_HI, true).clicked();
-                } else if let Some((text, frac)) = &self.upd.step {
-                    ui.label(RichText::new(text).size(16.0).color(TEXT));
-                    ui.add_space(6.0);
-                    let bar = egui::ProgressBar::new(frac.unwrap_or(0.0)).desired_width(500.0);
-                    ui.add(if frac.is_some() { bar.show_percentage() } else { bar.animate(true) });
-                }
-            });
+        egui::Window::new(
+            RichText::new(t!("MISE À JOUR", "UPDATE"))
+                .size(18.0)
+                .strong(),
+        )
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            if let Some(f) = &self.upd.failed {
+                ui.label(
+                    RichText::new(t!("❌ Échec de la mise à jour", "❌ Update failed"))
+                        .size(18.0)
+                        .strong()
+                        .color(theme::ETAT_ALARME),
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new(f).color(TEXT));
+                ui.add_space(10.0);
+                ok = tc::btn(ui, "OK", vec2(120.0, 50.0), CARD_HI, true).clicked();
+            } else if let Some((text, frac)) = &self.upd.step {
+                ui.label(RichText::new(text).size(16.0).color(TEXT));
+                ui.add_space(6.0);
+                let bar = egui::ProgressBar::new(frac.unwrap_or(0.0)).desired_width(500.0);
+                ui.add(if frac.is_some() {
+                    bar.show_percentage()
+                } else {
+                    bar.animate(true)
+                });
+            }
+        });
         if ok {
             self.upd.failed = None;
         }
@@ -9355,23 +12625,41 @@ impl App {
         let Some(notes) = &self.whats_new else { return };
         let mut ok = false;
         let max_h = (ctx.screen_rect().height() - 160.0).max(200.0);
-        egui::Window::new(RichText::new(t!("NOUVEAUTÉS DE LA {}", "WHAT'S NEW IN {}", update::VERSION)).size(18.0).strong())
-            .id(egui::Id::new("whats-new"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.set_width(640.0_f32.min(ctx.screen_rect().width() - 60.0));
-                egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+        egui::Window::new(
+            RichText::new(t!(
+                "NOUVEAUTÉS DE LA {}",
+                "WHAT'S NEW IN {}",
+                update::VERSION
+            ))
+            .size(18.0)
+            .strong(),
+        )
+        .id(egui::Id::new("whats-new"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.set_width(640.0_f32.min(ctx.screen_rect().width() - 60.0));
+            egui::ScrollArea::vertical()
+                .max_height(max_h)
+                .show(ui, |ui| {
                     // Markdown of the release, simply: titles, English lines in italics (no → in the font)
                     for line in notes.lines() {
-                        let l = md_links(&line.trim().replace("**", "").replace('`', "").replace('→', "->"));
+                        let l = md_links(
+                            &line
+                                .trim()
+                                .replace("**", "")
+                                .replace('`', "")
+                                .replace('→', "->"),
+                        );
                         if l.starts_with("Full Changelog") {
                             continue;
                         }
                         if let Some(h) = l.strip_prefix("## ").or_else(|| l.strip_prefix("# ")) {
                             ui.label(RichText::new(h).size(17.0).strong().color(TEXT));
-                        } else if let Some(en) = l.strip_prefix('*').and_then(|x| x.strip_suffix('*')) {
+                        } else if let Some(en) =
+                            l.strip_prefix('*').and_then(|x| x.strip_suffix('*'))
+                        {
                             ui.label(RichText::new(en).italics().color(DIM));
                         } else if l.is_empty() {
                             ui.add_space(4.0);
@@ -9380,9 +12668,9 @@ impl App {
                         }
                     }
                 });
-                ui.add_space(10.0);
-                ok = tc::btn(ui, "OK", vec2(120.0, 50.0), CARD_HI, true).clicked();
-            });
+            ui.add_space(10.0);
+            ok = tc::btn(ui, "OK", vec2(120.0, 50.0), CARD_HI, true).clicked();
+        });
         if ok {
             self.whats_new = None;
         }
@@ -9577,7 +12865,9 @@ impl App {
 
     /// Everything the software keeps, for EXPORT.
     fn params_bundle(&self) -> backup::Bundle {
-        let order = ["G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3"];
+        let order = [
+            "G54", "G55", "G56", "G57", "G58", "G59", "G59.1", "G59.2", "G59.3",
+        ];
         backup::Bundle {
             version: report::VERSION.into(),
             date: crate::shop::now_local(),
@@ -9590,12 +12880,24 @@ impl App {
                 .macros
                 .iter()
                 .filter_map(|(id, (_, saved))| saved.clone().map(|t| (id.to_string(), t)))
-                .chain(self.umacros.values().map(|m| (usermacro::file_id(m.num), usermacro::to_file(m))))
+                .chain(
+                    self.umacros
+                        .values()
+                        .map(|m| (usermacro::file_id(m.num), usermacro::to_file(m))),
+                )
                 .collect(),
             // the offsets read from the controller ($#), if it was connected
             offsets: order
                 .iter()
-                .filter_map(|k| self.offsets.get(*k).map(|v| (k.to_string(), *v, self.rot_offsets.get(*k).copied().unwrap_or([0.0; 3]))))
+                .filter_map(|k| {
+                    self.offsets.get(*k).map(|v| {
+                        (
+                            k.to_string(),
+                            *v,
+                            self.rot_offsets.get(*k).copied().unwrap_or([0.0; 3]),
+                        )
+                    })
+                })
                 .collect(),
         }
     }
@@ -9603,7 +12905,11 @@ impl App {
     /// Writes the parameters to `<dir>/<prefix>-<date>.vanadium`.
     fn write_params(&self, dir: &Path, prefix: &str) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(dir)?;
-        let f = dir.join(format!("{prefix}-{}.{}", crate::shop::now_local().replace([' ', ':'], "-"), backup::EXT));
+        let f = dir.join(format!(
+            "{prefix}-{}.{}",
+            crate::shop::now_local().replace([' ', ':'], "-"),
+            backup::EXT
+        ));
         crate::shop::atomic_write(&f, &self.params_bundle().to_text())?;
         Ok(f)
     }
@@ -9614,8 +12920,17 @@ impl App {
         let b = &plan.bundle;
         let mut done = vec![];
         match self.write_params(backup_dir, "avant-import") {
-            Ok(f) => done.push(t!("copie des paramètres d'avant : {}", "copy of the previous parameters: {}", f.display())),
-            Err(e) => return vec![t!("import annulé : copie de sauvegarde impossible ({e})", "import cancelled: backup copy failed ({e})")],
+            Ok(f) => done.push(t!(
+                "copie des paramètres d'avant : {}",
+                "copy of the previous parameters: {}",
+                f.display()
+            )),
+            Err(e) => {
+                return vec![t!(
+                    "import annulé : copie de sauvegarde impossible ({e})",
+                    "import cancelled: backup copy failed ({e})"
+                )]
+            }
         }
         if let (true, Some(t)) = (plan.take[0], &b.settings) {
             let old = self.settings.clone();
@@ -9638,7 +12953,11 @@ impl App {
         if let (true, Some(t)) = (plan.take[1], &b.tools) {
             let v = config::tools_from_text(t);
             if !v.is_empty() {
-                done.push(t!("table d'outils ({} outils)", "tool table ({} tools)", v.len()));
+                done.push(t!(
+                    "table d'outils ({} outils)",
+                    "tool table ({} tools)",
+                    v.len()
+                ));
                 self.tools = v;
             }
         }
@@ -9659,7 +12978,10 @@ impl App {
                     continue;
                 }
                 // only the macros this version knows
-                let Some((_, entry)) = self.macros.iter_mut().find(|(k, _)| **k == id.as_str()) else { continue };
+                let Some((_, entry)) = self.macros.iter_mut().find(|(k, _)| **k == id.as_str())
+                else {
+                    continue;
+                };
                 if !cfg!(test) && !self.dry {
                     if let Err(e) = config::save_macro(id, text) {
                         done.push(t!("macro {id} : {e}", "macro {id}: {e}"));
@@ -9675,7 +12997,11 @@ impl App {
             done.push(t!("{n} macro(s)", "{n} macro(s)"));
         }
         if let (true, Some(t)) = (plan.take[3], &b.shop) {
-            let kv = t.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+            let kv = t
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                .collect();
             self.shop = crate::shop::Shop::from_kv(&kv);
             self.shop_dirty = true;
             done.push(t!("données d'atelier", "shop data"));
@@ -9685,7 +13011,9 @@ impl App {
                 let rot = self.caps.rotary();
                 let mut n = 0;
                 for (k, l, r) in &b.offsets {
-                    let Some(i) = wcs_index(k).filter(|i| *i < 6 || self.caps.extra_wcs) else { continue };
+                    let Some(i) = wcs_index(k).filter(|i| *i < 6 || self.caps.extra_wcs) else {
+                        continue;
+                    };
                     let mut line = format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", i + 1, l[0], l[1], l[2]);
                     for (j, c) in ['A', 'B', 'C'].iter().enumerate().filter(|(j, _)| rot[*j]) {
                         line += &format!("{c}{:.4}", r[j]);
@@ -9694,9 +13022,15 @@ impl App {
                     n += 1;
                 }
                 self.send(Cmd::Hidden("$#".into()));
-                done.push(t!("{n} décalage(s) écrit(s) dans le contrôleur", "{n} work offset(s) written to the controller"));
+                done.push(t!(
+                    "{n} décalage(s) écrit(s) dans le contrôleur",
+                    "{n} work offset(s) written to the controller"
+                ));
             } else {
-                done.push(t!("décalages NON écrits : machine non connectée ou pas à l'arrêt", "work offsets NOT written: machine not connected or not stopped"));
+                done.push(t!(
+                    "décalages NON écrits : machine non connectée ou pas à l'arrêt",
+                    "work offsets NOT written: machine not connected or not stopped"
+                ));
             }
         }
         done
@@ -9710,7 +13044,9 @@ impl App {
     /// IMPORT window: what the file holds, a box per part, APPLY / CANCEL.
     fn import_window(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let writable = self.offsets_writable();
-        let Some(plan) = &mut self.import_plan else { return };
+        let Some(plan) = &mut self.import_plan else {
+            return;
+        };
         let b = &plan.bundle;
         let mut open = true;
         let mut cancel = false;
@@ -9779,7 +13115,12 @@ impl App {
     fn build_report(&self) -> report::Report {
         let console = (self.report.kind == report::Kind::Bug && self.report.console).then(|| {
             let n = self.console.len();
-            self.console.iter().skip(n.saturating_sub(40)).cloned().collect::<Vec<_>>().join("\n")
+            self.console
+                .iter()
+                .skip(n.saturating_sub(40))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
         });
         report::Report {
             kind: Some(self.report.kind),
@@ -9807,12 +13148,28 @@ impl App {
             let mut nav: Option<PathBuf> = None;
             let mut go_back = false;
             let title = match b.purpose {
-                BrowseFor::Import => tr("COPY IN : copier un programme dans la machine").to_string(),
-                BrowseFor::Export => t!("COPY OUT : {}", "COPY OUT: {}", b.src.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                BrowseFor::Import => {
+                    tr("COPY IN : copier un programme dans la machine").to_string()
+                }
+                BrowseFor::Export => t!(
+                    "COPY OUT : {}",
+                    "COPY OUT: {}",
+                    b.src
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                ),
                 BrowseFor::SaveAs => tr("Enregistrer sous").to_string(),
                 BrowseFor::Attach => t!("REPORT : joindre un fichier", "REPORT: attach a file"),
-                BrowseFor::Params => t!("IMPORT : fichier de paramètres (.vanadium)", "IMPORT: parameter file (.vanadium)"),
-                BrowseFor::Drawing => t!("VPS : dessin à importer (.dxf, .svg)", "VPS: drawing to import (.dxf, .svg)"),
+                BrowseFor::Params => t!(
+                    "IMPORT : fichier de paramètres (.vanadium)",
+                    "IMPORT: parameter file (.vanadium)"
+                ),
+                BrowseFor::Drawing => t!(
+                    "VPS : dessin à importer (.dxf, .svg)",
+                    "VPS: drawing to import (.dxf, .svg)"
+                ),
             };
             // normal-size title (a big title overflowed onto the content), height limited to the screen
             let max_h = (ctx.screen_rect().height() - 140.0).max(300.0);
@@ -9828,10 +13185,21 @@ impl App {
                     ui.label(RichText::new(&title).size(18.0).strong().color(TEXT));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if tc::btn(ui, "⬅ BACK", vec2(110.0, 44.0), CARD_HI, !b.back.is_empty()).on_hover_text(tr("Dossier précédent")).clicked() {
+                        if tc::btn(ui, "⬅ BACK", vec2(110.0, 44.0), CARD_HI, !b.back.is_empty())
+                            .on_hover_text(tr("Dossier précédent"))
+                            .clicked()
+                        {
                             go_back = true;
                         }
-                        if tc::btn(ui, "⬆ PARENT", vec2(120.0, 44.0), CARD_HI, b.dir.parent().is_some()).clicked() {
+                        if tc::btn(
+                            ui,
+                            "⬆ PARENT",
+                            vec2(120.0, 44.0),
+                            CARD_HI,
+                            b.dir.parent().is_some(),
+                        )
+                        .clicked()
+                        {
                             if let Some(p) = b.dir.parent() {
                                 nav = Some(p.to_path_buf());
                             }
@@ -9839,18 +13207,31 @@ impl App {
                         if tc::btn(ui, "🏠 HOME", vec2(130.0, 44.0), CARD_HI, true).clicked() {
                             nav = Some(config::home());
                         }
-                        let usb = PathBuf::from("/media").join(std::env::var("USER").unwrap_or_default());
-                        if tc::btn(ui, "USB", vec2(80.0, 44.0), CARD_HI, usb.is_dir()).on_hover_text(tr("Clés USB montées dans /media")).clicked() {
+                        let usb =
+                            PathBuf::from("/media").join(std::env::var("USER").unwrap_or_default());
+                        if tc::btn(ui, "USB", vec2(80.0, 44.0), CARD_HI, usb.is_dir())
+                            .on_hover_text(tr("Clés USB montées dans /media"))
+                            .clicked()
+                        {
                             nav = Some(usb);
                         }
                     });
                     // path on its own line, wrapped if long
-                    ui.add(egui::Label::new(RichText::new(b.dir.display().to_string()).monospace().color(DIM)).wrap());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(b.dir.display().to_string())
+                                .monospace()
+                                .color(DIM),
+                        )
+                        .wrap(),
+                    );
                     if b.purpose == BrowseFor::Export {
                         ui.horizontal(|ui| {
                             ui.label(tr("Copier dans ce dossier :"));
                             if let Some(src) = b.src.clone() {
-                                if tc::btn(ui, "COPY HERE", vec2(150.0, 44.0), GREEN, true).clicked() {
+                                if tc::btn(ui, "COPY HERE", vec2(150.0, 44.0), GREEN, true)
+                                    .clicked()
+                                {
                                     a.ui.push(UiAct::ExportHere(src, b.dir.clone()));
                                 }
                             }
@@ -9866,47 +13247,84 @@ impl App {
                                     .vertical_align(egui::Align::Center)
                                     .desired_width(300.0),
                             );
-                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let enter =
+                                r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             let name = b.name.trim().to_string();
                             let ok = !name.is_empty() && !name.contains('/');
-                            if (tc::btn(ui, "SAVE HERE", vec2(180.0, 44.0), GREEN, ok).clicked() || enter) && ok {
-                                let name = if name.contains('.') { name } else { format!("{name}.nc") };
+                            if (tc::btn(ui, "SAVE HERE", vec2(180.0, 44.0), GREEN, ok).clicked()
+                                || enter)
+                                && ok
+                            {
+                                let name = if name.contains('.') {
+                                    name
+                                } else {
+                                    format!("{name}.nc")
+                                };
                                 a.ui.push(UiAct::SaveAsPath(b.dir.join(name)));
                             }
                         });
                     }
                     ui.separator();
-                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                            if b.entries.is_empty() {
-                                ui.label(match b.purpose {
-                                    BrowseFor::Attach => t!("Dossier vide.", "Empty folder."),
-                                    BrowseFor::Params => t!("Aucun dossier ni fichier .vanadium ici.", "No folder or .vanadium file here."),
-                                    BrowseFor::Drawing => t!("Aucun dossier ni fichier .dxf / .svg ici.", "No folder or .dxf / .svg file here."),
-                                    _ => tr("Aucun dossier ni fichier G-code ici.").to_string(),
-                                });
-                            }
-                            for (name, is_dir) in &b.entries {
-                                let label = if *is_dir { format!("📁  {name}") } else { format!("📄  {name}") };
-                                let r = ui.add(egui::SelectableLabel::new(false, RichText::new(label).size(17.0)));
-                                if r.clicked() {
-                                    let p = b.dir.join(name);
-                                    if *is_dir {
-                                        nav = Some(p);
-                                    } else {
-                                        match b.purpose {
-                                            BrowseFor::Import => a.ui.push(UiAct::ImportFile(p)),
-                                            BrowseFor::Export => {}
-                                            BrowseFor::SaveAs => b.name = name.clone(),
-                                            BrowseFor::Attach => a.ui.push(UiAct::AttachFile(p)),
-                                            BrowseFor::Params => a.ui.push(UiAct::ParamsFile(p)),
-                                            BrowseFor::Drawing => a.ui.push(UiAct::DrawingFile(p)),
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            ui.with_layout(
+                                egui::Layout::top_down_justified(egui::Align::LEFT),
+                                |ui| {
+                                    if b.entries.is_empty() {
+                                        ui.label(match b.purpose {
+                                            BrowseFor::Attach => {
+                                                t!("Dossier vide.", "Empty folder.")
+                                            }
+                                            BrowseFor::Params => t!(
+                                                "Aucun dossier ni fichier .vanadium ici.",
+                                                "No folder or .vanadium file here."
+                                            ),
+                                            BrowseFor::Drawing => t!(
+                                                "Aucun dossier ni fichier .dxf / .svg ici.",
+                                                "No folder or .dxf / .svg file here."
+                                            ),
+                                            _ => tr("Aucun dossier ni fichier G-code ici.")
+                                                .to_string(),
+                                        });
+                                    }
+                                    for (name, is_dir) in &b.entries {
+                                        let label = if *is_dir {
+                                            format!("📁  {name}")
+                                        } else {
+                                            format!("📄  {name}")
+                                        };
+                                        let r = ui.add(egui::SelectableLabel::new(
+                                            false,
+                                            RichText::new(label).size(17.0),
+                                        ));
+                                        if r.clicked() {
+                                            let p = b.dir.join(name);
+                                            if *is_dir {
+                                                nav = Some(p);
+                                            } else {
+                                                match b.purpose {
+                                                    BrowseFor::Import => {
+                                                        a.ui.push(UiAct::ImportFile(p))
+                                                    }
+                                                    BrowseFor::Export => {}
+                                                    BrowseFor::SaveAs => b.name = name.clone(),
+                                                    BrowseFor::Attach => {
+                                                        a.ui.push(UiAct::AttachFile(p))
+                                                    }
+                                                    BrowseFor::Params => {
+                                                        a.ui.push(UiAct::ParamsFile(p))
+                                                    }
+                                                    BrowseFor::Drawing => {
+                                                        a.ui.push(UiAct::DrawingFile(p))
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                }
-                            }
+                                },
+                            );
                         });
-                    });
                 });
             if let Some(n) = nav {
                 b.go(n);
@@ -9947,7 +13365,10 @@ impl App {
         }
 
         // warm-up refused (axis move without ZERO RET): CONFIRM off, SKIP still there
-        let warm_ok = !matches!(self.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::Warmup)) || self.warmup_refusal().is_none();
+        let warm_ok = !matches!(
+            self.confirm.as_ref().map(|c| &c.action),
+            Some(ConfirmAct::Warmup)
+        ) || self.warmup_refusal().is_none();
         if let Some(cf) = &self.confirm {
             let mut res: Option<bool> = None;
             egui::Window::new(RichText::new(cf.title.clone()).size(18.0).strong())
@@ -9961,7 +13382,9 @@ impl App {
                         if tc::btn(ui, "CONFIRM", vec2(170.0, 54.0), GREEN, warm_ok).clicked() {
                             res = Some(true);
                         }
-                        if matches!(cf.action, ConfirmAct::Warmup) && tc::btn(ui, "SKIP", vec2(130.0, 54.0), AMBER, true).clicked() {
+                        if matches!(cf.action, ConfirmAct::Warmup)
+                            && tc::btn(ui, "SKIP", vec2(130.0, 54.0), AMBER, true).clicked()
+                        {
                             a.ui.push(UiAct::WarmupSkip);
                         }
                         if tc::btn(ui, "CANCEL", vec2(150.0, 54.0), CARD_HI, true).clicked() {
@@ -9983,11 +13406,23 @@ mod tests {
     fn test_app() -> App {
         // French like the other tests (the language is global); no warm-up proposal
         // (the tests that need it switch it on)
-        App::build(config::Settings { english: false, warmup_on: false, ..Default::default() }, vec![])
+        App::build(
+            config::Settings {
+                english: false,
+                warmup_on: false,
+                ..Default::default()
+            },
+            vec![],
+        )
     }
 
     fn ret() -> PauseReturn {
-        PauseReturn { clear: 5.0, slow: 100.0, dwell: 3.0, z_max: 0.0 }
+        PauseReturn {
+            clear: 5.0,
+            slow: 100.0,
+            dwell: 3.0,
+            z_max: 0.0,
+        }
     }
 
     fn gc(w: &str) -> Vec<String> {
@@ -10000,22 +13435,57 @@ mod tests {
     fn retour_de_pause_ordre() {
         let at = [-50.0, -40.0, -30.0];
         let cur = [-10.0, -12.0, -29.0]; // jogged away, Z a little higher
-        let v = pause_return_lines(at, cur, &gc("G1 G55 G17 G21 G91 G94 M3 M8 T2 F500. S12000."), 500.0, &ret());
+        let v = pause_return_lines(
+            at,
+            cur,
+            &gc("G1 G55 G17 G21 G91 G94 M3 M8 T2 F500. S12000."),
+            500.0,
+            &ret(),
+        );
         assert_eq!(
             v,
-            vec!["G94G21", "G53G0Z-25.000", "G53G0X-50.000Y-40.000", "S12000M3", "G4P3.0", "M8", "G53G1Z-30.000F100", "G1G55G17G21G91G94F500"]
+            vec![
+                "G94G21",
+                "G53G0Z-25.000",
+                "G53G0X-50.000Y-40.000",
+                "S12000M3",
+                "G4P3.0",
+                "M8",
+                "G53G1Z-30.000F100",
+                "G1G55G17G21G91G94F500"
+            ]
         );
         // jogged high: rapid down to the clearance first
-        let v = pause_return_lines(at, [-10.0, -12.0, -2.0], &gc("G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0"), 0.0, &ret());
-        let i = |x: &str| v.iter().position(|l| l == x).unwrap_or_else(|| panic!("{x} in {v:?}"));
+        let v = pause_return_lines(
+            at,
+            [-10.0, -12.0, -2.0],
+            &gc("G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0"),
+            0.0,
+            &ret(),
+        );
+        let i = |x: &str| {
+            v.iter()
+                .position(|l| l == x)
+                .unwrap_or_else(|| panic!("{x} in {v:?}"))
+        };
         assert!(i("G53G0Z-2.000") < i("G53G0X-50.000Y-40.000"));
         assert!(i("G53G0X-50.000Y-40.000") < i("G53G0Z-25.000"));
         assert!(i("G53G0Z-25.000") < i("G53G1Z-30.000F100"));
         // spindle off at the pause: stays off, no dwell; coolant off
-        assert!(v.contains(&"M5".to_string()) && v.contains(&"M9".to_string()) && !v.iter().any(|l| l.starts_with("G4")));
+        assert!(
+            v.contains(&"M5".to_string())
+                && v.contains(&"M9".to_string())
+                && !v.iter().any(|l| l.starts_with("G4"))
+        );
         assert_eq!(v.last().map(String::as_str), Some("G0G54G17G21G90G94"));
         // XY move never below the pause Z (pause Z + clearance above the top: capped at the top)
-        let v = pause_return_lines([-50.0, -40.0, -2.0], [-50.0, -40.0, -3.0], &gc("G1 G54 G17 G21 G90 G94 M5 M9"), 0.0, &ret());
+        let v = pause_return_lines(
+            [-50.0, -40.0, -2.0],
+            [-50.0, -40.0, -3.0],
+            &gc("G1 G54 G17 G21 G90 G94 M5 M9"),
+            0.0,
+            &ret(),
+        );
         assert_eq!(v[1], "G53G0Z0.000");
         // inches: F of the program in inches after G20
         let v = pause_return_lines(at, cur, &gc("G1 G54 G17 G20 G90 G94 M5 M9"), 20.0, &ret());
@@ -10025,16 +13495,38 @@ mod tests {
     /// During a pause: offsets, G92, TLO and tool change are blocked, jog and M5 / M9 are not.
     #[test]
     fn pause_lignes_bloquees() {
-        for l in ["G10 L20 P1 X0", "G92 X0", "G92.1", "G43.1 Z-2", "G49", "T3 M6", "M6"] {
+        for l in [
+            "G10 L20 P1 X0",
+            "G92 X0",
+            "G92.1",
+            "G43.1 Z-2",
+            "G49",
+            "T3 M6",
+            "M6",
+        ] {
             assert!(pause_forbidden(l).is_some(), "{l}");
         }
-        for l in ["$J=G91G21Z1F500", "M5", "M9", "G53 G0 Z-2", "$#", "$G", "G21", "G0 X10"] {
+        for l in [
+            "$J=G91G21Z1F500",
+            "M5",
+            "M9",
+            "G53 G0 Z-2",
+            "$#",
+            "$G",
+            "G21",
+            "G0 X10",
+        ] {
             assert!(pause_forbidden(l).is_none(), "{l}");
         }
     }
 
     /// Runs the app against the simulator until `done` (or `secs`).
-    fn pump(app: &mut App, ctx: &egui::Context, secs: u64, mut done: impl FnMut(&App) -> bool) -> bool {
+    fn pump(
+        app: &mut App,
+        ctx: &egui::Context,
+        secs: u64,
+        mut done: impl FnMut(&App) -> bool,
+    ) -> bool {
         let end = Instant::now() + Duration::from_secs(secs);
         while Instant::now() < end {
             app.poll_events();
@@ -10050,7 +13542,13 @@ mod tests {
     }
 
     fn act(app: &mut App, ctx: &egui::Context, u: UiAct) {
-        app.apply(Acts { ui: vec![u], ..Default::default() }, ctx);
+        app.apply(
+            Acts {
+                ui: vec![u],
+                ..Default::default()
+            },
+            ctx,
+        );
     }
 
     /// #30: the file window lists drawings; the chosen one goes on the IMPORT template,
@@ -10065,29 +13563,217 @@ mod tests {
         std::fs::write(&f, crate::drawing::tests::SQUARE_HOLE_SVG).unwrap();
         std::fs::write(dir.join("prog.nc"), "G0 X0").unwrap();
         let b = Browser::new(dir.clone(), BrowseFor::Drawing, String::new());
-        assert_eq!(b.entries, vec![("plaque.svg".to_string(), false)], "drawings only");
+        assert_eq!(
+            b.entries,
+            vec![("plaque.svg".to_string(), false)],
+            "drawings only"
+        );
         // unreadable file: message, nothing loaded
         let bad = dir.join("vide.dxf");
         std::fs::write(&bad, "garbage").unwrap();
         act(&mut app, &ctx, UiAct::DrawingFile(bad));
         assert!(app.vps_drawing.is_none());
-        assert!(app.vps_import_err.as_deref().is_some_and(|e| e.contains("vide.dxf")), "{:?}", app.vps_import_err);
+        assert!(
+            app.vps_import_err
+                .as_deref()
+                .is_some_and(|e| e.contains("vide.dxf")),
+            "{:?}",
+            app.vps_import_err
+        );
         act(&mut app, &ctx, UiAct::DrawingFile(f));
         assert!(app.vps_import_err.is_none());
         let d = app.vps_drawing.as_ref().expect("drawing loaded");
-        assert_eq!((d.name.as_str(), d.drawing.contours.len()), ("plaque.svg", 2));
+        assert_eq!(
+            (d.name.as_str(), d.drawing.contours.len()),
+            ("plaque.svg", 2)
+        );
         // #46: the default count of the template on the OUTSIDE contour, none in the hole
-        let want: Vec<u32> = d.roles.iter().map(|r| if *r == crate::drawing::Role::Outside { 4 } else { 0 }).collect();
+        let want: Vec<u32> = d
+            .roles
+            .iter()
+            .map(|r| {
+                if *r == crate::drawing::Role::Outside {
+                    4
+                } else {
+                    0
+                }
+            })
+            .collect();
         assert_eq!(d.tabs, want);
-        assert!(matches!(app.vps_tpls[app.vps_kind], Template::Import { .. }), "IMPORT template shown");
+        assert!(
+            matches!(app.vps_tpls[app.vps_kind], Template::Import { .. }),
+            "IMPORT template shown"
+        );
         // no TOOL table in the test app: the page normally picks the tool
         app.vps_c.tool = 1;
-        if let Err(e) = vps::generate_with(&app.vps_tpls[app.vps_kind], &app.vps_c, app.vps_drawing.as_ref()) {
+        if let Err(e) = vps::generate_with(
+            &app.vps_tpls[app.vps_kind],
+            &app.vps_c,
+            app.vps_drawing.as_ref(),
+        ) {
             panic!("{e}");
         }
-        assert_eq!(app.vps_names(app.vps_kind), ("IMPORT plaque.svg".to_string(), "vps-import-plaque.nc".to_string()));
+        assert_eq!(
+            app.vps_names(app.vps_kind),
+            (
+                "IMPORT plaque.svg".to_string(),
+                "vps-import-plaque.nc".to_string()
+            )
+        );
         assert_eq!(app.vps_names(1).0, "Poche rectangulaire");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// FEED HOLD + JOG against the simulator: FEED HOLD in a line, then in an arc, a
+    /// jog (the hold becomes a pause: buffer emptied, spindle restarted), CYCLE START →
+    /// back to the stop point, rest of the block (the arc keeps its center), same end
+    /// as without the hold. In a drilling cycle: jog refused, CYCLE START goes on.
+    #[test]
+    fn feed_hold_jog_simulateur() {
+        let prog = "G21 G90 G17 G54\nG0 X-100 Y-100 Z-10\nS10000 M3\nM8\nG1 Z-20 F1200\nG1 X-60\nG2 X-20 Y-100 I20 J0\nG1 Y-90\nG81 X-30 Y-90 Z-25 R-15 F600\nX-40\nX-50\nX-60\nG80\nM5\nM30";
+        // hold: None = no FEED HOLD, Some(line) = FEED HOLD in that line
+        let run = |hold: Option<usize>| -> ([f64; 3], Vec<[f64; 3]>) {
+            let ctx = egui::Context::default();
+            let mut app = test_app();
+            app.port = SIM_PORT.to_string();
+            app.connect(&ctx);
+            assert!(
+                pump(&mut app, &ctx, 10, |a| a.caps.rx_buffer > 0
+                    && a.st.state != "Déconnecté"),
+                "sim"
+            );
+            app.send(Cmd::Line("$X".into()));
+            assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+            app.load_text("p.nc".into(), None, prog);
+            let t = app.settings.current_tool;
+            app.start_file(0, vec![], t);
+            let mut arc = vec![];
+            if let Some(n) = hold {
+                // in the middle of the block
+                let mid = |a: &App| {
+                    a.active_line() == n
+                        && a.st.state == "Run"
+                        && (a.st.wpos[0] > -95.0 || n != 5)
+                        && (a.st.wpos[1] > -95.0 || n != 6)
+                        && (n != 9 || a.st.wpos[2] < -16.0)
+                };
+                assert!(
+                    pump(&mut app, &ctx, 20, mid),
+                    "running line {n}: line {} {:?}",
+                    app.active_line(),
+                    app.st.wpos
+                );
+                app.send(Cmd::Realtime(rt::FEED_HOLD));
+                assert!(pump(&mut app, &ctx, 5, |a| a.hold_jog_ready()), "Hold:0");
+                let stop = app.st.wpos;
+                assert!(app.can_move(), "jog allowed in the hold");
+                act(&mut app, &ctx, UiAct::Jog(2, 1.0));
+                if n == 9 {
+                    // drilling cycle: refused, CYCLE START goes on
+                    assert!(
+                        app.op_pause.is_none() && app.hold_refused,
+                        "{:?}",
+                        app.console.back()
+                    );
+                    assert!(
+                        app.jog_note
+                            .as_ref()
+                            .is_some_and(|(m, _)| m.contains("cycle")),
+                        "{:?}",
+                        app.jog_note
+                    );
+                    app.cycle_start();
+                } else {
+                    assert!(
+                        app.op_pause
+                            .as_ref()
+                            .is_some_and(|p| p.hold.as_ref().is_some_and(|h| h.line == n)),
+                        "pause in line {n}: {:?}",
+                        app.console.back()
+                    );
+                    // reset done: Idle, no alarm, same position, spindle and coolant back
+                    assert!(
+                        pump(&mut app, &ctx, 5, |a| !a.hold_reset
+                            && a.st.state == "Idle"
+                            && a.st.spindle > 0.0),
+                        "after the reset: {} {}",
+                        app.st.state,
+                        app.st.spindle
+                    );
+                    assert!(app.alarm.is_none() && app.streaming);
+                    assert!(
+                        (0..3).all(|k| (app.st.wpos[k] - stop[k]).abs() < 1e-3),
+                        "position kept"
+                    );
+                    app.send(Cmd::Line("$J=G91G21Z6F3000".into()));
+                    app.send(Cmd::Line("$J=G91G21X7Y-4F3000".into()));
+                    assert!(
+                        pump(&mut app, &ctx, 10, |a| a.st.state == "Idle"
+                            && (a.st.wpos[2] - stop[2] - 6.0).abs() < 1e-3
+                            && (a.st.wpos[0] - stop[0] - 7.0).abs() < 1e-3),
+                        "jogged"
+                    );
+                    // spindle stopped by hand during the pause
+                    app.send(Cmd::Line("M5".into()));
+                    app.cycle_start();
+                    let pre = match &app.confirm {
+                        Some(Confirm {
+                            action: ConfirmAct::HoldReturn { start, pre, .. },
+                            ..
+                        }) => {
+                            assert_eq!(*start, n + 1);
+                            pre.clone()
+                        }
+                        _ => panic!(
+                            "confirmation with the return moves: {:?}",
+                            app.console.back()
+                        ),
+                    };
+                    assert!(
+                        pre.iter().any(|l| l == "S10000M3") && pre.iter().any(|l| l == "M8"),
+                        "{pre:?}"
+                    );
+                    act(&mut app, &ctx, UiAct::Confirm(true));
+                    assert!(app.op_pause.is_none() && app.streaming);
+                    // the arc again from the stop point: always on the programmed circle
+                    if n == 6 {
+                        // the arc is the only cut at Z-20 above Y-100 between X-60 and X-20
+                        let _ = pump(&mut app, &ctx, 20, |a| {
+                            let w = a.st.wpos;
+                            if (w[2] + 20.0).abs() < 1e-3
+                                && w[1] > -99.5
+                                && w[0] > -59.5
+                                && w[0] < -20.5
+                            {
+                                arc.push(w);
+                            }
+                            w[1] > -90.5
+                        });
+                    }
+                }
+            }
+            assert!(pump(&mut app, &ctx, 40, |a| !a.streaming), "program end");
+            assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+            assert!(app.alarm.is_none());
+            let m = app.st.mpos;
+            app.send(Cmd::Disconnect);
+            (m, arc)
+        };
+        let (plain, _) = run(None);
+        for n in [5, 6, 9] {
+            let (end, arc) = run(Some(n));
+            assert!(
+                (0..3).all(|k| (plain[k] - end[k]).abs() < 1e-3),
+                "hold in line {n}: same end {plain:?} {end:?}"
+            );
+            if n == 6 {
+                assert!(arc.len() > 3, "arc sampled: {}", arc.len());
+                for p in &arc {
+                    let r = (p[0] + 40.0).hypot(p[1] + 100.0);
+                    assert!((r - 20.0).abs() < 0.05, "on the circle: {p:?} r {r}");
+                }
+            }
+        }
     }
 
     /// Whole pause against the simulator, program in G91: pause at the end of a
@@ -10096,7 +13782,8 @@ mod tests {
     #[test]
     fn pause_jog_retour_simulateur() {
         // long enough to outlast what the controller buffer holds (128 bytes ahead)
-        let mut prog = String::from("G21 G90 G17 G54\nG0 X-100 Y-100 Z-10\nS10000 M3\nG1 Z-20 F1200\nG91\n");
+        let mut prog =
+            String::from("G21 G90 G17 G54\nG0 X-100 Y-100 Z-10\nS10000 M3\nG1 Z-20 F1200\nG91\n");
         for i in 0..100 {
             prog += if i % 2 == 0 { "G1 X1\n" } else { "G1 Y0.5\n" };
         }
@@ -10107,7 +13794,11 @@ mod tests {
             let mut app = test_app();
             app.port = SIM_PORT.to_string();
             app.connect(&ctx);
-            assert!(pump(&mut app, &ctx, 10, |a| a.caps.rx_buffer > 0 && a.st.state != "Déconnecté"), "sim");
+            assert!(
+                pump(&mut app, &ctx, 10, |a| a.caps.rx_buffer > 0
+                    && a.st.state != "Déconnecté"),
+                "sim"
+            );
             app.send(Cmd::Line("$X".into()));
             assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
             app.load_text("p.nc".into(), None, prog);
@@ -10116,14 +13807,32 @@ mod tests {
             let mut log = vec![];
             if pause {
                 // pause once the G91 moves have started
-                assert!(pump(&mut app, &ctx, 20, |a| a.active_line() >= 8 && a.st.state == "Run"), "running");
+                assert!(
+                    pump(&mut app, &ctx, 20, |a| a.active_line() >= 8
+                        && a.st.state == "Run"),
+                    "running"
+                );
                 act(&mut app, &ctx, UiAct::OpPause);
                 assert!(app.pause_asked);
-                let ok = pump(&mut app, &ctx, 20, |a| a.op_pause.as_ref().is_some_and(|p| p.at.is_some() && p.gc.is_some()));
-                assert!(ok, "paused (asked {}, streaming {}, line {})", app.pause_asked, app.streaming, app.active_line());
+                let ok = pump(&mut app, &ctx, 20, |a| {
+                    a.op_pause
+                        .as_ref()
+                        .is_some_and(|p| p.at.is_some() && p.gc.is_some())
+                });
+                assert!(
+                    ok,
+                    "paused (asked {}, streaming {}, line {})",
+                    app.pause_asked,
+                    app.streaming,
+                    app.active_line()
+                );
                 let p = app.op_pause.as_ref().unwrap();
                 let at = p.at.unwrap();
-                assert!(p.gc.as_ref().unwrap().iter().any(|w| w == "G91"), "paused in G91: {:?}", p.gc);
+                assert!(
+                    p.gc.as_ref().unwrap().iter().any(|w| w == "G91"),
+                    "paused in G91: {:?}",
+                    p.gc
+                );
                 // offset change blocked
                 app.send(Cmd::Line("G10 L20 P1 X0".into()));
                 assert_eq!(app.refused.borrow().len(), 1);
@@ -10131,20 +13840,33 @@ mod tests {
                 assert!(app.can_move(), "jog allowed during the pause");
                 app.send(Cmd::Line("$J=G91G21Z8F3000".into()));
                 app.send(Cmd::Line("$J=G91G21X-15F3000".into()));
-                assert!(pump(&mut app, &ctx, 10, |a| a.st.state == "Idle" && (a.st.mpos[2] - at[2] - 8.0).abs() < 1e-3 && (a.st.mpos[0] - at[0] + 15.0).abs() < 1e-3), "jogged");
+                assert!(
+                    pump(&mut app, &ctx, 10, |a| a.st.state == "Idle"
+                        && (a.st.mpos[2] - at[2] - 8.0).abs() < 1e-3
+                        && (a.st.mpos[0] - at[0] + 15.0).abs() < 1e-3),
+                    "jogged"
+                );
                 // spindle stopped during the pause
                 app.send(Cmd::Line("M5".into()));
                 app.cycle_start();
                 let lines = match &app.confirm {
-                    Some(Confirm { action: ConfirmAct::PauseReturn(l), .. }) => l.clone(),
+                    Some(Confirm {
+                        action: ConfirmAct::PauseReturn(l),
+                        ..
+                    }) => l.clone(),
                     _ => panic!("confirmation with the return moves"),
                 };
                 log = lines.clone();
                 act(&mut app, &ctx, UiAct::Confirm(true));
                 // back at the pause point before the program goes on
-                assert!(pump(&mut app, &ctx, 20, |a| a.op_pause.is_none()), "return finished");
+                assert!(
+                    pump(&mut app, &ctx, 20, |a| a.op_pause.is_none()),
+                    "return finished"
+                );
                 // the rest of the G91 moves are in XY: Z stays exactly at the pause Z
-                let z = pump(&mut app, &ctx, 5, |a| a.streaming && (a.st.mpos[2] - at[2]).abs() < 1e-3);
+                let z = pump(&mut app, &ctx, 5, |a| {
+                    a.streaming && (a.st.mpos[2] - at[2]).abs() < 1e-3
+                });
                 assert!(z, "back at the pause Z {:?} {at:?}", app.st.mpos);
             }
             assert!(pump(&mut app, &ctx, 30, |a| !a.streaming), "program end");
@@ -10157,13 +13879,22 @@ mod tests {
         let (paused, lines) = run(true);
         eprintln!("return: {lines:?}");
         for i in 0..3 {
-            assert!((plain[i] - paused[i]).abs() < 1e-3, "same end with and without the pause: {plain:?} {paused:?}");
+            assert!(
+                (plain[i] - paused[i]).abs() < 1e-3,
+                "same end with and without the pause: {plain:?} {paused:?}"
+            );
         }
         // spindle restarted before going down
-        let sp = lines.iter().position(|l| l == "S10000M3").expect("spindle restart");
+        let sp = lines
+            .iter()
+            .position(|l| l == "S10000M3")
+            .expect("spindle restart");
         let down = lines.iter().position(|l| l.starts_with("G53G1Z")).unwrap();
         assert!(sp < down);
-        assert!(lines.last().unwrap().contains("G91"), "G91 restored: {lines:?}");
+        assert!(
+            lines.last().unwrap().contains("G91"),
+            "G91 restored: {lines:?}"
+        );
     }
 
     /// Alarm during the pause: no automatic return, restart at line N prepared.
@@ -10175,7 +13906,15 @@ mod tests {
         app.tx = Some(tx);
         app.streaming = true;
         app.st.state = "Idle".into();
-        app.op_pause = Some(OpPause { next: 7, at: Some([0.0; 3]), at_rot: [0.0; 3], gc: Some(gc("G1 G54 G21 G90")), unreliable: None, returning: false });
+        app.op_pause = Some(OpPause {
+            next: 7,
+            at: Some([0.0; 3]),
+            at_rot: [0.0; 3],
+            gc: Some(gc("G1 G54 G21 G90")),
+            unreliable: None,
+            returning: false,
+            hold: None,
+        });
         app.on_event(Event::Alarm(1));
         app.st.state = "Idle".into();
         app.cycle_start();
@@ -10195,27 +13934,48 @@ mod tests {
         assert_eq!(app.grbl.get(&100), Some(&800.0), "kinematics from the YAML");
         assert_eq!(app.yaml_text, crate::sim::FLUID_YAML);
         // one value changed
-        app.yaml_text = crate::sim::FLUID_YAML.replacen("steps_per_mm: 800.000", "steps_per_mm: 812.5", 1);
+        app.yaml_text =
+            crate::sim::FLUID_YAML.replacen("steps_per_mm: 800.000", "steps_per_mm: 812.5", 1);
         act(&mut app, &ctx, UiAct::AskYamlApply);
         match app.confirm.take() {
-            Some(Confirm { action: ConfirmAct::YamlApply(l), .. }) => assert_eq!(l, vec!["$/axes/x/steps_per_mm=812.5"]),
+            Some(Confirm {
+                action: ConfirmAct::YamlApply(l),
+                ..
+            }) => assert_eq!(l, vec!["$/axes/x/steps_per_mm=812.5"]),
             _ => panic!("confirmation expected: {:?}", app.yaml_note),
         }
         // unknown field: nothing
-        app.yaml_text = crate::sim::FLUID_YAML.replace("idle_ms: 255", "idle_ms: 255\n  idel_ms: 3");
+        app.yaml_text =
+            crate::sim::FLUID_YAML.replace("idle_ms: 255", "idle_ms: 255\n  idel_ms: 3");
         act(&mut app, &ctx, UiAct::AskYamlApply);
         assert!(app.confirm.is_none());
-        assert!(app.yaml_note.as_deref().is_some_and(|n| n.contains("stepping/idel_ms")), "{:?}", app.yaml_note);
+        assert!(
+            app.yaml_note
+                .as_deref()
+                .is_some_and(|n| n.contains("stepping/idel_ms")),
+            "{:?}",
+            app.yaml_note
+        );
         // broken text: nothing, with the line
         app.yaml_text = "axes:\n  x\n".into();
         act(&mut app, &ctx, UiAct::AskYamlApply);
         assert!(app.confirm.is_none());
-        assert!(app.yaml_note.as_deref().is_some_and(|n| n.contains('2')), "{:?}", app.yaml_note);
+        assert!(
+            app.yaml_note.as_deref().is_some_and(|n| n.contains('2')),
+            "{:?}",
+            app.yaml_note
+        );
         // removed value: sent anyway for the others, warned as not removed
-        app.yaml_text = crate::sim::FLUID_YAML.replacen("    max_travel_mm: 400.000\n", "", 1).replacen("steps_per_mm: 800.000", "steps_per_mm: 801", 1);
+        app.yaml_text = crate::sim::FLUID_YAML
+            .replacen("    max_travel_mm: 400.000\n", "", 1)
+            .replacen("steps_per_mm: 800.000", "steps_per_mm: 801", 1);
         act(&mut app, &ctx, UiAct::AskYamlApply);
         let c = app.confirm.take().expect("confirmation");
-        assert!(c.text.contains("axes/x/max_travel_mm") && c.text.contains("NON"), "{}", c.text);
+        assert!(
+            c.text.contains("axes/x/max_travel_mm") && c.text.contains("NON"),
+            "{}",
+            c.text
+        );
     }
 
     /// #20: CYCLE START only starts a program from MEMORY or MDI, like on a Haas;
@@ -10227,19 +13987,42 @@ mod tests {
         app.tx = Some(tx);
         app.st.state = "Idle".into();
         app.load_text("p.nc".into(), None, "G0 X1\nM30");
-        for s in [Screen::Edit, Screen::Jog, Screen::Offset, Screen::Tool, Screen::Vps, Screen::ListProg, Screen::Machine] {
+        for s in [
+            Screen::Edit,
+            Screen::Jog,
+            Screen::Offset,
+            Screen::Tool,
+            Screen::Vps,
+            Screen::ListProg,
+            Screen::Machine,
+        ] {
             app.screen = s;
             app.start_note = None;
             app.cycle_start();
-            assert!(!app.streaming && app.confirm.is_none(), "{s:?}: the program must not start");
+            assert!(
+                !app.streaming && app.confirm.is_none(),
+                "{s:?}: the program must not start"
+            );
             assert!(rx.try_recv().is_err(), "{s:?}: nothing sent");
-            assert!(app.start_note.as_ref().is_some_and(|(m, _)| m.contains("MEMORY") && m.contains("MDI")), "{s:?}: {:?}", app.start_note);
+            assert!(
+                app.start_note
+                    .as_ref()
+                    .is_some_and(|(m, _)| m.contains("MEMORY") && m.contains("MDI")),
+                "{s:?}: {:?}",
+                app.start_note
+            );
         }
-        assert!(app.history.iter().any(|h| h.text.contains("MEMORY") && h.text.contains("MDI")));
+        assert!(app
+            .history
+            .iter()
+            .any(|h| h.text.contains("MEMORY") && h.text.contains("MDI")));
         // MEMORY: it starts
         app.screen = Screen::Memory;
         app.cycle_start();
-        assert!(app.streaming || app.confirm.is_some(), "MEMORY: the program starts (or asks to)");
+        assert!(
+            app.streaming || app.confirm.is_some(),
+            "MEMORY: the program starts (or asks to)"
+        );
         // a feed hold is still resumed from any page
         app.streaming = false;
         app.confirm = None;
@@ -10247,19 +14030,29 @@ mod tests {
         app.st.state = "Hold".into();
         while rx.try_recv().is_ok() {}
         app.cycle_start();
-        assert!(matches!(rx.try_recv(), Ok(Cmd::Realtime(b)) if b == rt::CYCLE_START), "HOLD resumed");
+        assert!(
+            matches!(rx.try_recv(), Ok(Cmd::Realtime(b)) if b == rt::CYCLE_START),
+            "HOLD resumed"
+        );
     }
 
     /// #24: top of the machine for the VPS programs, from the board settings.
     #[test]
     fn vps_z_haut_selon_reglages() {
         let mut app = test_app();
-        assert_eq!(app.vps_z_top(), Some(-1.0), "offline: homing assumed, 1 mm pull-off");
+        assert_eq!(
+            app.vps_z_top(),
+            Some(-1.0),
+            "offline: homing assumed, 1 mm pull-off"
+        );
         app.grbl.insert(22, 1.0);
         app.grbl.insert(27, 2.0);
         assert_eq!(app.vps_z_top(), Some(-2.0), "homed position = -$27");
         app.vps_c.inch = true;
-        assert!((app.vps_z_top().unwrap() + 2.0 / 25.4).abs() < 1e-12, "inch program");
+        assert!(
+            (app.vps_z_top().unwrap() + 2.0 / 25.4).abs() < 1e-12,
+            "inch program"
+        );
         app.vps_c.inch = false;
         app.grbl.insert(23, 4.0);
         assert_eq!(app.vps_z_top(), None, "Z homes downwards: top unknown");
@@ -10281,7 +14074,12 @@ mod tests {
         app.settings.inch = true;
         app.follow_units();
         assert!(app.vps_c.inch, "VPS in inches too");
-        assert!((app.vps_c.feed - 800.0 / 25.4).abs() < 1e-9 && (app.vps_c.safe_z - 5.0 / 25.4).abs() < 1e-9, "{:?}", app.vps_c);
+        assert!(
+            (app.vps_c.feed - 800.0 / 25.4).abs() < 1e-9
+                && (app.vps_c.safe_z - 5.0 / 25.4).abs() < 1e-9,
+            "{:?}",
+            app.vps_c
+        );
         // nothing changes while the unit stays: the VPS page's own MM / INCH choice is kept
         app.vps_set_inch(false);
         app.follow_units();
@@ -10301,10 +14099,19 @@ mod tests {
         app.report.title = "roulette".into();
         let (tx, rx) = std::sync::mpsc::channel();
         app.report.rx = Some(rx);
-        tx.send(report::Progress::Done(Ok(report::Sent { url: "https://github.com/x/y/issues/31".into(), missing: vec![] }))).unwrap();
+        tx.send(report::Progress::Done(Ok(report::Sent {
+            url: "https://github.com/x/y/issues/31".into(),
+            missing: vec![],
+        })))
+        .unwrap();
         app.poll_report(&ctx);
         assert!(!app.report.open, "window closed after the send");
-        assert!(app.report_note.as_ref().is_some_and(|n| n.url == "https://github.com/x/y/issues/31"), "link kept in the banner");
+        assert!(
+            app.report_note
+                .as_ref()
+                .is_some_and(|n| n.url == "https://github.com/x/y/issues/31"),
+            "link kept in the banner"
+        );
         // (a failed send falls back to the browser form: not tested here, it would open a browser)
     }
 
@@ -10325,16 +14132,37 @@ mod tests {
         app.lp_toggle_mark("c.nc");
         app.lp_toggle_mark("b.nc");
         app.lp_toggle_mark("b.nc"); // untick
-        assert_eq!(app.lp.marked.iter().cloned().collect::<Vec<_>>(), vec!["a.nc".to_string(), "c.nc".to_string()]);
+        assert_eq!(
+            app.lp.marked.iter().cloned().collect::<Vec<_>>(),
+            vec!["a.nc".to_string(), "c.nc".to_string()]
+        );
         app.lp_ask_delete_marked();
         let c = app.confirm.take().expect("one confirmation");
-        assert!(c.text.contains("a.nc") && c.text.contains("c.nc") && !c.text.contains("b.nc"), "{}", c.text);
-        let ConfirmAct::DeleteMany(paths) = c.action else { panic!("DeleteMany") };
+        assert!(
+            c.text.contains("a.nc") && c.text.contains("c.nc") && !c.text.contains("b.nc"),
+            "{}",
+            c.text
+        );
+        let ConfirmAct::DeleteMany(paths) = c.action else {
+            panic!("DeleteMany")
+        };
         app.lp_delete_many(&paths);
-        assert!(!dir.join("a.nc").exists() && !dir.join("c.nc").exists() && dir.join("b.nc").exists());
+        assert!(
+            !dir.join("a.nc").exists() && !dir.join("c.nc").exists() && dir.join("b.nc").exists()
+        );
         assert!(app.lp.marked.is_empty());
-        assert_eq!(app.lp.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["b.nc"]);
-        assert!(app.prog.as_ref().is_some_and(|p| p.path.is_none()), "MEMORY no longer linked to the deleted file");
+        assert_eq!(
+            app.lp
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b.nc"]
+        );
+        assert!(
+            app.prog.as_ref().is_some_and(|p| p.path.is_none()),
+            "MEMORY no longer linked to the deleted file"
+        );
         // a ticked file removed from the folder by something else: no longer ticked
         app.lp_toggle_mark("b.nc");
         std::fs::remove_file(dir.join("b.nc")).unwrap();
@@ -10357,7 +14185,13 @@ mod tests {
     }
 
     fn sent_shift(rx: &std::sync::mpsc::Receiver<Cmd>) -> Option<f64> {
-        rx.try_iter().find_map(|c| if let Cmd::StartFile { z_shift, .. } = c { Some(z_shift) } else { None })
+        rx.try_iter().find_map(|c| {
+            if let Cmd::StartFile { z_shift, .. } = c {
+                Some(z_shift)
+            } else {
+                None
+            }
+        })
     }
 
     /// G47 (#26): the serial number goes with the program, the next one comes back.
@@ -10366,7 +14200,13 @@ mod tests {
         let (mut app, rx) = dry_app("G21G90\nG47P1(####)X0Y0J5R2Z-0.2F300\nM30");
         app.settings.serial = 41;
         app.start_file(0, vec![], 0);
-        let serial = rx.try_iter().find_map(|c| if let Cmd::StartFile { serial, .. } = c { Some(serial) } else { None });
+        let serial = rx.try_iter().find_map(|c| {
+            if let Cmd::StartFile { serial, .. } = c {
+                Some(serial)
+            } else {
+                None
+            }
+        });
         assert_eq!(serial, Some(41));
         app.on_event(Event::Serial(42));
         assert_eq!(app.settings.serial, 42);
@@ -10376,24 +14216,56 @@ mod tests {
     #[test]
     fn g47_emulation_avec_le_numero() {
         let l = "G47P1(##)X0Y0J5R2Z-0.2F300";
-        let want = |n: u32| crate::engrave::develop(l, &crate::engrave::Ctx { serial: n, feed: None, inch: false, g91: false, ..Default::default() }).unwrap().lines;
+        let want = |n: u32| {
+            crate::engrave::develop(
+                l,
+                &crate::engrave::Ctx {
+                    serial: n,
+                    feed: None,
+                    inch: false,
+                    g91: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .lines
+        };
         let (mut app, _rx) = dry_app(&format!("{l}\n{l}\nM30"));
         let ctx = egui::Context::default();
         app.settings.serial = 42;
         app.edit.text = format!("{l}\n{l}\nM30");
         act(&mut app, &ctx, UiAct::ViewEmulation);
-        assert_eq!(app.emu_view.as_ref().and_then(|(_, r)| r.as_ref().ok()).map(|e| e.lines.clone()), Some(want(42)));
+        assert_eq!(
+            app.emu_view
+                .as_ref()
+                .and_then(|(_, r)| r.as_ref().ok())
+                .map(|e| e.lines.clone()),
+            Some(want(42))
+        );
         app.start_file(0, vec![], 0);
         app.settings.serial = 43; // Event::Serial after the 1st one
         app.acked = 1;
         app.refresh_sub_cache();
-        assert_eq!(app.sub_cache.as_ref().and_then(|c| c.2.as_ref()).map(|e| e.lines.clone()), Some(want(43)), "2nd line: 43");
+        assert_eq!(
+            app.sub_cache
+                .as_ref()
+                .and_then(|c| c.2.as_ref())
+                .map(|e| e.lines.clone()),
+            Some(want(43)),
+            "2nd line: 43"
+        );
         // next part: started again with the new number, nothing kept from the last run
         app.settings.serial = 50;
         app.start_file(0, vec![], 0);
         app.acked = 1;
         app.refresh_sub_cache();
-        assert_eq!(app.sub_cache.as_ref().and_then(|c| c.2.as_ref()).map(|e| e.lines.clone()), Some(want(51)));
+        assert_eq!(
+            app.sub_cache
+                .as_ref()
+                .and_then(|c| c.2.as_ref())
+                .map(|e| e.lines.clone()),
+            Some(want(51))
+        );
     }
 
     /// The DRY RUN window's START: offset remembered, program sent shifted.
@@ -10416,7 +14288,11 @@ mod tests {
         assert!(app.confirm.is_some(), "travel warning");
         act(&mut app, &ctx, UiAct::Confirm(false));
         app.start_file(0, vec!["G21".into(), "G90".into()], 0);
-        assert_eq!(sent_shift(&rx), Some(0.0), "the cancelled DRY RUN must not leak into the restart");
+        assert_eq!(
+            sent_shift(&rx),
+            Some(0.0),
+            "the cancelled DRY RUN must not leak into the restart"
+        );
     }
 
     #[test]
@@ -10424,7 +14300,10 @@ mod tests {
         let (mut app, rx) = dry_app("G21 G90\nG38.2 Z-10 F50\nG10 L20 P1 Z0\nM30");
         app.start_dry(5.0);
         assert!(!app.streaming && sent_shift(&rx).is_none(), "refused");
-        assert!(app.history.iter().any(|h| h.text.contains("G38")), "reason given");
+        assert!(
+            app.history.iter().any(|h| h.text.contains("G38")),
+            "reason given"
+        );
     }
 
     #[test]
@@ -10432,7 +14311,10 @@ mod tests {
         let (mut app, _rx) = dry_app("G21 G90\nG0 Z-1\nM30");
         app.settings.env_max[2] = 0.0;
         assert!(app.limit_check_dz(0.0).is_none());
-        assert!(app.limit_check_dz(5.0).is_some_and(|w| w.contains('Z')), "Z max + 5 above the travel");
+        assert!(
+            app.limit_check_dz(5.0).is_some_and(|w| w.contains('Z')),
+            "Z max + 5 above the travel"
+        );
     }
 
     #[test]
@@ -10446,7 +14328,11 @@ mod tests {
         app.streaming = false;
         assert_eq!(app.dry_run, None);
         app.cycle_start();
-        assert_eq!(sent_shift(&rx), Some(0.0), "normal CYCLE START after the RESET");
+        assert_eq!(
+            sent_shift(&rx),
+            Some(0.0),
+            "normal CYCLE START after the RESET"
+        );
     }
 
     #[test]
@@ -10473,11 +14359,24 @@ mod tests {
         app.upd.checking = Some(rx);
         tx.send(Err("gh: No such file or directory (os error 2) / curl: No such file or directory (os error 2)".into())).unwrap();
         app.poll_update(&ctx);
-        assert!(app.console.iter().any(|l| l.contains("Vérification impossible") && l.contains("sudo apt install curl")), "{:?}", app.console);
+        assert!(
+            app.console
+                .iter()
+                .any(|l| l.contains("Vérification impossible")
+                    && l.contains("sudo apt install curl")),
+            "{:?}",
+            app.console
+        );
     }
 
     fn latest(version: &str, notes: &str) -> update::Latest {
-        update::Latest { tag: format!("v{version}"), version: version.into(), asset: None, size: None, notes: notes.into() }
+        update::Latest {
+            tag: format!("v{version}"),
+            version: version.into(),
+            asset: None,
+            size: None,
+            notes: notes.into(),
+        }
     }
 
     /// #50: first start of a new version: its release notes once.
@@ -10497,7 +14396,10 @@ mod tests {
         check(&mut app, latest("999.0.0", "## Plus tard"));
         assert!(app.whats_new.is_none() && app.settings.seen_version == "0.0.1");
         // this version's release: its notes, marked as seen
-        check(&mut app, latest(update::VERSION, "## Nouveautés\n- **G47**"));
+        check(
+            &mut app,
+            latest(update::VERSION, "## Nouveautés\n- **G47**"),
+        );
         assert_eq!(app.whats_new.as_deref(), Some("## Nouveautés\n- **G47**"));
         assert_eq!(app.settings.seen_version, update::VERSION);
         app.whats_new = None; // OK
@@ -10514,14 +14416,27 @@ mod tests {
         app.upd.started = true;
         let (tx, rx) = std::sync::mpsc::channel();
         app.upd.installing = Some(rx);
-        tx.send(update::Progress::Step { text: "Téléchargement".into(), frac: Some(0.5) }).unwrap();
+        tx.send(update::Progress::Step {
+            text: "Téléchargement".into(),
+            frac: Some(0.5),
+        })
+        .unwrap();
         app.poll_update(&ctx);
-        assert_eq!(app.upd.step.as_ref().map(|(t, f)| (t.as_str(), *f)), Some(("Téléchargement", Some(0.5))));
-        tx.send(update::Progress::Done(Err("curl: (6) Could not resolve host: github.com".into()))).unwrap();
+        assert_eq!(
+            app.upd.step.as_ref().map(|(t, f)| (t.as_str(), *f)),
+            Some(("Téléchargement", Some(0.5)))
+        );
+        tx.send(update::Progress::Done(Err(
+            "curl: (6) Could not resolve host: github.com".into(),
+        )))
+        .unwrap();
         app.poll_update(&ctx);
         assert!(app.upd.installing.is_none());
         let f = app.upd.failed.as_deref().expect("failure kept on screen");
-        assert!(f.contains("Could not resolve") && f.contains("internet"), "{f}");
+        assert!(
+            f.contains("Could not resolve") && f.contains("internet"),
+            "{f}"
+        );
     }
 
     /// WiFi board over the network: no streaming (SD only); Ethernet and USB stream.
@@ -10532,7 +14447,8 @@ mod tests {
         app.tx = Some(tx);
         app.load_text("p.nc".into(), None, "G0 X1\nM30");
         app.port = TCP_PORT.to_string();
-        app.caps = Capabilities::from_lines(["[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :]", "[OPT:PHS]"]);
+        app.caps =
+            Capabilities::from_lines(["[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :]", "[OPT:PHS]"]);
         app.start_file(0, vec![], 0);
         assert!(!app.streaming, "WiFi: blocked");
         assert!(app.history.iter().any(|h| h.text.contains("WiFi")));
@@ -10543,7 +14459,11 @@ mod tests {
         // grblHAL on Ethernet: allowed
         app.streaming = false;
         app.port = TCP_PORT.to_string();
-        app.caps = Capabilities::from_lines(["[VER:1.1f.20240101:]", "[NEWOPT:ENUMS,ETH]", "[FIRMWARE:grblHAL]"]);
+        app.caps = Capabilities::from_lines([
+            "[VER:1.1f.20240101:]",
+            "[NEWOPT:ENUMS,ETH]",
+            "[FIRMWARE:grblHAL]",
+        ]);
         app.start_file(0, vec![], 0);
         assert!(app.streaming);
     }
@@ -10553,7 +14473,11 @@ mod tests {
         let mut app = test_app();
         app.port = SIM_PORT.to_string();
         app.connect(ctx);
-        assert!(pump(&mut app, ctx, 10, |a| a.caps.rx_buffer > 0 && a.st.state != "Déconnecté"), "sim");
+        assert!(
+            pump(&mut app, ctx, 10, |a| a.caps.rx_buffer > 0
+                && a.st.state != "Déconnecté"),
+            "sim"
+        );
         app.send(Cmd::Line("$X".into()));
         assert!(pump(&mut app, ctx, 5, |a| a.st.state == "Idle"));
         app.load_text("piece.nc".into(), None, prog);
@@ -10584,7 +14508,11 @@ mod tests {
         assert_eq!((app.shop.parts, app.shop.batch), (1, 1));
         assert_eq!(app.shop.by_prog.get("piece.nc"), Some(&1));
         // RESET in the middle: no part
-        app.load_text("piece.nc".into(), None, "G21 G91\nG1 X20 F300\nG1 X-20\nM30");
+        app.load_text(
+            "piece.nc".into(),
+            None,
+            "G21 G91\nG1 X20 F300\nG1 X-20\nM30",
+        );
         app.cycle_start();
         assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Run"));
         act(&mut app, &ctx, UiAct::Reset);
@@ -10596,7 +14524,10 @@ mod tests {
         app.send(Cmd::Line("$X".into()));
         assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
         app.cycle_start();
-        assert!(pump(&mut app, &ctx, 10, |a| !a.streaming && a.shop.parts == 2), "second part");
+        assert!(
+            pump(&mut app, &ctx, 10, |a| !a.streaming && a.shop.parts == 2),
+            "second part"
+        );
         assert!(app.shop.goal_reached());
         app.cycle_start();
         assert!(!app.streaming, "goal reached: CYCLE START blocked");
@@ -10625,8 +14556,16 @@ mod tests {
         };
         run(&mut app);
         let cut = |app: &App| app.shop.tools.get(&5).map_or(0.0, |t| t.cut_s);
-        assert!(cut(&app) < 0.05, "spindle off: no cutting time ({})", cut(&app));
-        app.load_text("piece.nc".into(), None, "G21 G91\nS10000 M3\nG1 X5 F600\nG1 X-5\nM5\nM30");
+        assert!(
+            cut(&app) < 0.05,
+            "spindle off: no cutting time ({})",
+            cut(&app)
+        );
+        app.load_text(
+            "piece.nc".into(),
+            None,
+            "G21 G91\nS10000 M3\nG1 X5 F600\nG1 X-5\nM5\nM30",
+        );
         run(&mut app);
         assert!(cut(&app) > 0.5, "spindle on and feeding: {}", cut(&app));
         // limit reached
@@ -10635,14 +14574,26 @@ mod tests {
         app.load_text("piece.nc".into(), None, "T5 M6\nG0 X1\nM30");
         assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
         app.cycle_start();
-        assert!(pump(&mut app, &ctx, 10, |a| matches!(a.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::WornTool { tool: 5, .. }))), "stop at the M6 of the worn tool");
+        assert!(
+            pump(&mut app, &ctx, 10, |a| matches!(
+                a.confirm.as_ref().map(|c| &c.action),
+                Some(ConfirmAct::WornTool { tool: 5, .. })
+            )),
+            "stop at the M6 of the worn tool"
+        );
         act(&mut app, &ctx, UiAct::Confirm(false));
-        assert!(pump(&mut app, &ctx, 5, |a| !a.streaming), "cancel: program stopped");
+        assert!(
+            pump(&mut app, &ctx, 5, |a| !a.streaming),
+            "cancel: program stopped"
+        );
         assert!(app.history.iter().any(|h| h.text.contains("T5")));
         // RESET of the wear (confirmed)
         act(&mut app, &ctx, UiAct::AskResetWear(5));
         act(&mut app, &ctx, UiAct::Confirm(true));
-        assert_eq!(app.shop.tools.get(&5).map(|t| (t.cut_s, t.uses)), Some((0.0, 0)));
+        assert_eq!(
+            app.shop.tools.get(&5).map(|t| (t.cut_s, t.uses)),
+            Some((0.0, 0))
+        );
         app.send(Cmd::Disconnect);
     }
 
@@ -10684,9 +14635,20 @@ mod tests {
         app.streaming = false;
         app.maint_hidden = true;
         assert!(app.maint_banner().is_none(), "LATER");
-        app.on_event(Event::FileEnd { ok: true, msg: String::new() });
-        assert!(app.maint_banner().is_some(), "shown again after the program");
-        let i = app.shop.maint.iter().position(|m| m.interval == 10.0).unwrap();
+        app.on_event(Event::FileEnd {
+            ok: true,
+            msg: String::new(),
+        });
+        assert!(
+            app.maint_banner().is_some(),
+            "shown again after the program"
+        );
+        let i = app
+            .shop
+            .maint
+            .iter()
+            .position(|m| m.interval == 10.0)
+            .unwrap();
         act(&mut app, &ctx, UiAct::MaintDone(i));
         assert!(app.maint_banner().is_none());
         assert!(app.history.iter().any(|h| h.kind == "ENTRETIEN"));
@@ -10705,15 +14667,36 @@ mod tests {
         app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
         assert!(app.warmup_needed());
         let steps = app.warmup_steps();
-        let g: Vec<String> = steps.iter().filter_map(|s| if let Step::G(l) = s { Some(l.clone()) } else { None }).collect();
-        assert_eq!(g, ["S6000M3", "G4P0.6", "S12000M3", "G4P0.6", "S18000M3", "G4P0.6", "S24000M3", "G4P0.6", "M5"]);
+        let g: Vec<String> = steps
+            .iter()
+            .filter_map(|s| {
+                if let Step::G(l) = s {
+                    Some(l.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            g,
+            [
+                "S6000M3", "G4P0.6", "S12000M3", "G4P0.6", "S18000M3", "G4P0.6", "S24000M3",
+                "G4P0.6", "M5"
+            ]
+        );
         assert!(!routines::has_axis_move(&steps));
         // OFF: never proposed
         app.settings.warmup_on = false;
         assert!(!app.warmup_needed());
         app.settings.warmup_on = true;
         app.cycle_start();
-        assert!(matches!(app.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::Warmup)), "proposed before CYCLE START");
+        assert!(
+            matches!(
+                app.confirm.as_ref().map(|c| &c.action),
+                Some(ConfirmAct::Warmup)
+            ),
+            "proposed before CYCLE START"
+        );
         assert!(app.confirm.as_ref().unwrap().text.contains("porte"));
         act(&mut app, &ctx, UiAct::Confirm(true));
         assert!(app.warmup.is_some() && app.routine.is_some());
@@ -10726,19 +14709,28 @@ mod tests {
         assert!(ok, "warm-up finished");
         assert!(max_s >= 23999.0, "reached the max speed ({max_s})");
         assert_eq!(app.st.mpos, m0, "no axis move");
-        assert!(pump(&mut app, &ctx, 3, |a| a.st.spindle == 0.0), "M5 at the end");
+        assert!(
+            pump(&mut app, &ctx, 3, |a| a.st.spindle == 0.0),
+            "M5 at the end"
+        );
         assert!(!app.warmup_needed(), "spindle just turned");
         // again later, cancelled with RESET: the spindle stops
         assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
         app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
         app.settings.warmup_step_min = 1.0;
         app.cycle_start();
-        assert!(matches!(app.confirm.as_ref().map(|c| &c.action), Some(ConfirmAct::Warmup)));
+        assert!(matches!(
+            app.confirm.as_ref().map(|c| &c.action),
+            Some(ConfirmAct::Warmup)
+        ));
         act(&mut app, &ctx, UiAct::Confirm(true));
         assert!(pump(&mut app, &ctx, 3, |a| a.st.spindle > 0.0));
         act(&mut app, &ctx, UiAct::AbortRoutine);
         assert!(app.routine.is_none());
-        assert!(pump(&mut app, &ctx, 3, |a| a.st.spindle == 0.0), "RESET stops the spindle");
+        assert!(
+            pump(&mut app, &ctx, 3, |a| a.st.spindle == 0.0),
+            "RESET stops the spindle"
+        );
         // SKIP: noted, nothing starts; the next CYCLE START starts the program (#42)
         app.send(Cmd::Line("$X".into()));
         assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
@@ -10746,8 +14738,14 @@ mod tests {
         app.cycle_start();
         assert!(app.confirm.is_some());
         act(&mut app, &ctx, UiAct::WarmupSkip);
-        assert!(app.confirm.is_none() && !app.streaming && app.routine.is_none(), "SKIP doesn't start the program");
-        assert!(app.history.iter().any(|h| h.kind == "MACHINE" && h.text.contains("ignor")));
+        assert!(
+            app.confirm.is_none() && !app.streaming && app.routine.is_none(),
+            "SKIP doesn't start the program"
+        );
+        assert!(app
+            .history
+            .iter()
+            .any(|h| h.kind == "MACHINE" && h.text.contains("ignor")));
         app.cycle_start();
         assert!(app.confirm.is_none(), "warm-up not asked again");
         assert!(app.streaming, "program started");
@@ -10763,7 +14761,13 @@ mod tests {
         app.settings.warmup_on = true;
         app.settings.warmup_after_h = 4.0;
         app.settings.spindle_max = 10000.0;
-        app.macros.insert("warmup", ("S{S50} M3\nG91 G0 X1\nG0 X-1\nG90\nM5\n".into(), Some("S{S50} M3\nG91 G0 X1\nG0 X-1\nG90\nM5\n".into())));
+        app.macros.insert(
+            "warmup",
+            (
+                "S{S50} M3\nG91 G0 X1\nG0 X-1\nG90\nM5\n".into(),
+                Some("S{S50} M3\nG91 G0 X1\nG0 X-1\nG90\nM5\n".into()),
+            ),
+        );
         let t: Vec<String> = app.warmup_steps().iter().map(routines::step_text).collect();
         assert_eq!(&t[..2], ["S5000M3", "G91G0X1"]);
         app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
@@ -10775,14 +14779,25 @@ mod tests {
         assert!(c.text.contains("ZERO RET"), "reason shown: {}", c.text);
         act(&mut app, &ctx, UiAct::Confirm(true));
         assert!(app.routine.is_none(), "refused without $H");
-        assert!(app.history.iter().any(|h| h.kind == "MACHINE" && h.text.contains("ZERO RET")));
+        assert!(app
+            .history
+            .iter()
+            .any(|h| h.kind == "MACHINE" && h.text.contains("ZERO RET")));
         // homed: runs
         app.homed = true;
         assert!(app.warmup_refusal().is_none());
         app.cycle_start();
         act(&mut app, &ctx, UiAct::Confirm(true));
-        assert!(app.routine.as_ref().is_some_and(|r| r.name.contains("MACHINE")), "started");
-        assert!(pump(&mut app, &ctx, 10, |a| a.routine.is_none()), "warm-up finished");
+        assert!(
+            app.routine
+                .as_ref()
+                .is_some_and(|r| r.name.contains("MACHINE")),
+            "started"
+        );
+        assert!(
+            pump(&mut app, &ctx, 10, |a| a.routine.is_none()),
+            "warm-up finished"
+        );
         app.send(Cmd::Disconnect);
     }
 
@@ -10792,15 +14807,36 @@ mod tests {
         use HomeSet::*;
         assert_eq!(home_set_rule(true, false, "Idle", true, Some(1.0)), Ok);
         for st in ["Run", "Hold:0", "Jog", "Alarm", "Home"] {
-            assert!(matches!(home_set_rule(true, false, st, true, Some(1.0)), Blocked(_)), "{st}");
+            assert!(
+                matches!(home_set_rule(true, false, st, true, Some(1.0)), Blocked(_)),
+                "{st}"
+            );
         }
-        assert!(matches!(home_set_rule(true, true, "Idle", true, Some(1.0)), Blocked(_)), "program running");
-        assert!(matches!(home_set_rule(false, false, "Idle", true, Some(1.0)), Blocked(_)));
+        assert!(
+            matches!(
+                home_set_rule(true, true, "Idle", true, Some(1.0)),
+                Blocked(_)
+            ),
+            "program running"
+        );
+        assert!(matches!(
+            home_set_rule(false, false, "Idle", true, Some(1.0)),
+            Blocked(_)
+        ));
         // no homing since the connection, $22=1 (or unknown): blocked
-        assert!(matches!(home_set_rule(true, false, "Idle", false, Some(1.0)), Blocked(_)));
-        assert!(matches!(home_set_rule(true, false, "Idle", false, None), Blocked(_)));
+        assert!(matches!(
+            home_set_rule(true, false, "Idle", false, Some(1.0)),
+            Blocked(_)
+        ));
+        assert!(matches!(
+            home_set_rule(true, false, "Idle", false, None),
+            Blocked(_)
+        ));
         // homing disabled: warning only
-        assert!(matches!(home_set_rule(true, false, "Idle", false, Some(0.0)), Warn(_)));
+        assert!(matches!(
+            home_set_rule(true, false, "Idle", false, Some(0.0)),
+            Warn(_)
+        ));
     }
 
     /// The button asks first (machine position shown), then nothing is sent without OK.
@@ -10808,7 +14844,13 @@ mod tests {
     fn set_g28_confirmation() {
         let mut app = test_app();
         let ctx = egui::Context::default();
-        app.apply(Acts { ui: vec![UiAct::AskSetHome(28)], ..Default::default() }, &ctx);
+        app.apply(
+            Acts {
+                ui: vec![UiAct::AskSetHome(28)],
+                ..Default::default()
+            },
+            &ctx,
+        );
         assert!(app.confirm.is_none(), "not connected: blocked");
         // pretend: connected, Idle, homed
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -10816,9 +14858,19 @@ mod tests {
         app.st.state = "Idle".into();
         app.st.mpos = [-12.5, -30.0, -2.0];
         app.homed = true;
-        app.apply(Acts { ui: vec![UiAct::AskSetHome(28)], ..Default::default() }, &ctx);
+        app.apply(
+            Acts {
+                ui: vec![UiAct::AskSetHome(28)],
+                ..Default::default()
+            },
+            &ctx,
+        );
         let c = app.confirm.as_ref().expect("confirmation");
-        assert!(c.text.contains("G28") && c.text.contains("-12.500") && c.text.contains("-30.000"), "{}", c.text);
+        assert!(
+            c.text.contains("G28") && c.text.contains("-12.500") && c.text.contains("-30.000"),
+            "{}",
+            c.text
+        );
         assert!(matches!(c.action, ConfirmAct::SetHomePos(28)));
     }
 
@@ -10830,9 +14882,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vanadium-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let f = dir.join("piece.nc");
-        std::fs::write(&f, "G21 G90\n\n(Pocket)\nT1 M6\nG0 X0\nG1 Z-1 F100\n\n(Contour)\nG0 X10\nM30\n").unwrap();
+        std::fs::write(
+            &f,
+            "G21 G90\n\n(Pocket)\nT1 M6\nG0 X0\nG1 Z-1 F100\n\n(Contour)\nG0 X10\nM30\n",
+        )
+        .unwrap();
         app.load_file(&f);
-        assert_eq!(app.edit.text.lines().count(), 10, "EDIT shows the MEMORY program");
+        assert_eq!(
+            app.edit.text.lines().count(),
+            10,
+            "EDIT shows the MEMORY program"
+        );
         assert!(!app.edit.dirty);
         // typing in EDIT: MEMORY follows (after the typing pause)
         app.edit.text = app.edit.text.replace("G0 X10", "G0 X20");
@@ -10845,16 +14905,30 @@ mod tests {
         app.edit_write(&f);
         assert!(!app.edit.dirty);
         assert!(std::fs::read_to_string(&f).unwrap().contains("G0 X20"));
-        assert_eq!(app.prog.as_ref().unwrap().path.as_deref(), Some(f.as_path()));
+        assert_eq!(
+            app.prog.as_ref().unwrap().path.as_deref(),
+            Some(f.as_path())
+        );
         // VPS placed before "(Contour)" (line 8), accepted with ENTER
         let c = egui::Context::default();
-        act(&mut app, &c, UiAct::VpsPlace(PlaceIn::Edit, "Trou".into(), vec!["G81 X1 Y1 Z-2 R1".into()]));
+        act(
+            &mut app,
+            &c,
+            UiAct::VpsPlace(
+                PlaceIn::Edit,
+                "Trou".into(),
+                vec!["G81 X1 Y1 Z-2 R1".into()],
+            ),
+        );
         act(&mut app, &c, UiAct::PlaceAt(7));
         act(&mut app, &c, UiAct::PlaceAccept);
         app.edit.last_change = Instant::now() - Duration::from_secs(1);
         app.sync_mem_from_edit();
         let raw = &app.prog.as_ref().unwrap().raw;
-        let at = raw.iter().position(|l| l == "G81 X1 Y1 Z-2 R1").expect("inserted in MEMORY");
+        let at = raw
+            .iter()
+            .position(|l| l == "G81 X1 Y1 Z-2 R1")
+            .expect("inserted in MEMORY");
         let contour = raw.iter().position(|l| l == "(Contour)").unwrap();
         assert!(at < contour && at > raw.iter().position(|l| l == "G1 Z-1 F100").unwrap());
         // opening another file with unsaved changes asks first
@@ -10862,9 +14936,21 @@ mod tests {
         app.edit.typed();
         let g = dir.join("autre.nc");
         std::fs::write(&g, "G0 X1\nM30\n").unwrap();
-        app.apply(Acts { ui: vec![UiAct::OpenFile(g.clone())], ..Default::default() }, &egui::Context::default());
-        assert!(app.confirm.is_some(), "confirmation before losing the EDIT changes");
-        assert_ne!(app.prog.as_ref().unwrap().path.as_deref(), Some(g.as_path()));
+        app.apply(
+            Acts {
+                ui: vec![UiAct::OpenFile(g.clone())],
+                ..Default::default()
+            },
+            &egui::Context::default(),
+        );
+        assert!(
+            app.confirm.is_some(),
+            "confirmation before losing the EDIT changes"
+        );
+        assert_ne!(
+            app.prog.as_ref().unwrap().path.as_deref(),
+            Some(g.as_path())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10875,7 +14961,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = sim_app(&ctx, "G21G90G0X0Y0Z5\nG1X200F600\nM30");
         app.cycle_start();
-        assert!(pump(&mut app, &ctx, 20, |a| a.st.feed > 0.0 && a.active_line() == 1), "feed {}", app.st.feed);
+        assert!(
+            pump(&mut app, &ctx, 20, |a| a.st.feed > 0.0
+                && a.active_line() == 1),
+            "feed {}",
+            app.st.feed
+        );
         let (real, rest) = app.feed_line();
         assert_eq!(real, format!("{:.0} mm/min", app.st.feed));
         assert!(rest.starts_with("F600 programmé"), "{rest}");
@@ -10885,7 +14976,10 @@ mod tests {
 
     #[test]
     fn notes_liens_markdown() {
-        assert_eq!(md_links("Plan : [docs/ESSAIS.md](https://x.y/z) ici."), "Plan : docs/ESSAIS.md ici.");
+        assert_eq!(
+            md_links("Plan : [docs/ESSAIS.md](https://x.y/z) ici."),
+            "Plan : docs/ESSAIS.md ici."
+        );
         assert_eq!(md_links("[a](b) et [c](d)"), "a et c");
         assert_eq!(md_links("pas de lien [ici"), "pas de lien [ici");
     }
@@ -10903,7 +14997,12 @@ mod tests {
         pump(&mut app, &ctx, 20, |a| {
             if a.exec_line == Some(1) && a.exec_seg < last {
                 let (_, e) = a.active_move().expect("active move");
-                assert_eq!(e, segs[a.exec_seg].b.map(|v| v as f64), "seg {}", a.exec_seg);
+                assert_eq!(
+                    e,
+                    segs[a.exec_seg].b.map(|v| v as f64),
+                    "seg {}",
+                    a.exec_seg
+                );
                 seen += 1;
             }
             seen > 20 || !a.streaming
@@ -10923,10 +15022,20 @@ mod tests {
         assert!(app.blocked().is_none(), "{:?}", app.problems);
         let msg = "G80 ajouté avant le G47 ligne 3 : le cycle de perçage était encore actif";
         let n = app.notes();
-        assert!(n.iter().any(|x| x.kind == NoteKind::Warnings && x.level == NoteLevel::Warn && x.text.contains(msg)), "{:?}", n.iter().map(|x| &x.text).collect::<Vec<_>>());
+        assert!(
+            n.iter().any(|x| x.kind == NoteKind::Warnings
+                && x.level == NoteLevel::Warn
+                && x.text.contains(msg)),
+            "{:?}",
+            n.iter().map(|x| &x.text).collect::<Vec<_>>()
+        );
         let lines: Vec<String> = prog.split('\n').map(str::to_string).collect();
         let v = App::edit_check(&app.caps, &lines);
-        assert!(v.iter().any(|i| i.line == 2 && i.level == gcode::Level::Warn && i.msg == msg), "{v:?}");
+        assert!(
+            v.iter()
+                .any(|i| i.line == 2 && i.level == gcode::Level::Warn && i.msg == msg),
+            "{v:?}"
+        );
         // without the cycle: nothing
         app.load_text("q.nc".into(), None, "G47P0(A)X0Y0J5R2Z-0.2F300\nM30");
         assert!(!app.notes().iter().any(|x| x.kind == NoteKind::Warnings));
@@ -10940,30 +15049,53 @@ mod tests {
         app.dry_run = Some(10.0);
         app.alarm = Some(1);
         app.fault = Some("ligne 3".into());
-        app.start_note = Some(("passe en MEMORY".into(), Instant::now() - Duration::from_secs(60)));
+        app.start_note = Some((
+            "passe en MEMORY".into(),
+            Instant::now() - Duration::from_secs(60),
+        ));
         app.fw_msgs.push("Caution: Unlocked".into());
         let n = app.notes();
         assert_eq!(n[0].level, NoteLevel::Error);
-        assert!(n.windows(2).all(|w| w[0].level <= w[1].level), "rouge, puis orange, puis info");
-        assert!(n.iter().any(|x| x.kind == NoteKind::StartRefused), "plus de disparition après 5 s");
+        assert!(
+            n.windows(2).all(|w| w[0].level <= w[1].level),
+            "rouge, puis orange, puis info"
+        );
+        assert!(
+            n.iter().any(|x| x.kind == NoteKind::StartRefused),
+            "plus de disparition après 5 s"
+        );
         assert!(n.iter().any(|x| x.kind == NoteKind::Firmware));
         act(&mut app, &ctx, UiAct::Reset);
         let n = app.notes();
-        assert!(n.iter().all(|x| !matches!(x.kind, NoteKind::Fault | NoteKind::StartRefused | NoteKind::Firmware | NoteKind::Report)));
-        assert!(n.iter().any(|x| x.kind == NoteKind::Alarm), "l'alarme reste tant qu'elle dure");
+        assert!(n.iter().all(|x| !matches!(
+            x.kind,
+            NoteKind::Fault | NoteKind::StartRefused | NoteKind::Firmware | NoteKind::Report
+        )));
+        assert!(
+            n.iter().any(|x| x.kind == NoteKind::Alarm),
+            "l'alarme reste tant qu'elle dure"
+        );
         assert!(n.iter().any(|x| x.kind == NoteKind::DryRun));
     }
 
     #[test]
     fn invite_de_routine_en_premier() {
         let mut app = test_app();
-        app.problems = vec![crate::core::translate::Problem { line: 2, code: "G76".into(), reason: "G76".into() }];
+        app.problems = vec![crate::core::translate::Problem {
+            line: 2,
+            code: "G76".into(),
+            reason: "G76".into(),
+        }];
         app.screen = Screen::Memory;
         let mut r = Routine::new("M6".into(), vec![], false);
         r.wait = Wait::Prompt("Mets l'outil T2".into());
         app.routine = Some(r);
         let n = app.notes();
-        assert_eq!(n[0].kind, NoteKind::Routine, "the operator must see what to do");
+        assert_eq!(
+            n[0].kind,
+            NoteKind::Routine,
+            "the operator must see what to do"
+        );
         assert!(n.iter().any(|x| x.kind == NoteKind::Blocked));
         // the blocked program shows only where it matters, as before
         app.screen = Screen::Jog;
@@ -10975,20 +15107,46 @@ mod tests {
         let mut app = test_app();
         let ctx = egui::Context::default();
         app.mdi = "G0 X0\n".into();
-        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Mdi, "T".into(), vec!["G0 X5".into()]));
-        assert_eq!(app.placing.as_ref().unwrap().at, 1, "after the last line, not after the empty one");
-        let key = |key, ctrl| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers { ctrl, ..Default::default() } };
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(PlaceIn::Mdi, "T".into(), vec!["G0 X5".into()]),
+        );
+        assert_eq!(
+            app.placing.as_ref().unwrap().at,
+            1,
+            "after the last line, not after the empty one"
+        );
+        let key = |key, ctrl| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl,
+                ..Default::default()
+            },
+        };
         let run = |app: &mut App, e: egui::Event| {
             let mut a = Acts::default();
             // a fresh context per key: egui would take a second Enter for a repeat
-            let input = egui::RawInput { events: vec![e], ..Default::default() };
+            let input = egui::RawInput {
+                events: vec![e],
+                ..Default::default()
+            };
             let _ = egui::Context::default().run(input, |c| app.keys(c, &mut a));
             a.ui
         };
         let u = run(&mut app, key(egui::Key::Enter, true));
-        assert!(u.iter().all(|x| !matches!(x, UiAct::PlaceAccept)), "Ctrl+Enter is CYCLE START, not ACCEPT");
+        assert!(
+            u.iter().all(|x| !matches!(x, UiAct::PlaceAccept)),
+            "Ctrl+Enter is CYCLE START, not ACCEPT"
+        );
         let u = run(&mut app, key(egui::Key::Escape, false));
-        assert!(u.iter().any(|x| matches!(x, UiAct::Reset)), "the RESET key still resets the machine");
+        assert!(
+            u.iter().any(|x| matches!(x, UiAct::Reset)),
+            "the RESET key still resets the machine"
+        );
         let u = run(&mut app, key(egui::Key::Enter, false));
         assert!(u.iter().any(|x| matches!(x, UiAct::PlaceAccept)));
     }
@@ -10997,12 +15155,24 @@ mod tests {
     fn placement_vps_entree_accepte() {
         let mut app = test_app();
         let ctx = egui::Context::default();
-        app.edit.set_doc("p.nc".into(), None, "G21\nG0 X0\nM30".into(), true);
+        app.edit
+            .set_doc("p.nc".into(), None, "G21\nG0 X0\nM30".into(), true);
         app.edit.cursor = (4, 4); // line 2
-        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Edit, "Trou".into(), vec!["G81 X1 Y1 Z-2 R1".into()]));
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(
+                PlaceIn::Edit,
+                "Trou".into(),
+                vec!["G81 X1 Y1 Z-2 R1".into()],
+            ),
+        );
         assert_eq!(app.screen, Screen::Edit);
         assert_eq!(app.placing.as_ref().unwrap().at, 1);
-        assert_eq!(app.edit.text, "G21\nG0 X0\nM30", "nothing written before ENTER");
+        assert_eq!(
+            app.edit.text, "G21\nG0 X0\nM30",
+            "nothing written before ENTER"
+        );
         act(&mut app, &ctx, UiAct::PlaceMove(1));
         act(&mut app, &ctx, UiAct::PlaceMove(99));
         assert_eq!(app.placing.as_ref().unwrap().at, 3, "bounded at the end");
@@ -11024,20 +15194,36 @@ mod tests {
     fn placement_vps_annule_et_mdi_vide() {
         let mut app = test_app();
         let ctx = egui::Context::default();
-        app.edit.set_doc("p.nc".into(), None, "G0 X0\nM30".into(), true);
-        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Edit, "T".into(), vec!["G0 X5".into()]));
+        app.edit
+            .set_doc("p.nc".into(), None, "G0 X0\nM30".into(), true);
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(PlaceIn::Edit, "T".into(), vec!["G0 X5".into()]),
+        );
         act(&mut app, &ctx, UiAct::Reset);
         assert!(app.placing.is_none());
         assert_eq!(app.edit.text, "G0 X0\nM30");
         // empty MDI: inserted right away
         app.mdi.clear();
-        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Mdi, "T".into(), vec!["G0 X5".into()]));
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(PlaceIn::Mdi, "T".into(), vec!["G0 X5".into()]),
+        );
         assert!(app.placing.is_none());
         assert!(app.mdi.contains("G0 X5"));
         assert_eq!(app.screen, Screen::Mdi);
         // MDI with text: placement, starting at the end
-        act(&mut app, &ctx, UiAct::VpsPlace(PlaceIn::Mdi, "U".into(), vec!["G0 X6".into()]));
-        assert_eq!(app.placing.as_ref().unwrap().at, app.mdi.split('\n').count());
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(PlaceIn::Mdi, "U".into(), vec!["G0 X6".into()]),
+        );
+        assert_eq!(
+            app.placing.as_ref().unwrap().at,
+            app.mdi.split('\n').count()
+        );
         let (t, r) = app.placing_preview().unwrap();
         assert_eq!(t.split('\n').nth(r.start), Some("INSERTION ICI"));
         assert_eq!(r.len(), 1);
@@ -11049,15 +15235,38 @@ mod tests {
     #[test]
     fn verification_parametres_mpcnc() {
         // values read on the MPCNC (GRBL Mega 5X, X and Y doubled)
-        let g: BTreeMap<u32, f64> = [(13, 0.0), (20, 1.0), (21, 0.0), (22, 1.0), (30, 1000.0), (100, 198.342), (101, 198.342), (103, 200.0), (104, 200.0), (110, 4000.0), (113, 6000.0), (130, 620.0), (133, 620.0)]
-            .into_iter()
-            .collect();
+        let g: BTreeMap<u32, f64> = [
+            (13, 0.0),
+            (20, 1.0),
+            (21, 0.0),
+            (22, 1.0),
+            (30, 1000.0),
+            (100, 198.342),
+            (101, 198.342),
+            (103, 200.0),
+            (104, 200.0),
+            (110, 4000.0),
+            (113, 6000.0),
+            (130, 620.0),
+            (133, 620.0),
+        ]
+        .into_iter()
+        .collect();
         let n = param_notes(&g, "XYZXY", 12000.0);
-        assert!(n.iter().any(|m| m.contains("$100") && m.contains("$103")), "{n:?}");
+        assert!(
+            n.iter().any(|m| m.contains("$100") && m.contains("$103")),
+            "{n:?}"
+        );
         assert!(n.iter().any(|m| m.contains("$101") && m.contains("$104")));
         assert!(n.iter().any(|m| m.contains("$110") && m.contains("$113")));
-        assert!(!n.iter().any(|m| m.contains("$130")), "même course : rien à dire");
-        assert!(!n.iter().any(|m| m.contains("$21")), "$21=0 est un choix, pas une erreur");
+        assert!(
+            !n.iter().any(|m| m.contains("$130")),
+            "même course : rien à dire"
+        );
+        assert!(
+            !n.iter().any(|m| m.contains("$21")),
+            "$21=0 est un choix, pas une erreur"
+        );
         assert!(n.iter().any(|m| m.contains("$30")));
         assert_eq!(axis_name("XYZXY", 3), "X (2e moteur)");
         assert_eq!(axis_name("XYZ", 4), "#5");
@@ -11070,17 +15279,35 @@ mod tests {
     fn reprise_dans_la_compensation() {
         let ctx = egui::Context::default();
         let mut app = shots::sim_app(3, &ctx);
-        app.tools = vec![config::Tool { num: 1, desc: "fraise".into(), dia: 6.0, h: 0.0, flutes: 2, material: "Carbure".into(), dia_wear: 0.0, h_wear: 0.0 }];
+        app.tools = vec![config::Tool {
+            num: 1,
+            desc: "fraise".into(),
+            dia: 6.0,
+            h: 0.0,
+            flutes: 2,
+            material: "Carbure".into(),
+            dia_wear: 0.0,
+            h_wear: 0.0,
+        }];
         app.settings.current_tool = 1;
         app.load_text("g41.nc".into(), None, "G21 G90\nG0 X-10 Y-10 Z5\nG1 Z-1 F100\nG41 D1 G1 X0 Y-5\nY20\nX20\nG40 G1 X30 Y30\nG0 Z5\n");
         app.restart_line = 5;
         app.prepare_restart();
-        let Some(Confirm { action: ConfirmAct::Restart { pre, .. }, .. }) = &app.confirm else { panic!("no restart") };
+        let Some(Confirm {
+            action: ConfirmAct::Restart { pre, .. },
+            ..
+        }) = &app.confirm
+        else {
+            panic!("no restart")
+        };
         assert!(pre.iter().any(|l| l == "G0X-3.000Y20.000"), "{pre:?}");
         app.confirm = None;
         app.caps.cutter_comp = true;
         app.prepare_restart();
-        assert!(app.confirm.is_none(), "refused when the controller compensates");
+        assert!(
+            app.confirm.is_none(),
+            "refused when the controller compensates"
+        );
         app.send(Cmd::Disconnect);
     }
 
@@ -11123,7 +15350,11 @@ mod tests {
         assert!(!e.find_prev());
         let lines: Vec<String> = t.split('\n').map(String::from).collect();
         assert_eq!(find_line(&lines, "M01", 0, true), Some(3));
-        assert_eq!(find_line(&lines, "M01", 3, true), Some(3), "only one: wraps onto itself");
+        assert_eq!(
+            find_line(&lines, "M01", 3, true),
+            Some(3),
+            "only one: wraps onto itself"
+        );
         assert_eq!(find_line(&lines, "T6", 2, false), Some(6));
         assert_eq!(find_line(&lines, "T6", 6, true), Some(2));
         assert_eq!(find_line(&lines, "G99", 0, true), None);
@@ -11149,7 +15380,11 @@ mod tests {
     // ---- Axes A, B, C (#9) ------------------------------------------------------
 
     fn caps4() -> Capabilities {
-        Capabilities::from_lines(["[OPT:VNMSL,35,1024,4,0]", "[AXS:4:XYZA]", "[FIRMWARE:grblHAL]"])
+        Capabilities::from_lines([
+            "[OPT:VNMSL,35,1024,4,0]",
+            "[AXS:4:XYZA]",
+            "[FIRMWARE:grblHAL]",
+        ])
     }
 
     /// A rotary axis stays in degrees in G20; continuous = modulo 360°, limited = the real angle.
@@ -11161,13 +15396,21 @@ mod tests {
         app.st.mpos = [25.4, 0.0, 0.0];
         app.st.rm = [450.0, 0.0, 0.0];
         assert_eq!(app.ax_fmt(0, app.ax_m(0)), "1.0000", "X in inches");
-        assert_eq!(app.ax_fmt(3, app.ax_m(3)), "90.000°", "A: degrees, modulo 360");
+        assert_eq!(
+            app.ax_fmt(3, app.ax_m(3)),
+            "90.000°",
+            "A: degrees, modulo 360"
+        );
         assert_eq!(app.ax_unit(3), "°");
         assert_eq!(fmt_deg(-30.0, true), "330.000°");
         assert_eq!(fmt_deg(720.0, true), "0.000°");
         assert_eq!(fmt_deg(359.99999, true), "0.000°");
         app.settings.rot_cont[0] = false;
-        assert_eq!(app.ax_fmt(3, app.ax_m(3)), "450.000°", "limited: the real angle");
+        assert_eq!(
+            app.ax_fmt(3, app.ax_m(3)),
+            "450.000°",
+            "limited: the real angle"
+        );
         // jog step: 10° even in G20 (not 10 x 25.4), sent in G21
         app.step_idx = 2;
         assert_eq!(app.ax_step(3), 10.0);
@@ -11192,7 +15435,13 @@ mod tests {
         let mut a = Acts::default();
         app.jog_step(&mut a, 3, 1.0);
         assert!(a.cmds.is_empty(), "85 + 10 > 90: refused");
-        assert!(app.jog_note.as_ref().is_some_and(|(m, _)| m.contains("butée")), "{:?}", app.jog_note);
+        assert!(
+            app.jog_note
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("butée")),
+            "{:?}",
+            app.jog_note
+        );
         app.jog_step(&mut a, 3, -1.0);
         assert_eq!(a.cmds.len(), 1, "towards the inside: allowed");
         app.step_idx = 1; // 1°
@@ -11214,7 +15463,10 @@ mod tests {
         app.load_text("a.nc".into(), None, prog);
         assert!(app.blocked().is_some());
         assert_eq!(app.problems.len(), 1);
-        assert_eq!((app.problems[0].line, app.problems[0].reason.as_str()), (2, "Axe A absent sur ce contrôleur"));
+        assert_eq!(
+            (app.problems[0].line, app.problems[0].reason.as_str()),
+            (2, "Axe A absent sur ce contrôleur")
+        );
         app.caps = caps4();
         app.recheck_mem();
         assert!(app.blocked().is_none(), "{:?}", app.problems);
@@ -11228,14 +15480,34 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         app.tx = Some(tx);
         app.load_text("p.nc".into(), None, "G21 G90\nG1 X10 A30 F500\nX20\nM30");
-        app.op_pause = Some(OpPause { next: 2, at: Some([-50.0, -40.0, -30.0]), at_rot: [30.0, 0.0, 0.0], gc: Some(gc("G1 G54 G17 G21 G90 G94 M5 M9")), unreliable: None, returning: false });
+        app.op_pause = Some(OpPause {
+            next: 2,
+            at: Some([-50.0, -40.0, -30.0]),
+            at_rot: [30.0, 0.0, 0.0],
+            gc: Some(gc("G1 G54 G17 G21 G90 G94 M5 M9")),
+            unreliable: None,
+            returning: false,
+            hold: None,
+        });
         app.st.mpos = [-50.0, -40.0, -20.0];
         app.st.rm = [75.0, 0.0, 0.0]; // turned during the pause
         app.st.state = "Idle".into();
         app.pause_cycle_start();
-        let Some(Confirm { action: ConfirmAct::PauseReturn(lines), .. }) = &app.confirm else { panic!("no return asked: {:?}", app.console.back()) };
-        let z = lines.iter().position(|l| l.starts_with("G53G0Z")).expect("Z up");
-        let a = lines.iter().position(|l| l == "G53G0A30.000").expect("A back to 30°");
+        let Some(Confirm {
+            action: ConfirmAct::PauseReturn(lines),
+            ..
+        }) = &app.confirm
+        else {
+            panic!("no return asked: {:?}", app.console.back())
+        };
+        let z = lines
+            .iter()
+            .position(|l| l.starts_with("G53G0Z"))
+            .expect("Z up");
+        let a = lines
+            .iter()
+            .position(|l| l == "G53G0A30.000")
+            .expect("A back to 30°");
         let xy = lines.iter().position(|l| l.starts_with("G53G0X")).unwrap();
         assert!(z < a && a < xy, "{lines:?}");
     }
@@ -11245,17 +15517,33 @@ mod tests {
     fn jog_a_simulateur() {
         let ctx = egui::Context::default();
         let mut app = shots::sim_app(4, &ctx);
-        assert_eq!(app.caps.axis_list().iter().map(|a| a.letter).collect::<String>(), "XYZA");
+        assert_eq!(
+            app.caps
+                .axis_list()
+                .iter()
+                .map(|a| a.letter)
+                .collect::<String>(),
+            "XYZA"
+        );
         let a0 = app.ax_m(3);
         assert!((a0 - 370.0).abs() < 1e-3, "{a0}");
         assert_eq!(app.ax_fmt(3, a0), "10.000°");
         app.step_idx = 3; // 45°
         app.key_jog(3, 1.0);
-        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle" && (a.ax_m(3) - 415.0).abs() < 1e-3), "A {}", app.ax_m(3));
+        assert!(
+            pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"
+                && (a.ax_m(3) - 415.0).abs() < 1e-3),
+            "A {}",
+            app.ax_m(3)
+        );
         assert_eq!(app.ax_fmt(3, app.ax_m(3)), "55.000°");
         // G10 L20 on A (ZERO of WORK A): work A becomes 0
         app.send(Cmd::Line("G10L20P0A0".into()));
-        assert!(pump(&mut app, &ctx, 5, |a| a.ax_w(3).abs() < 1e-3), "work A {}", app.ax_w(3));
+        assert!(
+            pump(&mut app, &ctx, 5, |a| a.ax_w(3).abs() < 1e-3),
+            "work A {}",
+            app.ax_w(3)
+        );
         app.send(Cmd::Disconnect);
     }
 
@@ -11287,22 +15575,50 @@ mod tests {
                     // a few frames: egui grids take their column widths from the frame before
                     let mut last: Vec<Rect> = vec![];
                     for i in 0..6 {
-                        let _ = ctx.run(crate::capture::input(w / ctx.zoom_factor(), h / ctx.zoom_factor(), i as f64 * 0.1), |c| app.frame(c));
+                        let _ = ctx.run(
+                            crate::capture::input(
+                                w / ctx.zoom_factor(),
+                                h / ctx.zoom_factor(),
+                                i as f64 * 0.1,
+                            ),
+                            |c| app.frame(c),
+                        );
                         let now: Vec<Rect> = app.probes.iter().map(|p| p.rect).collect();
                         if i == 5 {
-                            assert_eq!(now, last, "{name} {n} axes {w}x{h}: the layout must be stable (no jitter)");
+                            assert_eq!(
+                                now, last,
+                                "{name} {n} axes {w}x{h}: the layout must be stable (no jitter)"
+                            );
                         }
                         last = now;
                     }
-                    let shown: Vec<char> = app.probes.iter().filter_map(|p| p.name.strip_prefix("lettre ")).filter_map(|l| l.chars().next()).collect();
+                    let shown: Vec<char> = app
+                        .probes
+                        .iter()
+                        .filter_map(|p| p.name.strip_prefix("lettre "))
+                        .filter_map(|l| l.chars().next())
+                        .collect();
                     if matches!(screen, Screen::Jog | Screen::Offset) {
                         assert_eq!(shown, want, "{name} {n} axes {w}x{h}");
                     }
                     let pb = layout_problems(&app.probes, app.page_rect, app.settings.px_per_mm);
                     // under 1280x800 the whole interface is too big (separate ticket): only the
                     // axis zones are checked there, not GO TO nor what leaves the page
-                    let bad: Vec<&String> = pb.iter().filter(|p| w >= 1280.0 || !(p.ends_with("dépasse") || p.starts_with("GO TO"))).collect();
-                    assert!(bad.is_empty(), "{name} {n} axes {w}x{h}: {bad:?}\n{:?}", app.probes.iter().filter(|p| p.touch).map(|p| (p.name.clone(), p.rect)).collect::<Vec<_>>());
+                    let bad: Vec<&String> = pb
+                        .iter()
+                        .filter(|p| {
+                            w >= 1280.0 || !(p.ends_with("dépasse") || p.starts_with("GO TO"))
+                        })
+                        .collect();
+                    assert!(
+                        bad.is_empty(),
+                        "{name} {n} axes {w}x{h}: {bad:?}\n{:?}",
+                        app.probes
+                            .iter()
+                            .filter(|p| p.touch)
+                            .map(|p| (p.name.clone(), p.rect))
+                            .collect::<Vec<_>>()
+                    );
                 }
             }
             app.send(Cmd::Disconnect);
@@ -11332,7 +15648,11 @@ mod tests {
         assert_eq!(b.dir, root.join("a/b"));
         b.go_back();
         assert_eq!(b.dir, root.join("a"));
-        assert!(b.entries.iter().any(|(n, d)| n == "b" && *d), "{:?}", b.entries);
+        assert!(
+            b.entries.iter().any(|(n, d)| n == "b" && *d),
+            "{:?}",
+            b.entries
+        );
         b.go_back();
         assert_eq!(b.dir, root);
         assert!(b.back.is_empty());
@@ -11370,8 +15690,21 @@ mod tests {
         app.macros_changed();
         assert_eq!(app.blocked(), None, "{:?}", app.problems);
         // refusals: same number, nested macro, M6, out of range
-        for (num, body, why) in [(188, "M8", "existe"), (189, "M188", "appeler"), (189, "T2 M6", "M6"), (99, "M8", "M100")] {
-            app.udraft = Some(MacroDraft { orig: None, m: UserMacro { num, title: String::new(), body: body.into() }, note: None });
+        for (num, body, why) in [
+            (188, "M8", "existe"),
+            (189, "M188", "appeler"),
+            (189, "T2 M6", "M6"),
+            (99, "M8", "M100"),
+        ] {
+            app.udraft = Some(MacroDraft {
+                orig: None,
+                m: UserMacro {
+                    num,
+                    title: String::new(),
+                    body: body.into(),
+                },
+                note: None,
+            });
             let e = app.save_user_macro().unwrap_err();
             assert!(e.contains(why), "{num} {body}: {e}");
         }
@@ -11384,17 +15717,36 @@ mod tests {
         app.homed = true;
         app.cycle_start();
         assert!(app.streaming, "{:?}", app.console);
-        assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "program with the macro finished");
+        assert!(
+            pump(&mut app, &ctx, 10, |a| !a.streaming),
+            "program with the macro finished"
+        );
         // RUN (confirmed)
         assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
-        app.confirm = Some(Confirm { title: String::new(), text: String::new(), action: ConfirmAct::RunMacro(188) });
+        app.confirm = Some(Confirm {
+            title: String::new(),
+            text: String::new(),
+            action: ConfirmAct::RunMacro(188),
+        });
         act(&mut app, &ctx, UiAct::Confirm(true));
-        assert!(app.streaming && app.mdi_running, "{:?}", app.console.iter().rev().take(4).collect::<Vec<_>>());
+        assert!(
+            app.streaming && app.mdi_running,
+            "{:?}",
+            app.console.iter().rev().take(4).collect::<Vec<_>>()
+        );
         assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "RUN finished");
         // export: the custom macro goes with the parameters
-        assert!(app.params_bundle().macros.iter().any(|(id, t)| id == "m188" && t.starts_with("(Aller-retour)")));
+        assert!(app
+            .params_bundle()
+            .macros
+            .iter()
+            .any(|(id, t)| id == "m188" && t.starts_with("(Aller-retour)")));
         // DELETE (confirmed): gone, the program is blocked again
-        app.confirm = Some(Confirm { title: String::new(), text: String::new(), action: ConfirmAct::DeleteMacro(188) });
+        app.confirm = Some(Confirm {
+            title: String::new(),
+            text: String::new(),
+            action: ConfirmAct::DeleteMacro(188),
+        });
         act(&mut app, &ctx, UiAct::Confirm(true));
         assert!(app.umacros.is_empty());
         app.send(Cmd::Disconnect);
@@ -11411,8 +15763,17 @@ mod tests {
         src.settings.port = "/dev/ttyACM0".into();
         src.tools = config::default_tools();
         src.tools[0].desc = "Fraise 6 mm 3 dents".into();
-        src.macros.insert("m6", ("G53 G0 Z0\nM0\n".into(), Some("G53 G0 Z0\nM0\n".into())));
-        src.macros.insert("warmup", ("S{SMAX} M3\nG4 P60\nM5\n".into(), Some("S{SMAX} M3\nG4 P60\nM5\n".into())));
+        src.macros.insert(
+            "m6",
+            ("G53 G0 Z0\nM0\n".into(), Some("G53 G0 Z0\nM0\n".into())),
+        );
+        src.macros.insert(
+            "warmup",
+            (
+                "S{SMAX} M3\nG4 P60\nM5\n".into(),
+                Some("S{SMAX} M3\nG4 P60\nM5\n".into()),
+            ),
+        );
         src.settings.warmup_on = true;
         src.settings.warmup_after_h = 7.5;
         src.shop.parts = 12;
@@ -11421,25 +15782,52 @@ mod tests {
         let f = src.write_params(&dir, "vanadium-parametres").unwrap();
         assert!(f.extension().is_some_and(|e| e == "vanadium"));
         let b = backup::Bundle::parse(&std::fs::read_to_string(&f).unwrap()).unwrap();
-        assert_eq!(b.offsets, vec![("G54".to_string(), [-200.0, -150.0, -60.0], [0.0; 3])]);
-        assert_eq!(b.macros, vec![("m6".to_string(), "G53 G0 Z0\nM0\n".to_string()), ("warmup".to_string(), "S{SMAX} M3\nG4 P60\nM5\n".to_string())], "only the edited macros");
+        assert_eq!(
+            b.offsets,
+            vec![("G54".to_string(), [-200.0, -150.0, -60.0], [0.0; 3])]
+        );
+        assert_eq!(
+            b.macros,
+            vec![
+                ("m6".to_string(), "G53 G0 Z0\nM0\n".to_string()),
+                ("warmup".to_string(), "S{SMAX} M3\nG4 P60\nM5\n".to_string())
+            ],
+            "only the edited macros"
+        );
 
         let mut dst = test_app();
         dst.settings.port = "/dev/ttyUSB9".into();
         let plan = ImportPlan::new(f.clone(), b);
-        assert_eq!(plan.take, [true, true, true, true, false], "offsets: only when asked");
+        assert_eq!(
+            plan.take,
+            [true, true, true, true, false],
+            "offsets: only when asked"
+        );
         let mut p2 = plan;
         p2.take[4] = true;
         let done = dst.apply_import(&p2, &dir);
         assert!(dst.settings.inch && dst.settings.jog_feed == 777.0 && !dst.settings.rot_cont[0]);
-        assert_eq!(dst.settings.port, "/dev/ttyUSB9", "port of this computer kept");
+        assert_eq!(
+            dst.settings.port, "/dev/ttyUSB9",
+            "port of this computer kept"
+        );
         assert_eq!(dst.tools, src.tools);
         assert_eq!(dst.macros["m6"].0, "G53 G0 Z0\nM0\n");
         assert_eq!(dst.macros["warmup"].0, "S{SMAX} M3\nG4 P60\nM5\n");
-        assert!(dst.settings.warmup_on && dst.settings.warmup_after_h == 7.5, "warm-up setting (#51)");
+        assert!(
+            dst.settings.warmup_on && dst.settings.warmup_after_h == 7.5,
+            "warm-up setting (#51)"
+        );
         assert_eq!(dst.shop.parts, 12);
-        assert!(done.iter().any(|d| d.contains("NON écrits")), "not connected: offsets not written {done:?}");
-        let copies = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("avant-import-")).count();
+        assert!(
+            done.iter().any(|d| d.contains("NON écrits")),
+            "not connected: offsets not written {done:?}"
+        );
+        let copies = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("avant-import-"))
+            .count();
         assert_eq!(copies, 1, "copy of the previous parameters");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -11452,7 +15840,10 @@ mod tests {
         let b = backup::Bundle {
             version: "0.1.3".into(),
             date: "x".into(),
-            offsets: vec![("G55".into(), [1.5, 2.0, -3.0], [45.0, 0.0, 0.0]), ("G59.3".into(), [9.0; 3], [0.0; 3])],
+            offsets: vec![
+                ("G55".into(), [1.5, 2.0, -3.0], [45.0, 0.0, 0.0]),
+                ("G59.3".into(), [9.0; 3], [0.0; 3]),
+            ],
             ..Default::default()
         };
         let mut plan = ImportPlan::new("p.vanadium".into(), b);
@@ -11461,7 +15852,11 @@ mod tests {
         let done = app.apply_import(&plan, &dir);
         assert!(done.iter().any(|d| d.contains("2 décalage")), "{done:?}");
         assert!(
-            pump(&mut app, &ctx, 5, |a| a.offsets.get("G55") == Some(&[1.5, 2.0, -3.0]) && a.rot_offsets.get("G55").is_some_and(|r| (r[0] - 45.0).abs() < 1e-6)),
+            pump(&mut app, &ctx, 5, |a| a.offsets.get("G55")
+                == Some(&[1.5, 2.0, -3.0])
+                && a.rot_offsets
+                    .get("G55")
+                    .is_some_and(|r| (r[0] - 45.0).abs() < 1e-6)),
             "G55 {:?} {:?}",
             app.offsets.get("G55"),
             app.rot_offsets.get("G55")
@@ -11478,10 +15873,24 @@ mod tests {
         style_ctx(&ctx);
         let mut app = shots::sim_app(6, &ctx);
         let mut raster = crate::capture::Raster::default();
-        let s = shots::shot(&mut app, &ctx, &mut raster, 1280.0, 800.0, Screen::Jog, MachSub::Current);
+        let s = shots::shot(
+            &mut app,
+            &ctx,
+            &mut raster,
+            1280.0,
+            800.0,
+            Screen::Jog,
+            MachSub::Current,
+        );
         assert_eq!(s.img.dimensions(), (1280, 800));
         // not an empty image: the cyan digits of the positions are there
-        assert!(s.img.pixels().filter(|p| p.0[2] > 200 && p.0[1] > 180 && p.0[0] < 160).count() > 500);
+        assert!(
+            s.img
+                .pixels()
+                .filter(|p| p.0[2] > 200 && p.0[1] > 180 && p.0[0] < 160)
+                .count()
+                > 500
+        );
         assert!(s.frame < Duration::from_millis(50), "frame {:?}", s.frame);
         let dir = std::env::temp_dir().join(format!("vanadium-capture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -11513,7 +15922,13 @@ pub mod shots {
     use crate::capture::{input, Raster};
 
     /// Resolutions of the review: Pi 4 touch 7", tablet 7", tablet 10", PC.
-    pub const RES: [(f32, f32); 5] = [(800.0, 480.0), (1024.0, 600.0), (1280.0, 800.0), (1366.0, 700.0), (1920.0, 1080.0)];
+    pub const RES: [(f32, f32); 5] = [
+        (800.0, 480.0),
+        (1024.0, 600.0),
+        (1280.0, 800.0),
+        (1366.0, 700.0),
+        (1920.0, 1080.0),
+    ];
 
     pub struct Shot {
         pub img: image::RgbaImage,
@@ -11527,13 +15942,25 @@ pub mod shots {
     /// The application connected to the simulator with `n` axes, unlocked,
     /// rotary axes at a few angles (A beyond 360° to show the modulo).
     pub fn sim_app(n: u8, ctx: &egui::Context) -> App {
-        let mut app = App::build(config::Settings { english: false, warmup_on: false, power_up: false, ..Default::default() }, vec![]);
+        let mut app = App::build(
+            config::Settings {
+                english: false,
+                warmup_on: false,
+                power_up: false,
+                ..Default::default()
+            },
+            vec![],
+        );
         // never touch the operator's settings, counters and history
         app.dry = true;
         app.splash_done = true;
         app.port = match n {
             3 => SIM_PORT.to_string(),
-            n => link::SIM_FAMILY.iter().find(|(_, k)| *k == crate::sim::SimKind::HalAxes(n)).map(|(p, _)| p.to_string()).unwrap_or_default(),
+            n => link::SIM_FAMILY
+                .iter()
+                .find(|(_, k)| *k == crate::sim::SimKind::HalAxes(n))
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default(),
         };
         app.connect(ctx);
         let end = Instant::now() + Duration::from_secs(10);
@@ -11542,15 +15969,30 @@ pub mod shots {
             std::thread::sleep(Duration::from_millis(10));
         }
         app.send(Cmd::Line("$X".into()));
-        let moves: String = app.caps.axis_list().iter().filter(|a| a.rotary()).zip([370.0, -30.0, 90.0]).map(|(a, v)| format!("{}{v}", a.letter)).collect();
+        let moves: String = app
+            .caps
+            .axis_list()
+            .iter()
+            .filter(|a| a.rotary())
+            .zip([370.0, -30.0, 90.0])
+            .map(|(a, v)| format!("{}{v}", a.letter))
+            .collect();
         app.send(Cmd::Line(format!("G90G0X-60Y-40Z-15{moves}")));
         let end = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < end && !(app.st.state == "Idle" && (app.st.wpos[2] + 15.0).abs() < 1e-3) {
+        while Instant::now() < end
+            && !(app.st.state == "Idle" && (app.st.wpos[2] + 15.0).abs() < 1e-3)
+        {
             app.poll_events();
             std::thread::sleep(Duration::from_millis(10));
         }
         // a program on the rotary axes present (none on 3 axes)
-        let rot: Vec<char> = app.caps.axis_list().iter().filter(|a| a.rotary()).map(|a| a.letter).collect();
+        let rot: Vec<char> = app
+            .caps
+            .axis_list()
+            .iter()
+            .filter(|a| a.rotary())
+            .map(|a| a.letter)
+            .collect();
         let mut prog = String::from("G21 G90 G54\nG0 X0 Y0 Z5\nG1 Z-1 F300\n");
         for (i, c) in rot.iter().enumerate() {
             prog += &format!("G1 X{} {c}{} F600\n", 10 * (i + 1), 45 * (i + 1));
@@ -11568,7 +16010,15 @@ pub mod shots {
     }
 
     /// One screen of the application, `w` x `h` points.
-    pub(super) fn shot(app: &mut App, ctx: &egui::Context, raster: &mut Raster, w: f32, h: f32, screen: Screen, sub: MachSub) -> Shot {
+    pub(super) fn shot(
+        app: &mut App,
+        ctx: &egui::Context,
+        raster: &mut Raster,
+        w: f32,
+        h: f32,
+        screen: Screen,
+        sub: MachSub,
+    ) -> Shot {
         app.screen = screen;
         app.mach_sub = sub;
         app.mem_view = MemView::Graphics;
@@ -11578,7 +16028,10 @@ pub mod shots {
         for i in 0..N {
             app.poll_events();
             let t0 = Instant::now();
-            let o = ctx.run(input(w / ctx.zoom_factor(), h / ctx.zoom_factor(), i as f64 * 0.1), |c| app.frame(c));
+            let o = ctx.run(
+                input(w / ctx.zoom_factor(), h / ctx.zoom_factor(), i as f64 * 0.1),
+                |c| app.frame(c),
+            );
             let prims = ctx.tessellate(o.shapes.clone(), o.pixels_per_point);
             if i >= 2 {
                 total += t0.elapsed(); // the first frames load fonts and images
@@ -11588,7 +16041,12 @@ pub mod shots {
         }
         let (o, prims) = out.expect("frame");
         let img = raster.draw(&prims, w as usize, h as usize, o.pixels_per_point, tc::BG);
-        Shot { img, frame: total / (N - 2), probes: app.probes.clone(), page: app.page_rect }
+        Shot {
+            img,
+            frame: total / (N - 2),
+            probes: app.probes.clone(),
+            page: app.page_rect,
+        }
     }
 
     /// Screens of the review.
@@ -11626,7 +16084,10 @@ pub mod shots {
                         s.frame.as_secs_f64() * 1000.0,
                         match (problems.is_empty(), w < 1260.0 || h < 740.0) {
                             (true, _) => "mise en page OK".to_string(),
-                            (false, true) => format!("[sous le minimum de l'interface 1260x740 : ticket séparé] {}", problems.join(" ; ")),
+                            (false, true) => format!(
+                                "[sous le minimum de l'interface 1260x740 : ticket séparé] {}",
+                                problems.join(" ; ")
+                            ),
                             (false, false) => problems.join(" ; "),
                         }
                     );
@@ -11657,7 +16118,12 @@ pub fn layout_problems(probes: &[Probe], page: Rect, px_per_mm: f32) -> Vec<Stri
             v.push(format!("{} dépasse", p.name));
         }
         if p.touch && (p.rect.width() < min || p.rect.height() < min) {
-            v.push(format!("{} < 15 mm ({:.0}x{:.0})", p.name, p.rect.width(), p.rect.height()));
+            v.push(format!(
+                "{} < 15 mm ({:.0}x{:.0})",
+                p.name,
+                p.rect.width(),
+                p.rect.height()
+            ));
         }
         for q in &probes[i + 1..] {
             let inter = p.rect.intersect(q.rect);

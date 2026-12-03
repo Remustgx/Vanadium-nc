@@ -81,7 +81,8 @@ pub struct Ctx {
     /// G20.
     pub inch: bool,
     /// G91: put back at the end.
-    pub g91: bool,    /// Modal motion before the G47 (code × 10: 0, 10, 20, 30), put back at the end.
+    pub g91: bool,
+    /// Modal motion before the G47 (code × 10: 0, 10, 20, 30), put back at the end.
     pub motion: i32,
     /// Current Z (work), if known.
     pub z: Option<f64>,
@@ -103,7 +104,14 @@ pub struct Dev {
 /// feed of the program, `g91`: the program is in G91 (put back at the end).
 /// X Y Z R are absolute (work coordinates), even in G91.
 pub fn develop(cl: &str, ctx: &Ctx) -> Result<Dev, String> {
-    let Ctx { serial, feed, inch, g91, motion, z: z_now } = *ctx;
+    let Ctx {
+        serial,
+        feed,
+        inch,
+        g91,
+        motion,
+        z: z_now,
+    } = *ctx;
     let toks = gcode::tokens(cl);
     let w: Vec<(char, f64)> = toks.iter().map(|(c, v, _, _)| (*c, *v)).collect();
     let get = |c: char| w.iter().find(|(l, _)| *l == c).map(|(_, v)| *v);
@@ -112,42 +120,87 @@ pub fn develop(cl: &str, ctx: &Ctx) -> Result<Dev, String> {
         let g47 = *c == 'G' && (v * 10.0).round() as i32 == 470;
         if !g47 && !matches!(c, 'N' | 'P' | 'I' | 'J' | 'R' | 'Z' | 'F' | 'E' | 'X' | 'Y') {
             let word = format!("{c}{}", num(*v, 4));
-            return Err(t!("G47 : {word} à mettre sur sa propre ligne, avant ou après le G47", "G47: put {word} on its own line, before or after the G47"));
+            return Err(t!(
+                "G47 : {word} à mettre sur sa propre ligne, avant ou après le G47",
+                "G47: put {word} on its own line, before or after the G47"
+            ));
         }
     }
     // the text: the parentheses after G47 (a comment may come before it)
-    let after = toks.iter().find(|(c, v, _, _)| *c == 'G' && (v * 10.0).round() as i32 == 470).map_or(0, |t| t.3);
-    let text = cl[after..].find('(').map(|a| a + after).and_then(|a| cl[a + 1..].find(')').map(|b| cl[a + 1..a + 1 + b].to_string())).unwrap_or_default();
+    let after = toks
+        .iter()
+        .find(|(c, v, _, _)| *c == 'G' && (v * 10.0).round() as i32 == 470)
+        .map_or(0, |t| t.3);
+    let text = cl[after..]
+        .find('(')
+        .map(|a| a + after)
+        .and_then(|a| {
+            cl[a + 1..]
+                .find(')')
+                .map(|b| cl[a + 1..a + 1 + b].to_string())
+        })
+        .unwrap_or_default();
     let p1 = match get('P').map(|v| v.round() as i32) {
         None | Some(0) => false,
         Some(1) => true,
-        Some(p) => return Err(t!("G47 P{p} : P0 (texte) ou P1 (numéro de série) seulement", "G47 P{p}: P0 (text) or P1 (serial number) only")),
+        Some(p) => {
+            return Err(t!(
+                "G47 P{p} : P0 (texte) ou P1 (numéro de série) seulement",
+                "G47 P{p}: P0 (text) or P1 (serial number) only"
+            ))
+        }
     };
     let text = if p1 {
         let n = text.chars().filter(|c| *c == '#').count();
         if n == 0 {
-            return Err(t!("G47 P1 sans texte (####) : un # par chiffre", "G47 P1 without text (####): one # per digit"));
+            return Err(t!(
+                "G47 P1 sans texte (####) : un # par chiffre",
+                "G47 P1 without text (####): one # per digit"
+            ));
         }
         serial_text(n, serial)
     } else {
         text
     };
     if text.is_empty() {
-        return Err(t!("G47 sans texte : le texte va entre parenthèses, G47 P0 (TEXTE)", "G47 without text: the text goes in parentheses, G47 P0 (TEXT)"));
+        return Err(t!(
+            "G47 sans texte : le texte va entre parenthèses, G47 P0 (TEXTE)",
+            "G47 without text: the text goes in parentheses, G47 P0 (TEXT)"
+        ));
     }
     if let Some(c) = bad_char(&text) {
-        return Err(t!("G47 : caractère « {c} » non gravable (pas d'accents)", "G47: character “{c}” can't be engraved (no accents)"));
+        return Err(t!(
+            "G47 : caractère « {c} » non gravable (pas d'accents)",
+            "G47: character “{c}” can't be engraved (no accents)"
+        ));
     }
-    let need = |c: char| get(c).ok_or_else(|| t!("G47 sans {c} : X Y R Z obligatoires", "G47 without {c}: X Y R Z required"));
+    let need = |c: char| {
+        get(c).ok_or_else(|| {
+            t!(
+                "G47 sans {c} : X Y R Z obligatoires",
+                "G47 without {c}: X Y R Z required"
+            )
+        })
+    };
     let (x, y, r, z) = (need('X')?, need('Y')?, need('R')?, need('Z')?);
     let height = get('J').unwrap_or(1.0);
     if height <= 0.0 {
-        return Err(t!("G47 : hauteur J doit être plus grande que 0", "G47: height J must be greater than 0"));
+        return Err(t!(
+            "G47 : hauteur J doit être plus grande que 0",
+            "G47: height J must be greater than 0"
+        ));
     }
     if z >= r {
-        return Err(t!("G47 : Z{} au-dessus du plan de retour R{}", "G47: Z{} above the return plane R{}", num(z, 4), num(r, 4)));
+        return Err(t!(
+            "G47 : Z{} au-dessus du plan de retour R{}",
+            "G47: Z{} above the return plane R{}",
+            num(z, 4),
+            num(r, 4)
+        ));
     }
-    let f = get('F').or(feed).ok_or_else(|| t!("G47 sans avance F", "G47 without feed F"))?;
+    let f = get('F')
+        .or(feed)
+        .ok_or_else(|| t!("G47 sans avance F", "G47 without feed F"))?;
     let e = get('E').unwrap_or(f);
     let d = if inch { 4 } else { 3 };
     let n = |v: f64| num(v, d);
@@ -169,7 +222,11 @@ pub fn develop(cl: &str, ctx: &Ctx) -> Result<Dev, String> {
         }
         lines.push(format!("G1Z{}F{}", n(z), num(e, 3)));
         for (i, p) in st.iter().enumerate().skip(1) {
-            let fw = if i == 1 { format!("F{}", num(f, 3)) } else { String::new() };
+            let fw = if i == 1 {
+                format!("F{}", num(f, 3))
+            } else {
+                String::new()
+            };
             lines.push(format!("G1X{}Y{}{fw}", n(p[0]), n(p[1])));
         }
         stops.push(lines.len());
@@ -192,7 +249,12 @@ pub fn develop(cl: &str, ctx: &Ctx) -> Result<Dev, String> {
     if let Some(s) = stops.last_mut() {
         *s = lines.len() - 1;
     }
-    Ok(Dev { text, lines, stops, serial: p1 })
+    Ok(Dev {
+        text,
+        lines,
+        stops,
+        serial: p1,
+    })
 }
 
 /// ASCII 32 to 126: (advance, strokes). Points as x,y in font units (cap height 21,
@@ -301,40 +363,132 @@ mod tests {
 
     #[test]
     fn texte_et_serie() {
-        let d = develop("G47P0(Hello 5%)X0Y0J5R2Z-0.2F300E100", &Ctx { serial: 7, feed: None, inch: false, g91: false, ..Default::default() }).unwrap();
+        let d = develop(
+            "G47P0(Hello 5%)X0Y0J5R2Z-0.2F300E100",
+            &Ctx {
+                serial: 7,
+                feed: None,
+                inch: false,
+                g91: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(!d.serial);
         assert_eq!(d.text, "Hello 5%");
-        let d = develop("G47P1(####)X0Y0J5R2Z-0.2F300", &Ctx { serial: 42, feed: None, inch: false, g91: false, ..Default::default() }).unwrap();
+        let d = develop(
+            "G47P1(####)X0Y0J5R2Z-0.2F300",
+            &Ctx {
+                serial: 42,
+                feed: None,
+                inch: false,
+                g91: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(d.serial);
         assert_eq!(d.text, "0042");
-        assert_eq!(serial_text(2, 1234), "1234", "more digits than # : the number is not cut");
+        assert_eq!(
+            serial_text(2, 1234),
+            "1234",
+            "more digits than # : the number is not cut"
+        );
     }
 
     #[test]
     fn erreurs() {
-        let e = |l: &str| develop(l, &Ctx { serial: 0, feed: None, inch: false, g91: false, ..Default::default() }).unwrap_err();
-        assert!(e("G47P0()X0Y0R2Z-1F100").contains("texte"), "{}", e("G47P0()X0Y0R2Z-1F100"));
+        let e = |l: &str| {
+            develop(
+                l,
+                &Ctx {
+                    serial: 0,
+                    feed: None,
+                    inch: false,
+                    g91: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err()
+        };
+        assert!(
+            e("G47P0()X0Y0R2Z-1F100").contains("texte"),
+            "{}",
+            e("G47P0()X0Y0R2Z-1F100")
+        );
         assert!(e("G47P0X0Y0R2Z-1F100").contains("texte"));
         assert!(e("G47P0(A)X0Y0J0R2Z-1F100").contains('J'));
         assert!(e("G47P0(Aé)X0Y0R2Z-1F100").contains('é'));
         assert!(e("G47P0(A)X0Y0R2Z3F100").contains("au-dessus"));
         for w in ['X', 'Y', 'Z', 'R'] {
-            let l = "G47P0(A)X0Y0R2Z-1F100".replace(&format!("{w}{}", if w == 'R' { "2" } else if w == 'Z' { "-1" } else { "0" }), "");
+            let l = "G47P0(A)X0Y0R2Z-1F100".replace(
+                &format!(
+                    "{w}{}",
+                    if w == 'R' {
+                        "2"
+                    } else if w == 'Z' {
+                        "-1"
+                    } else {
+                        "0"
+                    }
+                ),
+                "",
+            );
             assert!(e(&l).contains(w), "{l}: {}", e(&l));
         }
         assert!(e("G47P0(A)X0Y0R2Z-1").contains('F'));
         // modal feed of the program: accepted
-        assert!(develop("G47P0(A)X0Y0R2Z-1", &Ctx { serial: 0, feed: Some(250.0), inch: false, g91: false, ..Default::default() }).is_ok());
+        assert!(develop(
+            "G47P0(A)X0Y0R2Z-1",
+            &Ctx {
+                serial: 0,
+                feed: Some(250.0),
+                inch: false,
+                g91: false,
+                ..Default::default()
+            }
+        )
+        .is_ok());
     }
 
     #[test]
     fn developpement() {
         // "I" = one vertical stroke at x 4 of the cell, scale 1 (J = 21)
-        let d = develop("G47P0(I)X10Y20J21R5Z-0.5F300E100", &Ctx { serial: 0, feed: Some(500.0), inch: false, g91: true, ..Default::default() }).unwrap();
-        assert_eq!(d.lines, vec!["G90G0Z5", "G0X14Y41", "G1Z-0.5F100", "G1X14Y20F300", "G0Z5", "F500G91"]);
+        let d = develop(
+            "G47P0(I)X10Y20J21R5Z-0.5F300E100",
+            &Ctx {
+                serial: 0,
+                feed: Some(500.0),
+                inch: false,
+                g91: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            d.lines,
+            vec![
+                "G90G0Z5",
+                "G0X14Y41",
+                "G1Z-0.5F100",
+                "G1X14Y20F300",
+                "G0Z5",
+                "F500G91"
+            ]
+        );
         assert_eq!(d.stops, vec![5]);
         // E missing: plunge at F; program feed unknown: nothing restored; G90 program
-        let d = develop("G47P0(II)X0Y0J21R5Z-0.5F300", &Ctx { serial: 0, feed: None, inch: false, g91: false, ..Default::default() }).unwrap();
+        let d = develop(
+            "G47P0(II)X0Y0J21R5Z-0.5F300",
+            &Ctx {
+                serial: 0,
+                feed: None,
+                inch: false,
+                g91: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(d.lines[2], "G1Z-0.5F300");
         assert_eq!(d.lines.last().unwrap(), "G0Z5");
         assert_eq!(d.stops, vec![4, 8], "one stop after each stroke");
@@ -343,14 +497,48 @@ mod tests {
     #[test]
     fn rotation_et_pouces() {
         // "-" at 90°: the horizontal stroke becomes vertical, X stays the same
-        let d = develop("G47P0(-)X0Y0I90J21R5Z-1F100", &Ctx { serial: 0, feed: None, inch: false, g91: false, ..Default::default() }).unwrap();
-        let pts: Vec<&String> = d.lines.iter().filter(|l| l.starts_with("G0X") || l.starts_with("G1X")).collect();
+        let d = develop(
+            "G47P0(-)X0Y0I90J21R5Z-1F100",
+            &Ctx {
+                serial: 0,
+                feed: None,
+                inch: false,
+                g91: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pts: Vec<&String> = d
+            .lines
+            .iter()
+            .filter(|l| l.starts_with("G0X") || l.starts_with("G1X"))
+            .collect();
         assert_eq!(pts.len(), 2);
         assert!(pts.iter().all(|l| l.contains("X-9Y")), "{pts:?}");
         // inches: J in inches, 4 decimals
-        let d = develop("G47P0(I)X1Y1J0.21R0.1Z-0.01F10", &Ctx { serial: 0, feed: None, inch: true, g91: false, ..Default::default() }).unwrap();
+        let d = develop(
+            "G47P0(I)X1Y1J0.21R0.1Z-0.01F10",
+            &Ctx {
+                serial: 0,
+                feed: None,
+                inch: true,
+                g91: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(d.lines[1], "G0X1.04Y1.21");
-        let d = develop("G47P0(I)X1Y1J0.7R0.1Z-0.01F10", &Ctx { serial: 0, feed: None, inch: true, g91: false, ..Default::default() }).unwrap();
+        let d = develop(
+            "G47P0(I)X1Y1J0.7R0.1Z-0.01F10",
+            &Ctx {
+                serial: 0,
+                feed: None,
+                inch: true,
+                g91: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(d.lines[1], "G0X1.1333Y1.7");
     }
 
@@ -358,12 +546,35 @@ mod tests {
     #[test]
     fn retour_au_mode_du_programme() {
         let l = "G47P0(I)X10Y20J21R5Z-0.5F300";
-        let last = |motion: i32, feed: Option<f64>| develop(l, &Ctx { motion, feed, ..Default::default() }).unwrap().lines.last().unwrap().clone();
+        let last = |motion: i32, feed: Option<f64>| {
+            develop(
+                l,
+                &Ctx {
+                    motion,
+                    feed,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .lines
+            .last()
+            .unwrap()
+            .clone()
+        };
         assert_eq!(last(10, Some(500.0)), "G1F500");
         assert_eq!(last(10, Some(300.0)), "G1");
         assert_eq!(last(0, Some(500.0)), "F500");
         assert_eq!(last(0, None), "G0Z5");
-        let d = develop(l, &Ctx { motion: 10, feed: Some(500.0), g91: true, ..Default::default() }).unwrap();
+        let d = develop(
+            l,
+            &Ctx {
+                motion: 10,
+                feed: Some(500.0),
+                g91: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(d.lines.last().unwrap(), "G1F500G91");
         assert_eq!(d.stops, vec![d.lines.len() - 1]);
     }
@@ -372,18 +583,45 @@ mod tests {
     #[test]
     fn xy_avant_de_descendre_a_r() {
         let l = "G47P0(I)X10Y20J21R2Z-0.5F300";
-        let d = develop(l, &Ctx { z: Some(25.0), ..Default::default() }).unwrap();
-        assert_eq!(d.lines[..3], ["G90G0X14Y41", "G0Z2", "G1Z-0.5F300"].map(String::from));
-        let d = develop(l, &Ctx { z: Some(0.5), ..Default::default() }).unwrap();
+        let d = develop(
+            l,
+            &Ctx {
+                z: Some(25.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            d.lines[..3],
+            ["G90G0X14Y41", "G0Z2", "G1Z-0.5F300"].map(String::from)
+        );
+        let d = develop(
+            l,
+            &Ctx {
+                z: Some(0.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(d.lines[..2], ["G90G0Z2", "G0X14Y41"].map(String::from));
         let d = develop(l, &Ctx::default()).unwrap();
-        assert_eq!(d.lines[..2], ["G90G0Z2", "G0X14Y41"].map(String::from), "Z unknown: up to R first");
+        assert_eq!(
+            d.lines[..2],
+            ["G90G0Z2", "G0X14Y41"].map(String::from),
+            "Z unknown: up to R first"
+        );
     }
 
     /// Other words on the G47 line would be lost: refused, put them on their own line (review #3).
     #[test]
     fn mots_en_trop_refuses() {
-        for (l, w) in [("G55G47P0(A)X0Y0R2Z-1F100", "G55"), ("G20G47P0(A)X0Y0R2Z-1F100", "G20"), ("G91G47P0(A)X0Y0R2Z-1F100", "G91"), ("G80G47P0(A)X0Y0R2Z-1F100", "G80"), ("G47P0(A)X0Y0R2Z-1F100S900M3", "S")] {
+        for (l, w) in [
+            ("G55G47P0(A)X0Y0R2Z-1F100", "G55"),
+            ("G20G47P0(A)X0Y0R2Z-1F100", "G20"),
+            ("G91G47P0(A)X0Y0R2Z-1F100", "G91"),
+            ("G80G47P0(A)X0Y0R2Z-1F100", "G80"),
+            ("G47P0(A)X0Y0R2Z-1F100S900M3", "S"),
+        ] {
             let e = develop(l, &Ctx::default()).unwrap_err();
             assert!(e.contains(w) && e.contains("propre ligne"), "{l}: {e}");
         }

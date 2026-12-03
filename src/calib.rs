@@ -33,7 +33,12 @@ pub fn square(a: f64, b: f64, c: f64, width: f64) -> Option<Square> {
     let angle = corner_angle(a, b, c)?;
     let skew = angle - 90.0;
     let t = skew.to_radians().tan();
-    Some(Square { angle, skew, offset: width * t, over_d: b * t })
+    Some(Square {
+        angle,
+        skew,
+        offset: width * t,
+        over_d: b * t,
+    })
 }
 
 #[cfg(test)]

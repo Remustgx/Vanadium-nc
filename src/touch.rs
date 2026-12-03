@@ -4,7 +4,10 @@
 
 use crate::i18n::tr;
 use crate::theme;
-use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense, Stroke, TextFormat, Vec2};
+use eframe::egui::{
+    self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense,
+    Stroke, TextFormat, Vec2,
+};
 
 // ---------------------------------------------------------------------------
 // Palette
@@ -28,34 +31,75 @@ pub const LAMP: Color32 = theme::ETAT_HOLD;
 // ---------------------------------------------------------------------------
 
 /// Solid fixed-size button, centered white text.
-pub fn btn(ui: &mut egui::Ui, text: &str, size: Vec2, fill: Color32, enabled: bool) -> egui::Response {
+pub fn btn(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: Vec2,
+    fill: Color32,
+    enabled: bool,
+) -> egui::Response {
     ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(text).strong().size(15.5).color(Color32::WHITE)).fill(fill).rounding(7.0).min_size(size),
+        egui::Button::new(
+            RichText::new(text)
+                .strong()
+                .size(15.5)
+                .color(Color32::WHITE),
+        )
+        .fill(fill)
+        .rounding(7.0)
+        .min_size(size),
     )
 }
 
 /// Big operator panel button (CYCLE START, FEED HOLD, RESET...).
-pub fn big(ui: &mut egui::Ui, text: &str, size: Vec2, fill: Color32, enabled: bool) -> egui::Response {
+pub fn big(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: Vec2,
+    fill: Color32,
+    enabled: bool,
+) -> egui::Response {
     ui.add_enabled(
         enabled,
-        egui::Button::new(RichText::new(text).strong().size(18.0).color(Color32::WHITE))
-            .fill(fill)
-            .stroke(Stroke::new(1.0_f32, fill.gamma_multiply(1.6)))
-            .rounding(10.0)
-            .min_size(size),
+        egui::Button::new(
+            RichText::new(text)
+                .strong()
+                .size(18.0)
+                .color(Color32::WHITE),
+        )
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, fill.gamma_multiply(1.6)))
+        .rounding(10.0)
+        .min_size(size),
     )
 }
 
 /// Button with a lamp (SINGLE BLOCK, OPTION STOP...): yellow when active.
 pub fn lamp(ui: &mut egui::Ui, text: &str, on: bool, size: Vec2) -> egui::Response {
-    let (fill, col) = if on { (LAMP, Color32::BLACK) } else { (CARD_HI, DIM) };
-    let r = ui.add(egui::Button::new(RichText::new(format!("    {text}")).strong().size(14.5).color(col)).fill(fill).rounding(7.0).min_size(size));
+    let (fill, col) = if on {
+        (LAMP, Color32::BLACK)
+    } else {
+        (CARD_HI, DIM)
+    };
+    let r = ui.add(
+        egui::Button::new(
+            RichText::new(format!("    {text}"))
+                .strong()
+                .size(14.5)
+                .color(col),
+        )
+        .fill(fill)
+        .rounding(7.0)
+        .min_size(size),
+    );
     let c = pos2(r.rect.left() + 16.0, r.rect.center().y);
     if on {
-        ui.painter().circle_filled(c, 5.5, Color32::from_rgb(60, 30, 0));
+        ui.painter()
+            .circle_filled(c, 5.5, Color32::from_rgb(60, 30, 0));
     } else {
-        ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5_f32, DIM));
+        ui.painter()
+            .circle_stroke(c, 5.0, Stroke::new(1.5_f32, DIM));
     }
     r
 }
@@ -67,20 +111,40 @@ pub fn dot(ui: &mut egui::Ui, col: Color32) {
 }
 
 /// Exclusive choice (jog step, axis, units...) as a big button.
-pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, val: T, text: &str, size: Vec2) -> bool {
+pub fn choice<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    cur: &mut T,
+    val: T,
+    text: &str,
+    size: Vec2,
+) -> bool {
     let before = *cur;
     choice_r(ui, cur, val, text, size);
     *cur != before
 }
 
 /// Same, returns the button (its place, for the layout checks).
-pub fn choice_r<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, val: T, text: &str, size: Vec2) -> egui::Response {
+pub fn choice_r<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    cur: &mut T,
+    val: T,
+    text: &str,
+    size: Vec2,
+) -> egui::Response {
     let on = *cur == val;
-    let (fill, col) = if on { (ACCENT_BG, Color32::WHITE) } else { (CARD_HI, TEXT) };
+    let (fill, col) = if on {
+        (ACCENT_BG, Color32::WHITE)
+    } else {
+        (CARD_HI, TEXT)
+    };
     let r = ui.add(
         egui::Button::new(RichText::new(text).strong().size(15.5).color(col))
             .fill(fill)
-            .stroke(if on { Stroke::new(1.5_f32, ACCENT) } else { Stroke::NONE })
+            .stroke(if on {
+                Stroke::new(1.5_f32, ACCENT)
+            } else {
+                Stroke::NONE
+            })
             .rounding(7.0)
             .min_size(size),
     );
@@ -91,7 +155,14 @@ pub fn choice_r<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, val: T, tex
 }
 
 /// Navigation bar tab, with its shortcut written small underneath.
-pub fn tab(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Option<Color32>, size: Vec2) -> egui::Response {
+pub fn tab(
+    ui: &mut egui::Ui,
+    text: &str,
+    key: &str,
+    selected: bool,
+    badge: Option<Color32>,
+    size: Vec2,
+) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     let fill = if selected {
@@ -103,15 +174,40 @@ pub fn tab(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Opti
     };
     p.rect_filled(rect, 7.0, fill);
     if selected {
-        let bar = Rect::from_min_max(rect.left_bottom() + vec2(10.0, -4.0), rect.right_bottom() + vec2(-10.0, 0.0));
+        let bar = Rect::from_min_max(
+            rect.left_bottom() + vec2(10.0, -4.0),
+            rect.right_bottom() + vec2(-10.0, 0.0),
+        );
         p.rect_filled(bar, 2.0, ACCENT);
     }
     let col = if selected { Color32::WHITE } else { TEXT };
     let big = size.y >= 48.0;
     let (fs, ks) = if big { (17.0, 11.0) } else { (14.0, 10.0) };
-    let dy = if key.is_empty() { 0.0 } else if big { 8.0 } else { 6.5 };
-    p.text(rect.center() - vec2(0.0, dy), Align2::CENTER_CENTER, text, FontId::proportional(fs), col);
-    p.text(rect.center() + vec2(0.0, if big { 11.0 } else { 9.0 }), Align2::CENTER_CENTER, key, FontId::proportional(ks), if selected { Color32::from_rgb(170, 210, 240) } else { DIM });
+    let dy = if key.is_empty() {
+        0.0
+    } else if big {
+        8.0
+    } else {
+        6.5
+    };
+    p.text(
+        rect.center() - vec2(0.0, dy),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(fs),
+        col,
+    );
+    p.text(
+        rect.center() + vec2(0.0, if big { 11.0 } else { 9.0 }),
+        Align2::CENTER_CENTER,
+        key,
+        FontId::proportional(ks),
+        if selected {
+            Color32::from_rgb(170, 210, 240)
+        } else {
+            DIM
+        },
+    );
     if let Some(b) = badge {
         p.circle_filled(rect.right_top() + vec2(-10.0, 10.0), 5.0, b);
     }
@@ -119,7 +215,14 @@ pub fn tab(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Opti
 }
 
 /// Mode key (MEMORY, MDI, EDIT...): active page in STEEL with a VANADIUM border.
-pub fn mode_key(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge: Option<Color32>, size: Vec2) -> egui::Response {
+pub fn mode_key(
+    ui: &mut egui::Ui,
+    text: &str,
+    key: &str,
+    selected: bool,
+    badge: Option<Color32>,
+    size: Vec2,
+) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     let fill = if selected {
@@ -137,8 +240,20 @@ pub fn mode_key(ui: &mut egui::Ui, text: &str, key: &str, selected: bool, badge:
     }
     let col = if selected { Color32::WHITE } else { TEXT };
     let dy = if key.is_empty() { 0.0 } else { 8.0 };
-    p.text(rect.center() - vec2(0.0, dy), Align2::CENTER_CENTER, text, FontId::proportional(17.0), col);
-    p.text(rect.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, key, FontId::proportional(11.0), if selected { theme::TEXTE_DOUX } else { DIM });
+    p.text(
+        rect.center() - vec2(0.0, dy),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(17.0),
+        col,
+    );
+    p.text(
+        rect.center() + vec2(0.0, 11.0),
+        Align2::CENTER_CENTER,
+        key,
+        FontId::proportional(11.0),
+        if selected { theme::TEXTE_DOUX } else { DIM },
+    );
     if let Some(b) = badge {
         p.circle_filled(rect.right_top() + vec2(-10.0, 10.0), 5.0, b);
     }
@@ -182,7 +297,11 @@ pub fn paint_bar(p: &egui::Painter, rect: Rect, frac: f32, col: Color32) {
     let f = frac.clamp(0.0, 1.0);
     if f > 0.0 {
         let w = (rect.width() * f).max(rect.height());
-        p.rect_filled(Rect::from_min_size(rect.min, vec2(w, rect.height())), rect.height() / 2.0, col);
+        p.rect_filled(
+            Rect::from_min_size(rect.min, vec2(w, rect.height())),
+            rect.height() / 2.0,
+            col,
+        );
     }
 }
 
@@ -204,7 +323,15 @@ pub struct NumSpec {
 
 impl NumSpec {
     pub fn new(title: impl Into<String>, decimals: usize) -> Self {
-        Self { title: title.into(), decimals, suffix: String::new(), min: -1e9, max: 1e9, width: 120.0, height: 40.0 }
+        Self {
+            title: title.into(),
+            decimals,
+            suffix: String::new(),
+            min: -1e9,
+            max: 1e9,
+            width: 120.0,
+            height: 40.0,
+        }
     }
     pub fn suffix(mut self, s: impl Into<String>) -> Self {
         self.suffix = s.into();
@@ -251,7 +378,11 @@ pub fn keypad_open(ctx: &egui::Context) -> bool {
 /// Field that shows the value; a touch opens the numeric keypad.
 /// Returns true when the value has just been confirmed.
 pub fn num_field(ui: &mut egui::Ui, v: &mut f64, spec: &NumSpec) -> bool {
-    let txt = if spec.suffix.is_empty() { spec.fmt(*v) } else { format!("{} {}", spec.fmt(*v), spec.suffix) };
+    let txt = if spec.suffix.is_empty() {
+        spec.fmt(*v)
+    } else {
+        format!("{} {}", spec.fmt(*v), spec.suffix)
+    };
     let r = ui.add(
         egui::Button::new(RichText::new(txt).monospace().size(15.5).color(TEXT))
             .fill(FIELD)
@@ -265,7 +396,13 @@ pub fn num_field(ui: &mut egui::Ui, v: &mut f64, spec: &NumSpec) -> bool {
         changed = true;
     }
     if r.clicked() {
-        let kp = Keypad { target: r.id, spec: spec.clone(), cur: *v, text: spec.fmt(*v), fresh: true };
+        let kp = Keypad {
+            target: r.id,
+            spec: spec.clone(),
+            cur: *v,
+            text: spec.fmt(*v),
+            fresh: true,
+        };
         ui.ctx().data_mut(|d| d.insert_temp(kp_id(), kp));
     }
     changed
@@ -273,20 +410,49 @@ pub fn num_field(ui: &mut egui::Ui, v: &mut f64, spec: &NumSpec) -> bool {
 
 /// Button with its own label (e.g. "SET") that opens the numeric keypad on `v`.
 /// Returns the confirmed value.
-pub fn pad_button(ui: &mut egui::Ui, label: &str, v: f64, spec: &NumSpec, size: Vec2, enabled: bool) -> Option<f64> {
-    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(label).strong().size(15.0).color(TEXT)).fill(CARD_HI).rounding(7.0).min_size(size));
-    let res = ui.ctx().data_mut(|d| d.remove_temp::<KpResult>(r.id)).map(|KpResult(nv)| nv);
+pub fn pad_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    v: f64,
+    spec: &NumSpec,
+    size: Vec2,
+    enabled: bool,
+) -> Option<f64> {
+    let r = ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(label).strong().size(15.0).color(TEXT))
+            .fill(CARD_HI)
+            .rounding(7.0)
+            .min_size(size),
+    );
+    let res = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<KpResult>(r.id))
+        .map(|KpResult(nv)| nv);
     if r.clicked() {
-        let kp = Keypad { target: r.id, spec: spec.clone(), cur: v, text: spec.fmt(v), fresh: true };
+        let kp = Keypad {
+            target: r.id,
+            spec: spec.clone(),
+            cur: v,
+            text: spec.fmt(v),
+            fresh: true,
+        };
         ui.ctx().data_mut(|d| d.insert_temp(kp_id(), kp));
     }
     res
 }
 
 /// Integer variant.
-pub fn int_field<T: Copy + Into<f64> + TryFrom<i64>>(ui: &mut egui::Ui, v: &mut T, spec: &NumSpec) -> bool {
+pub fn int_field<T: Copy + Into<f64> + TryFrom<i64>>(
+    ui: &mut egui::Ui,
+    v: &mut T,
+    spec: &NumSpec,
+) -> bool {
     let mut f: f64 = (*v).into();
-    let s = NumSpec { decimals: 0, ..spec.clone() };
+    let s = NumSpec {
+        decimals: 0,
+        ..spec.clone()
+    };
     if num_field(ui, &mut f, &s) {
         if let Ok(n) = T::try_from(f.round() as i64) {
             *v = n;
@@ -333,7 +499,9 @@ fn kp_value(kp: &Keypad) -> f64 {
 
 /// Call once per frame: draws the keypad if it is open.
 pub fn keypad_window(ctx: &egui::Context) {
-    let Some(mut kp) = ctx.data(|d| d.get_temp::<Keypad>(kp_id())) else { return };
+    let Some(mut kp) = ctx.data(|d| d.get_temp::<Keypad>(kp_id())) else {
+        return;
+    };
     // None = nothing, Some(None) = cancel, Some(Some(v)) = confirm v
     let mut res: Option<Option<f64>> = None;
 
@@ -342,7 +510,9 @@ pub fn keypad_window(ctx: &egui::Context) {
     for e in events {
         match e {
             egui::Event::Text(t) => t.chars().for_each(|c| kp_char(&mut kp, c)),
-            egui::Event::Key { key, pressed: true, .. } => match key {
+            egui::Event::Key {
+                key, pressed: true, ..
+            } => match key {
                 egui::Key::Backspace => {
                     kp.fresh = false;
                     kp.text.pop();
@@ -357,13 +527,17 @@ pub fn keypad_window(ctx: &egui::Context) {
 
     // Backdrop: touching outside cancels
     let screen = ctx.screen_rect();
-    egui::Area::new(Id::new("touch-keypad-dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-        let r = ui.allocate_rect(screen, Sense::click());
-        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(160));
-        if r.clicked() {
-            res = Some(None);
-        }
-    });
+    egui::Area::new(Id::new("touch-keypad-dim"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let r = ui.allocate_rect(screen, Sense::click());
+            ui.painter()
+                .rect_filled(screen, 0.0, Color32::from_black_alpha(160));
+            if r.clicked() {
+                res = Some(None);
+            }
+        });
 
     let key = vec2(78.0, 60.0);
     egui::Window::new(RichText::new(&kp.spec.title).size(18.0).strong())
@@ -375,67 +549,135 @@ pub fn keypad_window(ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             let w = key.x * 4.0 + 8.0 * 3.0;
-            egui::Frame::none().fill(FIELD).rounding(8.0).stroke(Stroke::new(1.0_f32, if kp.fresh { ACCENT } else { LINE })).inner_margin(12.0).show(ui, |ui| {
-                ui.allocate_ui_with_layout(vec2(w - 24.0, 42.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.set_min_size(vec2(w - 24.0, 42.0));
-                    if !kp.spec.suffix.is_empty() {
-                        ui.label(RichText::new(&kp.spec.suffix).size(16.0).color(DIM));
-                    }
-                    let shown = if kp.text.is_empty() { "0".to_string() } else { kp.text.clone() };
-                    ui.label(RichText::new(shown).monospace().size(32.0).color(Color32::WHITE));
+            egui::Frame::none()
+                .fill(FIELD)
+                .rounding(8.0)
+                .stroke(Stroke::new(1.0_f32, if kp.fresh { ACCENT } else { LINE }))
+                .inner_margin(12.0)
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(w - 24.0, 42.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_size(vec2(w - 24.0, 42.0));
+                            if !kp.spec.suffix.is_empty() {
+                                ui.label(RichText::new(&kp.spec.suffix).size(16.0).color(DIM));
+                            }
+                            let shown = if kp.text.is_empty() {
+                                "0".to_string()
+                            } else {
+                                kp.text.clone()
+                            };
+                            ui.label(
+                                RichText::new(shown)
+                                    .monospace()
+                                    .size(32.0)
+                                    .color(Color32::WHITE),
+                            );
+                        },
+                    );
                 });
-            });
             let lim = if kp.spec.min > -1e8 || kp.spec.max < 1e8 {
-                t!("   limites {} à {}", "   limits {} to {}", kp.spec.fmt(kp.spec.min), kp.spec.fmt(kp.spec.max))
+                t!(
+                    "   limites {} à {}",
+                    "   limits {} to {}",
+                    kp.spec.fmt(kp.spec.min),
+                    kp.spec.fmt(kp.spec.max)
+                )
             } else {
                 String::new()
             };
-            ui.label(RichText::new(t!("Actuel : {}{lim}", "Current: {}{lim}", kp.spec.fmt(kp.cur))).color(DIM));
+            ui.label(
+                RichText::new(t!(
+                    "Actuel : {}{lim}",
+                    "Current: {}{lim}",
+                    kp.spec.fmt(kp.cur)
+                ))
+                .color(DIM),
+            );
 
-            let rows: [[&str; 4]; 4] = [["7", "8", "9", "⬅"], ["4", "5", "6", "C"], ["1", "2", "3", "±"], ["0", ".", "", ""]];
-            egui::Grid::new("kp-grid").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
-                for row in rows {
-                    for k in row {
-                        if k.is_empty() {
-                            ui.allocate_exact_size(key, Sense::hover());
-                            continue;
-                        }
-                        let enabled = match k {
-                            "." => kp.spec.decimals > 0,
-                            "±" => kp.spec.min < 0.0,
-                            _ => true,
-                        };
-                        let fill = if k.chars().all(|c| c.is_ascii_digit() || c == '.') { CARD_HI } else { Color32::from_rgb(60, 52, 40) };
-                        if ui
-                            .add_enabled(enabled, egui::Button::new(RichText::new(k).size(24.0).strong().color(TEXT)).fill(fill).rounding(8.0).min_size(key))
-                            .clicked()
-                        {
-                            match k {
-                                "⬅" => {
-                                    kp.fresh = false;
-                                    kp.text.pop();
+            let rows: [[&str; 4]; 4] = [
+                ["7", "8", "9", "⬅"],
+                ["4", "5", "6", "C"],
+                ["1", "2", "3", "±"],
+                ["0", ".", "", ""],
+            ];
+            egui::Grid::new("kp-grid")
+                .spacing(vec2(8.0, 8.0))
+                .show(ui, |ui| {
+                    for row in rows {
+                        for k in row {
+                            if k.is_empty() {
+                                ui.allocate_exact_size(key, Sense::hover());
+                                continue;
+                            }
+                            let enabled = match k {
+                                "." => kp.spec.decimals > 0,
+                                "±" => kp.spec.min < 0.0,
+                                _ => true,
+                            };
+                            let fill = if k.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                                CARD_HI
+                            } else {
+                                Color32::from_rgb(60, 52, 40)
+                            };
+                            if ui
+                                .add_enabled(
+                                    enabled,
+                                    egui::Button::new(
+                                        RichText::new(k).size(24.0).strong().color(TEXT),
+                                    )
+                                    .fill(fill)
+                                    .rounding(8.0)
+                                    .min_size(key),
+                                )
+                                .clicked()
+                            {
+                                match k {
+                                    "⬅" => {
+                                        kp.fresh = false;
+                                        kp.text.pop();
+                                    }
+                                    "C" => {
+                                        kp.fresh = false;
+                                        kp.text.clear();
+                                    }
+                                    "±" => kp_char(&mut kp, '-'),
+                                    _ => k.chars().for_each(|c| kp_char(&mut kp, c)),
                                 }
-                                "C" => {
-                                    kp.fresh = false;
-                                    kp.text.clear();
-                                }
-                                "±" => kp_char(&mut kp, '-'),
-                                _ => k.chars().for_each(|c| kp_char(&mut kp, c)),
                             }
                         }
+                        ui.end_row();
                     }
-                    ui.end_row();
-                }
-            });
+                });
             ui.horizontal(|ui| {
                 let third = (w - 16.0) / 3.0;
-                if btn(ui, "CANCEL", vec2(third, 54.0), Color32::from_rgb(90, 40, 40), true).clicked() {
+                if btn(
+                    ui,
+                    "CANCEL",
+                    vec2(third, 54.0),
+                    Color32::from_rgb(90, 40, 40),
+                    true,
+                )
+                .clicked()
+                {
                     res = Some(None);
                 }
-                if btn(ui, "+ ADD", vec2(third, 54.0), CARD_HI, true).on_hover_text(tr("Ajoute la saisie à la valeur actuelle")).clicked() {
+                if btn(ui, "+ ADD", vec2(third, 54.0), CARD_HI, true)
+                    .on_hover_text(tr("Ajoute la saisie à la valeur actuelle"))
+                    .clicked()
+                {
                     res = Some(Some(kp.cur + kp_value(&kp)));
                 }
-                if btn(ui, "OK", vec2(third, 54.0), Color32::from_rgb(28, 135, 60), true).clicked() {
+                if btn(
+                    ui,
+                    "OK",
+                    vec2(third, 54.0),
+                    Color32::from_rgb(28, 135, 60),
+                    true,
+                )
+                .clicked()
+                {
                     res = Some(Some(kp_value(&kp)));
                 }
             });
@@ -483,7 +725,15 @@ pub fn gcode_text_job(text: &str, font: FontId) -> LayoutJob {
     let mut job = LayoutJob::default();
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
-            job.append("\n", 0.0, TextFormat { font_id: font.clone(), color: TEXT, ..Default::default() });
+            job.append(
+                "\n",
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color: TEXT,
+                    ..Default::default()
+                },
+            );
         }
         append_gcode(&mut job, line, &font, false);
     }
@@ -493,24 +743,44 @@ pub fn gcode_text_job(text: &str, font: FontId) -> LayoutJob {
 
 fn append_gcode(job: &mut LayoutJob, raw: &str, font: &FontId, dim: bool) {
     let fade = |c: Color32| if dim { c.gamma_multiply(0.42) } else { c };
-    let fmt = |c: Color32, italics: bool| TextFormat { font_id: font.clone(), color: fade(c), italics, ..Default::default() };
+    let fmt = |c: Color32, italics: bool| TextFormat {
+        font_id: font.clone(),
+        color: fade(c),
+        italics,
+        ..Default::default()
+    };
     let ch: Vec<char> = raw.chars().collect();
     let mut i = 0;
     while i < ch.len() {
         let c = ch[i];
         if c == '(' {
-            let j = ch[i..].iter().position(|&x| x == ')').map_or(ch.len(), |p| i + p + 1);
-            job.append(&ch[i..j].iter().collect::<String>(), 0.0, fmt(Color32::from_rgb(120, 130, 145), true));
+            let j = ch[i..]
+                .iter()
+                .position(|&x| x == ')')
+                .map_or(ch.len(), |p| i + p + 1);
+            job.append(
+                &ch[i..j].iter().collect::<String>(),
+                0.0,
+                fmt(Color32::from_rgb(120, 130, 145), true),
+            );
             i = j;
         } else if c == ';' {
-            job.append(&ch[i..].iter().collect::<String>(), 0.0, fmt(Color32::from_rgb(120, 130, 145), true));
+            job.append(
+                &ch[i..].iter().collect::<String>(),
+                0.0,
+                fmt(Color32::from_rgb(120, 130, 145), true),
+            );
             break;
         } else if c.is_ascii_alphabetic() {
             let mut j = i + 1;
             while j < ch.len() && (ch[j].is_ascii_digit() || matches!(ch[j], '.' | '-' | '+')) {
                 j += 1;
             }
-            job.append(&ch[i..j].iter().collect::<String>(), 0.0, fmt(word_color(c.to_ascii_uppercase()), false));
+            job.append(
+                &ch[i..j].iter().collect::<String>(),
+                0.0,
+                fmt(word_color(c.to_ascii_uppercase()), false),
+            );
             i = j;
         } else {
             let mut j = i + 1;
@@ -518,7 +788,11 @@ fn append_gcode(job: &mut LayoutJob, raw: &str, font: &FontId, dim: bool) {
                 j += 1;
             }
             let s: String = ch[i..j].iter().collect();
-            let col = if s.contains('/') { Color32::from_rgb(185, 145, 255) } else { DIM };
+            let col = if s.contains('/') {
+                Color32::from_rgb(185, 145, 255)
+            } else {
+                DIM
+            };
             job.append(&s, 0.0, fmt(col, false));
             i = j;
         }

@@ -117,7 +117,14 @@ impl Wheel {
     }
 
     /// Wheel turned by `dist` mm on `axis`, `max_feed` mm/min at most.
-    pub fn click(&mut self, now: Instant, axis: char, dist: f64, max_feed: f64, precise: bool) -> Vec<Out> {
+    pub fn click(
+        &mut self,
+        now: Instant,
+        axis: char,
+        dist: f64,
+        max_feed: f64,
+        precise: bool,
+    ) -> Vec<Out> {
         let mut out = Vec::new();
         if !self.allowed || dist == 0.0 {
             return out;
@@ -153,7 +160,9 @@ impl Wheel {
             self.dir = 0.0;
         }
         // timeout: the wheel stopped turning
-        let idle = self.last_click.is_none_or(|t| now.duration_since(t) >= self.idle);
+        let idle = self
+            .last_click
+            .is_none_or(|t| now.duration_since(t) >= self.idle);
         if !self.precise && idle && (self.moving(now) || self.acc != 0.0) {
             self.cancel(now, &mut out);
             return out;
@@ -180,8 +189,15 @@ impl Wheel {
         if d == 0.0 {
             return out;
         }
-        let span = self.acc_since.map_or(MIN_SPAN, |t| now.duration_since(t).as_secs_f64()).clamp(MIN_SPAN, MAX_SPAN);
-        let feed = if self.precise { self.max_feed } else { (d.abs() / span * 60.0).clamp(MIN_FEED, self.max_feed) };
+        let span = self
+            .acc_since
+            .map_or(MIN_SPAN, |t| now.duration_since(t).as_secs_f64())
+            .clamp(MIN_SPAN, MAX_SPAN);
+        let feed = if self.precise {
+            self.max_feed
+        } else {
+            (d.abs() / span * 60.0).clamp(MIN_FEED, self.max_feed)
+        };
         self.acc -= d;
         if self.acc.abs() < 1e-9 {
             self.acc = 0.0;
@@ -192,7 +208,10 @@ impl Wheel {
         self.busy_until = Some(start + dur);
         self.dir = d.signum();
         self.in_flight += 1;
-        out.push(Out::Jog(format!("$J=G91G21{}{:.4}F{:.0}", self.axis, d, feed)));
+        out.push(Out::Jog(format!(
+            "$J=G91G21{}{:.4}F{:.0}",
+            self.axis, d, feed
+        )));
         out
     }
 
@@ -249,7 +268,10 @@ impl Wheel {
 
     /// Soft reset: the controller buffer is empty.
     pub fn reset(&mut self) {
-        *self = Self { idle: self.idle, ..Self::new() };
+        *self = Self {
+            idle: self.idle,
+            ..Self::new()
+        };
     }
 }
 
@@ -265,7 +287,10 @@ mod tests {
         v.iter()
             .filter_map(|o| match o {
                 Out::Jog(l) => {
-                    let s = l.strip_prefix("$J=G91G21X").or_else(|| l.strip_prefix("$J=G91G21Y")).or_else(|| l.strip_prefix("$J=G91G21Z"))?;
+                    let s = l
+                        .strip_prefix("$J=G91G21X")
+                        .or_else(|| l.strip_prefix("$J=G91G21Y"))
+                        .or_else(|| l.strip_prefix("$J=G91G21Z"))?;
                     s.split('F').next()?.parse().ok()
                 }
                 _ => None,
@@ -291,7 +316,10 @@ mod tests {
             }
         }
         assert!(max_wait <= MAX_IN_FLIGHT, "{max_wait} $J en attente");
-        assert!(sent < 200, "les clics doivent s'additionner : {sent} $J pour 200 clics");
+        assert!(
+            sent < 200,
+            "les clics doivent s'additionner : {sent} $J pour 200 clics"
+        );
     }
 
     /// Fast rotation then stop: 0x85 within the idle delay, nothing more is sent.
@@ -328,7 +356,10 @@ mod tests {
         assert!(w.is_quiet());
         // and nothing more afterwards
         for k in 1..20 {
-            assert!(w.tick(ms(t0, last + c + k * 10)).is_empty(), "rien après le 0x85");
+            assert!(
+                w.tick(ms(t0, last + c + k * 10)).is_empty(),
+                "rien après le 0x85"
+            );
         }
     }
 
@@ -418,7 +449,11 @@ mod tests {
         for i in 1..=10 {
             f.extend(fast.click(ms(t0, i * 5), 'X', 0.1, 1500.0, false));
         }
-        let fs: Vec<f64> = f.iter().filter(|o| matches!(o, Out::Jog(_))).map(feed).collect();
+        let fs: Vec<f64> = f
+            .iter()
+            .filter(|o| matches!(o, Out::Jog(_)))
+            .map(feed)
+            .collect();
         assert!(feed(&a[0]) < fs[fs.len() - 1], "{a:?} {f:?}");
         assert!(fs.iter().all(|v| *v <= 1500.0));
     }

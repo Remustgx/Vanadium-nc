@@ -29,7 +29,15 @@ pub struct Drawing {
 }
 
 impl Unit {
-    pub const ALL: [Unit; 7] = [Unit::Mm, Unit::Cm, Unit::Dm, Unit::M, Unit::Inch, Unit::Foot, Unit::Yard];
+    pub const ALL: [Unit; 7] = [
+        Unit::Mm,
+        Unit::Cm,
+        Unit::Dm,
+        Unit::M,
+        Unit::Inch,
+        Unit::Foot,
+        Unit::Yard,
+    ];
 
     /// Length of one unit in mm.
     pub fn mm(self) -> f64 {
@@ -69,7 +77,9 @@ pub enum Role {
 
 /// Closed contour `a` lies inside closed contour `b`.
 pub fn inside(a: &Polyline<f64>, b: &Polyline<f64>) -> bool {
-    a.is_closed() && b.is_closed() && b.contains(a) == cavalier_contours::polyline::PlineContainsResult::Pline2InsidePline1
+    a.is_closed()
+        && b.is_closed()
+        && b.contains(a) == cavalier_contours::polyline::PlineContainsResult::Pline2InsidePline1
 }
 
 /// Automatic roles: a closed contour inside an even number of others is OUTSIDE
@@ -81,7 +91,10 @@ pub fn classify(contours: &[Polyline<f64>]) -> Vec<Role> {
             if !c.is_closed() {
                 return Role::OnLine;
             }
-            let n = contours.iter().filter(|o| !std::ptr::eq(*o, c) && inside(c, o)).count();
+            let n = contours
+                .iter()
+                .filter(|o| !std::ptr::eq(*o, c) && inside(c, o))
+                .count();
             if n % 2 == 0 {
                 Role::Outside
             } else {
@@ -109,16 +122,29 @@ impl Imported {
     pub fn new(name: String, mut drawing: Drawing) -> Self {
         let roles = classify(&drawing.contours);
         if drawing.unit.is_none() {
-            drawing.notes.insert(0, tr("le fichier ne dit pas ses unités : mm choisis, à vérifier").into());
+            drawing.notes.insert(
+                0,
+                tr("le fichier ne dit pas ses unités : mm choisis, à vérifier").into(),
+            );
         }
         let unit = drawing.unit.unwrap_or(Unit::Mm);
         let tabs = vec![0; roles.len()];
-        Self { name, drawing, roles, unit, tabs }
+        Self {
+            name,
+            drawing,
+            roles,
+            unit,
+            tabs,
+        }
     }
 
     /// The default number of tabs on each OUTSIDE contour, none on the others (#46).
     pub fn set_default_tabs(&mut self, n: u32) {
-        self.tabs = self.roles.iter().map(|r| if *r == Role::Outside { n } else { 0 }).collect();
+        self.tabs = self
+            .roles
+            .iter()
+            .map(|r| if *r == Role::Outside { n } else { 0 })
+            .collect();
     }
 }
 
@@ -136,15 +162,28 @@ pub fn load(name: &str, bytes: &[u8]) -> Result<Drawing, String> {
     } else if low.ends_with(".svg") {
         load_svg(bytes).map_err(named)?
     } else {
-        return Err(t!("{name} : il faut un fichier .dxf ou .svg", "{name}: a .dxf or .svg file is needed"));
+        return Err(t!(
+            "{name} : il faut un fichier .dxf ou .svg",
+            "{name}: a .dxf or .svg file is needed"
+        ));
     };
-    if d.contours.iter().flat_map(|p| p.iter_vertexes()).any(|v| !(v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite())) {
-        return Err(t!("{name} : coordonnées invalides dans le fichier", "{name}: invalid coordinates in the file"));
+    if d.contours
+        .iter()
+        .flat_map(|p| p.iter_vertexes())
+        .any(|v| !(v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite()))
+    {
+        return Err(t!(
+            "{name} : coordonnées invalides dans le fichier",
+            "{name}: invalid coordinates in the file"
+        ));
     }
     let tol = tolerance(d.unit);
     d.contours = chain(std::mem::take(&mut d.contours), tol);
     if d.contours.is_empty() {
-        return Err(t!("{name} : aucun contour dans le fichier", "{name}: no contour in the file"));
+        return Err(t!(
+            "{name} : aucun contour dans le fichier",
+            "{name}: no contour in the file"
+        ));
     }
     Ok(d)
 }
@@ -188,7 +227,10 @@ pub fn chain(pieces: Vec<Polyline<f64>>, tol: f64) -> Vec<Polyline<f64>> {
         let mut flipped = false;
         loop {
             let end = last(&cur);
-            if let Some(i) = open.iter().rposition(|q| dist(first(q), end) <= tol || dist(last(q), end) <= tol) {
+            if let Some(i) = open
+                .iter()
+                .rposition(|q| dist(first(q), end) <= tol || dist(last(q), end) <= tol)
+            {
                 let mut q = open.remove(i);
                 if dist(first(&q), end) > tol {
                     q.invert_direction_mut();
@@ -236,12 +278,20 @@ fn fit(f: &dyn Fn(f64) -> P, t0: f64, t1: f64, tol: f64, out: &mut Vec<(P, f64)>
         if d.abs() > 1e-15 {
             let sq = |p: P| p.0 * p.0 + p.1 * p.1;
             let (sa, sm, sb) = (sq(a), sq(m), sq(b));
-            let c = ((sa * (m.1 - b.1) + sm * (b.1 - a.1) + sb * (a.1 - m.1)) / d, (sa * (b.0 - m.0) + sm * (a.0 - b.0) + sb * (m.0 - a.0)) / d);
+            let c = (
+                (sa * (m.1 - b.1) + sm * (b.1 - a.1) + sb * (a.1 - m.1)) / d,
+                (sa * (b.0 - m.0) + sm * (a.0 - b.0) + sb * (m.0 - a.0)) / d,
+            );
             let r = dist(c, a);
             if probes.iter().all(|p| (dist(*p, c) - r).abs() <= tol) {
                 let ccw = cross > 0.0;
                 let ang = |p: P| (p.1 - c.1).atan2(p.0 - c.0);
-                let sweep = (if ccw { ang(b) - ang(a) } else { ang(a) - ang(b) }).rem_euclid(std::f64::consts::TAU);
+                let sweep = (if ccw {
+                    ang(b) - ang(a)
+                } else {
+                    ang(a) - ang(b)
+                })
+                .rem_euclid(std::f64::consts::TAU);
                 let bulge = (sweep / 4.0).tan();
                 out.push((a, if ccw { bulge } else { -bulge }));
                 return;
@@ -273,7 +323,10 @@ fn curve(f: &dyn Fn(f64) -> P, t0: f64, t1: f64, tol: f64) -> Polyline<f64> {
     let mut v = Vec::new();
     // at least 4 pieces: the 3-point test cannot see a full loop
     for k in 0..4 {
-        let (a, b) = (t0 + (t1 - t0) * k as f64 / 4.0, t0 + (t1 - t0) * (k + 1) as f64 / 4.0);
+        let (a, b) = (
+            t0 + (t1 - t0) * k as f64 / 4.0,
+            t0 + (t1 - t0) * (k + 1) as f64 / 4.0,
+        );
         fit(f, a, b, tol, &mut v, 2);
     }
     pline(v, f(t1))
@@ -293,7 +346,8 @@ fn load_dxf(bytes: &[u8]) -> Result<Drawing, String> {
     use dxf::entities::EntityType as E;
     use dxf::enums::Units;
     use std::f64::consts::TAU;
-    let dw = dxf::Drawing::load(&mut std::io::Cursor::new(bytes)).map_err(|e| t!("DXF illisible : {e}", "unreadable DXF: {e}"))?;
+    let dw = dxf::Drawing::load(&mut std::io::Cursor::new(bytes))
+        .map_err(|e| t!("DXF illisible : {e}", "unreadable DXF: {e}"))?;
     let unit = match dw.header.default_drawing_units {
         Units::Millimeters => Some(Unit::Mm),
         Units::Centimeters => Some(Unit::Cm),
@@ -328,7 +382,12 @@ fn load_dxf(bytes: &[u8]) -> Result<Drawing, String> {
                 if sweep < 1e-12 {
                     sweep = TAU;
                 }
-                let pt = |t: f64| (s * (a.center.x + a.radius * t.cos()), a.center.y + a.radius * t.sin());
+                let pt = |t: f64| {
+                    (
+                        s * (a.center.x + a.radius * t.cos()),
+                        a.center.y + a.radius * t.sin(),
+                    )
+                };
                 // two halves: bulges stay below 1 and a full turn stays possible
                 let b = s * (sweep / 8.0).tan();
                 let (p0, pm, p1) = (pt(a0), pt(a0 + sweep / 2.0), pt(a0 + sweep));
@@ -376,7 +435,12 @@ fn load_dxf(bytes: &[u8]) -> Result<Drawing, String> {
                 if t1 <= t0 + 1e-12 {
                     t1 += TAU;
                 }
-                let f = |t: f64| (c.x + mj.x * t.cos() - r * mj.y * t.sin(), c.y + mj.y * t.cos() + r * mj.x * t.sin());
+                let f = |t: f64| {
+                    (
+                        c.x + mj.x * t.cos() - r * mj.y * t.sin(),
+                        c.y + mj.y * t.cos() + r * mj.x * t.sin(),
+                    )
+                };
                 pieces.push(curve(&f, t0, t1, tol));
             }
             E::Spline(sp) => {
@@ -394,12 +458,24 @@ fn load_dxf(bytes: &[u8]) -> Result<Drawing, String> {
             }
             other => {
                 let k = format!("{other:?}");
-                skip(k.split(['(', ' ', '{']).next().unwrap_or("?").to_uppercase());
+                skip(
+                    k.split(['(', ' ', '{'])
+                        .next()
+                        .unwrap_or("?")
+                        .to_uppercase(),
+                );
             }
         }
     }
-    let notes = skipped.into_iter().map(|(k, n)| t!("{n} {k} ignoré(s)", "{n} {k} ignored")).collect();
-    Ok(Drawing { contours: pieces, unit, notes })
+    let notes = skipped
+        .into_iter()
+        .map(|(k, n)| t!("{n} {k} ignoré(s)", "{n} {k} ignored"))
+        .collect();
+    Ok(Drawing {
+        contours: pieces,
+        unit,
+        notes,
+    })
 }
 
 /// Closed polyline whose last vertex repeats the first: the repeat is removed.
@@ -422,7 +498,11 @@ fn spline(sp: &dxf::entities::Spline) -> Option<(Box<dyn Fn(f64) -> P + '_>, f64
     if cp.len() < p + 1 || k.len() != cp.len() + p + 1 {
         return None;
     }
-    let w: Vec<f64> = if sp.weight_values.len() == cp.len() { sp.weight_values.clone() } else { vec![1.0; cp.len()] };
+    let w: Vec<f64> = if sp.weight_values.len() == cp.len() {
+        sp.weight_values.clone()
+    } else {
+        vec![1.0; cp.len()]
+    };
     let (t0, t1) = (k[p], k[cp.len()]);
     let f = move |t: f64| {
         let t = t.clamp(t0, t1);
@@ -440,7 +520,11 @@ fn spline(sp: &dxf::entities::Spline) -> Option<(Box<dyn Fn(f64) -> P + '_>, f64
             for j in (r..=p).rev() {
                 let i = j + s - p;
                 let den = k[i + p + 1 - r] - k[i];
-                let a = if den.abs() < 1e-15 { 0.0 } else { (t - k[i]) / den };
+                let a = if den.abs() < 1e-15 {
+                    0.0
+                } else {
+                    (t - k[i]) / den
+                };
                 for c in 0..3 {
                     d[j][c] = (1.0 - a) * d[j - 1][c] + a * d[j][c];
                 }
@@ -456,12 +540,19 @@ fn spline(sp: &dxf::entities::Spline) -> Option<(Box<dyn Fn(f64) -> P + '_>, f64
 // ---------------------------------------------------------------------------
 
 fn load_svg(bytes: &[u8]) -> Result<Drawing, String> {
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).map_err(|e| t!("SVG illisible : {e}", "unreadable SVG: {e}"))?;
-    let mut d = Drawing { unit: Some(Unit::Mm), ..Default::default() };
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default())
+        .map_err(|e| t!("SVG illisible : {e}", "unreadable SVG: {e}"))?;
+    let mut d = Drawing {
+        unit: Some(Unit::Mm),
+        ..Default::default()
+    };
     let mut texts = 0;
     svg_group(tree.root(), &mut d.contours, &mut texts);
     if texts > 0 {
-        d.notes.push(t!("{texts} texte(s) ignoré(s) : les changer en chemins avant l'export", "{texts} text(s) ignored: convert them to paths before exporting"));
+        d.notes.push(t!(
+            "{texts} texte(s) ignoré(s) : les changer en chemins avant l'export",
+            "{texts} text(s) ignored: convert them to paths before exporting"
+        ));
     }
     Ok(d)
 }
@@ -485,23 +576,26 @@ fn svg_group(g: &usvg::Group, out: &mut Vec<Polyline<f64>>, texts: &mut usize) {
             usvg::Node::Image(_) => continue,
             usvg::Node::Path(p) => p,
         };
-        let Some(data) = p.data().clone().transform(p.abs_transform()) else { continue };
+        let Some(data) = p.data().clone().transform(p.abs_transform()) else {
+            continue;
+        };
         let mm = |q: usvg::tiny_skia_path::Point| (q.x as f64 * k, -(q.y as f64) * k);
         let mut cur: Vec<(P, f64)> = Vec::new();
         let (mut at, mut start): (P, P) = ((0.0, 0.0), (0.0, 0.0));
-        let flush = |cur: &mut Vec<(P, f64)>, end: P, closed: bool, out: &mut Vec<Polyline<f64>>| {
-            if cur.is_empty() {
-                return;
-            }
-            let mut pl = pline(std::mem::take(cur), end);
-            if closed {
-                if pl.vertex_count() > 2 && dist(first(&pl), last(&pl)) <= tol {
-                    pl.vertex_data.pop();
+        let flush =
+            |cur: &mut Vec<(P, f64)>, end: P, closed: bool, out: &mut Vec<Polyline<f64>>| {
+                if cur.is_empty() {
+                    return;
                 }
-                pl.is_closed = true;
-            }
-            out.push(pl);
-        };
+                let mut pl = pline(std::mem::take(cur), end);
+                if closed {
+                    if pl.vertex_count() > 2 && dist(first(&pl), last(&pl)) <= tol {
+                        pl.vertex_data.pop();
+                    }
+                    pl.is_closed = true;
+                }
+                out.push(pl);
+            };
         for s in data.segments() {
             match s {
                 S::MoveTo(q) => {
@@ -517,7 +611,10 @@ fn svg_group(g: &usvg::Group, out: &mut Vec<Polyline<f64>>, texts: &mut usize) {
                     let (a, c, b) = (at, mm(c), mm(q));
                     let f = |t: f64| {
                         let u = 1.0 - t;
-                        (u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0, u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1)
+                        (
+                            u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0,
+                            u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1,
+                        )
                     };
                     fit(&f, 0.0, 1.0, tol, &mut cur, 0);
                     at = b;
@@ -527,7 +624,10 @@ fn svg_group(g: &usvg::Group, out: &mut Vec<Polyline<f64>>, texts: &mut usize) {
                     let f = |t: f64| {
                         let u = 1.0 - t;
                         let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-                        (w[0] * a.0 + w[1] * c1.0 + w[2] * c2.0 + w[3] * b.0, w[0] * a.1 + w[1] * c1.1 + w[2] * c2.1 + w[3] * b.1)
+                        (
+                            w[0] * a.0 + w[1] * c1.0 + w[2] * c2.0 + w[3] * b.0,
+                            w[0] * a.1 + w[1] * c1.1 + w[2] * c2.1 + w[3] * b.1,
+                        )
                     };
                     fit(&f, 0.0, 1.0, tol, &mut cur, 0);
                     at = b;
@@ -571,7 +671,14 @@ pub(crate) mod tests {
 
     /// Square 50 × 50 at (0, 0) with a hole Ø 10 in the middle.
     pub fn square_hole_dxf(units: Option<i32>) -> Vec<u8> {
-        let e = [line(0.0, 0.0, 50.0, 0.0), line(50.0, 0.0, 50.0, 50.0), line(50.0, 50.0, 0.0, 50.0), line(0.0, 50.0, 0.0, 0.0), circle(25.0, 25.0, 5.0)].concat();
+        let e = [
+            line(0.0, 0.0, 50.0, 0.0),
+            line(50.0, 0.0, 50.0, 50.0),
+            line(50.0, 50.0, 0.0, 50.0),
+            line(0.0, 50.0, 0.0, 0.0),
+            circle(25.0, 25.0, 5.0),
+        ]
+        .concat();
         dxf(units, &e)
     }
 
@@ -608,7 +715,13 @@ pub(crate) mod tests {
     #[test]
     fn chainage_lignes_en_vrac() {
         // square in random order, some lines reversed, small gaps (< 0.01)
-        let e = [line(50.0, 50.0, 50.0, 0.0), line(0.0, 0.0, 0.0, 50.0), line(0.004, 50.0, 50.0, 50.0), line(50.0, 0.0, 0.0, 0.0)].concat();
+        let e = [
+            line(50.0, 50.0, 50.0, 0.0),
+            line(0.0, 0.0, 0.0, 50.0),
+            line(0.004, 50.0, 50.0, 50.0),
+            line(50.0, 0.0, 0.0, 0.0),
+        ]
+        .concat();
         let d = load("a.dxf", &dxf(Some(4), &e)).unwrap();
         assert_eq!(d.contours.len(), 1, "{:?}", d.contours);
         assert!(d.contours[0].is_closed());
@@ -618,8 +731,14 @@ pub(crate) mod tests {
 
     #[test]
     fn dxf_unites() {
-        assert_eq!(load("a.dxf", &square_hole_dxf(Some(1))).unwrap().unit, Some(Unit::Inch));
-        assert_eq!(load("a.dxf", &square_hole_dxf(Some(5))).unwrap().unit, Some(Unit::Cm));
+        assert_eq!(
+            load("a.dxf", &square_hole_dxf(Some(1))).unwrap().unit,
+            Some(Unit::Inch)
+        );
+        assert_eq!(
+            load("a.dxf", &square_hole_dxf(Some(5))).unwrap().unit,
+            Some(Unit::Cm)
+        );
         assert_eq!(load("a.dxf", &square_hole_dxf(None)).unwrap().unit, None);
         assert_eq!(load("a.dxf", &square_hole_dxf(Some(0))).unwrap().unit, None);
     }
@@ -627,24 +746,47 @@ pub(crate) mod tests {
     #[test]
     fn dxf_arc_et_polyligne() {
         // slot: two half circles joined by lines, as ARC + LINE, and an LWPOLYLINE with bulges
-        let arc = |cx: f64, cy: f64, r: f64, a0: f64, a1: f64| format!("0\nARC\n8\n0\n10\n{cx}\n20\n{cy}\n30\n0\n40\n{r}\n50\n{a0}\n51\n{a1}\n");
-        let e = [line(0.0, 0.0, 20.0, 0.0), arc(20.0, 5.0, 5.0, 270.0, 90.0), line(20.0, 10.0, 0.0, 10.0), arc(0.0, 5.0, 5.0, 90.0, 270.0)].concat();
+        let arc = |cx: f64, cy: f64, r: f64, a0: f64, a1: f64| {
+            format!("0\nARC\n8\n0\n10\n{cx}\n20\n{cy}\n30\n0\n40\n{r}\n50\n{a0}\n51\n{a1}\n")
+        };
+        let e = [
+            line(0.0, 0.0, 20.0, 0.0),
+            arc(20.0, 5.0, 5.0, 270.0, 90.0),
+            line(20.0, 10.0, 0.0, 10.0),
+            arc(0.0, 5.0, 5.0, 90.0, 270.0),
+        ]
+        .concat();
         let d = load("a.dxf", &dxf(Some(4), &e)).unwrap();
         assert_eq!(d.contours.len(), 1);
         let (x0, _, x1, y1) = ext(&d.contours[0]);
-        assert!(near(x0, -5.0) && near(x1, 25.0) && near(y1, 10.0), "{:?}", ext(&d.contours[0]));
+        assert!(
+            near(x0, -5.0) && near(x1, 25.0) && near(y1, 10.0),
+            "{:?}",
+            ext(&d.contours[0])
+        );
         let lw = "0\nLWPOLYLINE\n8\n0\n90\n2\n70\n1\n10\n0\n20\n0\n42\n1\n10\n10\n20\n0\n42\n1\n";
         let d = load("a.dxf", &dxf(Some(4), lw)).unwrap();
-        assert!(d.contours[0].is_closed() && near(d.contours[0].area().abs(), std::f64::consts::PI * 25.0));
+        assert!(
+            d.contours[0].is_closed()
+                && near(d.contours[0].area().abs(), std::f64::consts::PI * 25.0)
+        );
     }
 
     #[test]
     fn dxf_textes_ignores_avec_note() {
-        let e = [line(0.0, 0.0, 10.0, 0.0), "0\nTEXT\n8\n0\n10\n0\n20\n0\n40\n2\n1\nHello\n".to_string()].concat();
+        let e = [
+            line(0.0, 0.0, 10.0, 0.0),
+            "0\nTEXT\n8\n0\n10\n0\n20\n0\n40\n2\n1\nHello\n".to_string(),
+        ]
+        .concat();
         let d = load("a.dxf", &dxf(Some(4), &e)).unwrap();
         assert_eq!(d.contours.len(), 1);
         assert!(!d.contours[0].is_closed(), "open line");
-        assert_eq!((d.contours[0].at(0).x, d.contours[0].at(1).x), (0.0, 10.0), "drawn direction kept");
+        assert_eq!(
+            (d.contours[0].at(0).x, d.contours[0].at(1).x),
+            (0.0, 10.0),
+            "drawn direction kept"
+        );
         assert!(d.notes.iter().any(|n| n.contains("TEXT")), "{:?}", d.notes);
     }
 
@@ -656,14 +798,21 @@ pub(crate) mod tests {
         assert!(d.contours.iter().all(|c| c.is_closed()));
         let sq = d.contours.iter().find(|c| ext(c).2 > 40.0).unwrap();
         let (x0, y0, x1, y1) = ext(sq);
-        assert!(near(x0, 5.0) && near(x1, 55.0) && near(y1 - y0, 50.0), "{:?}", ext(sq));
+        assert!(
+            near(x0, 5.0) && near(x1, 55.0) && near(y1 - y0, 50.0),
+            "{:?}",
+            ext(sq)
+        );
         let hole = d.contours.iter().find(|c| ext(c).2 < 40.0).unwrap();
         assert!(has_arc(hole), "the circle comes back as arcs, not segments");
         assert!(hole.vertex_count() <= 8, "{}", hole.vertex_count());
         // Y up: the hole near the top of the SVG (y = 20 down) is in the upper half
         let (_, hy0, _, hy1) = ext(hole);
         let mid = (hy0 + hy1) / 2.0;
-        assert!(near(mid - y0, 40.0 - 5.0), "hole at {mid}, square from {y0}");
+        assert!(
+            near(mid - y0, 40.0 - 5.0),
+            "hole at {mid}, square from {y0}"
+        );
         assert!(near(hy1 - hy0, 10.0));
     }
 
@@ -675,7 +824,8 @@ pub(crate) mod tests {
         let (x0, _, x1, _) = ext(&d.contours[0]);
         assert!(near(x1 - x0, 8.0), "{x0} {x1}");
         // no size: px at 96 per inch
-        let s = r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 H96" stroke="black"/></svg>"#;
+        let s =
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 H96" stroke="black"/></svg>"#;
         let d = load("b.svg", s.as_bytes()).unwrap();
         let (x0, _, x1, _) = ext(&d.contours[0]);
         assert!(near(x1 - x0, 25.4));
@@ -712,27 +862,44 @@ pub(crate) mod tests {
         let im = Imported::new("a.dxf".into(), d);
         assert_eq!(im.roles, roles);
         assert_eq!(im.unit, Unit::Mm);
-        let none = Imported::new("b.dxf".into(), load("b.dxf", &square_hole_dxf(None)).unwrap());
+        let none = Imported::new(
+            "b.dxf".into(),
+            load("b.dxf", &square_hole_dxf(None)).unwrap(),
+        );
         assert_eq!(none.unit, Unit::Mm, "unknown: mm");
-        assert!(none.drawing.notes.iter().any(|n| n.contains("mm")), "with a warning {:?}", none.drawing.notes);
+        assert!(
+            none.drawing.notes.iter().any(|n| n.contains("mm")),
+            "with a warning {:?}",
+            none.drawing.notes
+        );
     }
 
     /// ELLIPSE center and major axis are in world coordinates, even with extrusion −Z
     /// (only the curve turns the other way).
     #[test]
     fn ellipse_normale_negative() {
-        let el = |nz: i32| format!("0\nELLIPSE\n8\n0\n10\n50\n20\n20\n30\n0\n11\n10\n21\n0\n31\n0\n210\n0\n220\n0\n230\n{nz}\n40\n0.5\n41\n0\n42\n6.283185307179586\n");
+        let el = |nz: i32| {
+            format!("0\nELLIPSE\n8\n0\n10\n50\n20\n20\n30\n0\n11\n10\n21\n0\n31\n0\n210\n0\n220\n0\n230\n{nz}\n40\n0.5\n41\n0\n42\n6.283185307179586\n")
+        };
         for nz in [1, -1] {
             let d = load("e.dxf", &dxf(Some(4), &el(nz))).unwrap();
             let (x0, y0, x1, y1) = ext(&d.contours[0]);
-            assert!(near(x0, 40.0) && near(x1, 60.0) && near(y0, 15.0) && near(y1, 25.0), "normal {nz}: {:?}", ext(&d.contours[0]));
+            assert!(
+                near(x0, 40.0) && near(x1, 60.0) && near(y0, 15.0) && near(y1, 25.0),
+                "normal {nz}: {:?}",
+                ext(&d.contours[0])
+            );
         }
     }
 
     /// Geometry that is not a number (broken file) is refused, never passed on.
     #[test]
     fn geometrie_non_finie_refusee() {
-        let e = [line(0.0, 0.0, 10.0, 0.0), "0\nLINE\n8\n0\n10\nNaN\n20\n0\n30\n0\n11\n5\n21\n5\n31\n0\n".to_string()].concat();
+        let e = [
+            line(0.0, 0.0, 10.0, 0.0),
+            "0\nLINE\n8\n0\n10\nNaN\n20\n0\n30\n0\n11\n5\n21\n5\n31\n0\n".to_string(),
+        ]
+        .concat();
         assert!(load("a.dxf", &dxf(Some(4), &e)).is_err());
     }
 

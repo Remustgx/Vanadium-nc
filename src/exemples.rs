@@ -8,9 +8,18 @@
 use std::path::Path;
 
 pub const FILES: [(&str, &[u8]); 3] = [
-    ("essai-vanadium.nc", include_bytes!("../assets/exemples/essai-vanadium.nc")),
-    ("essai-vanadium.dxf", include_bytes!("../assets/exemples/essai-vanadium.dxf")),
-    ("essai-vanadium.svg", include_bytes!("../assets/exemples/essai-vanadium.svg")),
+    (
+        "essai-vanadium.nc",
+        include_bytes!("../assets/exemples/essai-vanadium.nc"),
+    ),
+    (
+        "essai-vanadium.dxf",
+        include_bytes!("../assets/exemples/essai-vanadium.dxf"),
+    ),
+    (
+        "essai-vanadium.svg",
+        include_bytes!("../assets/exemples/essai-vanadium.svg"),
+    ),
 ];
 
 /// Present once the files were written: no more writing.
@@ -65,10 +74,17 @@ mod tests {
             assert_eq!(d.unit, Some(Unit::Mm), "{name}");
             let roles = classify(&d.contours);
             let n = |r: Role| roles.iter().filter(|x| **x == r).count();
-            assert!(d.contours.len() >= 14, "{name}: {} contours", d.contours.len());
+            assert!(
+                d.contours.len() >= 14,
+                "{name}: {} contours",
+                d.contours.len()
+            );
             assert!(d.contours.iter().all(|c| c.is_closed), "{name}: all closed");
             assert_eq!(roles[0], Role::Outside, "{name}: the plate first");
-            assert!(roles[1..].iter().all(|r| *r != Role::OnLine), "{name}: {roles:?}");
+            assert!(
+                roles[1..].iter().all(|r| *r != Role::OnLine),
+                "{name}: {roles:?}"
+            );
             let _ = n;
         }
     }
@@ -86,8 +102,14 @@ mod tests {
                     *r = Role::Pocket;
                 }
             }
-            let t = Template::defaults().into_iter().find(|t| matches!(t, Template::Import { .. })).unwrap();
-            let c = Common { tool_dia: 6.35, ..Default::default() };
+            let t = Template::defaults()
+                .into_iter()
+                .find(|t| matches!(t, Template::Import { .. }))
+                .unwrap();
+            let c = Common {
+                tool_dia: 6.35,
+                ..Default::default()
+            };
             let g = generate_with(&t, &c, Some(&d)).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(g.lines.len() > 200, "{name}: {} lines", g.lines.len());
         }

@@ -33,8 +33,15 @@ pub struct TcpT(pub TcpStream);
 impl TcpT {
     pub fn open(addr: &str) -> io::Result<Self> {
         use std::net::ToSocketAddrs;
-        let addr = if addr.contains(':') { addr.to_string() } else { format!("{addr}:23") };
-        let sa = addr.to_socket_addrs()?.next().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "adresse introuvable"))?;
+        let addr = if addr.contains(':') {
+            addr.to_string()
+        } else {
+            format!("{addr}:23")
+        };
+        let sa = addr
+            .to_socket_addrs()?
+            .next()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "adresse introuvable"))?;
         let s = TcpStream::connect_timeout(&sa, Duration::from_secs(3))?;
         s.set_read_timeout(Some(Duration::from_millis(10)))?;
         s.set_nodelay(true)?;
@@ -48,8 +55,18 @@ impl Transport for TcpT {
     }
     fn recv(&mut self, b: &mut [u8]) -> io::Result<usize> {
         match self.0.read(b) {
-            Ok(0) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "connexion fermée")),
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => Ok(0),
+            Ok(0) => Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "connexion fermée",
+            )),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(0)
+            }
             r => r,
         }
     }

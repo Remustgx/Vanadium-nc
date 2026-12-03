@@ -13,11 +13,12 @@ use super::caps::Capabilities;
 use super::comp::{self, Prepared, ToolRadii};
 use super::cycles::{self, Modal};
 use super::usermacro::{self, UserMacros};
-use std::sync::Arc;
 use crate::gcode::{self, Level};
+use std::sync::Arc;
 
 fn has(w: &[(char, f64)], c: char, code10: i32) -> bool {
-    w.iter().any(|(l, v)| *l == c && (v * 10.0).round() as i32 == code10)
+    w.iter()
+        .any(|(l, v)| *l == c && (v * 10.0).round() as i32 == code10)
 }
 
 fn txt(fr: &'static str, en: &'static str) -> &'static str {
@@ -68,7 +69,8 @@ impl Emu {
 }
 
 fn drill(w: &[(char, f64)]) -> bool {
-    w.iter().any(|(c, v)| *c == 'G' && cycles::Cyc::from10((v * 10.0).round() as i32).is_some())
+    w.iter()
+        .any(|(c, v)| *c == 'G' && cycles::Cyc::from10((v * 10.0).round() as i32).is_some())
 }
 
 /// Registry of extended features. Emulations are added here.
@@ -77,9 +79,15 @@ pub static FEATURES: &[Feature] = &[
         code: "G76",
         description: ("cycle de filetage", "threading cycle"),
         matches: |w| has(w, 'G', 760),
-        consumes: |c, v| (c == 'G' && v == 760) || matches!(c, 'P' | 'Q' | 'R' | 'H' | 'E' | 'L' | 'I' | 'J' | 'K'),
+        consumes: |c, v| {
+            (c == 'G' && v == 760)
+                || matches!(c, 'P' | 'Q' | 'R' | 'H' | 'E' | 'L' | 'I' | 'J' | 'K')
+        },
         native: |c| c.spindle_sync,
-        requires: ("nécessite grblHAL avec synchro broche", "requires grblHAL with spindle sync"),
+        requires: (
+            "nécessite grblHAL avec synchro broche",
+            "requires grblHAL with spindle sync",
+        ),
         emulate: Emu::No,
     },
     Feature {
@@ -88,7 +96,10 @@ pub static FEATURES: &[Feature] = &[
         matches: |w| has(w, 'G', 330),
         consumes: |c, v| (c == 'G' && v == 330) || c == 'K',
         native: |c| c.spindle_sync,
-        requires: ("nécessite grblHAL avec synchro broche", "requires grblHAL with spindle sync"),
+        requires: (
+            "nécessite grblHAL avec synchro broche",
+            "requires grblHAL with spindle sync",
+        ),
         emulate: Emu::No,
     },
     Feature {
@@ -104,14 +115,20 @@ pub static FEATURES: &[Feature] = &[
         code: "G47",
         description: ("gravure", "engraving"),
         matches: |w| has(w, 'G', 470),
-        consumes: |c, v| (c == 'G' && v == 470) || matches!(c, 'P' | 'I' | 'J' | 'R' | 'Z' | 'F' | 'E' | 'X' | 'Y'),
+        consumes: |c, v| {
+            (c == 'G' && v == 470)
+                || matches!(c, 'P' | 'I' | 'J' | 'R' | 'Z' | 'F' | 'E' | 'X' | 'Y')
+        },
         native: |_| false,
         requires: ("", ""),
         emulate: Emu::Engrave,
     },
     Feature {
         code: "G41/G42",
-        description: ("compensation de rayon d'outil", "cutter radius compensation"),
+        description: (
+            "compensation de rayon d'outil",
+            "cutter radius compensation",
+        ),
         matches: comp::turns_on,
         consumes: |c, v| (c == 'G' && matches!(v, 400 | 410 | 411 | 420 | 421)) || c == 'D',
         native: |c| c.cutter_comp,
@@ -124,25 +141,45 @@ pub static FEATURES: &[Feature] = &[
         matches: |w| has(w, 'G', 840),
         consumes: |c, v| (c == 'G' && cycles::is_cycle_g(v)) || matches!(c, 'Q' | 'R' | 'L' | 'P'),
         native: |c| c.drill_cycles && c.spindle_sync,
-        requires: ("taraudage : nécessite synchro broche (non émulé)", "tapping: requires spindle sync (not emulated)"),
+        requires: (
+            "taraudage : nécessite synchro broche (non émulé)",
+            "tapping: requires spindle sync (not emulated)",
+        ),
         emulate: Emu::No,
     },
     Feature {
         code: "G87/G88",
-        description: ("alésage arrière / arrêt manuel", "back boring / manual stop"),
+        description: (
+            "alésage arrière / arrêt manuel",
+            "back boring / manual stop",
+        ),
         matches: |w| has(w, 'G', 870) || has(w, 'G', 880),
         consumes: |c, v| (c == 'G' && cycles::is_cycle_g(v)) || matches!(c, 'Q' | 'R' | 'L' | 'P'),
         native: |c| c.drill_cycles,
-        requires: ("non émulé : nécessite un contrôleur avec cycles natifs (grblHAL)", "not emulated: requires a controller with native cycles (grblHAL)"),
+        requires: (
+            "non émulé : nécessite un contrôleur avec cycles natifs (grblHAL)",
+            "not emulated: requires a controller with native cycles (grblHAL)",
+        ),
         emulate: Emu::No,
     },
     Feature {
         code: "G43 H / G10 L1 / M61",
         description: ("table d'outils du contrôleur", "controller tool table"),
-        matches: |w| (has(w, 'G', 430) && w.iter().any(|(c, _)| *c == 'H')) || (has(w, 'G', 100) && has(w, 'L', 10)) || has(w, 'M', 610),
-        consumes: |c, v| (c == 'G' && matches!(v, 430 | 100)) || (c == 'M' && v == 610) || matches!(c, 'H' | 'L' | 'P' | 'Q'),
+        matches: |w| {
+            (has(w, 'G', 430) && w.iter().any(|(c, _)| *c == 'H'))
+                || (has(w, 'G', 100) && has(w, 'L', 10))
+                || has(w, 'M', 610)
+        },
+        consumes: |c, v| {
+            (c == 'G' && matches!(v, 430 | 100))
+                || (c == 'M' && v == 610)
+                || matches!(c, 'H' | 'L' | 'P' | 'Q')
+        },
         native: |c| c.tool_table,
-        requires: ("nécessite un contrôleur avec table d'outils (grblHAL)", "requires a controller with a tool table (grblHAL)"),
+        requires: (
+            "nécessite un contrôleur avec table d'outils (grblHAL)",
+            "requires a controller with a tool table (grblHAL)",
+        ),
         emulate: Emu::No,
     },
     Feature {
@@ -151,7 +188,10 @@ pub static FEATURES: &[Feature] = &[
         matches: |w| has(w, 'G', 591) || has(w, 'G', 592) || has(w, 'G', 593),
         consumes: |c, v| c == 'G' && matches!(v, 591..=593),
         native: |c| c.extra_wcs,
-        requires: ("nécessite grblHAL (9 repères)", "requires grblHAL (9 work offsets)"),
+        requires: (
+            "nécessite grblHAL (9 repères)",
+            "requires grblHAL (9 work offsets)",
+        ),
         emulate: Emu::No,
     },
     Feature {
@@ -209,8 +249,19 @@ pub struct Expansion {
 
 impl Expansion {
     pub fn native(source: usize, line: &str) -> Self {
-        let lines = if line.trim().is_empty() { vec![] } else { vec![line.to_string()] };
-        Self { source, description: String::new(), mode: Mode::Native, lines, stops: vec![], serial_next: None }
+        let lines = if line.trim().is_empty() {
+            vec![]
+        } else {
+            vec![line.to_string()]
+        };
+        Self {
+            source,
+            description: String::new(),
+            mode: Mode::Native,
+            lines,
+            stops: vec![],
+            serial_next: None,
+        }
     }
 }
 
@@ -235,7 +286,8 @@ pub struct Pos {
     pub depth: usize,
     pub mode: Mode,
     /// SINGLE BLOCK stops after this sub-line (each stroke of a G47 is one block).
-    pub stop: bool,    /// Last line of a `G47 P1`: once it is done, this is the next serial number.
+    pub stop: bool,
+    /// Last line of a `G47 P1`: once it is done, this is the next serial number.
     pub serial: Option<u32>,
 }
 
@@ -279,7 +331,18 @@ impl Translator {
     }
 
     pub fn with_features(caps: Capabilities, features: &'static [Feature]) -> Self {
-        Self { caps, features, stack: Vec::new(), m: Modal::default(), serial: 0, warned: Vec::new(), macros: usermacro::global(), tools: Arc::default(), comp: None, comp_on: false }
+        Self {
+            caps,
+            features,
+            stack: Vec::new(),
+            m: Modal::default(),
+            serial: 0,
+            warned: Vec::new(),
+            macros: usermacro::global(),
+            tools: Arc::default(),
+            comp: None,
+            comp_on: false,
+        }
     }
 
     /// TOOL table diameters (Ø + Ø wear) and the tool in the spindle, for G41 / G42.
@@ -291,12 +354,18 @@ impl Translator {
     /// Reads the whole program for G41 / G42 (the compensation needs the next move):
     /// call it before `translate` / `replay` on a program.
     pub fn prepare<S: AsRef<str>>(&mut self, lines: &[S]) {
-        self.comp = comp::needed(lines).then(|| Arc::new(comp::compensate(lines, &self.tools, self.caps.cutter_comp)));
+        self.comp = comp::needed(lines)
+            .then(|| Arc::new(comp::compensate(lines, &self.tools, self.caps.cutter_comp)));
     }
 
     /// Same controller, tools, serial number and macros, fresh modal state (to check or replay a program).
     fn fresh(&self) -> Self {
-        Self { serial: self.serial, macros: self.macros.clone(), tools: self.tools.clone(), ..Self::with_features(self.caps.clone(), self.features) }
+        Self {
+            serial: self.serial,
+            macros: self.macros.clone(),
+            tools: self.tools.clone(),
+            ..Self::with_features(self.caps.clone(), self.features)
+        }
     }
 
     /// Custom macros M100-M199 (#19); a new translator takes the global ones.
@@ -345,7 +414,11 @@ impl Translator {
     }
 
     /// Expansion of line `n` of a program, modal state rebuilt from the start.
-    pub fn expansion_at<S: AsRef<str>>(&self, lines: &[S], n: usize) -> Option<Result<Expansion, Problem>> {
+    pub fn expansion_at<S: AsRef<str>>(
+        &self,
+        lines: &[S],
+        n: usize,
+    ) -> Option<Result<Expansion, Problem>> {
         let mut t = self.fresh();
         t.prepare(lines);
         t.replay(&lines[..n.min(lines.len())]);
@@ -378,7 +451,11 @@ impl Translator {
         let mut out: Vec<Problem> = Vec::new();
         let mut push = |code: String, reason: String| {
             if !out.iter().any(|p| p.reason == reason) {
-                out.push(Problem { line: n, code, reason });
+                out.push(Problem {
+                    line: n,
+                    code,
+                    reason,
+                });
             }
         };
         let cl = gcode::clean_line(raw);
@@ -388,10 +465,25 @@ impl Translator {
         }
         let code = gcode::code_part(&cl);
         if let Some(max) = self.caps.line_max.filter(|m| code.len() > *m) {
-            push("N".into(), t!("ligne trop longue ({} caractères, maximum {})", "line too long ({} characters, maximum {})", code.len(), max));
+            push(
+                "N".into(),
+                t!(
+                    "ligne trop longue ({} caractères, maximum {})",
+                    "line too long ({} characters, maximum {})",
+                    code.len(),
+                    max
+                ),
+            );
         }
         if code.contains('#') || code.contains('[') {
-            push("#".into(), txt("variables et expressions (#, [ ]) : macros pas encore prises en charge", "variables and expressions (#, [ ]): macros not supported yet").into());
+            push(
+                "#".into(),
+                txt(
+                    "variables et expressions (#, [ ]) : macros pas encore prises en charge",
+                    "variables and expressions (#, [ ]): macros not supported yet",
+                )
+                .into(),
+            );
             return out;
         }
         let w = gcode::words(&cl);
@@ -399,7 +491,15 @@ impl Translator {
         for u in &uses {
             if u.mode.is_none() {
                 let f = u.feature;
-                push(f.code.into(), format!("{} ({}) : {}", f.code, txt(f.description.0, f.description.1), txt(f.requires.0, f.requires.1)));
+                push(
+                    f.code.into(),
+                    format!(
+                        "{} ({}) : {}",
+                        f.code,
+                        txt(f.description.0, f.description.1),
+                        txt(f.requires.0, f.requires.1)
+                    ),
+                );
             }
         }
         // the rest: basic GRBL 1.1 check, word by word
@@ -408,24 +508,41 @@ impl Translator {
             if uses.iter().any(|u| (u.feature.consumes)(c, code)) {
                 continue;
             }
-            if in_cycle && (matches!(c, 'R' | 'Q' | 'P' | 'L') || (c == 'G' && cycles::is_cycle_g(code))) {
+            if in_cycle
+                && (matches!(c, 'R' | 'Q' | 'P' | 'L') || (c == 'G' && cycles::is_cycle_g(code)))
+            {
                 continue;
             }
             let issue = match c {
                 // rotary axes: allowed only if the controller has them
                 'A' | 'B' | 'C' if self.caps.has_axis(c) => None,
-                'A' | 'B' | 'C' => Some((Level::Error, t!("Axe {c} absent sur ce contrôleur", "Axis {c} not on this controller"))),
+                'A' | 'B' | 'C' => Some((
+                    Level::Error,
+                    t!(
+                        "Axe {c} absent sur ce contrôleur",
+                        "Axis {c} not on this controller"
+                    ),
+                )),
                 'G' if code == 930 && !self.caps.inverse_time => Some((
                     Level::Error,
-                    t!("G93 (avance en temps inverse) non supporté par ce contrôleur", "G93 (inverse time feed) not supported by this controller"),
+                    t!(
+                        "G93 (avance en temps inverse) non supporté par ce contrôleur",
+                        "G93 (inverse time feed) not supported by this controller"
+                    ),
                 )),
                 'G' => gcode::g_issue(code, &cl),
-                'M' if code % 10 != 0 => Some((Level::Error, t!("M{v} non supporté", "M{v} not supported"))),
+                'M' if code % 10 != 0 => {
+                    Some((Level::Error, t!("M{v} non supporté", "M{v} not supported")))
+                }
                 'M' => gcode::m_issue(code / 10),
                 c => gcode::letter_issue(c).map(|m| (Level::Error, m)),
             };
             if let Some((Level::Error, m)) = issue {
-                let name = if c == 'G' || c == 'M' { format!("{c}{}", fmt_code(v)) } else { c.to_string() };
+                let name = if c == 'G' || c == 'M' {
+                    format!("{c}{}", fmt_code(v))
+                } else {
+                    c.to_string()
+                };
                 push(name, m);
             }
         }
@@ -437,7 +554,11 @@ impl Translator {
     pub fn check<S: AsRef<str>>(&self, lines: &[S]) -> Vec<Problem> {
         let mut t = self.fresh();
         t.prepare(lines);
-        lines.iter().enumerate().filter_map(|(n, l)| t.translate(n, l.as_ref()).err()).collect()
+        lines
+            .iter()
+            .enumerate()
+            .filter_map(|(n, l)| t.translate(n, l.as_ref()).err())
+            .collect()
     }
 
     /// Expansion of a source line (already stripped of "/", M1 and M6 by the sender).
@@ -468,25 +589,64 @@ impl Translator {
         if g47 {
             return self.engrave(source, &cl, emulate);
         }
-        let desc = |m: &Modal| m.cycle.as_ref().map(|c| format!("{} {}", c.kind.name(), txt(c.kind.label().0, c.kind.label().1)));
+        let desc = |m: &Modal| {
+            m.cycle.as_ref().map(|c| {
+                format!(
+                    "{} {}",
+                    c.kind.name(),
+                    txt(c.kind.label().0, c.kind.label().1)
+                )
+            })
+        };
         match self.m.line(&w, &cl, emulate) {
             Err(reason) => {
-                let code = self.m.cycle.as_ref().map_or("G8x", |c| c.kind.name()).to_string();
-                Err(Problem { line: source, code, reason })
+                let code = self
+                    .m
+                    .cycle
+                    .as_ref()
+                    .map_or("G8x", |c| c.kind.name())
+                    .to_string();
+                Err(Problem {
+                    line: source,
+                    code,
+                    reason,
+                })
             }
-            Ok(Some(lines)) => Ok(Expansion { source, description: desc(&self.m).unwrap_or_else(|| "G80".into()), mode: Mode::Emulated, lines, stops: vec![], serial_next: None }),
+            Ok(Some(lines)) => Ok(Expansion {
+                source,
+                description: desc(&self.m).unwrap_or_else(|| "G80".into()),
+                mode: Mode::Emulated,
+                lines,
+                stops: vec![],
+                serial_next: None,
+            }),
             Ok(None) => {
                 for u in self.uses(&cl) {
                     if let (Some(Mode::Emulated), Emu::Lines(emu)) = (u.mode, u.feature.emulate) {
                         let f = u.feature;
-                        return Ok(Expansion { source, description: format!("{} {}", f.code, txt(f.description.0, f.description.1)), mode: Mode::Emulated, lines: emu(line), stops: vec![], serial_next: None });
+                        return Ok(Expansion {
+                            source,
+                            description: format!(
+                                "{} {}",
+                                f.code,
+                                txt(f.description.0, f.description.1)
+                            ),
+                            mode: Mode::Emulated,
+                            lines: emu(line),
+                            stops: vec![],
+                            serial_next: None,
+                        });
                     }
                 }
                 let mut e = Expansion::native(source, line);
                 if let Some(d) = desc(&self.m).filter(|_| in_cycle) {
                     e.description = d; // native cycle (grblHAL)
                 } else if let Some(u) = self.uses(&cl).into_iter().next() {
-                    e.description = format!("{} {}", u.feature.code, txt(u.feature.description.0, u.feature.description.1));
+                    e.description = format!(
+                        "{} {}",
+                        u.feature.code,
+                        txt(u.feature.description.0, u.feature.description.1)
+                    );
                 }
                 Ok(e)
             }
@@ -495,33 +655,77 @@ impl Translator {
 
     /// M101: the lines of custom macro 101 (#19), each one translated like a program
     /// line (drilling cycles emulated, modal state followed). Alone on its line (N allowed).
-    fn user_macro(&mut self, source: usize, n: u32, w: &[(char, f64)]) -> Result<Expansion, Problem> {
+    fn user_macro(
+        &mut self,
+        source: usize,
+        n: u32,
+        w: &[(char, f64)],
+    ) -> Result<Expansion, Problem> {
         let code = format!("M{n}");
-        let err = |reason: String| Problem { line: source, code: code.clone(), reason };
-        if w.iter().any(|(c, _)| !matches!(c, 'M' | 'N')) || w.iter().filter(|(c, _)| *c == 'M').count() > 1 {
-            return Err(err(t!("{code} : la macro doit être seule sur sa ligne", "{code}: the macro must be alone on its line")));
+        let err = |reason: String| Problem {
+            line: source,
+            code: code.clone(),
+            reason,
+        };
+        if w.iter().any(|(c, _)| !matches!(c, 'M' | 'N'))
+            || w.iter().filter(|(c, _)| *c == 'M').count() > 1
+        {
+            return Err(err(t!(
+                "{code} : la macro doit être seule sur sa ligne",
+                "{code}: the macro must be alone on its line"
+            )));
         }
         let Some(m) = self.macros.get(&n).cloned() else {
-            return Err(err(t!("{code} : macro inconnue (à créer dans MACHINE › MACROS)", "{code}: unknown macro (create it in MACHINE › MACROS)")));
+            return Err(err(t!(
+                "{code} : macro inconnue (à créer dans MACHINE › MACROS)",
+                "{code}: unknown macro (create it in MACHINE › MACROS)"
+            )));
         };
         let mut lines = Vec::new();
         for (k, l) in usermacro::lines(&m.body).iter().enumerate() {
             // no nesting (refused when saved; checked again here: a file edited by hand)
             if usermacro::number_of(&gcode::words(l)).is_some() {
-                return Err(err(t!("{code} ligne {} : une macro ne peut pas en appeler une autre", "{code} line {}: a macro cannot call another one", k + 1)));
+                return Err(err(t!(
+                    "{code} ligne {} : une macro ne peut pas en appeler une autre",
+                    "{code} line {}: a macro cannot call another one",
+                    k + 1
+                )));
             }
             match self.translate(source, l) {
                 Ok(e) => lines.extend(e.lines),
-                Err(p) => return Err(err(t!("{code} ligne {} : {}", "{code} line {}: {}", k + 1, p.reason))),
+                Err(p) => {
+                    return Err(err(t!(
+                        "{code} ligne {} : {}",
+                        "{code} line {}: {}",
+                        k + 1,
+                        p.reason
+                    )))
+                }
             }
         }
-        let description = if m.title.is_empty() { code.clone() } else { format!("{code} {}", m.title) };
-        Ok(Expansion { source, description, mode: Mode::Emulated, lines, stops: vec![], serial_next: None })
+        let description = if m.title.is_empty() {
+            code.clone()
+        } else {
+            format!("{code} {}", m.title)
+        };
+        Ok(Expansion {
+            source,
+            description,
+            mode: Mode::Emulated,
+            lines,
+            stops: vec![],
+            serial_next: None,
+        })
     }
 
     /// G41 / G42 (#32): the line replaced by its compensated moves (computed by `prepare`),
     /// or refused (problem of the compensation, program not prepared). None: not concerned.
-    fn compensated(&mut self, source: usize, cl: &str, w: &[(char, f64)]) -> Option<Result<Expansion, Problem>> {
+    fn compensated(
+        &mut self,
+        source: usize,
+        cl: &str,
+        w: &[(char, f64)],
+    ) -> Option<Result<Expansion, Problem>> {
         let on = comp::turns_on(w);
         let off = has(w, 'G', 400);
         let was = self.comp_on;
@@ -547,16 +751,43 @@ impl Translator {
                     let _ = self.m.line(&gcode::words(l), l, emulate);
                 }
                 let native = self.caps.cutter_comp;
-                let description = if native { txt("G41/G42 compensation (contrôleur)", "G41/G42 compensation (controller)") } else { txt("G41/G42 compensation calculée par le logiciel", "G41/G42 compensation computed by the software") };
-                return Some(Ok(Expansion { source, description: description.into(), mode: if native { Mode::Native } else { Mode::Emulated }, lines: lines.clone(), stops: vec![], serial_next: None }));
+                let description = if native {
+                    txt(
+                        "G41/G42 compensation (contrôleur)",
+                        "G41/G42 compensation (controller)",
+                    )
+                } else {
+                    txt(
+                        "G41/G42 compensation calculée par le logiciel",
+                        "G41/G42 compensation computed by the software",
+                    )
+                };
+                return Some(Ok(Expansion {
+                    source,
+                    description: description.into(),
+                    mode: if native { Mode::Native } else { Mode::Emulated },
+                    lines: lines.clone(),
+                    stops: vec![],
+                    serial_next: None,
+                }));
             }
             return None;
         }
         // not prepared: never send a G41 / G42 block uncompensated
-        let moves = w.iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'I' | 'J' | 'R'));
+        let moves = w
+            .iter()
+            .any(|(c, _)| matches!(c, 'X' | 'Y' | 'I' | 'J' | 'R'));
         if !self.caps.cutter_comp && (on || (was && moves && !off)) {
             let _ = self.m.line(w, cl, emulate);
-            return Some(Err(Problem { line: source, code: "G41/G42".into(), reason: txt("G41/G42 : programme non préparé pour la compensation", "G41/G42: program not prepared for the compensation").into() }));
+            return Some(Err(Problem {
+                line: source,
+                code: "G41/G42".into(),
+                reason: txt(
+                    "G41/G42 : programme non préparé pour la compensation",
+                    "G41/G42: program not prepared for the compensation",
+                )
+                .into(),
+            }));
         }
         None
     }
@@ -565,15 +796,27 @@ impl Translator {
     /// still active. The modal state follows every line sent.
     fn engrave(&mut self, source: usize, cl: &str, emulate: bool) -> Result<Expansion, Problem> {
         let u = if self.m.inch { 25.4 } else { 1.0 };
-        let dev = crate::engrave::develop(cl, &crate::engrave::Ctx {
-            serial: self.serial,
-            feed: self.m.feed.map(|f| f / u),
-            inch: self.m.inch,
-            g91: !self.m.abs,
-            // G0 / G1 of the program put back after it (an active cycle is cancelled by the G80)
-            motion: if matches!(self.m.motion, 0 | 10) { self.m.motion } else { 0 },
-            z: self.m.pos[2].map(|z| z / u),
-        }).map_err(|reason| Problem { line: source, code: "G47".into(), reason })?;
+        let dev = crate::engrave::develop(
+            cl,
+            &crate::engrave::Ctx {
+                serial: self.serial,
+                feed: self.m.feed.map(|f| f / u),
+                inch: self.m.inch,
+                g91: !self.m.abs,
+                // G0 / G1 of the program put back after it (an active cycle is cancelled by the G80)
+                motion: if matches!(self.m.motion, 0 | 10) {
+                    self.m.motion
+                } else {
+                    0
+                },
+                z: self.m.pos[2].map(|z| z / u),
+            },
+        )
+        .map_err(|reason| Problem {
+            line: source,
+            code: "G47".into(),
+            reason,
+        })?;
         let mut lines = Vec::new();
         if self.m.cycle_active() {
             lines.push("G80".to_string());
@@ -597,7 +840,14 @@ impl Translator {
             self.serial = n;
         }
         let stops = dev.stops.iter().map(|s| s + first).collect();
-        Ok(Expansion { source, description: format!("G47 {}", txt("gravure", "engraving")), mode: Mode::Emulated, lines, stops, serial_next })
+        Ok(Expansion {
+            source,
+            description: format!("G47 {}", txt("gravure", "engraving")),
+            mode: Mode::Emulated,
+            lines,
+            stops,
+            serial_next,
+        })
     }
 
     /// Pushes an expansion: its lines go before the rest.
@@ -612,7 +862,11 @@ impl Translator {
     }
 
     fn drop_done(&mut self) {
-        while self.stack.last().is_some_and(|f| f.next >= f.exp.lines.len()) {
+        while self
+            .stack
+            .last()
+            .is_some_and(|f| f.next >= f.exp.lines.len())
+        {
             self.stack.pop();
         }
     }
@@ -624,8 +878,19 @@ impl Translator {
         let depth = self.stack.len();
         let f = self.stack.last_mut()?;
         let stop = f.exp.stops.is_empty() || f.exp.stops.contains(&f.next);
-        let serial = f.exp.serial_next.filter(|_| f.next + 1 == f.exp.lines.len());
-        let pos = Pos { source, sub: f.next, of: f.exp.lines.len(), depth, mode: f.exp.mode, stop, serial };
+        let serial = f
+            .exp
+            .serial_next
+            .filter(|_| f.next + 1 == f.exp.lines.len());
+        let pos = Pos {
+            source,
+            sub: f.next,
+            of: f.exp.lines.len(),
+            depth,
+            mode: f.exp.mode,
+            stop,
+            serial,
+        };
         let l = f.exp.lines[f.next].clone();
         f.next += 1;
         self.drop_done();
@@ -638,7 +903,14 @@ mod tests {
     use super::*;
 
     fn emulated(source: usize, n: usize) -> Expansion {
-        Expansion { source, description: "test".into(), mode: Mode::Emulated, lines: (0..n).map(|i| format!("G1X{i}")).collect(), stops: vec![], serial_next: None }
+        Expansion {
+            source,
+            description: "test".into(),
+            mode: Mode::Emulated,
+            lines: (0..n).map(|i| format!("G1X{i}")).collect(),
+            stops: vec![],
+            serial_next: None,
+        }
     }
 
     #[test]
@@ -669,9 +941,14 @@ mod tests {
         // 3-line expansion, with a 2-line subprogram pushed after the 1st
         t.push(emulated(7, 3));
         let (p, _) = t.next_line().unwrap();
-        assert_eq!((p.source, p.sub, p.of, p.depth, p.mode), (7, 0, 3, 1, Mode::Emulated));
+        assert_eq!(
+            (p.source, p.sub, p.of, p.depth, p.mode),
+            (7, 0, 3, 1, Mode::Emulated)
+        );
         t.push(emulated(7, 2));
-        let a: Vec<(usize, usize, usize)> = std::iter::from_fn(|| t.next_line()).map(|(p, _)| (p.sub, p.of, p.depth)).collect();
+        let a: Vec<(usize, usize, usize)> = std::iter::from_fn(|| t.next_line())
+            .map(|(p, _)| (p.sub, p.of, p.depth))
+            .collect();
         assert_eq!(a, vec![(0, 2, 2), (1, 2, 2), (1, 3, 1), (2, 3, 1)]);
         assert!(t.is_idle());
     }
@@ -688,7 +965,10 @@ mod tests {
         assert_eq!(pb.len(), 1, "{pb:?}");
         assert_eq!((pb[0].line, pb[0].code.as_str()), (2, "G76"));
         assert!(pb[0].reason.contains("synchro broche"), "{}", pb[0].reason);
-        assert!(t.translate(2, &p[2]).is_err(), "filet : refusé avant l'envoi");
+        assert!(
+            t.translate(2, &p[2]).is_err(),
+            "filet : refusé avant l'envoi"
+        );
 
         // commented-out line: unblocked
         let mut c = p.clone();
@@ -700,7 +980,11 @@ mod tests {
     fn g76_sur_faux_grblhal() {
         let p = prog(&["G0X0Z2", "G76X-10Z-20P1.5K0.9", "G81X5Z-3R1F100", "M30"]);
         // simulator's fake grblHAL: drilling cycles yes, spindle sync no
-        let hal = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,0]", "[NEWOPT:ENUMS,RT+,HOME,TC]", "[FIRMWARE:grblHAL]"]);
+        let hal = Capabilities::from_lines([
+            "[OPT:VNMSL,35,1024,3,0]",
+            "[NEWOPT:ENUMS,RT+,HOME,TC]",
+            "[FIRMWARE:grblHAL]",
+        ]);
         let pb = Translator::new(hal.clone()).check(&p);
         assert_eq!(pb.iter().map(|p| p.line).collect::<Vec<_>>(), vec![1]);
         // the capabilities allow it: allowed, sent natively
@@ -721,7 +1005,12 @@ mod tests {
 
     #[test]
     fn g47_developpe() {
-        let p = clean(&["G21G90F500", "G47 P0 (Hello) X0 Y0 J5 R2 Z-0.2 F300 E100", "G47 P1 (####) X0 Y10 J5 R2 Z-0.2 F300", "M30"]);
+        let p = clean(&[
+            "G21G90F500",
+            "G47 P0 (Hello) X0 Y0 J5 R2 Z-0.2 F300 E100",
+            "G47 P1 (####) X0 Y10 J5 R2 Z-0.2 F300",
+            "M30",
+        ]);
         let mut t = Translator::new(Capabilities::default());
         assert!(t.check(&p).is_empty(), "{:?}", t.check(&p));
         t.translate(0, &p[0]).unwrap();
@@ -729,12 +1018,19 @@ mod tests {
         assert_eq!(e.mode, Mode::Emulated);
         assert!(e.description.starts_with("G47"), "{}", e.description);
         assert_eq!(e.lines[0], "G90G0Z2");
-        assert!(e.lines.last().unwrap().ends_with("F500"), "program feed back: {:?}", e.lines.last());
+        assert!(
+            e.lines.last().unwrap().ends_with("F500"),
+            "program feed back: {:?}",
+            e.lines.last()
+        );
     }
 
     #[test]
     fn g47_numero_de_serie() {
-        let p = clean(&["G47P1(####)X0Y0J5R2Z-0.2F300", "G47P1(####)X0Y10J5R2Z-0.2F300"]);
+        let p = clean(&[
+            "G47P1(####)X0Y0J5R2Z-0.2F300",
+            "G47P1(####)X0Y10J5R2Z-0.2F300",
+        ]);
         let mut t = Translator::new(Capabilities::default());
         t.set_serial(7);
         assert!(t.check(&p).is_empty());
@@ -745,7 +1041,11 @@ mod tests {
         let mut u = Translator::new(Capabilities::default());
         u.set_serial(7);
         let c = u.translate(0, &p[1]).unwrap();
-        assert_eq!(c.lines, a.lines.iter().map(|l| shift_y(l, 10.0)).collect::<Vec<_>>(), "1st G47 P1 engraved 0007");
+        assert_eq!(
+            c.lines,
+            a.lines.iter().map(|l| shift_y(l, 10.0)).collect::<Vec<_>>(),
+            "1st G47 P1 engraved 0007"
+        );
         assert_ne!(b.lines, c.lines, "2nd one engraved 0008");
     }
 
@@ -763,17 +1063,29 @@ mod tests {
 
     #[test]
     fn g47_apres_cycle() {
-        let p = clean(&["G21G90G0X0Y0Z5", "G81X5Y5Z-3R1F100", "X10", "G47P0(A)X0Y0J5R2Z-0.2F300", "X20"]);
+        let p = clean(&[
+            "G21G90G0X0Y0Z5",
+            "G81X5Y5Z-3R1F100",
+            "X10",
+            "G47P0(A)X0Y0J5R2Z-0.2F300",
+            "X20",
+        ]);
         let t = Translator::new(Capabilities::default());
         assert!(t.check(&p).is_empty(), "{:?}", t.check(&p));
         let w = t.warnings(&p);
         assert_eq!(w.len(), 1);
         assert_eq!((w[0].line, w[0].code.as_str()), (3, "G47"));
-        assert_eq!(w[0].reason, "G80 ajouté avant le G47 ligne 4 : le cycle de perçage était encore actif");
+        assert_eq!(
+            w[0].reason,
+            "G80 ajouté avant le G47 ligne 4 : le cycle de perçage était encore actif"
+        );
         let e = t.expansion_at(&p, 3).unwrap().unwrap();
         assert_eq!(e.lines[0], "G80");
         // the cycle is off afterwards: X20 is a plain move, not a hole
-        assert_eq!(t.expansion_at(&p, 4).unwrap().unwrap().lines, vec!["X20".to_string()]);
+        assert_eq!(
+            t.expansion_at(&p, 4).unwrap().unwrap().lines,
+            vec!["X20".to_string()]
+        );
         assert!(t.warnings(&p[..3]).is_empty());
     }
 
@@ -784,7 +1096,10 @@ mod tests {
         let e = t.translate(0, &p[0]).unwrap();
         assert_eq!(e.stops, vec![4, 8]);
         t.push(e);
-        let stops: Vec<usize> = std::iter::from_fn(|| t.next_line()).filter(|(p, _)| p.stop).map(|(p, _)| p.sub).collect();
+        let stops: Vec<usize> = std::iter::from_fn(|| t.next_line())
+            .filter(|(p, _)| p.stop)
+            .map(|(p, _)| p.sub)
+            .collect();
         assert_eq!(stops, vec![4, 8]);
         // other expansions: a stop after every line, as before
         t.push(emulated(1, 2));
@@ -801,11 +1116,17 @@ mod tests {
         let e = t.translate(0, &p[0]).unwrap();
         let n = e.lines.len();
         t.push(e);
-        let marks: Vec<(usize, Option<u32>)> = std::iter::from_fn(|| t.next_line()).map(|(p, _)| (p.sub, p.serial)).filter(|x| x.1.is_some()).collect();
+        let marks: Vec<(usize, Option<u32>)> = std::iter::from_fn(|| t.next_line())
+            .map(|(p, _)| (p.sub, p.serial))
+            .filter(|x| x.1.is_some())
+            .collect();
         assert_eq!(marks, vec![(n - 1, Some(6))]);
         let e = t.translate(1, &p[1]).unwrap();
         t.push(e);
-        assert!(std::iter::from_fn(|| t.next_line()).all(|(p, _)| p.serial.is_none()), "P0: no number used");
+        assert!(
+            std::iter::from_fn(|| t.next_line()).all(|(p, _)| p.serial.is_none()),
+            "P0: no number used"
+        );
         // no overflow at the end of the counter
         let mut u = Translator::new(Capabilities::default());
         u.set_serial(u32::MAX);
@@ -825,7 +1146,11 @@ mod tests {
     #[test]
     fn g59_1_selon_les_capacites() {
         let p = prog(&["G59.1", "G10L2P7X0Y0Z0", "G0X0"]);
-        assert_eq!(Translator::new(Capabilities::default()).check(&p).len(), 1, "GRBL 1.1 : G59.1 bloqué");
+        assert_eq!(
+            Translator::new(Capabilities::default()).check(&p).len(),
+            1,
+            "GRBL 1.1 : G59.1 bloqué"
+        );
         let hal = Capabilities::from_lines(["[OPT:VNMSL,35,1024,3,0]", "[FIRMWARE:grblHAL]"]);
         assert!(hal.extra_wcs);
         assert!(Translator::new(hal).check(&p).is_empty());
@@ -836,22 +1161,48 @@ mod tests {
         let p = prog(&["G21G90", "G0X0Y0Z5", "G1A90F500", "G0B45", "M30"]);
         // GRBL 1.1 (3 axes): A and B blocked, with the line and the reason
         let pb = Translator::new(Capabilities::default()).check(&p);
-        assert_eq!(pb.iter().map(|p| (p.line, p.code.as_str())).collect::<Vec<_>>(), vec![(2, "A"), (3, "B")]);
+        assert_eq!(
+            pb.iter()
+                .map(|p| (p.line, p.code.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(2, "A"), (3, "B")]
+        );
         assert_eq!(pb[1].reason, "Axe B absent sur ce contrôleur");
         // 4 axes (XYZA): A allowed, B still blocked
-        let four = Capabilities::from_lines(["[OPT:VNMSL,35,1024,4,0]", "[AXS:4:XYZA]", "[FIRMWARE:grblHAL]"]);
+        let four = Capabilities::from_lines([
+            "[OPT:VNMSL,35,1024,4,0]",
+            "[AXS:4:XYZA]",
+            "[FIRMWARE:grblHAL]",
+        ]);
         let mut t = Translator::new(four.clone());
-        assert_eq!(t.check(&p).iter().map(|p| p.line).collect::<Vec<_>>(), vec![3]);
+        assert_eq!(
+            t.check(&p).iter().map(|p| p.line).collect::<Vec<_>>(),
+            vec![3]
+        );
         // safety net while running: refused before sending
         assert!(t.translate(3, &p[3]).is_err());
-        assert_eq!(t.translate(2, &p[2]).unwrap().lines, vec!["G1A90F500".to_string()]);
+        assert_eq!(
+            t.translate(2, &p[2]).unwrap().lines,
+            vec!["G1A90F500".to_string()]
+        );
         // the drilling emulation keeps the rotary word working
-        assert!(Translator::new(four).check(&prog(&["G0A90", "G81X5Y5Z-3R1F100", "A180", "G80"])).is_empty());
+        assert!(Translator::new(four)
+            .check(&prog(&["G0A90", "G81X5Y5Z-3R1F100", "A180", "G80"]))
+            .is_empty());
         // G93: sent as is when supported, blocked with a reason otherwise
         let g93 = prog(&["G93G1X10A90F2", "G94"]);
-        let six = Capabilities::from_lines(["[OPT:VNMSL,35,1024,6,0]", "[AXS:6:XYZABC]", "[FIRMWARE:grblHAL]"]);
+        let six = Capabilities::from_lines([
+            "[OPT:VNMSL,35,1024,6,0]",
+            "[AXS:6:XYZABC]",
+            "[FIRMWARE:grblHAL]",
+        ]);
         assert!(Translator::new(six).check(&g93).is_empty());
-        let no_g93 = Capabilities { axes: 4, axis_letters: "XYZA".into(), inverse_time: false, ..Capabilities::default() };
+        let no_g93 = Capabilities {
+            axes: 4,
+            axis_letters: "XYZA".into(),
+            inverse_time: false,
+            ..Capabilities::default()
+        };
         assert!(no_g93.has_axis('A'));
         let pb = Translator::new(no_g93).check(&g93);
         assert!(pb.iter().any(|p| p.reason.contains("G93")), "{pb:?}");
@@ -860,8 +1211,18 @@ mod tests {
     fn with_macros(caps: Capabilities) -> Translator {
         let mut t = Translator::new(caps);
         let mut m = std::collections::BTreeMap::new();
-        for (n, body) in [(101, "(graissage)\nM8\nG4 P2\nM9\n"), (102, "G0 Z5\nG81 R1 Z-2 F100 X10 Y10\nG80\n")] {
-            m.insert(n, super::super::usermacro::UserMacro { num: n, title: format!("T{n}"), body: body.into() });
+        for (n, body) in [
+            (101, "(graissage)\nM8\nG4 P2\nM9\n"),
+            (102, "G0 Z5\nG81 R1 Z-2 F100 X10 Y10\nG80\n"),
+        ] {
+            m.insert(
+                n,
+                super::super::usermacro::UserMacro {
+                    num: n,
+                    title: format!("T{n}"),
+                    body: body.into(),
+                },
+            );
         }
         t.set_macros(std::sync::Arc::new(m));
         t
@@ -877,11 +1238,23 @@ mod tests {
         assert_eq!(e.lines, vec!["M8", "G4P2", "M9"]);
         assert!(e.description.contains("M101"), "{}", e.description);
         let e = t.translate(4, "N40 M102").unwrap();
-        assert!(!e.lines.iter().any(|l| l.contains("G81")), "G81 emulated: {:?}", e.lines);
+        assert!(
+            !e.lines.iter().any(|l| l.contains("G81")),
+            "G81 emulated: {:?}",
+            e.lines
+        );
         assert!(e.lines.iter().any(|l| l.contains("Z-2")), "{:?}", e.lines);
         // on grblHAL with canned cycles the G81 stays native, inside the macro lines
-        let mut h = with_macros(Capabilities { drill_cycles: true, ..Capabilities::default() });
-        assert!(h.translate(0, "M102").unwrap().lines.iter().any(|l| l.contains("G81")));
+        let mut h = with_macros(Capabilities {
+            drill_cycles: true,
+            ..Capabilities::default()
+        });
+        assert!(h
+            .translate(0, "M102")
+            .unwrap()
+            .lines
+            .iter()
+            .any(|l| l.contains("G81")));
     }
 
     /// #19: unknown macro, M1xx with other words: refused at CHECK and before sending.
@@ -889,10 +1262,18 @@ mod tests {
     fn macro_perso_refusee() {
         let t = with_macros(Capabilities::default());
         let p = t.check(&["G0 X0", "M150", "M101 G0 X5", "M101"]);
-        assert_eq!(p.iter().map(|p| p.line).collect::<Vec<_>>(), vec![1, 2], "{p:?}");
+        assert_eq!(
+            p.iter().map(|p| p.line).collect::<Vec<_>>(),
+            vec![1, 2],
+            "{p:?}"
+        );
         assert_eq!(p[0].code, "M150");
         assert!(p[0].reason.contains("MACROS"), "{}", p[0].reason);
-        assert!(p[1].reason.contains("seul") || p[1].reason.contains("alone"), "{}", p[1].reason);
+        assert!(
+            p[1].reason.contains("seul") || p[1].reason.contains("alone"),
+            "{}",
+            p[1].reason
+        );
         // without the macros (another computer): the same program is blocked
         let mut none = Translator::new(Capabilities::default());
         none.set_macros(Default::default());
@@ -903,8 +1284,19 @@ mod tests {
     /// the rest; a problem blocks the line; with grblHAL CCMP: G41.1 with the diameter.
     #[test]
     fn compensation_g41() {
-        let tools = ToolRadii { dia: [(1, 6.0)].into_iter().collect(), current: 1 };
-        let p = ["G21 G90", "G0 X-10 Y-10", "G41 D1 G1 X0 Y-5 F100", "Y20", "X20", "G40 G1 X30 Y30", "M30"];
+        let tools = ToolRadii {
+            dia: [(1, 6.0)].into_iter().collect(),
+            current: 1,
+        };
+        let p = [
+            "G21 G90",
+            "G0 X-10 Y-10",
+            "G41 D1 G1 X0 Y-5 F100",
+            "Y20",
+            "X20",
+            "G40 G1 X30 Y30",
+            "M30",
+        ];
         let t = Translator::new(Capabilities::default()).with_tools(tools.clone());
         assert!(t.check(&p).is_empty(), "{:?}", t.check(&p));
         let mut t = Translator::new(Capabilities::default()).with_tools(tools.clone());
@@ -921,15 +1313,30 @@ mod tests {
         let pb = Translator::new(Capabilities::default()).check(&p);
         assert!(pb.iter().any(|x| x.reason.contains("T1")), "{pb:?}");
         // an expansion shows the compensated lines
-        let x = Translator::new(Capabilities::default()).with_tools(tools.clone()).expansion_at(&p, 3).unwrap().unwrap();
-        assert!(x.lines.iter().any(|l| l.starts_with("G1X-3Y20")), "{:?}", x.lines);
+        let x = Translator::new(Capabilities::default())
+            .with_tools(tools.clone())
+            .expansion_at(&p, 3)
+            .unwrap()
+            .unwrap();
+        assert!(
+            x.lines.iter().any(|l| l.starts_with("G1X-3Y20")),
+            "{:?}",
+            x.lines
+        );
         // grblHAL CCMP: the controller compensates
-        let hal = Capabilities::from_lines(["[VER:1.1f.20240101:]", "[NEWOPT:ENUMS,CCMP]", "[FIRMWARE:grblHAL]"]);
+        let hal = Capabilities::from_lines([
+            "[VER:1.1f.20240101:]",
+            "[NEWOPT:ENUMS,CCMP]",
+            "[FIRMWARE:grblHAL]",
+        ]);
         assert!(hal.cutter_comp);
         let mut t = Translator::new(hal).with_tools(tools);
         t.prepare(&p);
         let e = t.translate(2, p[2]).unwrap();
-        assert_eq!((e.mode, e.lines[0].as_str()), (Mode::Native, "G1X0Y-5F100G41.1D6"));
+        assert_eq!(
+            (e.mode, e.lines[0].as_str()),
+            (Mode::Native, "G1X0Y-5F100G41.1D6")
+        );
         assert_eq!(t.translate(3, p[3]).unwrap().lines, vec!["Y20".to_string()]);
     }
 }

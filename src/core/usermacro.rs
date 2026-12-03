@@ -49,12 +49,18 @@ pub fn insert_global(m: UserMacro) {
 
 /// M100 to M199 of a line (words already parsed).
 pub fn number_of(w: &[(char, f64)]) -> Option<u32> {
-    w.iter().find_map(|(c, v)| (*c == 'M' && v.fract() == 0.0 && (FIRST as f64..=LAST as f64).contains(v)).then_some(*v as u32))
+    w.iter().find_map(|(c, v)| {
+        (*c == 'M' && v.fract() == 0.0 && (FIRST as f64..=LAST as f64).contains(v))
+            .then_some(*v as u32)
+    })
 }
 
 /// The lines sent for a macro: its non-empty blocks, comments removed.
 pub fn lines(body: &str) -> Vec<String> {
-    body.lines().map(crate::gcode::clean_line).filter(|l| !l.is_empty()).collect()
+    body.lines()
+        .map(crate::gcode::clean_line)
+        .filter(|l| !l.is_empty())
+        .collect()
 }
 
 /// What a macro may not contain: another custom macro (no nesting), M6 (the tool
@@ -63,11 +69,19 @@ pub fn validate(body: &str) -> Result<(), String> {
     for (i, l) in body.lines().enumerate() {
         let w = crate::gcode::words(&crate::gcode::clean_line(l));
         if let Some(n) = number_of(&w) {
-            return Err(t!("ligne {} : M{n} — une macro ne peut pas en appeler une autre", "line {}: M{n} — a macro cannot call another one", i + 1));
+            return Err(t!(
+                "ligne {} : M{n} — une macro ne peut pas en appeler une autre",
+                "line {}: M{n} — a macro cannot call another one",
+                i + 1
+            ));
         }
         for m in [6.0, 2.0, 30.0, 98.0, 99.0] {
             if w.iter().any(|(c, v)| *c == 'M' && (*v - m).abs() < 1e-9) {
-                return Err(t!("ligne {} : M{m} interdit dans une macro", "line {}: M{m} not allowed in a macro", i + 1));
+                return Err(t!(
+                    "ligne {} : M{m} interdit dans une macro",
+                    "line {}: M{m} not allowed in a macro",
+                    i + 1
+                ));
             }
         }
     }
@@ -76,7 +90,12 @@ pub fn validate(body: &str) -> Result<(), String> {
 
 /// The macro moves an axis (X Y Z A B C): it then needs ZERO RET ($H), like WARM-UP.
 pub fn moves_axes(body: &str) -> bool {
-    lines(body).iter().any(|l| !l.starts_with('$') && crate::gcode::words(l).iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C')))
+    lines(body).iter().any(|l| {
+        !l.starts_with('$')
+            && crate::gcode::words(l)
+                .iter()
+                .any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z' | 'A' | 'B' | 'C'))
+    })
 }
 
 /// File text: the title as a first comment line, then the body.
@@ -93,8 +112,16 @@ pub fn from_file(num: u32, text: &str) -> UserMacro {
     let mut it = text.splitn(2, '\n');
     let first = it.next().unwrap_or("").trim();
     match first.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
-        Some(t) => UserMacro { num, title: t.trim().to_string(), body: it.next().unwrap_or("").to_string() },
-        None => UserMacro { num, title: String::new(), body: text.to_string() },
+        Some(t) => UserMacro {
+            num,
+            title: t.trim().to_string(),
+            body: it.next().unwrap_or("").to_string(),
+        },
+        None => UserMacro {
+            num,
+            title: String::new(),
+            body: text.to_string(),
+        },
     }
 }
 
@@ -105,7 +132,9 @@ pub fn file_id(num: u32) -> String {
 
 /// Number of a macro file name ("m101" → 101).
 pub fn num_of_id(id: &str) -> Option<u32> {
-    id.strip_prefix('m').and_then(|n| n.parse::<u32>().ok()).filter(|n| (FIRST..=LAST).contains(n))
+    id.strip_prefix('m')
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| (FIRST..=LAST).contains(n))
 }
 
 #[cfg(test)]
@@ -122,15 +151,25 @@ mod tests {
         assert!(validate("M8\nG4 P2\nM9\n").is_ok());
         assert!(validate("M8\nM102\n").unwrap_err().contains("M102"));
         assert!(validate("T2 M6").is_err());
-        assert!(validate("(M101 en commentaire)\nM8").is_ok(), "comments are not calls");
-        assert_eq!(lines("(titre)\nM8 (arrosage)\n\nG4 P2\n"), vec!["M8", "G4P2"]);
+        assert!(
+            validate("(M101 en commentaire)\nM8").is_ok(),
+            "comments are not calls"
+        );
+        assert_eq!(
+            lines("(titre)\nM8 (arrosage)\n\nG4 P2\n"),
+            vec!["M8", "G4P2"]
+        );
         assert!(!moves_axes("M8\nG4 P2\n(X10 en commentaire)\n"));
         assert!(moves_axes("M8\nG53 G0 Z0\n"));
     }
 
     #[test]
     fn fichier_aller_retour() {
-        let m = UserMacro { num: 101, title: "Graissage (glissières)".into(), body: "M8\nG4 P5\nM9\n".into() };
+        let m = UserMacro {
+            num: 101,
+            title: "Graissage (glissières)".into(),
+            body: "M8\nG4 P5\nM9\n".into(),
+        };
         let f = to_file(&m);
         assert!(f.starts_with("(Graissage  glissières)\n"), "{f}");
         let back = from_file(101, &f);

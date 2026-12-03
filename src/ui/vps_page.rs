@@ -25,14 +25,35 @@ fn role_color(r: Role) -> Color32 {
     }
 }
 
-const ROLES: [(Role, &str); 5] = [(Role::Outside, "OUTSIDE"), (Role::Inside, "INSIDE"), (Role::Pocket, "POCKET"), (Role::OnLine, "ON LINE"), (Role::Ignore, "IGNORE")];
+const ROLES: [(Role, &str); 5] = [
+    (Role::Outside, "OUTSIDE"),
+    (Role::Inside, "INSIDE"),
+    (Role::Pocket, "POCKET"),
+    (Role::OnLine, "ON LINE"),
+    (Role::Ignore, "IGNORE"),
+];
 
 /// Sketch of an imported drawing: the contours placed, numbered and colored by role,
 /// the tabs (red squares), the box dimensions and the X Y reference.
-fn drawing_sketch(p: &egui::Painter, rect: Rect, pad: f32, t: &Template, c: &vps::Common, d: Option<&Imported>) {
-    let Template::Import { anchor, x, y, .. } = *t else { return };
+fn drawing_sketch(
+    p: &egui::Painter,
+    rect: Rect,
+    pad: f32,
+    t: &Template,
+    c: &vps::Common,
+    d: Option<&Imported>,
+) {
+    let Template::Import { anchor, x, y, .. } = *t else {
+        return;
+    };
     let Some(d) = d else {
-        p.text(rect.center(), Align2::CENTER_CENTER, tr("OPEN FILE… : choisir un dessin .dxf ou .svg"), FontId::proportional(16.0), DIM);
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            tr("OPEN FILE… : choisir un dessin .dxf ou .svg"),
+            FontId::proportional(16.0),
+            DIM,
+        );
         return;
     };
     let n = |v: f64| vnum(v, c.inch);
@@ -55,20 +76,49 @@ fn drawing_sketch(p: &egui::Painter, rect: Rect, pad: f32, t: &Template, c: &vps
                 pts.push(f);
             }
         }
-        p.add(egui::Shape::line(pts, Stroke::new(if role == Role::Ignore { 1.0_f32 } else { 2.0 }, col)));
+        p.add(egui::Shape::line(
+            pts,
+            Stroke::new(if role == Role::Ignore { 1.0_f32 } else { 2.0 }, col),
+        ));
         if let Some(e) = q.extents() {
-            p.text(m.p(e.min_x, e.max_y) + vec2(2.0, -2.0), Align2::LEFT_BOTTOM, format!("{}", i + 1), FontId::proportional(13.0), col);
+            p.text(
+                m.p(e.min_x, e.max_y) + vec2(2.0, -2.0),
+                Align2::LEFT_BOTTOM,
+                format!("{}", i + 1),
+                FontId::proportional(13.0),
+                col,
+            );
         }
     }
     for (tx, ty) in vps::tab_points(t, c, d) {
-        p.rect_filled(Rect::from_center_size(m.p(tx, ty), vec2(9.0, 9.0)), 1.0, TOOLC);
+        p.rect_filled(
+            Rect::from_center_size(m.p(tx, ty), vec2(9.0, 9.0)),
+            1.0,
+            TOOLC,
+        );
     }
     if bb[2] > bb[0] || bb[3] > bb[1] {
         let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
-        dim(p, m.p(bb[0], lo[1]), m.p(bb[2], lo[1]), vec2(0.0, 30.0), &t!("Longueur {}", "Length {}", n(w)));
-        dim(p, m.p(lo[0], bb[1]), m.p(lo[0], bb[3]), vec2(-30.0, 0.0), &t!("Largeur {}", "Width {}", n(h)));
+        dim(
+            p,
+            m.p(bb[0], lo[1]),
+            m.p(bb[2], lo[1]),
+            vec2(0.0, 30.0),
+            &t!("Longueur {}", "Length {}", n(w)),
+        );
+        dim(
+            p,
+            m.p(lo[0], bb[1]),
+            m.p(lo[0], bb[3]),
+            vec2(-30.0, 0.0),
+            &t!("Largeur {}", "Width {}", n(h)),
+        );
         let (fx, fy) = anchor.frac();
-        cross(p, m.p(bb[0] + fx * w, bb[1] + fy * h), &format!("X{} Y{}", n(x), n(y)));
+        cross(
+            p,
+            m.p(bb[0] + fx * w, bb[1] + fy * h),
+            &format!("X{} Y{}", n(x), n(y)),
+        );
     }
 }
 
@@ -92,28 +142,43 @@ fn vnum(v: f64, inch: bool) -> String {
 
 fn row_len(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     ui.label(label);
-    let spec = NumSpec::new(label, if inch { 4 } else { 3 }).suffix(ulabel(inch)).width(150.0);
+    let spec = NumSpec::new(label, if inch { 4 } else { 3 })
+        .suffix(ulabel(inch))
+        .width(150.0);
     tc::num_field(ui, v, &spec);
     ui.end_row();
 }
 
 fn row_pos(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     ui.label(label);
-    let spec = NumSpec::new(label, if inch { 4 } else { 3 }).suffix(ulabel(inch)).range(0.0, 1e6).width(150.0);
+    let spec = NumSpec::new(label, if inch { 4 } else { 3 })
+        .suffix(ulabel(inch))
+        .range(0.0, 1e6)
+        .width(150.0);
     tc::num_field(ui, v, &spec);
     ui.end_row();
 }
 
 fn row_feed(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     ui.label(label);
-    let spec = NumSpec::new(label, 1).suffix(if inch { tr("po/min") } else { "mm/min" }).range(0.0, 1e6).width(150.0);
+    let spec = NumSpec::new(label, 1)
+        .suffix(if inch { tr("po/min") } else { "mm/min" })
+        .range(0.0, 1e6)
+        .width(150.0);
     tc::num_field(ui, v, &spec);
     ui.end_row();
 }
 
 fn row_pct(ui: &mut egui::Ui, label: &str, v: &mut f64) {
     ui.label(label);
-    tc::num_field(ui, v, &NumSpec::new(label, 0).suffix("%").range(5.0, 90.0).width(150.0));
+    tc::num_field(
+        ui,
+        v,
+        &NumSpec::new(label, 0)
+            .suffix("%")
+            .range(5.0, 90.0)
+            .width(150.0),
+    );
     ui.end_row();
 }
 
@@ -142,7 +207,12 @@ fn row_lead(ui: &mut egui::Ui, c: &mut vps::Common, inch: bool, helix: bool) {
     let label = tr("Entrée / sortie (arc)");
     if helix {
         ui.label(RichText::new(label).color(DIM));
-        ui.label(RichText::new(tr("pas d'arc en HÉLICE : l'hélice entre déjà le long du contour")).color(DIM));
+        ui.label(
+            RichText::new(tr(
+                "pas d'arc en HÉLICE : l'hélice entre déjà le long du contour",
+            ))
+            .color(DIM),
+        );
         ui.end_row();
         return;
     }
@@ -151,8 +221,23 @@ fn row_lead(ui: &mut egui::Ui, c: &mut vps::Common, inch: bool, helix: bool) {
         let rl = tr("Rayon de l'arc");
         ui.label(rl);
         ui.horizontal(|ui| {
-            tc::num_field(ui, &mut c.lead_r, &NumSpec::new(rl, if inch { 4 } else { 3 }).suffix(ulabel(inch)).range(0.0, 1e6).width(150.0));
-            ui.label(RichText::new(t!("0 = rayon d'outil ({} {})", "0 = tool radius ({} {})", vnum(c.tool_dia / 2.0, inch), ulabel(inch))).color(DIM));
+            tc::num_field(
+                ui,
+                &mut c.lead_r,
+                &NumSpec::new(rl, if inch { 4 } else { 3 })
+                    .suffix(ulabel(inch))
+                    .range(0.0, 1e6)
+                    .width(150.0),
+            );
+            ui.label(
+                RichText::new(t!(
+                    "0 = rayon d'outil ({} {})",
+                    "0 = tool radius ({} {})",
+                    vnum(c.tool_dia / 2.0, inch),
+                    ulabel(inch)
+                ))
+                .color(DIM),
+            );
         });
         ui.end_row();
     }
@@ -171,9 +256,13 @@ fn row_anchor(ui: &mut egui::Ui, v: &mut Anchor) {
                     let r = tc::choice_r(ui, v, *a, "", vec2(50.0, 40.0)).rect;
                     let col = if on { Color32::WHITE } else { DIMC };
                     let box_ = Rect::from_center_size(r.center(), vec2(30.0, 20.0));
-                    ui.painter().rect_stroke(box_, 2.0, Stroke::new(1.2_f32, col));
+                    ui.painter()
+                        .rect_stroke(box_, 2.0, Stroke::new(1.2_f32, col));
                     let (fx, fy) = a.frac();
-                    let dot = pos2(box_.left() + fx as f32 * box_.width(), box_.bottom() - fy as f32 * box_.height());
+                    let dot = pos2(
+                        box_.left() + fx as f32 * box_.width(),
+                        box_.bottom() - fy as f32 * box_.height(),
+                    );
                     ui.painter().circle_filled(dot, 4.0, col);
                 }
             });
@@ -206,11 +295,17 @@ impl Map {
         let w = (max[0] - min[0]) as f32;
         let h = (max[1] - min[1]) as f32;
         let s = (inner.width() / w).min(inner.height() / h);
-        let o = pos2(inner.center().x - w * s / 2.0, inner.center().y + h * s / 2.0);
+        let o = pos2(
+            inner.center().x - w * s / 2.0,
+            inner.center().y + h * s / 2.0,
+        );
         Self { min, s, o }
     }
     fn p(&self, x: f64, y: f64) -> egui::Pos2 {
-        pos2(self.o.x + (x - self.min[0]) as f32 * self.s, self.o.y - (y - self.min[1]) as f32 * self.s)
+        pos2(
+            self.o.x + (x - self.min[0]) as f32 * self.s,
+            self.o.y - (y - self.min[1]) as f32 * self.s,
+        )
     }
     fn len(&self, v: f64) -> f32 {
         v as f32 * self.s
@@ -220,7 +315,11 @@ impl Map {
 fn arrow(p: &egui::Painter, tip: egui::Pos2, dir: Vec2, col: Color32) {
     let d = dir.normalized() * 9.0;
     let n = vec2(-d.y, d.x) * 0.45;
-    p.add(egui::Shape::convex_polygon(vec![tip, tip - d + n, tip - d - n], col, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(
+        vec![tip, tip - d + n, tip - d - n],
+        col,
+        Stroke::NONE,
+    ));
 }
 
 /// Dimension between a and b, offset by `off` (pixels), with extension lines and text.
@@ -238,7 +337,11 @@ fn dim(p: &egui::Painter, a: egui::Pos2, b: egui::Pos2, off: Vec2, text: &str) {
         arrow(p, b2, b2 - a2, DIMC);
     }
     let mid = a2 + (b2 - a2) / 2.0;
-    let n = if off.length() > 0.5 { off.normalized() } else { vec2(0.0, -1.0) };
+    let n = if off.length() > 0.5 {
+        off.normalized()
+    } else {
+        vec2(0.0, -1.0)
+    };
     let align = if n.y > 0.5 {
         Align2::CENTER_TOP
     } else if n.y < -0.5 {
@@ -269,7 +372,13 @@ fn cross(p: &egui::Painter, at: egui::Pos2, text: &str) {
     p.line_segment([at - vec2(0.0, 9.0), at + vec2(0.0, 9.0)], st);
     p.circle_stroke(at, 4.0, st);
     if !text.is_empty() {
-        p.text(at + vec2(8.0, 8.0), Align2::LEFT_TOP, text, FontId::proportional(13.0), Color32::WHITE);
+        p.text(
+            at + vec2(8.0, 8.0),
+            Align2::LEFT_TOP,
+            text,
+            FontId::proportional(13.0),
+            Color32::WHITE,
+        );
     }
 }
 
@@ -284,13 +393,26 @@ fn tool_mark(p: &egui::Painter, c: egui::Pos2, r: f32) {
 
 /// Draws the template sketch with its dimensions.
 /// `serial`: next serial number, shown by the GRAVURE sketch (#26); `d`: the imported drawing (#30).
-fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, serial: u32, d: Option<&Imported>) {
+fn schematic(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    t: &Template,
+    c: &vps::Common,
+    serial: u32,
+    d: Option<&Imported>,
+) {
     use crate::engrave;
     let (resp, p) = ui.allocate_painter(size, Sense::hover());
     let rect = resp.rect;
     p.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
     p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
-    p.text(rect.left_top() + vec2(12.0, 8.0), Align2::LEFT_TOP, t!("SCHÉMA · {}", "SKETCH · {}", tr(t.name()).to_uppercase()), FontId::proportional(12.5), DIM);
+    p.text(
+        rect.left_top() + vec2(12.0, 8.0),
+        Align2::LEFT_TOP,
+        t!("SCHÉMA · {}", "SKETCH · {}", tr(t.name()).to_uppercase()),
+        FontId::proportional(12.5),
+        DIM,
+    );
     let p = p.with_clip_rect(rect.shrink(1.0));
     let inch = c.inch;
     let n = |v: f64| vnum(v, inch);
@@ -298,7 +420,15 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
     // room for the dimension texts, smaller when the sketch is small
     let pad = (rect.width().min(rect.height()) * 0.28).clamp(30.0, 70.0);
     match *t {
-        Template::Face { anchor, x, y, len, wid, pattern, .. } => {
+        Template::Face {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            pattern,
+            ..
+        } => {
             let (x0, y0) = vps::rect_origin(anchor, x, y, len, wid);
             let m = Map::fit(rect, [x0, y0], [x0 + len, y0 + wid], pad);
             let rr = rrect(&m, x0, y0, x0 + len, y0 + wid);
@@ -312,7 +442,17 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
                 FacePattern::Spiral => {
                     for k in 0..3 {
                         let d = f(k) * 0.5;
-                        p.rect_stroke(rrect(&m, x0 + len * d * 0.9, y0 + wid * d * 0.9, x0 + len * (1.0 - d * 0.9), y0 + wid * (1.0 - d * 0.9)), 0.0, line);
+                        p.rect_stroke(
+                            rrect(
+                                &m,
+                                x0 + len * d * 0.9,
+                                y0 + wid * d * 0.9,
+                                x0 + len * (1.0 - d * 0.9),
+                                y0 + wid * (1.0 - d * 0.9),
+                            ),
+                            0.0,
+                            line,
+                        );
                     }
                 }
                 FacePattern::OneWayX => {
@@ -328,23 +468,77 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
                     for k in 0..=nr {
                         let (a, b) = if k % 2 == 0 { (0.0, 1.0) } else { (1.0, 0.0) };
                         for t in [a, b] {
-                            pts.push(if along_x { m.p(x0 + len * t, y0 + wid * f(k)) } else { m.p(x0 + len * f(k), y0 + wid * t) });
+                            pts.push(if along_x {
+                                m.p(x0 + len * t, y0 + wid * f(k))
+                            } else {
+                                m.p(x0 + len * f(k), y0 + wid * t)
+                            });
                         }
                     }
                     p.add(egui::Shape::line(pts, line));
                 }
             }
-            dim(&p, m.p(x0, y0), m.p(x0 + len, y0), vec2(0.0, 26.0), &t!("Longueur {}", "Length {}", n(len)));
-            dim(&p, m.p(x0, y0), m.p(x0, y0 + wid), vec2(-26.0, 0.0), &t!("Largeur {}", "Width {}", n(wid)));
+            dim(
+                &p,
+                m.p(x0, y0),
+                m.p(x0 + len, y0),
+                vec2(0.0, 26.0),
+                &t!("Longueur {}", "Length {}", n(len)),
+            );
+            dim(
+                &p,
+                m.p(x0, y0),
+                m.p(x0, y0 + wid),
+                vec2(-26.0, 0.0),
+                &t!("Largeur {}", "Width {}", n(wid)),
+            );
             let (fx, fy) = anchor.frac();
-            cross(&p, m.p(x0 + fx * len, y0 + fy * wid), &format!("X{} Y{}", n(x), n(y)));
+            cross(
+                &p,
+                m.p(x0 + fx * len, y0 + fy * wid),
+                &format!("X{} Y{}", n(x), n(y)),
+            );
         }
-        Template::RectPocket { anchor, x, y, len, wid, corner_r, .. } | Template::RectContour { anchor, x, y, len, wid, corner_r, .. } => {
+        Template::RectPocket {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            ..
+        }
+        | Template::RectContour {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            ..
+        } => {
             let (x0, y0) = vps::rect_origin(anchor, x, y, len, wid);
             let contour = matches!(t, Template::RectContour { .. });
-            let inside = matches!(t, Template::RectContour { side: Side::Inside, .. });
-            let on_line = matches!(t, Template::RectContour { side: Side::OnLine, .. });
-            let m = Map::fit(rect, [x0 - r * 2.0, y0 - r * 2.0], [x0 + len + r * 2.0, y0 + wid + r * 2.0], pad);
+            let inside = matches!(
+                t,
+                Template::RectContour {
+                    side: Side::Inside,
+                    ..
+                }
+            );
+            let on_line = matches!(
+                t,
+                Template::RectContour {
+                    side: Side::OnLine,
+                    ..
+                }
+            );
+            let m = Map::fit(
+                rect,
+                [x0 - r * 2.0, y0 - r * 2.0],
+                [x0 + len + r * 2.0, y0 + wid + r * 2.0],
+                pad,
+            );
             let rr = rrect(&m, x0, y0, x0 + len, y0 + wid);
             let rad = m.len(corner_r).min(rr.width() / 2.0).min(rr.height() / 2.0);
             if contour {
@@ -356,20 +550,46 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
                 }
                 p.rect_stroke(rr, rad, Stroke::new(2.0_f32, EDGE));
                 // tool on the right side, in the middle of the bottom
-                let off = if on_line { 0.0 } else if inside { r } else { -r };
+                let off = if on_line {
+                    0.0
+                } else if inside {
+                    r
+                } else {
+                    -r
+                };
                 tool_mark(&p, m.p(x0 + len / 2.0, y0 + off), m.len(r));
             } else {
                 p.rect_filled(rr, rad, CUT.gamma_multiply(0.75));
                 p.rect_stroke(rr, rad, Stroke::new(1.5_f32, EDGE));
             }
-            dim(&p, m.p(x0, y0), m.p(x0 + len, y0), vec2(0.0, 30.0), &t!("Longueur {}", "Length {}", n(len)));
-            dim(&p, m.p(x0, y0), m.p(x0, y0 + wid), vec2(-30.0, 0.0), &t!("Largeur {}", "Width {}", n(wid)));
+            dim(
+                &p,
+                m.p(x0, y0),
+                m.p(x0 + len, y0),
+                vec2(0.0, 30.0),
+                &t!("Longueur {}", "Length {}", n(len)),
+            );
+            dim(
+                &p,
+                m.p(x0, y0),
+                m.p(x0, y0 + wid),
+                vec2(-30.0, 0.0),
+                &t!("Largeur {}", "Width {}", n(wid)),
+            );
             if corner_r > 0.0 {
                 let cc = m.p(x0 + len - corner_r, y0 + wid - corner_r);
-                let d = vec2(std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2) * m.len(corner_r);
+                let d = vec2(
+                    std::f32::consts::FRAC_1_SQRT_2,
+                    -std::f32::consts::FRAC_1_SQRT_2,
+                ) * m.len(corner_r);
                 p.line_segment([cc, cc + d], Stroke::new(1.2_f32, DIMC));
                 arrow(&p, cc + d, d, DIMC);
-                label(&p, cc + d + vec2(6.0, -4.0), Align2::LEFT_BOTTOM, &format!("R {}", n(corner_r)));
+                label(
+                    &p,
+                    cc + d + vec2(6.0, -4.0),
+                    Align2::LEFT_BOTTOM,
+                    &format!("R {}", n(corner_r)),
+                );
             }
             let (fx, fy) = anchor.frac();
             let at = m.p(x0 + fx * len, y0 + fy * wid);
@@ -378,8 +598,20 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
         Template::CircPocket { x, y, dia, .. } | Template::CircContour { x, y, dia, .. } => {
             let helix = matches!(t, Template::CircPocket { helix: true, .. });
             let contour = matches!(t, Template::CircContour { .. });
-            let inside = matches!(t, Template::CircContour { side: Side::Inside, .. });
-            let on_line = matches!(t, Template::CircContour { side: Side::OnLine, .. });
+            let inside = matches!(
+                t,
+                Template::CircContour {
+                    side: Side::Inside,
+                    ..
+                }
+            );
+            let on_line = matches!(
+                t,
+                Template::CircContour {
+                    side: Side::OnLine,
+                    ..
+                }
+            );
             let rad = dia / 2.0;
             let ext = rad + r * 2.5;
             let m = Map::fit(rect, [x - ext, y - ext], [x + ext, y + ext], pad);
@@ -389,11 +621,21 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
                 if !inside {
                     p.circle_filled(cc, rs, PART);
                 } else {
-                    p.rect_filled(Rect::from_center_size(cc, Vec2::splat(m.len(2.0 * ext - r))), 4.0, PART);
+                    p.rect_filled(
+                        Rect::from_center_size(cc, Vec2::splat(m.len(2.0 * ext - r))),
+                        4.0,
+                        PART,
+                    );
                     p.circle_filled(cc, rs, Color32::from_rgb(9, 12, 17));
                 }
                 p.circle_stroke(cc, rs, Stroke::new(2.0_f32, EDGE));
-                let off = if on_line { rad } else if inside { rad - r } else { rad + r };
+                let off = if on_line {
+                    rad
+                } else if inside {
+                    rad - r
+                } else {
+                    rad + r
+                };
                 tool_mark(&p, m.p(x + off, y), m.len(r));
             } else {
                 p.circle_filled(cc, rs, CUT.gamma_multiply(0.75));
@@ -401,36 +643,92 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
                 if helix {
                     let rh = (rad - r).min(0.5 * r).max(0.0);
                     p.circle_stroke(cc, m.len(rh).max(3.0), Stroke::new(1.5_f32, TOOLC));
-                    label(&p, cc + vec2(m.len(rh) + 6.0, -6.0), Align2::LEFT_BOTTOM, tr("hélice"));
+                    label(
+                        &p,
+                        cc + vec2(m.len(rh) + 6.0, -6.0),
+                        Align2::LEFT_BOTTOM,
+                        tr("hélice"),
+                    );
                 }
             }
-            dim(&p, m.p(x - rad, y), m.p(x + rad, y), vec2(0.0, rs + 24.0), &format!("Ø {}", n(dia)));
+            dim(
+                &p,
+                m.p(x - rad, y),
+                m.p(x + rad, y),
+                vec2(0.0, rs + 24.0),
+                &format!("Ø {}", n(dia)),
+            );
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
         }
         Template::Slot { ax, ay, bx, by } => {
-            let m = Map::fit(rect, [ax.min(bx) - r * 2.0, ay.min(by) - r * 2.0], [ax.max(bx) + r * 2.0, ay.max(by) + r * 2.0], pad);
+            let m = Map::fit(
+                rect,
+                [ax.min(bx) - r * 2.0, ay.min(by) - r * 2.0],
+                [ax.max(bx) + r * 2.0, ay.max(by) + r * 2.0],
+                pad,
+            );
             let (a, b) = (m.p(ax, ay), m.p(bx, by));
-            p.line_segment([a, b], Stroke::new(m.len(c.tool_dia).max(4.0), CUT.gamma_multiply(0.85)));
+            p.line_segment(
+                [a, b],
+                Stroke::new(m.len(c.tool_dia).max(4.0), CUT.gamma_multiply(0.85)),
+            );
             p.circle_filled(a, m.len(r).max(2.0), CUT.gamma_multiply(0.85));
             p.circle_filled(b, m.len(r).max(2.0), CUT.gamma_multiply(0.85));
             p.line_segment([a, b], Stroke::new(1.0_f32, EDGE));
             cross(&p, a, &format!("A  X{} Y{}", n(ax), n(ay)));
             cross(&p, b, &format!("B  X{} Y{}", n(bx), n(by)));
             let d = b - a;
-            let nrm = if d.length() > 1.0 { vec2(-d.y, d.x).normalized() } else { vec2(0.0, -1.0) };
+            let nrm = if d.length() > 1.0 {
+                vec2(-d.y, d.x).normalized()
+            } else {
+                vec2(0.0, -1.0)
+            };
             let w = m.len(r);
             let mid = a + d / 2.0;
             dim(&p, mid - nrm * w, mid + nrm * w, Vec2::ZERO, "");
-            label(&p, mid + nrm * (w + 6.0), Align2::CENTER_BOTTOM, &t!("largeur = Ø outil {}", "width = tool Ø {}", n(c.tool_dia)));
+            label(
+                &p,
+                mid + nrm * (w + 6.0),
+                Align2::CENTER_BOTTOM,
+                &t!("largeur = Ø outil {}", "width = tool Ø {}", n(c.tool_dia)),
+            );
         }
-        Template::DrillGrid { x, y, nx, ny, dx, dy, mode, hole_dia } => {
+        Template::DrillGrid {
+            x,
+            y,
+            nx,
+            ny,
+            dx,
+            dy,
+            mode,
+            hole_dia,
+        } => {
             let helix = mode == Drill::Helix;
-            let (x1, y1) = (x + dx * (nx.max(1) - 1) as f64, y + dy * (ny.max(1) - 1) as f64);
+            let (x1, y1) = (
+                x + dx * (nx.max(1) - 1) as f64,
+                y + dy * (ny.max(1) - 1) as f64,
+            );
             let mg = dx.abs().max(dy.abs()).max(1.0) * 0.5;
-            let m = Map::fit(rect, [x.min(x1) - mg, y.min(y1) - mg], [x.max(x1) + mg, y.max(y1) + mg], pad);
+            let m = Map::fit(
+                rect,
+                [x.min(x1) - mg, y.min(y1) - mg],
+                [x.max(x1) + mg, y.max(y1) + mg],
+                pad,
+            );
             // HELIX: the holes at their real size (#25)
-            let hr = if helix { m.len(hole_dia / 2.0).max(3.0) } else { 6.0 };
-            p.rect_filled(Rect::from_two_pos(m.p(x.min(x1) - mg, y.min(y1) - mg), m.p(x.max(x1) + mg, y.max(y1) + mg)), 4.0, PART);
+            let hr = if helix {
+                m.len(hole_dia / 2.0).max(3.0)
+            } else {
+                6.0
+            };
+            p.rect_filled(
+                Rect::from_two_pos(
+                    m.p(x.min(x1) - mg, y.min(y1) - mg),
+                    m.p(x.max(x1) + mg, y.max(y1) + mg),
+                ),
+                4.0,
+                PART,
+            );
             for j in 0..ny.min(60) {
                 for i in 0..nx.min(60) {
                     let c = m.p(x + i as f64 * dx, y + j as f64 * dy);
@@ -439,29 +737,70 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
                 }
             }
             if nx > 1 {
-                dim(&p, m.p(x, y), m.p(x + dx, y), vec2(0.0, 24.0), &format!("Pas X {}", n(dx)));
+                dim(
+                    &p,
+                    m.p(x, y),
+                    m.p(x + dx, y),
+                    vec2(0.0, 24.0),
+                    &format!("Pas X {}", n(dx)),
+                );
             }
             if ny > 1 {
-                dim(&p, m.p(x, y), m.p(x, y + dy), vec2(-24.0, 0.0), &format!("Pas Y {}", n(dy)));
+                dim(
+                    &p,
+                    m.p(x, y),
+                    m.p(x, y + dy),
+                    vec2(-24.0, 0.0),
+                    &format!("Pas Y {}", n(dy)),
+                );
             }
-            label(&p, rect.right_top() + vec2(-12.0, 28.0), Align2::RIGHT_TOP, &t!("{nx} × {ny} trous", "{nx} × {ny} holes"));
+            label(
+                &p,
+                rect.right_top() + vec2(-12.0, 28.0),
+                Align2::RIGHT_TOP,
+                &t!("{nx} × {ny} trous", "{nx} × {ny} holes"),
+            );
             if helix {
-                label(&p, rect.right_top() + vec2(-12.0, 48.0), Align2::RIGHT_TOP, &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)));
+                label(
+                    &p,
+                    rect.right_top() + vec2(-12.0, 48.0),
+                    Align2::RIGHT_TOP,
+                    &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)),
+                );
             }
             // label outside the first hole (drawn at its real size in HELIX)
             cross(&p, m.p(x, y), "");
-            label(&p, m.p(x, y) + vec2(-(hr + 4.0), hr + 2.0), Align2::RIGHT_TOP, &t!("1er trou X{} Y{}", "1st hole X{} Y{}", n(x), n(y)));
+            label(
+                &p,
+                m.p(x, y) + vec2(-(hr + 4.0), hr + 2.0),
+                Align2::RIGHT_TOP,
+                &t!("1er trou X{} Y{}", "1st hole X{} Y{}", n(x), n(y)),
+            );
         }
-        Template::BoltCircle { x, y, dia, n: nh, start_deg, mode, hole_dia } => {
+        Template::BoltCircle {
+            x,
+            y,
+            dia,
+            n: nh,
+            start_deg,
+            mode,
+            hole_dia,
+        } => {
             let helix = mode == Drill::Helix;
             let rad = dia / 2.0;
             let ext = rad * 1.35;
             let m = Map::fit(rect, [x - ext, y - ext], [x + ext, y + ext], pad);
             let cc = m.p(x, y);
-            let hr = if helix { m.len(hole_dia / 2.0).max(3.0) } else { 6.0 };
+            let hr = if helix {
+                m.len(hole_dia / 2.0).max(3.0)
+            } else {
+                6.0
+            };
             p.circle_filled(cc, m.len(ext), PART);
             p.add(egui::Shape::dashed_line(
-                &(0..=96).map(|k| cc + Vec2::angled(k as f32 / 96.0 * TAU) * m.len(rad)).collect::<Vec<_>>(),
+                &(0..=96)
+                    .map(|k| cc + Vec2::angled(k as f32 / 96.0 * TAU) * m.len(rad))
+                    .collect::<Vec<_>>(),
                 Stroke::new(1.0_f32, DIMC),
                 6.0,
                 4.0,
@@ -477,11 +816,31 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
             p.line_segment([cc, h0], Stroke::new(1.0_f32, VAL));
             // outside the first hole (drawn at its real size in HELIX), aligned away from the center
             let d = (h0 - cc).normalized();
-            let side = if d.x >= 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
-            label(&p, h0 + d * (hr + 6.0), side, &t!("1er trou {}°", "1st hole {}°", vnum(start_deg, false)));
-            dim(&p, m.p(x - rad, y), m.p(x + rad, y), vec2(0.0, m.len(ext) + 8.0), &t!("Ø {} · {nh} trous", "Ø {} · {nh} holes", n(dia)));
+            let side = if d.x >= 0.0 {
+                Align2::LEFT_CENTER
+            } else {
+                Align2::RIGHT_CENTER
+            };
+            label(
+                &p,
+                h0 + d * (hr + 6.0),
+                side,
+                &t!("1er trou {}°", "1st hole {}°", vnum(start_deg, false)),
+            );
+            dim(
+                &p,
+                m.p(x - rad, y),
+                m.p(x + rad, y),
+                vec2(0.0, m.len(ext) + 8.0),
+                &t!("Ø {} · {nh} trous", "Ø {} · {nh} holes", n(dia)),
+            );
             if helix {
-                label(&p, rect.right_top() + vec2(-12.0, 28.0), Align2::RIGHT_TOP, &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)));
+                label(
+                    &p,
+                    rect.right_top() + vec2(-12.0, 28.0),
+                    Align2::RIGHT_TOP,
+                    &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)),
+                );
             }
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
         }
@@ -489,11 +848,25 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
         Template::Import { .. } => drawing_sketch(&p, rect, pad, t, c, d),
     }
     let serial_no = serial;
-    if let Template::Engrave { anchor, x, y, ref text, serial, digits, height, angle } = *t {
+    if let Template::Engrave {
+        anchor,
+        x,
+        y,
+        ref text,
+        serial,
+        digits,
+        height,
+        angle,
+    } = *t
+    {
         // the text as engraved (serial number: zeros), its frame turned around the reference point
         // same width as the program (VPS frame), the next number drawn in it
         let w = engrave::width(&vps::engrave_text(text, serial, digits), height);
-        let shown = if serial { engrave::serial_text(digits as usize, serial_no) } else { text.clone() };
+        let shown = if serial {
+            engrave::serial_text(digits as usize, serial_no)
+        } else {
+            text.clone()
+        };
         let (hx, hy) = vps::engrave_start(anchor, x, y, w, height, angle);
         let (s, co) = angle.to_radians().sin_cos();
         let at = |u: f64, v: f64| [hx + u * co - v * s, hy + u * s + v * co];
@@ -509,28 +882,83 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
         }
         // no dimension lines around the text: it gets most of the sketch
         let m = Map::fit(rect, mn, mx, 44.0);
-        p.add(egui::Shape::convex_polygon(frame.iter().map(|q| m.p(q[0], q[1])).collect(), PART, Stroke::new(1.0_f32, DIMC.gamma_multiply(0.6))));
+        p.add(egui::Shape::convex_polygon(
+            frame.iter().map(|q| m.p(q[0], q[1])).collect(),
+            PART,
+            Stroke::new(1.0_f32, DIMC.gamma_multiply(0.6)),
+        ));
         for st in &strokes {
-            p.add(egui::Shape::line(st.iter().map(|q| m.p(q[0], q[1])).collect(), Stroke::new(2.0_f32, EDGE)));
+            p.add(egui::Shape::line(
+                st.iter().map(|q| m.p(q[0], q[1])).collect(),
+                Stroke::new(2.0_f32, EDGE),
+            ));
         }
         let (fx, fy) = anchor.frac();
         let r = at(fx * w, fy * height);
         cross(&p, m.p(r[0], r[1]), &format!("X{} Y{}", n(x), n(y)));
-        let info = t!("hauteur {} · angle {}°", "height {} · angle {}°", n(height), vnum(angle, false));
-        let info = if serial { t!("{info} · n° {} ({digits} chiffres)", "{info} · no. {} ({digits} digits)", shown) } else { info };
-        p.text(rect.left_top() + vec2(12.0, 26.0), Align2::LEFT_TOP, info, FontId::proportional(12.5), VAL);
+        let info = t!(
+            "hauteur {} · angle {}°",
+            "height {} · angle {}°",
+            n(height),
+            vnum(angle, false)
+        );
+        let info = if serial {
+            t!(
+                "{info} · n° {} ({digits} chiffres)",
+                "{info} · no. {} ({digits} digits)",
+                shown
+            )
+        } else {
+            info
+        };
+        p.text(
+            rect.left_top() + vec2(12.0, 26.0),
+            Align2::LEFT_TOP,
+            info,
+            FontId::proportional(12.5),
+            VAL,
+        );
     }
     let note = match t {
-        Template::RectContour { side: Side::Outside, .. } | Template::CircContour { side: Side::Outside, .. } => tr("outil à l'extérieur (rouge)"),
-        Template::RectContour { side: Side::Inside, .. } | Template::CircContour { side: Side::Inside, .. } => tr("outil à l'intérieur (rouge)"),
-        Template::RectContour { side: Side::OnLine, .. } | Template::CircContour { side: Side::OnLine, .. } => tr("outil sur la ligne (rouge)"),
+        Template::RectContour {
+            side: Side::Outside,
+            ..
+        }
+        | Template::CircContour {
+            side: Side::Outside,
+            ..
+        } => tr("outil à l'extérieur (rouge)"),
+        Template::RectContour {
+            side: Side::Inside, ..
+        }
+        | Template::CircContour {
+            side: Side::Inside, ..
+        } => tr("outil à l'intérieur (rouge)"),
+        Template::RectContour {
+            side: Side::OnLine, ..
+        }
+        | Template::CircContour {
+            side: Side::OnLine, ..
+        } => tr("outil sur la ligne (rouge)"),
         Template::Import { .. } if d.is_some() => tr("couleur = rôle · rouge = attache"),
         _ => "",
     };
     if !note.is_empty() {
-        p.text(rect.left_bottom() + vec2(12.0, -8.0), Align2::LEFT_BOTTOM, note, FontId::proportional(12.5), DIM);
+        p.text(
+            rect.left_bottom() + vec2(12.0, -8.0),
+            Align2::LEFT_BOTTOM,
+            note,
+            FontId::proportional(12.5),
+            DIM,
+        );
     }
-    p.text(rect.right_bottom() + vec2(-12.0, -8.0), Align2::RIGHT_BOTTOM, t!("cotes en {}", "dimensions in {}", ulabel(inch)), FontId::proportional(12.5), DIM);
+    p.text(
+        rect.right_bottom() + vec2(-12.0, -8.0),
+        Align2::RIGHT_BOTTOM,
+        t!("cotes en {}", "dimensions in {}", ulabel(inch)),
+        FontId::proportional(12.5),
+        DIM,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -539,7 +967,14 @@ fn schematic(ui: &mut egui::Ui, size: Vec2, t: &Template, c: &vps::Common, seria
 
 /// `env`: machine travel in work coordinates (framed on it unless PART, drawn dashed).
 /// `hole_r`: radius (mm) of the drilled holes drawn as cylinders (#53).
-pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &mut Gfx, env: Option<([f32; 3], [f32; 3])>, hole_r: f32) {
+pub(super) fn preview(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    an: Option<&Analysis>,
+    g: &mut Gfx,
+    env: Option<([f32; 3], [f32; 3])>,
+    hole_r: f32,
+) {
     let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = resp.rect;
     painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
@@ -547,12 +982,16 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
     if resp.dragged_by(egui::PointerButton::Primary) {
         let d = resp.drag_delta();
         g.yaw += d.x * 0.01;
-        g.pitch = (g.pitch + d.y * 0.01).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+        g.pitch =
+            (g.pitch + d.y * 0.01).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
     }
     if resp.dragged_by(egui::PointerButton::Secondary) {
         g.pan += resp.drag_delta();
     }
-    if let Some(m) = ui.input(|i| i.multi_touch()).filter(|_| resp.contains_pointer()) {
+    if let Some(m) = ui
+        .input(|i| i.multi_touch())
+        .filter(|_| resp.contains_pointer())
+    {
         g.zoom = (g.zoom * m.zoom_delta).clamp(0.05, 80.0);
         g.pan += m.translation_delta;
     }
@@ -566,9 +1005,21 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
         g.zoom = 1.0;
         g.pan = Vec2::ZERO;
     }
-    painter.text(rect.left_top() + vec2(12.0, 8.0), Align2::LEFT_TOP, tr("APERÇU DU PARCOURS"), FontId::proportional(12.5), DIM);
+    painter.text(
+        rect.left_top() + vec2(12.0, 8.0),
+        Align2::LEFT_TOP,
+        tr("APERÇU DU PARCOURS"),
+        FontId::proportional(12.5),
+        DIM,
+    );
     let Some(an) = an.filter(|a| a.has_motion) else {
-        painter.text(rect.center(), Align2::CENTER_CENTER, tr("Pas de parcours (voir le message)"), FontId::proportional(16.0), DIM);
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            tr("Pas de parcours (voir le message)"),
+            FontId::proportional(16.0),
+            DIM,
+        );
         return;
     };
     let (sy, cy) = g.yaw.sin_cos();
@@ -596,7 +1047,10 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
     let center = rect.center() + vec2(0.0, 8.0) + g.pan;
     let to_s = |v: [f32; 3]| {
         let (x, y) = proj(v);
-        pos2(center.x + (x - mid.0) * scale, center.y - (y - mid.1) * scale)
+        pos2(
+            center.x + (x - mid.0) * scale,
+            center.y - (y - mid.1) * scale,
+        )
     };
     let p = painter.with_clip_rect(rect.shrink(1.0));
     // machine travel, dashed
@@ -606,7 +1060,12 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
         for i in 0..8usize {
             for b in [1usize, 2, 4] {
                 if i & b == 0 {
-                    p.extend(egui::Shape::dashed_line(&[to_s(ec[i]), to_s(ec[i | b])], st, 6.0, 5.0));
+                    p.extend(egui::Shape::dashed_line(
+                        &[to_s(ec[i]), to_s(ec[i | b])],
+                        st,
+                        6.0,
+                        5.0,
+                    ));
                 }
             }
         }
@@ -615,7 +1074,12 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
     for s in &an.segs {
         let (a, b) = (to_s(s.a), to_s(s.b));
         if s.rapid {
-            p.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)), 5.0, 4.0));
+            p.extend(egui::Shape::dashed_line(
+                &[a, b],
+                Stroke::new(1.0_f32, Color32::from_rgb(210, 160, 40)),
+                5.0,
+                4.0,
+            ));
         } else {
             // deeper = lighter
             let t = ((mx[2] - (s.a[2] + s.b[2]) / 2.0) / zr).clamp(0.0, 1.0);
@@ -623,7 +1087,9 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
             p.line_segment([a, b], Stroke::new(1.5_f32, col));
         }
     }
-    super::draw_holes(&p, &crate::gcode::holes(&an.segs), hole_r, &to_s, &|_| Color32::from_rgb(120, 220, 255));
+    super::draw_holes(&p, &crate::gcode::holes(&an.segs), hole_r, &to_s, &|_| {
+        Color32::from_rgb(120, 220, 255)
+    });
     let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(1.0) * 0.12;
     let o = to_s([0.0; 3]);
     for k in 0..3 {
@@ -631,7 +1097,13 @@ pub(super) fn preview(ui: &mut egui::Ui, size: Vec2, an: Option<&Analysis>, g: &
         e[k] = len;
         let pe = to_s(e);
         p.line_segment([o, pe], Stroke::new(2.0_f32, AXIS_COL[k]));
-        p.text(pe, Align2::LEFT_BOTTOM, AXES[k], FontId::proportional(13.0), AXIS_COL[k]);
+        p.text(
+            pe,
+            Align2::LEFT_BOTTOM,
+            AXES[k],
+            FontId::proportional(13.0),
+            AXIS_COL[k],
+        );
     }
     p.text(
         rect.right_bottom() + vec2(-12.0, -8.0),
@@ -671,7 +1143,12 @@ impl App {
         if self.grbl.get(&23).is_some_and(|v| (*v as u32) & 4 != 0) {
             return None;
         }
-        let pull = self.grbl.get(&27).copied().filter(|v| *v >= 0.0).unwrap_or(1.0);
+        let pull = self
+            .grbl
+            .get(&27)
+            .copied()
+            .filter(|v| *v >= 0.0)
+            .unwrap_or(1.0);
         Some(-pull / if self.vps_c.inch { 25.4 } else { 1.0 })
     }
 
@@ -690,27 +1167,43 @@ impl App {
         }
         let k = if inch { 1.0 / 25.4 } else { 25.4 };
         self.vps_tpls = self.vps_tpls.iter().map(|t| t.scaled(k)).collect();
-        self.vps_c = vps::Common { inch, ..self.vps_c.scaled(k) };
+        self.vps_c = vps::Common {
+            inch,
+            ..self.vps_c.scaled(k)
+        };
         self.vps_cache = None;
     }
 
     /// Reads a drawing for the IMPORT template and shows that template (#30).
     pub(super) fn vps_load_drawing(&mut self, p: &std::path::Path) {
-        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let res = std::fs::read(p).map_err(|e| t!("{name} : {e}", "{name}: {e}")).and_then(|b| crate::drawing::load(&name, &b));
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let res = std::fs::read(p)
+            .map_err(|e| t!("{name} : {e}", "{name}: {e}"))
+            .and_then(|b| crate::drawing::load(&name, &b));
         match res {
             Ok(d) => {
                 if let Some(dir) = p.parent() {
                     self.settings.last_dir = dir.to_string_lossy().to_string();
                 }
                 let mut d = crate::drawing::Imported::new(name, d);
-                if let Some(Template::Import { tabs, .. }) = self.vps_tpls.iter().find(|t| matches!(t, Template::Import { .. })) {
+                if let Some(Template::Import { tabs, .. }) = self
+                    .vps_tpls
+                    .iter()
+                    .find(|t| matches!(t, Template::Import { .. }))
+                {
                     d.set_default_tabs(*tabs);
                 }
                 self.vps_drawing = Some(d);
                 self.vps_drawing_rev += 1;
                 self.vps_import_err = None;
-                if let Some(k) = self.vps_tpls.iter().position(|t| matches!(t, Template::Import { .. })) {
+                if let Some(k) = self
+                    .vps_tpls
+                    .iter()
+                    .position(|t| matches!(t, Template::Import { .. }))
+                {
                     self.vps_kind = k;
                 }
             }
@@ -724,7 +1217,10 @@ impl App {
         match (t, &self.vps_drawing) {
             (Template::Import { .. }, Some(d)) => {
                 let stem = d.name.rsplit_once('.').map_or(d.name.as_str(), |(s, _)| s);
-                (format!("IMPORT {}", d.name), format!("vps-import-{stem}.nc"))
+                (
+                    format!("IMPORT {}", d.name),
+                    format!("vps-import-{stem}.nc"),
+                )
             }
             _ => (t.name().to_string(), t.file_name().to_string()),
         }
@@ -746,7 +1242,11 @@ impl App {
             // room, else as wide as their text (narrower padding)
             ui.spacing_mut().button_padding.x = 5.0;
             let room = ui.available_width() - 6.0 * (KINDS.len() - 1) as f32;
-            let w = if room >= 134.0 * KINDS.len() as f32 { 134.0 } else { 0.0 };
+            let w = if room >= 134.0 * KINDS.len() as f32 {
+                134.0
+            } else {
+                0.0
+            };
             for (i, k) in KINDS.iter().enumerate() {
                 tc::choice(ui, &mut self.vps_kind, i, k, vec2(w, 42.0));
             }
@@ -1042,16 +1542,29 @@ impl App {
         // --- Generation (cached as long as nothing changes)
         self.vps_c.z_top = self.vps_z_top();
         let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
-        let mut key = format!("{:?}|{:?}|{}", self.vps_tpls[kind], self.vps_c, self.settings.serial);
+        let mut key = format!(
+            "{:?}|{:?}|{}",
+            self.vps_tpls[kind], self.vps_c, self.settings.serial
+        );
         if let (Template::Import { .. }, Some(d)) = (&self.vps_tpls[kind], &self.vps_drawing) {
             // the drawing by its load count, not its (long) text
-            key += &format!("|{}|{:?}|{:?}|{:?}", self.vps_drawing_rev, d.unit, d.roles, d.tabs);
+            key += &format!(
+                "|{}|{:?}|{:?}|{:?}",
+                self.vps_drawing_rev, d.unit, d.roles, d.tabs
+            );
         }
         if self.vps_cache.as_ref().is_none_or(|(k, _, _)| *k != key) {
-            let res = vps::generate_with(&self.vps_tpls[kind], &self.vps_c, self.vps_drawing.as_ref());
+            let res =
+                vps::generate_with(&self.vps_tpls[kind], &self.vps_c, self.vps_drawing.as_ref());
             let an = res.as_ref().ok().map(|g| {
                 let clean: Vec<String> = g.lines.iter().map(|l| gcode::clean_line(l)).collect();
-                gcode::analyze_tools(&clean, self.settings.rapid, self.kin(), self.settings.serial, Some(&self.tool_radii()))
+                gcode::analyze_tools(
+                    &clean,
+                    self.settings.rapid,
+                    self.kin(),
+                    self.settings.serial,
+                    Some(&self.tool_radii()),
+                )
             });
             self.vps_cache = Some((key, res, an));
         }

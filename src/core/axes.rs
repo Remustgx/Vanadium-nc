@@ -38,7 +38,11 @@ impl Axis {
 }
 
 pub fn axis(id: usize) -> Axis {
-    Axis { letter: LETTERS[id], id, kind: if id < 3 { Kind::Linear } else { Kind::Rotary } }
+    Axis {
+        letter: LETTERS[id],
+        id,
+        kind: if id < 3 { Kind::Linear } else { Kind::Rotary },
+    }
 }
 
 /// Index 0..6 of an axis letter.
@@ -56,7 +60,9 @@ pub struct AxisMap {
 
 impl Default for AxisMap {
     fn default() -> Self {
-        Self { cols: vec![Some(0), Some(1), Some(2)] }
+        Self {
+            cols: vec![Some(0), Some(1), Some(2)],
+        }
     }
 }
 
@@ -145,13 +151,41 @@ mod tests {
     fn detection_3_4_5_6() {
         let list = |c: &Capabilities| c.axis_list().iter().map(|a| a.letter).collect::<String>();
         assert_eq!(list(&Capabilities::default()), "XYZ");
-        assert_eq!(list(&caps(&["[OPT:VNMSL,35,1024,4,0]", "[AXS:4:XYZA]", "[FIRMWARE:grblHAL]"])), "XYZA");
-        assert_eq!(list(&caps(&["[OPT:VNMSL,35,1024,5,0]", "[AXS:5:XYZAC]", "[FIRMWARE:grblHAL]"])), "XYZAC");
-        assert_eq!(list(&caps(&["[OPT:VNMSL,35,1024,6,0]", "[AXS:6:XYZABC]", "[FIRMWARE:grblHAL]"])), "XYZABC");
+        assert_eq!(
+            list(&caps(&[
+                "[OPT:VNMSL,35,1024,4,0]",
+                "[AXS:4:XYZA]",
+                "[FIRMWARE:grblHAL]"
+            ])),
+            "XYZA"
+        );
+        assert_eq!(
+            list(&caps(&[
+                "[OPT:VNMSL,35,1024,5,0]",
+                "[AXS:5:XYZAC]",
+                "[FIRMWARE:grblHAL]"
+            ])),
+            "XYZAC"
+        );
+        assert_eq!(
+            list(&caps(&[
+                "[OPT:VNMSL,35,1024,6,0]",
+                "[AXS:6:XYZABC]",
+                "[FIRMWARE:grblHAL]"
+            ])),
+            "XYZABC"
+        );
         // 4 axes announced without letters: A
-        assert_eq!(list(&caps(&["[OPT:VNMSL,35,1024,4,0]", "[FIRMWARE:grblHAL]"])), "XYZA");
+        assert_eq!(
+            list(&caps(&["[OPT:VNMSL,35,1024,4,0]", "[FIRMWARE:grblHAL]"])),
+            "XYZA"
+        );
         // grbl-Mega-5X of an MPCNC: X and Y doubled = 3 axes
-        let m = caps(&["[VER:1.1l.20190605:]", "[AXS:5:XYZXY]", "[OPT:VNM,35,255,48]"]);
+        let m = caps(&[
+            "[VER:1.1l.20190605:]",
+            "[AXS:5:XYZXY]",
+            "[OPT:VNM,35,255,48]",
+        ]);
         assert_eq!(list(&m), "XYZ");
         assert_eq!(m.rotary(), [false; 3]);
         assert!(m.has_axis('Z') && !m.has_axis('A'));
@@ -160,11 +194,20 @@ mod tests {
     #[test]
     fn report_columns() {
         let m = AxisMap::from_letters("XYZXY");
-        assert_eq!(m.split(&[1.0, 2.0, 3.0, 1.0, 2.0]), Some(([1.0, 2.0, 3.0], [0.0; 3])));
+        assert_eq!(
+            m.split(&[1.0, 2.0, 3.0, 1.0, 2.0]),
+            Some(([1.0, 2.0, 3.0], [0.0; 3]))
+        );
         let c = AxisMap::from_letters("XYZAC");
-        assert_eq!(c.split(&[1.0, 2.0, 3.0, 90.0, 45.0]), Some(([1.0, 2.0, 3.0], [90.0, 0.0, 45.0])));
+        assert_eq!(
+            c.split(&[1.0, 2.0, 3.0, 90.0, 45.0]),
+            Some(([1.0, 2.0, 3.0], [90.0, 0.0, 45.0]))
+        );
         // more values than letters: ignored
-        assert_eq!(AxisMap::default().split(&[1.0, 2.0, 3.0, 4.0]), Some(([1.0, 2.0, 3.0], [0.0; 3])));
+        assert_eq!(
+            AxisMap::default().split(&[1.0, 2.0, 3.0, 4.0]),
+            Some(([1.0, 2.0, 3.0], [0.0; 3]))
+        );
         assert_eq!(AxisMap::default().split(&[1.0, 2.0]), None);
         assert_eq!(parse_n("1.5,-2,3,90.000"), vec![1.5, -2.0, 3.0, 90.0]);
     }

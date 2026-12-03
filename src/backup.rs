@@ -50,7 +50,11 @@ fn push_section(out: &mut String, head: &str, body: &str) {
 fn num(v: f64) -> String {
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
+    if s == "-0" {
+        "0".into()
+    } else {
+        s.into()
+    }
 }
 
 impl Bundle {
@@ -88,20 +92,29 @@ impl Bundle {
         let mut started = false;
         let mut ended = false;
         let flush = |b: &mut Bundle, sec: Option<(String, String)>| -> Result<(), String> {
-            let Some((head, body)) = sec else { return Ok(()) };
+            let Some((head, body)) = sec else {
+                return Ok(());
+            };
             match head.as_str() {
                 "settings" => b.settings = Some(body),
                 "tools" => b.tools = Some(body),
                 "shop" => b.shop = Some(body),
                 "offsets" => {
                     for l in body.lines().filter(|l| !l.trim().is_empty()) {
-                        let (k, v) = l.split_once('=').ok_or_else(|| format!("offsets: « {l} »"))?;
+                        let (k, v) = l
+                            .split_once('=')
+                            .ok_or_else(|| format!("offsets: « {l} »"))?;
                         let (lin, rot) = v.split_once(';').unwrap_or((v, "0,0,0"));
                         let p3 = |s: &str| -> Option<[f64; 3]> {
-                            let n: Vec<f64> = s.split(',').map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+                            let n: Vec<f64> = s
+                                .split(',')
+                                .map(|x| x.trim().parse().ok())
+                                .collect::<Option<_>>()?;
                             (n.len() == 3).then(|| [n[0], n[1], n[2]])
                         };
-                        let (Some(l3), Some(r3)) = (p3(lin), p3(rot)) else { return Err(format!("offsets: « {l} »")) };
+                        let (Some(l3), Some(r3)) = (p3(lin), p3(rot)) else {
+                            return Err(format!("offsets: « {l} »"));
+                        };
                         b.offsets.push((k.trim().to_string(), l3, r3));
                     }
                 }
@@ -158,7 +171,10 @@ mod tests {
             tools: Some("1;6;0.5;Fraise\n".into()),
             shop: Some("parts=12\n".into()),
             macros: vec![("m6".into(), "G53 G0 Z0\n@@@ piège\nM0\n".into())],
-            offsets: vec![("G54".into(), [-200.0, -150.5, -60.0], [0.0; 3]), ("G55".into(), [1.0, 2.0, 3.0], [90.0, 0.0, -45.5])],
+            offsets: vec![
+                ("G54".into(), [-200.0, -150.5, -60.0], [0.0; 3]),
+                ("G55".into(), [1.0, 2.0, 3.0], [90.0, 0.0, -45.5]),
+            ],
         }
     }
 
@@ -170,13 +186,19 @@ mod tests {
         assert!(t.contains("G55=1,2,3;90,0,-45.5"));
         assert_eq!(Bundle::parse(&t).unwrap(), b);
         // nothing but the header: an empty bundle, still valid
-        let e = Bundle { version: "0.1.3".into(), date: "d".into(), ..Default::default() };
+        let e = Bundle {
+            version: "0.1.3".into(),
+            date: "d".into(),
+            ..Default::default()
+        };
         assert_eq!(Bundle::parse(&e.to_text()).unwrap(), e);
     }
 
     #[test]
     fn fichiers_refuses() {
-        assert!(Bundle::parse("G0 X0\nM30\n").unwrap_err().contains("pas un fichier"));
+        assert!(Bundle::parse("G0 X0\nM30\n")
+            .unwrap_err()
+            .contains("pas un fichier"));
         let t = sample().to_text();
         let cut = &t[..t.find("@@@ shop").unwrap()];
         assert!(Bundle::parse(cut).unwrap_err().contains("incomplet"));

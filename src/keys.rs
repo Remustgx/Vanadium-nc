@@ -94,15 +94,30 @@ pub struct Combo {
 
 impl Combo {
     pub const fn plain(key: Key) -> Self {
-        Self { key, ctrl: false, alt: false, shift: false }
+        Self {
+            key,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        }
     }
 
     pub const fn ctrl(key: Key) -> Self {
-        Self { key, ctrl: true, alt: false, shift: false }
+        Self {
+            key,
+            ctrl: true,
+            alt: false,
+            shift: false,
+        }
     }
 
     pub fn from_event(key: Key, m: Modifiers) -> Self {
-        Self { key, ctrl: m.ctrl || m.command, alt: m.alt, shift: m.shift }
+        Self {
+            key,
+            ctrl: m.ctrl || m.command,
+            alt: m.alt,
+            shift: m.shift,
+        }
     }
 
     /// Displayed and saved text: "Ctrl+Alt+Shift+1".
@@ -128,7 +143,11 @@ impl Combo {
         }
         let parts: Vec<&str> = t.split('+').collect();
         // "Ctrl++": the key is "+"
-        let (mods, key) = if t.ends_with("++") { (&parts[..parts.len() - 2], "+") } else { (&parts[..parts.len() - 1], *parts.last()?) };
+        let (mods, key) = if t.ends_with("++") {
+            (&parts[..parts.len() - 2], "+")
+        } else {
+            (&parts[..parts.len() - 1], *parts.last()?)
+        };
         let mut c = Combo::plain(Key::from_name(key)?);
         for m in mods {
             match *m {
@@ -144,9 +163,11 @@ impl Combo {
     /// Ctrl and Alt must match exactly; Shift only if the combination requires it
     /// ("+" is often typed with Shift).
     pub fn matches(&self, key: Key, m: Modifiers) -> bool {
-        self.key == key && self.ctrl == (m.ctrl || m.command) && self.alt == m.alt && (!self.shift || m.shift)
+        self.key == key
+            && self.ctrl == (m.ctrl || m.command)
+            && self.alt == m.alt
+            && (!self.shift || m.shift)
     }
-
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,7 +177,17 @@ pub struct KeyMap {
 
 impl Default for KeyMap {
     fn default() -> Self {
-        let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        let digits = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
         let binds = actions()
             .into_iter()
             .map(|a| {
@@ -171,7 +202,10 @@ impl Default for KeyMap {
                     Action::JogYPlus => [Some(Combo::plain(Key::ArrowUp)), None],
                     Action::JogZMinus => [Some(Combo::plain(Key::PageDown)), None],
                     Action::JogZPlus => [Some(Combo::plain(Key::PageUp)), None],
-                    Action::StepUp => [Some(Combo::plain(Key::Plus)), Some(Combo::plain(Key::Equals))],
+                    Action::StepUp => [
+                        Some(Combo::plain(Key::Plus)),
+                        Some(Combo::plain(Key::Equals)),
+                    ],
                     Action::StepDown => [Some(Combo::plain(Key::Minus)), None],
                     Action::AxisX => [Some(Combo::plain(Key::X)), None],
                     Action::AxisY => [Some(Combo::plain(Key::Y)), None],
@@ -186,7 +220,11 @@ impl Default for KeyMap {
 
 impl KeyMap {
     pub fn get(&self, a: Action) -> [Option<Combo>; 2] {
-        self.binds.iter().find(|(x, _)| *x == a).map(|(_, b)| *b).unwrap_or([None, None])
+        self.binds
+            .iter()
+            .find(|(x, _)| *x == a)
+            .map(|(_, b)| *b)
+            .unwrap_or([None, None])
     }
 
     pub fn set(&mut self, a: Action, slot: usize, c: Option<Combo>) {
@@ -217,7 +255,10 @@ impl KeyMap {
 
     /// Jog released: the key is enough (modifiers may have been released first).
     pub fn find_jog_release(&self, key: Key) -> Option<Action> {
-        self.binds.iter().find(|(a, b)| a.jog().is_some() && b.iter().flatten().any(|c| c.key == key)).map(|(a, _)| *a)
+        self.binds
+            .iter()
+            .find(|(a, b)| a.jog().is_some() && b.iter().flatten().any(|c| c.key == key))
+            .map(|(a, _)| *a)
     }
 
     /// Pairs of actions that use the same combination.
@@ -243,7 +284,10 @@ impl KeyMap {
         self.binds
             .iter()
             .map(|(a, b)| {
-                let t: Vec<String> = b.iter().map(|c| c.map(|c| c.text()).unwrap_or_default()).collect();
+                let t: Vec<String> = b
+                    .iter()
+                    .map(|c| c.map(|c| c.text()).unwrap_or_default())
+                    .collect();
                 format!("key_{}={}\n", a.id(), t.join("|"))
             })
             .collect()
@@ -292,7 +336,12 @@ mod tests {
     #[test]
     fn noms_de_touches() {
         for k in Key::ALL {
-            let c = Combo { key: *k, ctrl: true, alt: false, shift: true };
+            let c = Combo {
+                key: *k,
+                ctrl: true,
+                alt: false,
+                shift: true,
+            };
             assert_eq!(Combo::parse(&c.text()), Some(c), "{}", c.text());
         }
         assert_eq!(Combo::parse("Ctrl+1"), Some(Combo::ctrl(Key::Num1)));
@@ -303,13 +352,23 @@ mod tests {
     #[test]
     fn par_defaut_et_recherche() {
         let m = KeyMap::default();
-        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
         let none = Modifiers::default();
-        let shift = Modifiers { shift: true, ..Default::default() };
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
         assert_eq!(m.find(Key::Num3, ctrl), Some(Action::Tab(2)));
         assert_eq!(m.find(Key::Num3, none), None);
         assert_eq!(m.find(Key::Space, none), Some(Action::FeedHold));
-        assert_eq!(m.find(Key::Plus, shift), Some(Action::StepUp), "Maj ignoré si non exigé");
+        assert_eq!(
+            m.find(Key::Plus, shift),
+            Some(Action::StepUp),
+            "Maj ignoré si non exigé"
+        );
         assert_eq!(m.find(Key::X, ctrl), None);
         assert_eq!(m.label(Action::Tab(7)), "Ctrl+8");
         assert_eq!(m.label(Action::CycleStart), "C");
@@ -321,10 +380,20 @@ mod tests {
     #[test]
     fn enregistrement_et_conflits() {
         let mut m = KeyMap::default();
-        m.set(Action::CycleStart, 0, Some(Combo { key: Key::Enter, ctrl: true, alt: false, shift: false }));
+        m.set(
+            Action::CycleStart,
+            0,
+            Some(Combo {
+                key: Key::Enter,
+                ctrl: true,
+                alt: false,
+                shift: false,
+            }),
+        );
         m.set(Action::AxisX, 1, Some(Combo::plain(Key::Space)));
         let txt = m.to_text();
-        let map: std::collections::HashMap<&str, &str> = txt.lines().filter_map(|l| l.split_once('=')).collect();
+        let map: std::collections::HashMap<&str, &str> =
+            txt.lines().filter_map(|l| l.split_once('=')).collect();
         let back = KeyMap::from_lines(|k| map.get(k).copied());
         assert_eq!(back, m);
         let c = m.conflicts();

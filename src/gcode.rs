@@ -13,7 +13,10 @@ pub const SYNC: &str = "G4P0.01";
 /// A G47 line (#26) keeps its parentheses as they are: they hold the text to engrave.
 pub fn clean_line(l: &str) -> String {
     let out = clean_with(l, false);
-    if words(&out).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
+    if words(&out)
+        .iter()
+        .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470)
+    {
         return clean_with(l, true);
     }
     out
@@ -74,7 +77,9 @@ pub fn tokens(line: &str) -> Vec<(char, f64, usize, usize)> {
             i += 1;
         } else if b[i].is_ascii_alphabetic() {
             let mut j = i + 1;
-            while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.' || b[j] == b'-' || b[j] == b'+') {
+            while j < b.len()
+                && (b[j].is_ascii_digit() || b[j] == b'.' || b[j] == b'-' || b[j] == b'+')
+            {
                 j += 1;
             }
             if let Ok(n) = line[i + 1..j].parse::<f64>() {
@@ -89,11 +94,17 @@ pub fn tokens(line: &str) -> Vec<(char, f64, usize, usize)> {
 }
 
 pub fn words(line: &str) -> Vec<(char, f64)> {
-    tokens(line).into_iter().map(|(c, v, _, _)| (c, v)).collect()
+    tokens(line)
+        .into_iter()
+        .map(|(c, v, _, _)| (c, v))
+        .collect()
 }
 
 pub fn has_m(line: &str, n: f64) -> bool {
-    !line.starts_with('$') && words(line).iter().any(|(c, v)| *c == 'M' && (*v - n).abs() < 1e-6)
+    !line.starts_with('$')
+        && words(line)
+            .iter()
+            .any(|(c, v)| *c == 'M' && (*v - n).abs() < 1e-6)
 }
 
 pub fn remove_m(line: &str, n: f64) -> String {
@@ -113,7 +124,10 @@ pub fn t_word(line: &str) -> Option<u32> {
     if line.starts_with('$') {
         return None;
     }
-    words(line).iter().find(|(c, _)| *c == 'T').map(|(_, v)| *v as u32)
+    words(line)
+        .iter()
+        .find(|(c, _)| *c == 'T')
+        .map(|(_, v)| *v as u32)
 }
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -151,13 +165,27 @@ pub struct Hole {
 /// above is only a point, so the graphics draw these as cylinders (#53).
 pub fn holes(segs: &[Seg]) -> Vec<Hole> {
     let mut out: Vec<Hole> = Vec::new();
-    for s in segs.iter().filter(|s| !s.rapid && (s.a[0] - s.b[0]).abs() < 1e-4 && (s.a[1] - s.b[1]).abs() < 1e-4 && s.b[2] < s.a[2] - 1e-4) {
-        match out.last_mut().filter(|h| (h.x - s.a[0]).abs() < 1e-3 && (h.y - s.a[1]).abs() < 1e-3) {
+    for s in segs.iter().filter(|s| {
+        !s.rapid
+            && (s.a[0] - s.b[0]).abs() < 1e-4
+            && (s.a[1] - s.b[1]).abs() < 1e-4
+            && s.b[2] < s.a[2] - 1e-4
+    }) {
+        match out
+            .last_mut()
+            .filter(|h| (h.x - s.a[0]).abs() < 1e-3 && (h.y - s.a[1]).abs() < 1e-3)
+        {
             Some(h) => {
                 h.top = h.top.max(s.a[2]);
                 h.bottom = h.bottom.min(s.b[2]);
             }
-            None => out.push(Hole { x: s.a[0], y: s.a[1], top: s.a[2], bottom: s.b[2], line: s.line }),
+            None => out.push(Hole {
+                x: s.a[0],
+                y: s.a[1],
+                top: s.a[2],
+                bottom: s.b[2],
+                line: s.line,
+            }),
         }
     }
     out
@@ -211,12 +239,25 @@ impl Analysis {
             self.max[k] = self.max[k].max(a[k]).max(b[k]);
         }
         self.has_motion = true;
-        self.segs.push(Seg { a: a.map(|v| v as f32), b: b.map(|v| v as f32), rapid, line: line as u32, feed: if rapid { 0.0 } else { feed as f32 } });
+        self.segs.push(Seg {
+            a: a.map(|v| v as f32),
+            b: b.map(|v| v as f32),
+            rapid,
+            line: line as u32,
+            feed: if rapid { 0.0 } else { feed as f32 },
+        });
     }
 }
 
 /// Points of an arc (G2/G3), from the start (excluded) to the end (included).
-pub fn arc(start: [f64; 3], end: [f64; 3], ijk: [Option<f64>; 3], r: Option<f64>, cw: bool, plane: i32) -> Vec<[f64; 3]> {
+pub fn arc(
+    start: [f64; 3],
+    end: [f64; 3],
+    ijk: [Option<f64>; 3],
+    r: Option<f64>,
+    cw: bool,
+    plane: i32,
+) -> Vec<[f64; 3]> {
     let (a0, a1, al) = match plane {
         18 => (2, 0, 1),
         19 => (1, 2, 0),
@@ -284,8 +325,16 @@ pub fn analyze_kin(lines: &[String], rapid: f64, kin: Option<Kin>, serial: u32) 
 
 /// Same, with the TOOL table: G41 / G42 drawn as the compensated path (#32), the
 /// same computation as the moves sent (core/comp.rs).
-pub fn analyze_tools(lines: &[String], rapid: f64, kin: Option<Kin>, serial: u32, tools: Option<&crate::core::comp::ToolRadii>) -> Analysis {
-    let comp = tools.filter(|_| crate::core::comp::needed(lines)).map(|t| crate::core::comp::compensate(lines, t, false));
+pub fn analyze_tools(
+    lines: &[String],
+    rapid: f64,
+    kin: Option<Kin>,
+    serial: u32,
+    tools: Option<&crate::core::comp::ToolRadii>,
+) -> Analysis {
+    let comp = tools
+        .filter(|_| crate::core::comp::needed(lines))
+        .map(|t| crate::core::comp::compensate(lines, t, false));
     let mut an = analyze_comp(lines, rapid, serial, comp.as_ref());
     if let Some(k) = kin {
         plan_time(&mut an, lines.len(), &k);
@@ -305,7 +354,11 @@ pub fn plan_time(an: &mut Analysis, nlines: usize, k: &Kin) {
     }
     let mut segs: Vec<S> = Vec::new();
     for sg in &an.segs {
-        let d = [(sg.b[0] - sg.a[0]) as f64, (sg.b[1] - sg.a[1]) as f64, (sg.b[2] - sg.a[2]) as f64];
+        let d = [
+            (sg.b[0] - sg.a[0]) as f64,
+            (sg.b[1] - sg.a[1]) as f64,
+            (sg.b[2] - sg.a[2]) as f64,
+        ];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if len < 1e-6 {
             continue;
@@ -318,8 +371,18 @@ pub fn plan_time(an: &mut Analysis, nlines: usize, k: &Kin) {
                 amax = amax.min(k.accel[i].max(0.1) / u[i].abs());
             }
         }
-        let v = if sg.rapid { vmax } else { ((sg.feed as f64) / 60.0).min(vmax).max(1e-3) };
-        segs.push(S { len, u, v, a: amax, line: sg.line as usize });
+        let v = if sg.rapid {
+            vmax
+        } else {
+            ((sg.feed as f64) / 60.0).min(vmax).max(1e-3)
+        };
+        segs.push(S {
+            len,
+            u,
+            v,
+            a: amax,
+            line: sg.line as usize,
+        });
     }
     let n = segs.len();
     // maximum speed at the entry of each segment (junction with the previous one)
@@ -395,8 +458,17 @@ pub fn analyze_serial(lines: &[String], rapid: f64, serial: u32) -> Analysis {
     analyze_comp(lines, rapid, serial, None)
 }
 
-fn analyze_comp(lines: &[String], rapid: f64, mut serial: u32, comp: Option<&crate::core::comp::Prepared>) -> Analysis {
-    let mut an = Analysis { min: [f64::MAX; 3], max: [f64::MIN; 3], ..Default::default() };
+fn analyze_comp(
+    lines: &[String],
+    rapid: f64,
+    mut serial: u32,
+    comp: Option<&crate::core::comp::Prepared>,
+) -> Analysis {
+    let mut an = Analysis {
+        min: [f64::MAX; 3],
+        max: [f64::MIN; 3],
+        ..Default::default()
+    };
     let rapid = rapid.max(1.0);
     let mut pos = [0.0f64; 3];
     let (mut inch, mut abs, mut motion, mut feed, mut plane) = (false, true, 0i32, 0.0f64, 17i32);
@@ -429,9 +501,22 @@ fn analyze_comp(lines: &[String], rapid: f64, mut serial: u32, comp: Option<&cra
             // G47: drawn as the strokes sent to the machine (engrave.rs)
             subs.extend(if let Some(v) = drilled {
                 v
-            } else if words(l).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
+            } else if words(l)
+                .iter()
+                .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470)
+            {
                 let u = if inch { 25.4 } else { 1.0 };
-                match crate::engrave::develop(l, &crate::engrave::Ctx { serial, feed: (feed > 0.0).then_some(feed / u), inch, g91: !abs, motion: if motion == 10 { 10 } else { 0 }, z: Some(pos[2] / u) }) {
+                match crate::engrave::develop(
+                    l,
+                    &crate::engrave::Ctx {
+                        serial,
+                        feed: (feed > 0.0).then_some(feed / u),
+                        inch,
+                        g91: !abs,
+                        motion: if motion == 10 { 10 } else { 0 },
+                        z: Some(pos[2] / u),
+                    },
+                ) {
                     Ok(d) => {
                         serial += d.serial as u32;
                         d.lines
@@ -443,105 +528,118 @@ fn analyze_comp(lines: &[String], rapid: f64, mut serial: u32, comp: Option<&cra
             });
         }
         for l in &subs {
-        let l = l.as_str();
-        if !l.is_empty() && !l.starts_with('$') {
-            let mut axis: [Option<f64>; 3] = [None; 3];
-            let mut ijk: [Option<f64>; 3] = [None; 3];
-            let mut rot_w: [Option<f64>; 3] = [None; 3];
-            let (mut r, mut p, mut fw, mut nonmodal, mut g53) = (None, None, None, None, false);
-            for (c, v) in words(l) {
-                match c {
-                    'G' => {
-                        let g = (v * 10.0).round() as i32;
-                        match g {
-                            0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 800 => motion = g,
-                            170 | 180 | 190 => plane = g / 10,
-                            200 => inch = true,
-                            210 => inch = false,
-                            900 => abs = true,
-                            910 => abs = false,
-                            530 => g53 = true,
-                            40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 => nonmodal = Some(g),
-                            _ => {}
-                        }
-                    }
-                    'X' => axis[0] = Some(v),
-                    'Y' => axis[1] = Some(v),
-                    'Z' => axis[2] = Some(v),
-                    // rotary axes: degrees, never scaled by G20 (no 3D rotation in the preview)
-                    'A' | 'B' | 'C' => rot_w[(c as u8 - b'A') as usize] = Some(v),
-                    'I' => ijk[0] = Some(v),
-                    'J' => ijk[1] = Some(v),
-                    'K' => ijk[2] = Some(v),
-                    'R' => r = Some(v),
-                    'P' => p = Some(v),
-                    'F' => fw = Some(v),
-                    'T' => {
-                        let n = v as u32;
-                        if !an.tools.contains(&n) {
-                            an.tools.push(n);
-                        }
-                    }
-                    'M' if (v - 6.0).abs() < 1e-6 => an.has_m6 = true,
-                    _ => {}
-                }
-            }
-            // G10 / G92 / G28...: the A B C words are not a move of the program
-            if nonmodal.is_none() && !g53 && rot_w.iter().any(|r| r.is_some()) {
-                for k in 0..3 {
-                    if let Some(v) = rot_w[k] {
-                        rot_now[k] = Some(if abs { v } else { rot_now[k].unwrap_or(0.0) + v });
-                    }
-                }
-                an.rot_at.push((i, rot_now));
-            }
-            let u = if inch { 25.4 } else { 1.0 };
-            if let Some(f) = fw {
-                feed = f * u;
-            }
-            if nonmodal == Some(40) {
-                t += p.unwrap_or(0.0);
-                an.dwells.push((i, p.unwrap_or(0.0)));
-            } else if nonmodal.is_none() && axis.iter().any(|a| a.is_some()) {
-                if g53 {
-                    an.has_g53 = true;
-                } else {
-                    let mut tgt = pos;
-                    for k in 0..3 {
-                        if let Some(v) = axis[k] {
-                            tgt[k] = if abs { v * u } else { pos[k] + v * u };
-                        }
-                    }
-                    match motion {
-                        0 => {
-                            t += dist(pos, tgt) / rapid * 60.0;
-                            an.push(pos, tgt, true, i, 0.0);
-                        }
-                        10 | 382 | 383 | 384 | 385 => {
-                            if feed > 0.0 {
-                                t += dist(pos, tgt) / feed * 60.0;
-                            }
-                            an.push(pos, tgt, false, i, feed);
-                        }
-                        20 | 30 => {
-                            let pts = arc(pos, tgt, ijk.map(|o| o.map(|v| v * u)), r.map(|v| v * u), motion == 20, plane);
-                            let mut prev = pos;
-                            let mut len = 0.0;
-                            for q in pts {
-                                len += dist(prev, q);
-                                an.push(prev, q, false, i, feed);
-                                prev = q;
-                            }
-                            if feed > 0.0 {
-                                t += len / feed * 60.0;
+            let l = l.as_str();
+            if !l.is_empty() && !l.starts_with('$') {
+                let mut axis: [Option<f64>; 3] = [None; 3];
+                let mut ijk: [Option<f64>; 3] = [None; 3];
+                let mut rot_w: [Option<f64>; 3] = [None; 3];
+                let (mut r, mut p, mut fw, mut nonmodal, mut g53) = (None, None, None, None, false);
+                for (c, v) in words(l) {
+                    match c {
+                        'G' => {
+                            let g = (v * 10.0).round() as i32;
+                            match g {
+                                0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 800 => motion = g,
+                                170 | 180 | 190 => plane = g / 10,
+                                200 => inch = true,
+                                210 => inch = false,
+                                900 => abs = true,
+                                910 => abs = false,
+                                530 => g53 = true,
+                                40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 => {
+                                    nonmodal = Some(g)
+                                }
+                                _ => {}
                             }
                         }
+                        'X' => axis[0] = Some(v),
+                        'Y' => axis[1] = Some(v),
+                        'Z' => axis[2] = Some(v),
+                        // rotary axes: degrees, never scaled by G20 (no 3D rotation in the preview)
+                        'A' | 'B' | 'C' => rot_w[(c as u8 - b'A') as usize] = Some(v),
+                        'I' => ijk[0] = Some(v),
+                        'J' => ijk[1] = Some(v),
+                        'K' => ijk[2] = Some(v),
+                        'R' => r = Some(v),
+                        'P' => p = Some(v),
+                        'F' => fw = Some(v),
+                        'T' => {
+                            let n = v as u32;
+                            if !an.tools.contains(&n) {
+                                an.tools.push(n);
+                            }
+                        }
+                        'M' if (v - 6.0).abs() < 1e-6 => an.has_m6 = true,
                         _ => {}
                     }
-                    pos = tgt;
+                }
+                // G10 / G92 / G28...: the A B C words are not a move of the program
+                if nonmodal.is_none() && !g53 && rot_w.iter().any(|r| r.is_some()) {
+                    for k in 0..3 {
+                        if let Some(v) = rot_w[k] {
+                            rot_now[k] = Some(if abs {
+                                v
+                            } else {
+                                rot_now[k].unwrap_or(0.0) + v
+                            });
+                        }
+                    }
+                    an.rot_at.push((i, rot_now));
+                }
+                let u = if inch { 25.4 } else { 1.0 };
+                if let Some(f) = fw {
+                    feed = f * u;
+                }
+                if nonmodal == Some(40) {
+                    t += p.unwrap_or(0.0);
+                    an.dwells.push((i, p.unwrap_or(0.0)));
+                } else if nonmodal.is_none() && axis.iter().any(|a| a.is_some()) {
+                    if g53 {
+                        an.has_g53 = true;
+                    } else {
+                        let mut tgt = pos;
+                        for k in 0..3 {
+                            if let Some(v) = axis[k] {
+                                tgt[k] = if abs { v * u } else { pos[k] + v * u };
+                            }
+                        }
+                        match motion {
+                            0 => {
+                                t += dist(pos, tgt) / rapid * 60.0;
+                                an.push(pos, tgt, true, i, 0.0);
+                            }
+                            10 | 382 | 383 | 384 | 385 => {
+                                if feed > 0.0 {
+                                    t += dist(pos, tgt) / feed * 60.0;
+                                }
+                                an.push(pos, tgt, false, i, feed);
+                            }
+                            20 | 30 => {
+                                let pts = arc(
+                                    pos,
+                                    tgt,
+                                    ijk.map(|o| o.map(|v| v * u)),
+                                    r.map(|v| v * u),
+                                    motion == 20,
+                                    plane,
+                                );
+                                let mut prev = pos;
+                                let mut len = 0.0;
+                                for q in pts {
+                                    len += dist(prev, q);
+                                    an.push(prev, q, false, i, feed);
+                                    prev = q;
+                                }
+                                if feed > 0.0 {
+                                    t += len / feed * 60.0;
+                                }
+                            }
+                            _ => {}
+                        }
+                        pos = tgt;
+                    }
                 }
             }
-        }
         }
         an.time_end.push(t);
     }
@@ -596,12 +694,18 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
             continue;
         }
         let w = words(l);
-        if w.iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470) {
+        if w.iter()
+            .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470)
+        {
             // G47: a run ends above the end of its last stroke, at the return plane R (#26);
             // P1: the digits of the number change that end a little, still at R
             let get = |k: char| w.iter().find(|(c, _)| *c == k).map(|(_, v)| *v);
             let u = if sc.inch { 25.4 } else { 1.0 };
-            let ctx = crate::engrave::Ctx { inch: sc.inch, feed: Some(1.0), ..Default::default() };
+            let ctx = crate::engrave::Ctx {
+                inch: sc.inch,
+                feed: Some(1.0),
+                ..Default::default()
+            };
             let end = crate::engrave::develop(l, &ctx).ok().and_then(|d| {
                 d.lines.iter().rev().find_map(|x| {
                     let xw = words(x);
@@ -609,7 +713,10 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
                     Some((g('X')?, g('Y')?))
                 })
             });
-            let (ex, ey) = end.unwrap_or((get('X').unwrap_or(sc.pos_mm[0] / u), get('Y').unwrap_or(sc.pos_mm[1] / u)));
+            let (ex, ey) = end.unwrap_or((
+                get('X').unwrap_or(sc.pos_mm[0] / u),
+                get('Y').unwrap_or(sc.pos_mm[1] / u),
+            ));
             sc.pos_mm[0] = ex * u;
             sc.pos_mm[1] = ey * u;
             if let Some(r) = get('R') {
@@ -631,9 +738,8 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
                         900 => sc.abs = true,
                         910 => sc.abs = false,
                         540 | 550 | 560 | 570 | 580 | 590 => sc.wcs = format!("G{}", g / 10),
-                        530 | 40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 | 382 | 383 | 384 | 385 => {
-                            skip_pos = true
-                        }
+                        530 | 40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 | 382
+                        | 383 | 384 | 385 => skip_pos = true,
                         _ => {}
                     }
                 }
@@ -675,7 +781,11 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
                 sc.pos_mm[k] = if sc.abs { v * u } else { sc.pos_mm[k] + v * u };
             }
             if let Some(v) = rot[k] {
-                sc.rot[k] = Some(if sc.abs { v } else { sc.rot[k].unwrap_or(0.0) + v });
+                sc.rot[k] = Some(if sc.abs {
+                    v
+                } else {
+                    sc.rot[k].unwrap_or(0.0) + v
+                });
             }
         }
     }
@@ -703,7 +813,133 @@ pub fn comp_active_at(clean: &[String], n: usize) -> bool {
 /// Start point of line `n` on the path drawn (compensated, mm work coordinates): the
 /// end of the last move before it. None: no move before it.
 pub fn path_start(an: &Analysis, n: usize) -> Option<[f64; 3]> {
-    an.segs.iter().take_while(|s| (s.line as usize) < n).last().map(|s| s.b.map(|v| v as f64))
+    an.segs
+        .iter()
+        .take_while(|s| (s.line as usize) < n)
+        .last()
+        .map(|s| s.b.map(|v| v as f64))
+}
+
+/// FEED HOLD + JOG: the rest of block `n`, from `stop` (mm, program work coordinates,
+/// on the block) to its end, as one line in G21 G90; `dz` is added to the Z sent
+/// (DRY RUN). A line or an arc only: a cycle, a G47, a subprogram, a macro… can't be
+/// cut in the middle (Err = why, to show the operator).
+pub fn hold_rest(clean: &[String], n: usize, stop: [f64; 3], dz: f64) -> Result<String, String> {
+    let l = clean
+        .get(n)
+        .map(|l| l.trim_start_matches('/'))
+        .unwrap_or("");
+    let w = words(l);
+    let mut motion = None;
+    for (c, v) in &w {
+        let g = (v * 10.0).round() as i32;
+        match c {
+            'G' => match g {
+                0 | 10 | 20 | 30 => motion = Some(g / 10),
+                470 => return Err(t!("gravure G47", "G47 engraving")),
+                730 | 760 | 800..=890 => return Err(t!("cycle de perçage", "drilling cycle")),
+                280 | 281 | 300 | 301 | 530 | 920 | 921 | 382..=385 => {
+                    return Err(t!("bloc G{}", "block G{}", v))
+                }
+                _ => {}
+            },
+            'M' if matches!(g, 60 | 970 | 980 | 990) || (1000..=1990).contains(&g) => {
+                return Err(t!("bloc M{}", "block M{}", v))
+            }
+            _ => {}
+        }
+    }
+    // modal motion of the lines before (a cycle stays active until G80 / G0-G3)
+    let motion = match motion {
+        Some(m) => m,
+        None => {
+            let mut m = 0;
+            for p in clean.iter().take(n) {
+                for (c, v) in words(p) {
+                    if c == 'G' {
+                        match (v * 10.0).round() as i32 {
+                            g @ (0 | 10 | 20 | 30) => m = g / 10,
+                            730 | 760 | 810..=890 => m = 81,
+                            800 => m = 80,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            match m {
+                81 => return Err(t!("cycle de perçage", "drilling cycle")),
+                80 => return Err(t!("pas de mouvement (G80)", "no motion (G80)")),
+                m => m,
+            }
+        }
+    };
+    let before = scan_to(clean, n);
+    let sc = scan_to(clean, n + 1);
+    let u = if sc.inch { 25.4 } else { 1.0 };
+    let get = |k: char| w.iter().find(|(c, _)| *c == k).map(|(_, v)| *v);
+    let start = before.pos_mm;
+    let mut end = start;
+    for (k, c) in ['X', 'Y', 'Z'].into_iter().enumerate() {
+        if let Some(v) = get(c) {
+            end[k] = if sc.abs { v * u } else { start[k] + v * u };
+        }
+    }
+    let num = |v: f64| {
+        let s = format!("{v:.4}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    let xyz = format!("X{}Y{}Z{}", num(end[0]), num(end[1]), num(end[2] + dz));
+    let feed = if sc.feed_raw > 0.0 {
+        format!("F{}", num(sc.feed_raw * u))
+    } else {
+        String::new()
+    };
+    match motion {
+        0 => Ok(format!("G21G90G0{xyz}")),
+        1 => Ok(format!("G21G90G1{xyz}{feed}")),
+        _ => {
+            // same center as the programmed arc, I J K from the stop point
+            let (a0, a1) = match sc.plane {
+                18 => (2, 0),
+                19 => (1, 2),
+                _ => (0, 1),
+            };
+            let ijk = [
+                get('I').map(|v| v * u),
+                get('J').map(|v| v * u),
+                get('K').map(|v| v * u),
+            ];
+            let (ci, cj) = match get('R') {
+                Some(r) => {
+                    let r = r * u;
+                    let (x, y) = (end[a0] - start[a0], end[a1] - start[a1]);
+                    let d2 = x * x + y * y;
+                    let h2 = 4.0 * r * r - d2;
+                    if h2 < 0.0 || d2 == 0.0 {
+                        return Err(t!("arc R impossible", "impossible R arc"));
+                    }
+                    let mut h = -h2.sqrt() / d2.sqrt();
+                    if motion == 3 {
+                        h = -h;
+                    }
+                    if r < 0.0 {
+                        h = -h;
+                    }
+                    (0.5 * (x - y * h), 0.5 * (y + x * h))
+                }
+                None => (ijk[a0].unwrap_or(0.0), ijk[a1].unwrap_or(0.0)),
+            };
+            let (cx, cy) = (start[a0] + ci, start[a1] + cj);
+            let letters = ['I', 'J', 'K'];
+            Ok(format!(
+                "G21G90G{motion}{xyz}{}{}{}{}{feed}",
+                letters[a0],
+                num(cx - stop[a0]),
+                letters[a1],
+                num(cy - stop[a1])
+            ))
+        }
+    }
 }
 
 /// Lines to send before resuming: Z clearance, modes, tool,
@@ -720,7 +956,12 @@ pub fn restart_preamble(sc: &Scan, safe_z: f64, h: Option<f64>, clear_mm: f64) -
     v.push(format!("G{}", sc.plane));
     v.push(sc.wcs.clone());
     // rotary axes at the safe Z, still in G21 (degrees, never scaled by G20)
-    let rot: String = sc.rot.iter().zip(['A', 'B', 'C']).filter_map(|(r, c)| r.map(|v| format!("{c}{v:.3}"))).collect();
+    let rot: String = sc
+        .rot
+        .iter()
+        .zip(['A', 'B', 'C'])
+        .filter_map(|(r, c)| r.map(|v| format!("{c}{v:.3}")))
+        .collect();
     if !rot.is_empty() {
         v.push(format!("G90G0{rot}"));
     }
@@ -841,13 +1082,23 @@ pub(crate) fn m_issue(code: i32) -> Option<(Level, String)> {
 
 pub(crate) fn letter_issue(c: char) -> Option<String> {
     match c {
-        'F' | 'G' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'P' | 'R' | 'S' | 'T' | 'X' | 'Y' | 'Z' => None,
+        'F' | 'G' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'P' | 'R' | 'S' | 'T' | 'X' | 'Y' | 'Z' => {
+            None
+        }
         'O' => Some(tr("numéro de programme O non supporté par GRBL : retire-le").into()),
         'H' => Some(tr("mot H non supporté : la longueur d'outil vient de la table TOOL").into()),
-        'D' => Some(tr("mot D (numéro d'outil de la compensation) seulement avec G41 / G42").into()),
+        'D' => {
+            Some(tr("mot D (numéro d'outil de la compensation) seulement avec G41 / G42").into())
+        }
         'Q' => Some(tr("mot Q (débourrage des cycles fixes) non supporté par GRBL").into()),
-        'A' | 'B' | 'C' | 'U' | 'V' | 'W' => Some(t!("axe {c} non supporté (GRBL 3 axes X Y Z)", "axis {c} not supported (GRBL 3 axes X Y Z)")),
-        c => Some(t!("mot {c} non supporté par GRBL", "word {c} not supported by GRBL")),
+        'A' | 'B' | 'C' | 'U' | 'V' | 'W' => Some(t!(
+            "axe {c} non supporté (GRBL 3 axes X Y Z)",
+            "axis {c} not supported (GRBL 3 axes X Y Z)"
+        )),
+        c => Some(t!(
+            "mot {c} non supporté par GRBL",
+            "word {c} not supported by GRBL"
+        )),
     }
 }
 
@@ -865,7 +1116,11 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
     for (n, r) in raw.iter().enumerate() {
         let mut push = |level: Level, msg: String| {
             if !out.iter().any(|i| i.line == n && i.msg == msg) {
-                out.push(Issue { line: n, level, msg });
+                out.push(Issue {
+                    line: n,
+                    level,
+                    msg,
+                });
             }
         };
         let cl = clean_line(r);
@@ -875,7 +1130,11 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
         }
         last_code = Some(n);
         if cl.starts_with('$') {
-            push(Level::Warn, tr("commande système $ dans un programme : GRBL l'accepte seulement au repos").into());
+            push(
+                Level::Warn,
+                tr("commande système $ dans un programme : GRBL l'accepte seulement au repos")
+                    .into(),
+            );
             continue;
         }
         // G47: its text (in parentheses) is not sent, nor checked as G-code
@@ -884,7 +1143,10 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
             push(Level::Error, t!("ligne trop longue ({} caractères sans espaces ni commentaires, maximum {GRBL_LINE_MAX})", "line too long ({} characters without spaces or comments, maximum {GRBL_LINE_MAX})", code.len()));
         }
         if code.contains('#') || code.contains('[') {
-            push(Level::Error, tr("variables et expressions (#, [ ]) non supportées par GRBL").into());
+            push(
+                Level::Error,
+                tr("variables et expressions (#, [ ]) non supportées par GRBL").into(),
+            );
             continue;
         }
         // Letter followed by something other than a number (e.g. "GOTO", "IF")
@@ -892,14 +1154,30 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
         for (i, ch) in b.iter().enumerate() {
             if ch.is_ascii_alphabetic() {
                 let next = b.get(i + 1).copied();
-                if !next.is_some_and(|x| x.is_ascii_digit() || x == b'.' || x == b'-' || x == b'+') {
-                    push(Level::Error, t!("« {} » n'est pas un mot G-code valide", "“{}” is not a valid G-code word", *ch as char));
+                if !next.is_some_and(|x| x.is_ascii_digit() || x == b'.' || x == b'-' || x == b'+')
+                {
+                    push(
+                        Level::Error,
+                        t!(
+                            "« {} » n'est pas un mot G-code valide",
+                            "“{}” is not a valid G-code word",
+                            *ch as char
+                        ),
+                    );
                 }
             }
         }
         // drilling cycle words (R, Q, P, L): handled by the emulation
-        let drill = words(&cl).iter().any(|(c, v)| *c == 'G' && matches!((v * 10.0).round() as i32, 730 | 810 | 820 | 830 | 850 | 860 | 890));
-        let g47 = words(&cl).iter().any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470);
+        let drill = words(&cl).iter().any(|(c, v)| {
+            *c == 'G'
+                && matches!(
+                    (v * 10.0).round() as i32,
+                    730 | 810 | 820 | 830 | 850 | 860 | 890
+                )
+        });
+        let g47 = words(&cl)
+            .iter()
+            .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470);
         // G41 / G42 D: the tool number (core/comp.rs)
         let comp = crate::core::comp::turns_on(&words(&cl));
         for (c, v) in words(&cl) {
@@ -917,7 +1195,10 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
                 'G' => g_issue(code, &cl),
                 'M' => {
                     if code % 10 != 0 {
-                        Some((Level::Error, t!("M{v} non supporté par GRBL", "M{v} not supported by GRBL")))
+                        Some((
+                            Level::Error,
+                            t!("M{v} non supporté par GRBL", "M{v} not supported by GRBL"),
+                        ))
                     } else {
                         if matches!(code / 10, 2 | 30) {
                             has_end = true;
@@ -934,7 +1215,11 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
         }
     }
     if let (Some(n), false) = (last_code, has_end) {
-        out.push(Issue { line: n, level: Level::Warn, msg: tr("pas de M30 ni de M2 : la fin du programme n'est pas marquée").into() });
+        out.push(Issue {
+            line: n,
+            level: Level::Warn,
+            msg: tr("pas de M30 ni de M2 : la fin du programme n'est pas marquée").into(),
+        });
     }
     out
 }
@@ -953,7 +1238,10 @@ mod tests {
     /// G47 (#26): the text in parentheses is kept as is, and is never taken as words.
     #[test]
     fn nettoyage_g47() {
-        assert_eq!(clean_line("g47 p0 (Hello 5%; x) x1 y2 ; fin"), "G47P0(Hello 5%; x)X1Y2");
+        assert_eq!(
+            clean_line("g47 p0 (Hello 5%; x) x1 y2 ; fin"),
+            "G47P0(Hello 5%; x)X1Y2"
+        );
         assert_eq!(clean_line("G1 X1 (cmt)"), "G1X1");
         assert!(!words("G47P0(SN42)X1").iter().any(|(c, _)| *c == 'N'));
         assert_eq!(code_part("G47P1(####)X1"), "G47P1X1");
@@ -962,13 +1250,22 @@ mod tests {
     /// G47 drawn in the preview with the same development as the sending.
     #[test]
     fn apercu_g47() {
-        let p = lines(&["G21G90", "G0X0Y0Z10", "G47P1(##)X10Y0J5R2Z-0.2F300", "G0X50"]);
+        let p = lines(&[
+            "G21G90",
+            "G0X0Y0Z10",
+            "G47P1(##)X10Y0J5R2Z-0.2F300",
+            "G0X50",
+        ]);
         let a = analyze_serial(&p, 3000.0, 7);
         let on = |n: u32| a.segs.iter().filter(|s| s.line == n).collect::<Vec<_>>();
         assert!(on(2).len() > 10, "strokes of 07: {}", on(2).len());
         let zs: Vec<f32> = on(2).iter().flat_map(|s| [s.a[2], s.b[2]]).collect();
-        assert!(zs.iter().all(|z| (*z - 2.0).abs() < 1e-4 || (*z + 0.2).abs() < 1e-4 || (*z - 10.0).abs() < 1e-4));
-        assert!(on(2).iter().any(|s| !s.rapid && (s.a[2] + 0.2).abs() < 1e-4 && s.a[0] >= 10.0));
+        assert!(zs.iter().all(|z| (*z - 2.0).abs() < 1e-4
+            || (*z + 0.2).abs() < 1e-4
+            || (*z - 10.0).abs() < 1e-4));
+        assert!(on(2)
+            .iter()
+            .any(|s| !s.rapid && (s.a[2] + 0.2).abs() < 1e-4 && s.a[0] >= 10.0));
         assert_eq!(a.time_end.len(), 4);
         // another serial number: other strokes
         assert_ne!(analyze_serial(&p, 3000.0, 1).segs.len(), 0);
@@ -976,7 +1273,12 @@ mod tests {
 
     #[test]
     fn verification_g47() {
-        let v = check(&lines(&["G21G90", "G47 P1 (####) X0 Y0 I0 J5 R2 Z-0.2 F300 E100", "G47 P0 (Go 1-2 ; ok) X0 Y9 J5 R2 Z-0.2 F300", "M30"]));
+        let v = check(&lines(&[
+            "G21G90",
+            "G47 P1 (####) X0 Y0 I0 J5 R2 Z-0.2 F300 E100",
+            "G47 P0 (Go 1-2 ; ok) X0 Y9 J5 R2 Z-0.2 F300",
+            "M30",
+        ]));
         assert!(v.iter().all(|i| i.level == Level::Info), "{v:?}");
         assert_eq!(v.len(), 2, "{v:?}");
     }
@@ -987,8 +1289,16 @@ mod tests {
         let p = lines(&["G21G90F500", "G47P0(AB)X10Y5J5R2Z-0.2F300", "G0X50"]);
         let sc = scan_to(&p, 2);
         // a normal run ends above the end of the last stroke, at R (review #5)
-        let end = *crate::engrave::strokes("AB", 10.0, 5.0, 0.0, 5.0).last().unwrap().last().unwrap();
-        assert!((sc.pos_mm[0] - end[0]).abs() < 1e-3 && (sc.pos_mm[1] - end[1]).abs() < 1e-3, "{:?} {end:?}", sc.pos_mm);
+        let end = *crate::engrave::strokes("AB", 10.0, 5.0, 0.0, 5.0)
+            .last()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert!(
+            (sc.pos_mm[0] - end[0]).abs() < 1e-3 && (sc.pos_mm[1] - end[1]).abs() < 1e-3,
+            "{:?} {end:?}",
+            sc.pos_mm
+        );
         assert_eq!(sc.pos_mm[2], 2.0);
         assert_eq!(sc.feed_raw, 500.0);
     }
@@ -1004,10 +1314,18 @@ mod tests {
 
     #[test]
     fn analyse_carre_et_cercle() {
-        let p: Vec<String> = ["G21G90", "G0X0Y0", "G1X10F600", "Y10", "G2X0Y0I-5J-5", "G20", "G0X1"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let p: Vec<String> = [
+            "G21G90",
+            "G0X0Y0",
+            "G1X10F600",
+            "Y10",
+            "G2X0Y0I-5J-5",
+            "G20",
+            "G0X1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let a = analyze(&p, 3000.0);
         assert!(a.has_motion);
         assert!((a.max[0] - 25.4).abs() < 1e-6);
@@ -1017,10 +1335,18 @@ mod tests {
 
     #[test]
     fn reprise() {
-        let p: Vec<String> = ["G20G90G55", "T3M6", "S8000M3", "M8", "G0X1Y2", "G1Z-0.1F20", "X2"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let p: Vec<String> = [
+            "G20G90G55",
+            "T3M6",
+            "S8000M3",
+            "M8",
+            "G0X1Y2",
+            "G1Z-0.1F20",
+            "X2",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let sc = scan_to(&p, 6);
         assert!(sc.inch && sc.flood && sc.spindle == 3 && sc.tool == 3);
         assert_eq!(sc.wcs, "G55");
@@ -1035,11 +1361,20 @@ mod tests {
     /// G92 / G10 words are not moves.
     #[test]
     fn valeurs_rotatives_par_ligne() {
-        let p: Vec<String> = ["G20G90", "G0X1A30", "G92A0", "G91", "A15B5", "G90", "X2", "C-10", "M30"].iter().map(|s| s.to_string()).collect();
+        let p: Vec<String> = [
+            "G20G90", "G0X1A30", "G92A0", "G91", "A15B5", "G90", "X2", "C-10", "M30",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let a = analyze(&p, 3000.0);
         assert_eq!(a.rot_of(0), [None; 3]);
         assert_eq!(a.rot_of(1), [Some(30.0), None, None]);
-        assert_eq!(a.rot_of(2), [Some(30.0), None, None], "G92 A0 is not a move");
+        assert_eq!(
+            a.rot_of(2),
+            [Some(30.0), None, None],
+            "G92 A0 is not a move"
+        );
         assert_eq!(a.rot_of(4), [Some(45.0), Some(5.0), None]);
         assert_eq!(a.rot_of(6), [Some(45.0), Some(5.0), None]);
         assert_eq!(a.rot_of(8), [Some(45.0), Some(5.0), Some(-10.0)]);
@@ -1050,22 +1385,42 @@ mod tests {
     /// even in G20, positioned at the safe Z before the XY approach.
     #[test]
     fn reprise_axe_rotatif() {
-        let p: Vec<String> = ["G20G90G54", "G0X1Y1A30", "G1Z-0.1F20", "G91", "A15C-10", "G90", "X2A90", "M30"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let p: Vec<String> = [
+            "G20G90G54",
+            "G0X1Y1A30",
+            "G1Z-0.1F20",
+            "G91",
+            "A15C-10",
+            "G90",
+            "X2A90",
+            "M30",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let sc = scan_to(&p, 6); // restart at "X2A90": A = 30 + 15, C = -10, B never set
         assert_eq!(sc.rot, [Some(45.0), None, Some(-10.0)]);
         let pre = restart_preamble(&sc, -2.0, None, 5.0);
-        let ia = pre.iter().position(|l| l == "G90G0A45.000C-10.000").expect("rotary line");
+        let ia = pre
+            .iter()
+            .position(|l| l == "G90G0A45.000C-10.000")
+            .expect("rotary line");
         let i20 = pre.iter().position(|l| l == "G20").unwrap();
         let ixy = pre.iter().position(|l| l.starts_with("G0X")).unwrap();
         let iz = pre.iter().position(|l| l.starts_with("G53G0Z")).unwrap();
-        assert!(iz < ia && ia < i20 && ia < ixy, "Z safe, then rotary (in G21), then G20 and XY: {pre:?}");
+        assert!(
+            iz < ia && ia < i20 && ia < ixy,
+            "Z safe, then rotary (in G21), then G20 and XY: {pre:?}"
+        );
         // no rotary word in the program: no rotary line
         let sc = scan_to(&p, 1);
         assert_eq!(sc.rot, [None; 3]);
-        assert!(!restart_preamble(&sc, -2.0, None, 5.0).iter().any(|l| l.contains('A')), "restart before A30: no rotary move");
+        assert!(
+            !restart_preamble(&sc, -2.0, None, 5.0)
+                .iter()
+                .any(|l| l.contains('A')),
+            "restart before A30: no rotary move"
+        );
     }
 
     fn lines(v: &[&str]) -> Vec<String> {
@@ -1092,15 +1447,27 @@ mod tests {
         ]);
         let v = check(&p);
         let at = |n: usize| v.iter().filter(|i| i.line == n).collect::<Vec<_>>();
-        assert!(at(0).iter().any(|i| i.level == Level::Error && i.msg.contains("O")));
+        assert!(at(0)
+            .iter()
+            .any(|i| i.level == Level::Error && i.msg.contains("O")));
         assert!(at(1).is_empty());
         assert!(at(2).iter().all(|i| i.level == Level::Info) && at(2).len() == 1);
         assert!(at(3).iter().any(|i| i.msg.contains("G43 non supporté")));
         assert!(at(3).iter().any(|i| i.msg.contains("mot H")));
         assert!(at(4).iter().any(|i| i.msg.contains("G41")));
-        assert!(at(5).iter().any(|i| i.msg.contains("G81") && i.level == Level::Info), "G81 émulé");
-        assert!(at(6).iter().any(|i| i.msg.contains("G83") && i.level == Level::Info));
-        assert!(!at(6).iter().any(|i| i.msg.contains("mot Q")), "Q fait partie du cycle émulé");
+        assert!(
+            at(5)
+                .iter()
+                .any(|i| i.msg.contains("G81") && i.level == Level::Info),
+            "G81 émulé"
+        );
+        assert!(at(6)
+            .iter()
+            .any(|i| i.msg.contains("G83") && i.level == Level::Info));
+        assert!(
+            !at(6).iter().any(|i| i.msg.contains("mot Q")),
+            "Q fait partie du cycle émulé"
+        );
         assert!(at(7).is_empty(), "G43.1 est supporté");
         assert!(at(8).is_empty(), "block delete accepté");
         assert!(at(9).is_empty());
@@ -1114,29 +1481,49 @@ mod tests {
     fn verification_fin_et_longueur() {
         let long = format!("G1X{}", "1".repeat(90));
         let v = check(&lines(&["G0 X1", &long]));
-        assert!(v.iter().any(|i| i.line == 1 && i.msg.contains("trop longue")));
-        assert!(v.iter().any(|i| i.level == Level::Warn && i.msg.contains("M30")));
+        assert!(v
+            .iter()
+            .any(|i| i.line == 1 && i.msg.contains("trop longue")));
+        assert!(v
+            .iter()
+            .any(|i| i.level == Level::Warn && i.msg.contains("M30")));
         assert!(check(&lines(&["G0X1", "M2"])).is_empty());
-        assert!(check(&lines(&["GOTO 5", "M30"])).iter().any(|i| i.line == 0));
+        assert!(check(&lines(&["GOTO 5", "M30"]))
+            .iter()
+            .any(|i| i.line == 0));
     }
 
     #[test]
     fn temps_avec_acceleration() {
-        let p: Vec<String> = ["G21G90", "G1X100F6000", "X0"].iter().map(|s| s.to_string()).collect();
+        let p: Vec<String> = ["G21G90", "G1X100F6000", "X0"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let simple = analyze(&p, 3000.0).total; // 2 × 100 mm at 6000 mm/min = 2 s
         assert!((simple - 2.0).abs() < 1e-6);
         // acceleration 100 mm/s²: 100 mm/s reached after 50 mm → triangle, reversal at a stop
-        let k = Kin { vmax: [10000.0; 3], accel: [100.0; 3], junction: 0.01 };
+        let k = Kin {
+            vmax: [10000.0; 3],
+            accel: [100.0; 3],
+            junction: 0.01,
+        };
         let an = analyze_kin(&p, 3000.0, Some(k), 0);
         assert!(an.with_accel);
         assert!((an.total - 4.0).abs() < 1e-3, "{}", an.total); // 2 × (2 × 1 s)
         assert_eq!(an.time_end.len(), 3);
         // axis max speed lower than F: limited by $110
-        let k2 = Kin { vmax: [3000.0; 3], accel: [10000.0; 3], junction: 0.01 };
+        let k2 = Kin {
+            vmax: [3000.0; 3],
+            accel: [10000.0; 3],
+            junction: 0.01,
+        };
         let t2 = analyze_kin(&p, 3000.0, Some(k2), 0).total;
         assert!((t2 - 4.0).abs() < 0.05, "{t2}");
         // straight line in 2 segments: no stop at the junction
-        let q: Vec<String> = ["G1X50F6000", "X100"].iter().map(|s| s.to_string()).collect();
+        let q: Vec<String> = ["G1X50F6000", "X100"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let tq = analyze_kin(&q, 3000.0, Some(k), 0).total;
         assert!((tq - 2.0).abs() < 1e-3, "{tq}");
     }
@@ -1146,10 +1533,30 @@ mod tests {
     #[test]
     fn trous_de_percage() {
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let an = analyze(&l(&["G0X10Y10Z5", "Z1", "G1Z-1F100", "G0Z1", "Z0", "G1Z-3", "G0Z5", "X25", "Z1", "G1Z-3", "G0Z5", "G1X30Z-1", "X40"]), 3000.0);
+        let an = analyze(
+            &l(&[
+                "G0X10Y10Z5",
+                "Z1",
+                "G1Z-1F100",
+                "G0Z1",
+                "Z0",
+                "G1Z-3",
+                "G0Z5",
+                "X25",
+                "Z1",
+                "G1Z-3",
+                "G0Z5",
+                "G1X30Z-1",
+                "X40",
+            ]),
+            3000.0,
+        );
         let h = holes(&an.segs);
         assert_eq!(h.len(), 2, "{h:?}");
-        assert_eq!((h[0].x, h[0].y, h[0].top, h[0].bottom, h[0].line), (10.0, 10.0, 1.0, -3.0, 2));
+        assert_eq!(
+            (h[0].x, h[0].y, h[0].top, h[0].bottom, h[0].line),
+            (10.0, 10.0, 1.0, -3.0, 2)
+        );
         assert_eq!((h[1].x, h[1].bottom), (25.0, -3.0));
     }
 
@@ -1157,12 +1564,43 @@ mod tests {
     /// up), not as one rapid to the bottom of the first hole.
     #[test]
     fn cycles_de_percage_dessines() {
-        let l: Vec<String> = ["G90 G21 G54", "G0 X0 Y0 Z5", "G81 R2 Z-10 F100 X10 Y10", "X20", "G80", "G0 Z5", "G83 R2 Z-12 Q3 X40", "G80"].iter().map(|s| s.to_string()).collect();
+        let l: Vec<String> = [
+            "G90 G21 G54",
+            "G0 X0 Y0 Z5",
+            "G81 R2 Z-10 F100 X10 Y10",
+            "X20",
+            "G80",
+            "G0 Z5",
+            "G83 R2 Z-12 Q3 X40",
+            "G80",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let an = analyze(&l, 3000.0);
-        assert!(!an.segs.iter().any(|s| s.rapid && s.b[2] < 0.0 && (s.a[0] != s.b[0] || s.a[1] != s.b[1])), "no rapid across below Z0");
+        assert!(
+            !an.segs
+                .iter()
+                .any(|s| s.rapid && s.b[2] < 0.0 && (s.a[0] != s.b[0] || s.a[1] != s.b[1])),
+            "no rapid across below Z0"
+        );
         let h = holes(&an.segs);
-        assert_eq!(h.iter().map(|h| (h.x, h.y, h.bottom)).collect::<Vec<_>>(), vec![(10.0, 10.0, -10.0), (20.0, 10.0, -10.0), (40.0, 10.0, -12.0)]);
-        assert!(an.segs.iter().filter(|s| !s.rapid && (s.a[0] - 40.0).abs() < 1e-6).count() >= 4, "G83: pecks of 3");
+        assert_eq!(
+            h.iter().map(|h| (h.x, h.y, h.bottom)).collect::<Vec<_>>(),
+            vec![
+                (10.0, 10.0, -10.0),
+                (20.0, 10.0, -10.0),
+                (40.0, 10.0, -12.0)
+            ]
+        );
+        assert!(
+            an.segs
+                .iter()
+                .filter(|s| !s.rapid && (s.a[0] - 40.0).abs() < 1e-6)
+                .count()
+                >= 4,
+            "G83: pecks of 3"
+        );
     }
 
     /// #19: a custom macro is drawn as its lines, one time entry for the call line.
@@ -1170,37 +1608,153 @@ mod tests {
     fn macro_perso_dessinee() {
         use crate::core::usermacro::{insert_global, UserMacro};
         // M177: used by this test only (the macros are global)
-        insert_global(UserMacro { num: 177, title: "essai".into(), body: "G0 X5 Y5\nG1 Z-1 F100 (descente)\n".into() });
-        let l: Vec<String> = ["G0 X0 Y0 Z5", "M177", "G0 Z5"].iter().map(|s| s.to_string()).collect();
+        insert_global(UserMacro {
+            num: 177,
+            title: "essai".into(),
+            body: "G0 X5 Y5\nG1 Z-1 F100 (descente)\n".into(),
+        });
+        let l: Vec<String> = ["G0 X0 Y0 Z5", "M177", "G0 Z5"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let an = analyze(&l, 3000.0);
         assert_eq!(an.time_end.len(), 3);
-        assert!(an.segs.iter().any(|s| !s.rapid && s.line == 1 && s.b == [5.0, 5.0, -1.0]), "the macro moves, on line 2");
+        assert!(
+            an.segs
+                .iter()
+                .any(|s| !s.rapid && s.line == 1 && s.b == [5.0, 5.0, -1.0]),
+            "the macro moves, on line 2"
+        );
     }
 
     /// G41 / G42 drawn as the compensated path (#32), not the program line.
     #[test]
     fn compensation_dessinee() {
-        let p: Vec<String> = ["G0X-10Y-10", "G41D1G1X0Y-5F100", "Y20", "G40G1X-10Y30"].iter().map(|s| s.to_string()).collect();
-        let tools = crate::core::comp::ToolRadii { dia: [(1, 6.0)].into_iter().collect(), current: 1 };
+        let p: Vec<String> = ["G0X-10Y-10", "G41D1G1X0Y-5F100", "Y20", "G40G1X-10Y30"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let tools = crate::core::comp::ToolRadii {
+            dia: [(1, 6.0)].into_iter().collect(),
+            current: 1,
+        };
         let an = analyze_tools(&p, 3000.0, None, 0, Some(&tools));
-        assert!(an.segs.iter().any(|s| s.line == 2 && (s.b[0] + 3.0).abs() < 1e-3 && (s.b[1] - 20.0).abs() < 1e-3), "{:?}", an.segs.iter().map(|s| (s.line, s.b)).collect::<Vec<_>>());
+        assert!(
+            an.segs.iter().any(|s| s.line == 2
+                && (s.b[0] + 3.0).abs() < 1e-3
+                && (s.b[1] - 20.0).abs() < 1e-3),
+            "{:?}",
+            an.segs.iter().map(|s| (s.line, s.b)).collect::<Vec<_>>()
+        );
         let raw = analyze(&p, 3000.0);
         assert!(raw.segs.iter().any(|s| s.line == 2 && s.b[0].abs() < 1e-3));
         // G41 is handled: no error any more
-        assert!(check(&p).iter().all(|i| i.level != Level::Error || !i.msg.contains("G41")), "{:?}", check(&p));
+        assert!(
+            check(&p)
+                .iter()
+                .all(|i| i.level != Level::Error || !i.msg.contains("G41")),
+            "{:?}",
+            check(&p)
+        );
     }
 
     /// #32: a restart inside G41 / G42 starts from the compensated path, not from the
     /// coordinates written in the program.
     #[test]
     fn reprise_en_compensation() {
-        let p: Vec<String> = ["G0X-10Y-10", "G41D1G1X0Y-5F100", "Y20", "X20", "G40G1X30Y30", "G0X0Y0"].iter().map(|s| s.to_string()).collect();
-        assert_eq!((0..6).map(|n| comp_active_at(&p, n)).collect::<Vec<_>>(), vec![false, false, true, true, true, false]);
-        let tools = crate::core::comp::ToolRadii { dia: [(1, 6.0)].into_iter().collect(), current: 1 };
+        let p: Vec<String> = [
+            "G0X-10Y-10",
+            "G41D1G1X0Y-5F100",
+            "Y20",
+            "X20",
+            "G40G1X30Y30",
+            "G0X0Y0",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            (0..6).map(|n| comp_active_at(&p, n)).collect::<Vec<_>>(),
+            vec![false, false, true, true, true, false]
+        );
+        let tools = crate::core::comp::ToolRadii {
+            dia: [(1, 6.0)].into_iter().collect(),
+            current: 1,
+        };
         let an = analyze_tools(&p, 3000.0, None, 0, Some(&tools));
         // line 4 (X20) starts at the end of "Y20" compensated: X-3 Y20, not X0 Y20
         let s = path_start(&an, 3).unwrap();
-        assert!((s[0] + 3.0).abs() < 1e-3 && (s[1] - 20.0).abs() < 1e-3, "{s:?}");
+        assert!(
+            (s[0] + 3.0).abs() < 1e-3 && (s[1] - 20.0).abs() < 1e-3,
+            "{s:?}"
+        );
         assert_eq!(scan_to(&p, 3).pos_mm[0], 0.0, "the program itself says X0");
+    }
+
+    /// FEED HOLD + JOG: rest of the cut block from the stop point.
+    #[test]
+    fn reste_du_bloc_coupe() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        // line, absolute
+        let p = v(&["G21G90G0X0Y0Z1", "G1Z-1F200", "X10Y0", "M30"]);
+        assert_eq!(
+            hold_rest(&p, 2, [4.0, 0.0, -1.0], 0.0).unwrap(),
+            "G21G90G1X10Y0Z-1F200"
+        );
+        // incremental: the end of the block in absolute
+        let p = v(&["G21G90G0X0Y0Z1", "G1Z-1F200", "G91X10Y5", "M30"]);
+        assert_eq!(
+            hold_rest(&p, 2, [4.0, 2.0, -1.0], 0.0).unwrap(),
+            "G21G90G1X10Y5Z-1F200"
+        );
+        // inch: in mm; DRY RUN: Z raised
+        let p = v(&["G20G90G0X0Y0Z0", "G1X1F10", "M30"]);
+        assert_eq!(
+            hold_rest(&p, 1, [10.0, 0.0, 0.0], 5.0).unwrap(),
+            "G21G90G1X25.4Y0Z5F254"
+        );
+        // arc IJ: same center (X10 Y0), I J from the stop point (X10 Y10)
+        let p = v(&["G21G90G0X0Y0Z0", "G2X20Y0I10J0F100", "M30"]);
+        assert_eq!(
+            hold_rest(&p, 1, [10.0, 10.0, 0.0], 0.0).unwrap(),
+            "G21G90G2X20Y0Z0I0J-10F100"
+        );
+        // arc R: same center
+        let p = v(&["G21G90G0X0Y0Z0", "G3X20Y0R10F100", "M30"]);
+        assert_eq!(
+            hold_rest(&p, 1, [10.0, -10.0, 0.0], 0.0).unwrap(),
+            "G21G90G3X20Y0Z0I0J10F100"
+        );
+        // modal arc and modal G0
+        let p = v(&[
+            "G21G90G0X0Y0Z0",
+            "G2X20Y0I10J0F100",
+            "X0Y0I-10J0",
+            "G0X5",
+            "Y5",
+        ]);
+        assert!(hold_rest(&p, 2, [10.0, -10.0, 0.0], 0.0)
+            .unwrap()
+            .starts_with("G21G90G2X0Y0"));
+        assert_eq!(
+            hold_rest(&p, 4, [5.0, 2.0, 0.0], 0.0).unwrap(),
+            "G21G90G0X5Y5Z0"
+        );
+        // refused: cycle (written or modal), G47, macro, subprogram, G28
+        let p = v(&[
+            "G21G90G0X0Y0Z5",
+            "G81X1Y1Z-3R1F100",
+            "X2",
+            "G80",
+            "G47P0(A)X0Y0I1J0R1Z-0.1F100",
+            "M101",
+            "M98P10",
+            "G28",
+            "G0X1",
+        ]);
+        for n in [1, 2, 4, 5, 6, 7] {
+            assert!(hold_rest(&p, n, [0.0; 3], 0.0).is_err(), "line {n}");
+        }
+        assert!(hold_rest(&p, 8, [0.5, 0.0, 5.0], 0.0).is_ok());
     }
 }
