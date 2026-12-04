@@ -924,6 +924,15 @@ fn step_from_overlap(dia: f64, overlap: f64) -> Result<f64, String> {
     Ok(dia * (1.0 - overlap / 100.0))
 }
 
+/// Rectangular rings (RECT POCKET, SPIRAL facing): between two rings the corner gap is
+/// √2 × the step; under 15 % overlap the tool no longer reaches the middle of it.
+fn corner_overlap(overlap: f64) -> Result<(), String> {
+    if overlap < 15.0 {
+        return Err(tr("le recouvrement doit être d'au moins 15 % (sinon il reste de la matière dans les coins)").into());
+    }
+    Ok(())
+}
+
 fn pos(v: f64, what: &str) -> Result<(), String> {
     if v.is_finite() && v > 0.0 {
         Ok(())
@@ -1049,6 +1058,9 @@ pub fn generate_with(
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
+            if pattern == FacePattern::Spiral {
+                corner_overlap(overlap)?;
+            }
             let over = 0.1 * c.tool_dia;
             let (fx, fy) = rect_origin(anchor, x, y, len, wid);
             // tool center: passes from outside to outside, rows from edge to edge
@@ -1122,6 +1134,7 @@ pub fn generate_with(
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
             let step = step_from_overlap(c.tool_dia, overlap)?;
+            corner_overlap(overlap)?;
             let half = len.min(wid) / 2.0;
             if corner_r < 0.0 || corner_r > half + 1e-9 {
                 return Err(t!(
@@ -2324,7 +2337,7 @@ mod tests {
             FacePattern::OneWayX,
             FacePattern::Spiral,
         ] {
-            for (len, wid, ovl) in [(100.0, 60.0, 30.0), (37.0, 23.0, 10.0), (8.0, 50.0, 50.0)] {
+            for (len, wid, ovl) in [(100.0, 60.0, 30.0), (37.0, 23.0, 15.0), (8.0, 50.0, 50.0)] {
                 let t = Template::Face {
                     anchor: Anchor::LowerLeft,
                     x: 0.0,
@@ -3235,8 +3248,8 @@ mod tests {
     /// A pocket that splits into lobes: the lobe that closes first gets its middle too.
     #[test]
     fn poche_en_lobes_sans_reste() {
-        // 40 × 40 and 22 × 22 joined by a neck 8 wide; overlap 30 %: rings every 4.2,
-        // the small lobe ends between the ring at 7.2 and the one at 11.4
+        // 40 × 40 and 22 × 22 joined by a neck 8 wide; overlap 50 %: rings every 3,
+        // the small lobe ends between two rings
         let pts = [
             (0, 0),
             (40, 0),
@@ -3274,7 +3287,7 @@ mod tests {
                 anchor,
                 x,
                 y,
-                overlap: 30.0,
+                overlap: 50.0,
                 tabs,
                 tab_w,
                 tab_h,
@@ -3296,10 +3309,10 @@ mod tests {
         covers(&g, -3.0, &grid, 3.0).unwrap();
     }
 
-    /// Pocket of an import: under 30 % overlap the sharp corners keep material between
-    /// two rings, so it is refused (the user chose a minimum over a smaller step at corners).
+    /// Pocket of an import: under 50 % overlap a ring that ends on one side only (around
+    /// an island) leaves a thin wall standing, so it is refused (passe VPS 2026-12-04).
     #[test]
-    fn poche_import_recouvrement_min_30() {
+    fn poche_import_recouvrement_min_50() {
         let mut d = imp(&dxf(Some(4), &square(0.0, 0.0, 50.0)));
         d.roles = vec![Role::Pocket];
         let with = |o: f64| match import_tpl() {
@@ -3330,9 +3343,79 @@ mod tests {
             },
             _ => unreachable!(),
         };
-        let e = generate_with(&with(29.0), &common(), Some(&d)).unwrap_err();
-        assert!(e.contains("30"), "{e}");
-        assert!(generate_with(&with(30.0), &common(), Some(&d)).is_ok());
+        let e = generate_with(&with(49.0), &common(), Some(&d)).unwrap_err();
+        assert!(e.contains("50"), "{e}");
+        assert!(generate_with(&with(50.0), &common(), Some(&d)).is_ok());
+    }
+
+    /// Passe VPS 2026-12-04: a closed contour that crosses itself (bow tie) had an open
+    /// offset, and each pass joined its end to its start at depth, across the part.
+    /// Refused as OUTSIDE / INSIDE / POCKET; ON LINE still follows the line.
+    #[test]
+    fn contour_qui_se_croise_refuse() {
+        let bow = "0\nLWPOLYLINE\n8\n0\n90\n4\n70\n1\n10\n0\n20\n0\n10\n40\n20\n30\n10\n40\n20\n0\n10\n0\n20\n30\n";
+        let mut d = imp(&dxf(Some(4), bow));
+        for role in [Role::Outside, Role::Inside, Role::Pocket] {
+            d.roles = vec![role];
+            let e = generate_with(&import_tpl(), &common(), Some(&d)).unwrap_err();
+            assert!(
+                e.contains("contour 1") && (e.contains("croise") || e.contains("crosses")),
+                "{role:?}: {e}"
+            );
+        }
+        d.roles = vec![Role::OnLine];
+        assert!(generate_with(&import_tpl(), &common(), Some(&d)).is_ok());
+    }
+
+    /// Passe VPS 2026-12-04: two parts closer than the tool Ø are cut into each other:
+    /// warned, the program is still made.
+    #[test]
+    fn pieces_trop_proches_avertissement() {
+        let near = |gap: f64| {
+            let d = imp(&dxf(
+                Some(4),
+                &[square(0.0, 0.0, 20.0), square(20.0 + gap, 0.0, 20.0)].concat(),
+            ));
+            gen_imp(&import_tpl(), &common(), &d)
+                .warnings
+                .iter()
+                .any(|w| w.contains("contours 1 et 2") || w.contains("contours 1 and 2"))
+        };
+        assert!(near(4.0), "4 mm apart, tool Ø 6");
+        assert!(!near(7.0), "7 mm apart");
+    }
+
+    /// Passe VPS 2026-12-04: rectangular rings leave material in the corners under 15 %
+    /// overlap (RECT POCKET, SPIRAL facing): refused. The zigzag facing keeps 5 %.
+    #[test]
+    fn recouvrement_min_15_coins() {
+        let pocket = |o: f64| Template::RectPocket {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 50.0,
+            wid: 30.0,
+            corner_r: 0.0,
+            overlap: o,
+        };
+        let face = |o: f64, pattern| Template::Face {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 100.0,
+            wid: 60.0,
+            overlap: o,
+            pattern,
+        };
+        assert!(generate(&pocket(14.0), &common())
+            .unwrap_err()
+            .contains("15"));
+        assert!(generate(&pocket(15.0), &common()).is_ok());
+        assert!(generate(&face(10.0, FacePattern::Spiral), &common())
+            .unwrap_err()
+            .contains("15"));
+        assert!(generate(&face(15.0, FacePattern::Spiral), &common()).is_ok());
+        assert!(generate(&face(5.0, FacePattern::ZigzagX), &common()).is_ok());
     }
 
     /// A contour that leaves no toolpath is an error naming it, whatever its role.

@@ -570,9 +570,26 @@ pub(super) fn body(
     if has(Role::OnLine) {
         pos(on_line_depth, tr("la profondeur ON LINE"))?;
     }
-    // under 30 % the sharp corners keep material between two rings
-    if has(Role::Pocket) && overlap < 30.0 {
-        return Err(t!("POCKET : le recouvrement doit être d'au moins 30 % (sinon il reste de la matière dans les coins)", "POCKET: the overlap must be at least 30 % (otherwise material is left in the corners)"));
+    // under 50 % a ring that ends on one side only (around an island, in a lobe) can
+    // leave a thin wall standing; at 50 % the step is at most the tool radius and every
+    // point of the pocket is within reach of a ring
+    if has(Role::Pocket) && overlap < 50.0 {
+        return Err(t!("POCKET : le recouvrement doit être d'au moins 50 % (sinon une fine paroi peut rester debout)", "POCKET: the overlap must be at least 50 % (otherwise a thin wall can be left standing)"));
+    }
+    // a closed contour that crosses itself has no inside: its offset comes back open
+    // and each pass would join its end to its start at depth, across the part
+    for (i, p) in cs.iter().enumerate() {
+        if active(i)
+            && p.is_closed()
+            && matches!(role(i), Role::Outside | Role::Inside | Role::Pocket)
+            && p.scan_for_self_intersect()
+        {
+            return Err(t!(
+                "contour {} : il se croise lui-même, à corriger dans le dessin (ou ON LINE / IGNORE)",
+                "contour {}: it crosses itself, fix the drawing (or ON LINE / IGNORE)",
+                i + 1
+            ));
+        }
     }
     let step = if has(Role::Pocket) {
         step_from_overlap(c.tool_dia, overlap)?
@@ -603,6 +620,48 @@ pub(super) fn body(
                     i + 1,
                     j + 1
                 ));
+            }
+        }
+    }
+    // two parts closer than the tool: cutting around one bites into the other
+    let outs: Vec<usize> = closed
+        .iter()
+        .copied()
+        .filter(|&i| active(i) && role(i) == Role::Outside)
+        .collect();
+    let grown: Vec<(usize, Polyline<f64>)> = outs
+        .iter()
+        .flat_map(|&i| {
+            offset(&cs[i], r, true, true)
+                .into_iter()
+                .map(move |q| (i, q))
+        })
+        .collect();
+    for (a, (i, qa)) in grown.iter().enumerate() {
+        for (j, qb) in &grown[a + 1..] {
+            if i == j || inside(&cs[*i], &cs[*j]) || inside(&cs[*j], &cs[*i]) {
+                continue;
+            }
+            let (Some(ea), Some(eb)) = (qa.extents(), qb.extents()) else {
+                continue;
+            };
+            if ea.max_x < eb.min_x
+                || eb.max_x < ea.min_x
+                || ea.max_y < eb.min_y
+                || eb.max_y < ea.min_y
+            {
+                continue;
+            }
+            if qa.contains(qb) != cavalier_contours::polyline::PlineContainsResult::Disjoint {
+                let msg = t!(
+                    "contours {} et {} à moins d'un Ø d'outil l'un de l'autre : l'outil entame l'autre pièce",
+                    "contours {} and {} closer than the tool Ø: the tool cuts into the other part",
+                    i.min(j) + 1,
+                    i.max(j) + 1
+                );
+                if !warn.contains(&msg) {
+                    warn.push(msg);
+                }
             }
         }
     }
@@ -667,7 +726,7 @@ pub(super) fn body(
         match role(i) {
             Role::Outside => {
                 let qs = offset(p, r, true, !c.climb);
-                if qs.is_empty() {
+                if qs.is_empty() || qs.iter().any(|q| !q.is_closed()) {
                     return Err(no_path());
                 }
                 for q in qs {
@@ -683,6 +742,9 @@ pub(super) fn body(
                 let qs = offset(p, r, false, c.climb);
                 if qs.is_empty() {
                     return Err(too_big());
+                }
+                if qs.iter().any(|q| !q.is_closed()) {
+                    return Err(no_path());
                 }
                 if qs.len() > 1 {
                     warn.push(t!(

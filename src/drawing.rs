@@ -179,6 +179,9 @@ impl Imported {
     }
 }
 
+/// Coordinates further than this from the origin (1 km) mean a broken file.
+const LIMIT_MM: f64 = 1e6;
+
 /// Chaining and closing tolerance: 0.01 mm, in file units.
 fn tolerance(unit: Option<Unit>) -> f64 {
     0.01 / unit.unwrap_or(Unit::Mm).mm()
@@ -198,10 +201,12 @@ pub fn load(name: &str, bytes: &[u8]) -> Result<Drawing, String> {
             "{name}: a .dxf or .svg file is needed"
         ));
     };
+    // beyond 1 km the file is broken (and the curve fitting would never end)
+    let far = LIMIT_MM / d.unit.unwrap_or(Unit::Mm).mm();
     if d.contours
         .iter()
         .flat_map(|p| p.iter_vertexes())
-        .any(|v| !(v.x.is_finite() && v.y.is_finite() && v.bulge.is_finite()))
+        .any(|v| !(v.x.abs() <= far && v.y.abs() <= far && v.bulge.is_finite()))
     {
         return Err(t!(
             "{name} : coordonnées invalides dans le fichier",
@@ -578,7 +583,9 @@ fn load_svg(bytes: &[u8]) -> Result<Drawing, String> {
         ..Default::default()
     };
     let mut texts = 0;
-    svg_group(tree.root(), &mut d.contours, &mut texts);
+    if !svg_group(tree.root(), &mut d.contours, &mut texts) {
+        return Err(tr("coordonnées invalides dans le fichier").into());
+    }
     if texts > 0 {
         d.notes.push(t!(
             "{texts} texte(s) ignoré(s) : les changer en chemins avant l'export",
@@ -588,8 +595,9 @@ fn load_svg(bytes: &[u8]) -> Result<Drawing, String> {
     Ok(d)
 }
 
-/// Paths of an SVG group (and its sub-groups), in mm, Y up.
-fn svg_group(g: &usvg::Group, out: &mut Vec<Polyline<f64>>, texts: &mut usize) {
+/// Paths of an SVG group (and its sub-groups), in mm, Y up. False: a point is not a
+/// number or is further than 1 km (broken file), checked before any curve is fitted.
+fn svg_group(g: &usvg::Group, out: &mut Vec<Polyline<f64>>, texts: &mut usize) -> bool {
     use usvg::tiny_skia_path::PathSegment as S;
     // px at 96 per inch
     let k = 25.4 / 96.0;
@@ -597,7 +605,9 @@ fn svg_group(g: &usvg::Group, out: &mut Vec<Polyline<f64>>, texts: &mut usize) {
     for n in g.children() {
         let p = match n {
             usvg::Node::Group(g) => {
-                svg_group(g, out, texts);
+                if !svg_group(g, out, texts) {
+                    return false;
+                }
                 continue;
             }
             usvg::Node::Text(_) => {
@@ -611,6 +621,13 @@ fn svg_group(g: &usvg::Group, out: &mut Vec<Polyline<f64>>, texts: &mut usize) {
             continue;
         };
         let mm = |q: usvg::tiny_skia_path::Point| (q.x as f64 * k, -(q.y as f64) * k);
+        if data
+            .points()
+            .iter()
+            .any(|q| !(mm(*q).0.abs() <= LIMIT_MM && mm(*q).1.abs() <= LIMIT_MM))
+        {
+            return false;
+        }
         let mut cur: Vec<(P, f64)> = Vec::new();
         let (mut at, mut start): (P, P) = ((0.0, 0.0), (0.0, 0.0));
         let flush =
@@ -674,6 +691,7 @@ fn svg_group(g: &usvg::Group, out: &mut Vec<Polyline<f64>>, texts: &mut usize) {
         }
         flush(&mut cur, at, false, out);
     }
+    true
 }
 
 #[cfg(test)]
@@ -958,6 +976,18 @@ pub(crate) mod tests {
         ]
         .concat();
         assert!(load("a.dxf", &dxf(Some(4), &e)).is_err());
+    }
+
+    /// Passe VPS 2026-12-04: a broken SVG with a point 10^29 mm away was refused only
+    /// after fitting its curves, which never ended (memory full). Refused at once now.
+    #[test]
+    fn coordonnees_hors_limites() {
+        let s = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path d="M56.5587e28.6775 C88 33 32 23 14 86 Q61 24 38 80" fill="none" stroke="black"/></svg>"#;
+        assert!(load("a.svg", s.as_bytes()).is_err());
+        let e = [line(0.0, 0.0, 10.0, 0.0), line(0.0, 0.0, 2e9, 0.0)].concat();
+        assert!(load("a.dxf", &dxf(Some(4), &e)).is_err());
+        // 900 m is still a drawing
+        assert!(load("a.dxf", &dxf(Some(6), &line(0.0, 0.0, 0.9, 0.0))).is_ok());
     }
 
     #[test]

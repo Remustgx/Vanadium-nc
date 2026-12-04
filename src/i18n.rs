@@ -550,6 +550,8 @@ const TABLE: &[(&str, &str)] = &[
     ("le diamètre d'outil", "the tool diameter"),
     ("le diamètre du cercle", "the circle diameter"),
     ("le recouvrement doit être entre 5 % et 90 %", "the overlap must be between 5 % and 90 %"),
+    ("coordonnées invalides dans le fichier", "invalid coordinates in the file"),
+    ("le recouvrement doit être d'au moins 15 % (sinon il reste de la matière dans les coins)", "the overlap must be at least 15 % (otherwise material is left in the corners)"),
     ("les points A et B sont identiques", "points A and B are the same"),
     ("mesure X manquante", "X measurement missing"),
     ("mesure X+ manquante", "X+ measurement missing"),

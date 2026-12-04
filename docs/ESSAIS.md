@@ -107,7 +107,7 @@ Avec un dessin simple (plaque avec 2 trous et une poche), d'abord à vide :
 - [ ] Les rôles proposés sont justes (plaque = OUTSIDE, trous = INSIDE, poche = POCKET) ; on peut les changer contour par contour. *Roles right and editable.*
 - [ ] Dans une chute, **mesurer** : la plaque a la bonne taille (le décalage est **à l'extérieur**), les trous ont le bon diamètre (décalage **à l'intérieur**). *Measure: offsets on the right side.*
 - [ ] Les trous et la poche sont faits **avant** le contour extérieur ; une pièce dessinée dans un trou est coupée **avant** ce trou. *Insides first.*
-- [ ] Une poche avec un îlot : l'îlot reste, la poche est propre (pas de reste dans les coins à 30 % de recouvrement ou plus). Sous 30 % : refusé avec un message. *Island kept, clean pocket, under 30 % refused.*
+- [ ] Une poche avec un îlot : l'îlot reste, la poche est propre (pas de reste à 50 % de recouvrement ou plus). Sous 50 % : refusé avec un message. *Island kept, clean pocket, under 50 % refused.*
 - [ ] **Attaches** en TRAPEZOID puis en RECT : elles tiennent la pièce, à la bonne hauteur, et se cassent proprement. *Tabs hold the part.*
 - [ ] Traits ouverts (ON LINE) : case cochée → gravés à leur petite profondeur ; décochée → pas faits. *Open lines optional, own depth.*
 - [ ] Un arc du DXF sort en **G2/G3** dans le programme (pas en petits segments). *Arcs as G2/G3.*
@@ -186,6 +186,14 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 
 - [ ] Programme avec des lignes après `M30` (ex. un deuxième programme collé dessous) : PROGRAM CHECK avertit « N ligne(s) après le M30 … ignorées » ; à l'usinage, la machine s'arrête au M30 et rien de ce qui suit ne bouge. *Nothing after M30 / M2 is sent.*
 - [ ] Ligne `G1 X10 Y` ou `G1 Y1.2.3` : PROGRAM CHECK la marque en erreur et CYCLE START est bloqué, aussi dans un bloc G41/G42 et dans un cycle de perçage. *A word without a readable value is refused.*
+
+## 23. VPS et import DXF/SVG : passe de vérification / *VPS and import check*
+
+- [ ] IMPORT d'un DXF avec un contour qui se croise lui-même (un « 8 » ou un nœud papillon fermé) en OUTSIDE, INSIDE ou POCKET : refusé, le contour est nommé. En ON LINE : accepté, l'outil suit le trait. *A self-crossing contour is refused.*
+- [ ] IMPORT de deux pièces OUTSIDE séparées de moins que le Ø de l'outil : la note « à moins d'un Ø d'outil » s'affiche ; le programme est quand même créé. *Parts too close: warned.*
+- [ ] POCKET d'un IMPORT avec un îlot à 40 % : refusé (« au moins 50 % ») ; à 50 % : la poche est propre, aucune paroi fine ne reste autour de l'îlot. *Pocket under 50 % refused.*
+- [ ] POCHE RECTANGULAIRE à 10 % et SURFAÇAGE SPIRALE à 10 % : refusés (« au moins 15 % ») ; à 15 % : les coins sont propres. Le surfaçage en zigzag accepte encore 5 %. *Rect pocket and spiral under 15 % refused.*
+- [ ] Ouvrir un SVG ou un DXF abîmé (coordonnée immense) : message « coordonnées invalides », le logiciel ne gèle pas. *Broken file refused at once.*
 
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
