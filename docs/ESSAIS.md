@@ -155,6 +155,14 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] TOOL : colonnes **Usure Ø** et **Usure long.** Un contour en `G41 D1` : la simulation montre le parcours décalé ; à vide, mesurer le décalage. Changer l'usure Ø : le décalage suit. *Offset path, wear.*
 - [ ] RESTART au milieu du contour compensé : l'approche va sur le parcours décalé (pas sur la cote du programme). *Restart inside G41/G42.*
 
+## 18. Lot 0.1.10 : ZERO RET, VPS, simulation / *ZERO RET lamp, VPS, simulation*
+
+- [ ] CONNECT sur la vraie carte : **pas de fenêtre POWER UP** ; le bouton **ZERO RET** clignote à côté du logo. Le toucher : `$H`, il reste allumé pendant le homing puis disparaît. *Flashing ZERO RET, touch = $H.*
+- [ ] Provoquer une alarme qui fait perdre la position (ex. fin de course) puis RESET : ZERO RET clignote de nouveau. Avec `$22=0` en alarme : le bouton devient **UNLOCK** (`$X`). SETTING › OFF : plus de bouton. *After an alarm; UNLOCK; setting off.*
+- [ ] MEMORY › GRAPHICS d'un programme avec G81/G83 : les descentes de perçage sont un **trait vertical**, plus de cylindres. *Drill plunges as one line.*
+- [ ] VPS › TOOLPATHS : la colonne des paramètres a la largeur des champs, la barre de défilement est collée ; à droite, **SCHÉMA / APERÇU** dans une seule grande case. *One big box SKETCH / PREVIEW.*
+- [ ] VPS › PARAMÈTRES COMMUNS : toucher un nom avec **(?)** montre son dessin et son explication ; SCHÉMA ou APERÇU revient. Vérifier le dessin CLIMB / CONVENTIONAL. *Parameter help in pictures.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

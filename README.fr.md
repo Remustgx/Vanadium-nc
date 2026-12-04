@@ -12,9 +12,6 @@
 <details>
 <summary><b>Captures en grand</b> (toutes les pages, dans l'ordre des touches de mode)</summary>
 
-**POWER UP (homing)**
-![POWER UP (homing)](docs/screenshots/01-powerup.png)
-
 **EDIT**
 ![EDIT](docs/screenshots/02-edit.png)
 
@@ -72,7 +69,7 @@ Toutes les versions : [Releases](https://github.com/Remustgx/Vanadium-nc/release
 ### 🧪 Teste ta carte et dis-nous si ça fonctionne !
 VANADIUM NC parle à beaucoup de cartes (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32, FluidNC), mais une seule machine réelle l'a essayé pour l'instant. **Ton essai aide tout le monde** : même un simple « ça marche » est précieux. Liste des essais à faire : [docs/ESSAIS.md](docs/ESSAIS.md).
 
-1. Branche ta carte, fais CONNECT puis POWER UP (homing), essaie le jog et un petit programme **à vide** (outil levé, sans pièce).
+1. Branche ta carte, fais CONNECT puis ZERO RET (homing, le bouton qui clignote à côté du logo), essaie le jog et un petit programme **à vide** (outil levé, sans pièce).
 2. Dis-nous le résultat : **[✍️ envoyer un rapport de carte](https://github.com/Remustgx/Vanadium-nc/issues/new?title=%5BCarte%5D%20&body=%2A%2ACarte%2A%2A%20%28ex.%20Arduino%20Mega%202560%2C%20BTT%20SKR%2C%20ESP32%E2%80%A6%29%20%3A%0A%0A%2A%2AFirmware%20et%20version%2A%2A%20%28ligne%20%C2%AB%20%5BContr%C3%B4leur%20%3A%20%E2%80%A6%5D%20%C2%BB%20de%20la%20console%20au%20branchement%29%20%3A%0A%0A%2A%2AMachine%2A%2A%20%28ex.%20MPCNC%2C%203018%2C%20fraiseuse%20maison%29%20et%20nombre%20d%27axes%20%3A%0A%0A%2A%2ASyst%C3%A8me%2A%2A%20%28Windows%2C%20Ubuntu%2C%20Raspberry%20Pi%2C%20macOS%29%20%3A%0A%0A%2A%2ACe%20qui%20a%20%C3%A9t%C3%A9%20essay%C3%A9%2A%2A%20%28cocher%29%20%3A%0A-%20%5B%20%5D%20Connexion%20et%20POWER%20UP%20%28homing%29%0A-%20%5B%20%5D%20Jog%20%28pav%C3%A9%2C%20manivelle%29%0A-%20%5B%20%5D%20Programme%20dans%20MEMORY%20jusqu%27au%20M30%0A-%20%5B%20%5D%20Palpage%0A-%20%5B%20%5D%20Changement%20d%27outil%20%28M6%29%0A-%20%5B%20%5D%20Axes%20A%20/%20B%20/%20C%0A%0A%2A%2AR%C3%A9sultat%2A%2A%20%3A%20%E2%9C%85%20tout%20fonctionne%20/%20%E2%9A%A0%EF%B8%8F%20fonctionne%20avec%20des%20remarques%20/%20%E2%9D%8C%20ne%20fonctionne%20pas%0A%0A%2A%2ARemarques%2A%2A%20%3A%0A)** (formulaire prérempli), ou dans l'appli **🐞 REPORT → REQUEST** (la version, le firmware et le système sont ajoutés tout seuls).
 3. Ça ne marche pas ? **🐞 REPORT → BUG**, avec les 40 dernières lignes de la console.
 
@@ -88,7 +85,7 @@ Chaque rapport « ça fonctionne » ajoute une ligne à ce tableau.
 **En bref**
 - GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32 et FluidNC (USB, réseau, simulateurs intégrés), cartes détectées et nommées automatiquement.
 - Vérification du programme selon ce que le contrôleur sait faire ; cycles de perçage G73/G81–G89 émulés sur GRBL 1.1.
-- Fenêtre POWER UP (homing), page JOG avec positions OPERATOR / WORK / MACHINE, manivelle et GO TO aux coins.
+- Bouton ZERO RET qui clignote à côté du logo tant que le homing est requis, page JOG avec positions OPERATOR / WORK / MACHINE, manivelle et GO TO aux coins.
 - VPS : cycles de palpage et gabarits de parcours (poches, contours, surfaçage, perçage) avec schéma et aperçu 3D.
 - Table d'outils, macros M6, palpage et réchauffement machine, calibration pas/mm et équerrage, raccourcis modifiables.
 - Fenêtre REPORT : bugs et demandes de fonction envoyés directement sur GitHub avec captures.
@@ -116,7 +113,7 @@ sudo usermod -aG dialout $USER               # accès au port série (se reconne
 cargo run --release
 ./install-desktop.sh                         # icône et nom « VANADIUM NC » dans le menu et le dock d'Ubuntu
 ```
-Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, la fenêtre **POWER UP — ZERO RETURN** (par-dessus l'interface assombrie, impossible à toucher tant qu'elle est ouverte) demande le retour machine (**HOME ALL**, `$H`) avant tout mouvement ; sans fins de course (`$22=0`), **UNLOCK ($X)** permet de continuer. La liste des ports ne montre que les cartes branchées en USB, avec leur nom (« Arduino Mega – GRBL · ttyACM0 », « CH340 – GRBL ? · ttyUSB0 »…), mise à jour toutes les 2 s ; une carte seule est choisie d'office (CONNECT reste à faire à la main). **MORE…** montre aussi le réseau et les simulateurs (toujours montrés s'il n'y a aucune carte). Pour essayer sans machine, choisis **SIMULATION** dans MORE…, puis **CONNECT**. Carte grblHAL réseau : port **NETWORK (TCP)** et son adresse (ex. `192.168.5.1:23`). Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
+Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, un bouton **ZERO RET** clignote à côté du logo tant que le retour machine est requis (à la connexion, ou après une alarme qui fait perdre la position) : le toucher fait le homing (`$H`) ; il reste allumé pendant le homing et disparaît ensuite. Sans fins de course (`$22=0`) et en alarme, il devient **UNLOCK** (`$X`). SETTING l'allume ou l'éteint. La liste des ports ne montre que les cartes branchées en USB, avec leur nom (« Arduino Mega – GRBL · ttyACM0 », « CH340 – GRBL ? · ttyUSB0 »…), mise à jour toutes les 2 s ; une carte seule est choisie d'office (CONNECT reste à faire à la main). **MORE…** montre aussi le réseau et les simulateurs (toujours montrés s'il n'y a aucune carte). Pour essayer sans machine, choisis **SIMULATION** dans MORE…, puis **CONNECT**. Carte grblHAL réseau : port **NETWORK (TCP)** et son adresse (ex. `192.168.5.1:23`). Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
 
 ## Structure
 ```
