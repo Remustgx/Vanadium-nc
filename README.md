@@ -86,6 +86,7 @@ Each "it works" report adds a row to this table.
 - GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32 and FluidNC (USB, network, built-in simulators), boards detected and named automatically.
 - Program check against what the controller can run; drilling cycles G73/G81–G89 emulated on GRBL 1.1.
 - Flashing ZERO RET button next to the logo while homing is needed, JOG page with OPERATOR / WORK / MACHINE positions, handwheel and GO TO corners.
+- Built-in **HELP** (top bar): the sheet of the G / M code under the cursor in EDIT and MEMORY, the help of each screen, alarms and errors (« ? HELP » in the history), search, drawn examples with COPY TO MDI. French and English.
 - VPS: probing cycles and toolpath templates (pockets, contours, facing, drilling) with sketch and 3D preview.
 - Tool table, M6, probing and machine warm-up macros, steps/mm and squaring calibration, editable shortcuts.
 - REPORT window: bugs and feature requests sent straight to GitHub with screenshots.

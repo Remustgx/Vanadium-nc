@@ -86,6 +86,7 @@ Chaque rapport « ça fonctionne » ajoute une ligne à ce tableau.
 - GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32 et FluidNC (USB, réseau, simulateurs intégrés), cartes détectées et nommées automatiquement.
 - Vérification du programme selon ce que le contrôleur sait faire ; cycles de perçage G73/G81–G89 émulés sur GRBL 1.1.
 - Bouton ZERO RET qui clignote à côté du logo tant que le homing est requis, page JOG avec positions OPERATOR / WORK / MACHINE, manivelle et GO TO aux coins.
+- **HELP** intégré (barre du haut) : la fiche du code G / M sous le curseur dans EDIT et MEMORY, l'aide de chaque écran, les alarmes et erreurs (« ? AIDE » dans l'historique), recherche, exemples dessinés avec COPIER EN MDI. En français et en anglais.
 - VPS : cycles de palpage et gabarits de parcours (poches, contours, surfaçage, perçage) avec schéma et aperçu 3D.
 - Table d'outils, macros M6, palpage et réchauffement machine, calibration pas/mm et équerrage, raccourcis modifiables.
 - Fenêtre REPORT : bugs et demandes de fonction envoyés directement sur GitHub avec captures.

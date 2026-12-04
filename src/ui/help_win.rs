@@ -453,14 +453,7 @@ impl App {
                             App::view_buttons(ui, &mut app.help.gfx, vec2(58.0, 34.0));
                         });
                         let w = ui.available_width().min(420.0);
-                        vps_page::preview(
-                            ui,
-                            vec2(w, 250.0),
-                            Some(&an),
-                            &mut app.help.gfx,
-                            None,
-                            1.5,
-                        );
+                        vps_page::preview(ui, vec2(w, 250.0), Some(&an), &mut app.help.gfx, None);
                     });
                 };
                 if wide {

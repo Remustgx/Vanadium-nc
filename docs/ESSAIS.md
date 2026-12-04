@@ -163,6 +163,13 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] VPS › TOOLPATHS : la colonne des paramètres a la largeur des champs, la barre de défilement est collée ; à droite, **SCHÉMA / APERÇU** dans une seule grande case. *One big box SKETCH / PREVIEW.*
 - [ ] VPS › PARAMÈTRES COMMUNS : toucher un nom avec **(?)** montre son dessin et son explication ; SCHÉMA ou APERÇU revient. Vérifier le dessin CLIMB / CONVENTIONAL. *Parameter help in pictures.*
 
+## 19. HELP (#11) et contours groupés (#60) — 0.1.11 / *Built-in help, grouped contours*
+
+- [ ] Bouton **HELP** (barre du haut) dans EDIT ou MEMORY, curseur sur une ligne `G81` : la fiche G81 s'ouvre ; ligne avec plusieurs codes : choix du code. Sur JOG, OFFSET, TOOL : l'aide de l'écran. *Help of the code under the cursor, or of the screen.*
+- [ ] INDEX, RETOUR, recherche (« 83 », « débourrage ») ; exemple dessiné, **COPIER EN MDI** met l'exemple dans MDI sans le lancer. *Index, search, copy to MDI.*
+- [ ] Historique › une alarme › **? AIDE** : la fiche des alarmes à la bonne ligne. Langue anglaise : fiches en anglais. *Alarm help, English sheets.*
+- [ ] VPS › IMPORT d'un DXF : PARAMÈTRES COMMUNS au-dessus de CONTOURS ; groupes OUTSIDE / INSIDE… repliés ; « Tout le groupe : » et « Attaches de tous » + TOUS ; un contour se change encore seul. *Grouped contours.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*
