@@ -30,6 +30,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use web_time::Instant;
 
+mod help_win;
 mod listprog;
 mod vps_page;
 
@@ -1992,6 +1993,8 @@ pub struct App {
     prog: Option<Prog>,
     edit: Editor,
     lp: listprog::ListProg,
+    /// HELP window (#11).
+    help: help_win::HelpWin,
     streaming: bool,
     paused: bool,
     sent: usize,
@@ -2222,6 +2225,7 @@ impl App {
             prog: None,
             edit: Editor::new(),
             lp: listprog::ListProg::new(),
+            help: help_win::HelpWin::new(),
             streaming: false,
             paused: false,
             sent: 0,
@@ -6055,6 +6059,18 @@ impl App {
                         }
                         ui.add_space(6.0);
                     }
+                    let fill = if self.help.open { tc::ACCENT_BG } else { CARD_HI };
+                    if tc::btn(ui, "HELP", vec2(92.0, 36.0), fill, true)
+                        .on_hover_text(t!("Aide de cet écran, ou du code de la ligne du curseur (EDIT, MEMORY)", "Help on this screen, or on the code of the cursor line (EDIT, MEMORY)"))
+                        .clicked()
+                    {
+                        if self.help.open {
+                            self.help.open = false;
+                        } else {
+                            self.help_here();
+                        }
+                    }
+                    ui.add_space(6.0);
                     let fill = if self.report.open { tc::ACCENT_BG } else { CARD_HI };
                     if tc::btn(ui, "🐞 REPORT", vec2(118.0, 36.0), fill, true)
                         .on_hover_text(t!("Signaler un bug ou demander une fonction sur GitHub", "Report a bug or request a feature on GitHub"))
@@ -10543,7 +10559,28 @@ impl App {
                     _ => None,
                 };
                 if let Some(w) = why {
-                    ui.label(RichText::new(w).color(CYAN));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(w).color(CYAN));
+                        // what to do: the HELP sheet of alarms and errors (#11)
+                        if tc::btn(
+                            ui,
+                            &t!("? AIDE", "? HELP"),
+                            vec2(110.0, 40.0),
+                            tc::ACCENT_BG,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            let a = if h.kind == "ALARME" {
+                                format!("alarm{}", h.code)
+                            } else {
+                                crate::help::anchor(&t!("Erreurs fréquentes", "Common errors"))
+                            };
+                            self.help.back.clear();
+                            self.help.pick.clear();
+                            self.help_open("alarmes", Some(a));
+                        }
+                    });
                 }
                 let line = h
                     .line
@@ -13139,6 +13176,7 @@ impl App {
     fn windows(&mut self, ctx: &egui::Context, a: &mut Acts) {
         self.notes_window(ctx, a);
         self.report_window(ctx, a);
+        self.help_window(ctx);
         self.update_window(ctx);
         self.whats_new_window(ctx);
         self.import_window(ctx, a);
@@ -13403,7 +13441,7 @@ impl App {
 mod tests {
     use super::*;
 
-    fn test_app() -> App {
+    pub(super) fn test_app() -> App {
         // French like the other tests (the language is global); no warm-up proposal
         // (the tests that need it switch it on)
         App::build(
