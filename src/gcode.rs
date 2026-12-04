@@ -148,49 +148,6 @@ pub struct Seg {
     pub feed: f32,
 }
 
-/// A drilled hole (#53): straight feed plunges at one X Y, merged (pecks included).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Hole {
-    pub x: f32,
-    pub y: f32,
-    /// Z where the first plunge starts (top of the hole drawn).
-    pub top: f32,
-    /// Deepest Z reached.
-    pub bottom: f32,
-    /// Line of the first plunge (done / to do colouring).
-    pub line: u32,
-}
-
-/// Holes of a toolpath: feed moves going straight down in Z. A drilling seen from
-/// above is only a point, so the graphics draw these as cylinders (#53).
-pub fn holes(segs: &[Seg]) -> Vec<Hole> {
-    let mut out: Vec<Hole> = Vec::new();
-    for s in segs.iter().filter(|s| {
-        !s.rapid
-            && (s.a[0] - s.b[0]).abs() < 1e-4
-            && (s.a[1] - s.b[1]).abs() < 1e-4
-            && s.b[2] < s.a[2] - 1e-4
-    }) {
-        match out
-            .last_mut()
-            .filter(|h| (h.x - s.a[0]).abs() < 1e-3 && (h.y - s.a[1]).abs() < 1e-3)
-        {
-            Some(h) => {
-                h.top = h.top.max(s.a[2]);
-                h.bottom = h.bottom.min(s.b[2]);
-            }
-            None => out.push(Hole {
-                x: s.a[0],
-                y: s.a[1],
-                top: s.a[2],
-                bottom: s.b[2],
-                line: s.line,
-            }),
-        }
-    }
-    out
-}
-
 /// Controller kinematics ($110-$112 max speeds mm/min, $120-$122 accelerations
 /// mm/s², $11 junction deviation mm): estimated time like the GRBL planner.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1528,38 +1485,6 @@ mod tests {
         assert!((tq - 2.0).abs() < 1e-3, "{tq}");
     }
 
-    /// #53: drilling (plunges in Z) gives one hole per X Y, pecks merged; a ramp or a
-    /// lateral cut is not a hole.
-    #[test]
-    fn trous_de_percage() {
-        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let an = analyze(
-            &l(&[
-                "G0X10Y10Z5",
-                "Z1",
-                "G1Z-1F100",
-                "G0Z1",
-                "Z0",
-                "G1Z-3",
-                "G0Z5",
-                "X25",
-                "Z1",
-                "G1Z-3",
-                "G0Z5",
-                "G1X30Z-1",
-                "X40",
-            ]),
-            3000.0,
-        );
-        let h = holes(&an.segs);
-        assert_eq!(h.len(), 2, "{h:?}");
-        assert_eq!(
-            (h[0].x, h[0].y, h[0].top, h[0].bottom, h[0].line),
-            (10.0, 10.0, 1.0, -3.0, 2)
-        );
-        assert_eq!((h[1].x, h[1].bottom), (25.0, -3.0));
-    }
-
     /// #53: drilling cycles are drawn as the holes they drill (feed down to Z, back
     /// up), not as one rapid to the bottom of the first hole.
     #[test]
@@ -1584,15 +1509,22 @@ mod tests {
                 .any(|s| s.rapid && s.b[2] < 0.0 && (s.a[0] != s.b[0] || s.a[1] != s.b[1])),
             "no rapid across below Z0"
         );
-        let h = holes(&an.segs);
-        assert_eq!(
-            h.iter().map(|h| (h.x, h.y, h.bottom)).collect::<Vec<_>>(),
-            vec![
-                (10.0, 10.0, -10.0),
-                (20.0, 10.0, -10.0),
-                (40.0, 10.0, -12.0)
-            ]
-        );
+        // each hole: a feed line straight down to its bottom (#58: the line, no cylinder)
+        for (x, y, z) in [
+            (10.0, 10.0, -10.0),
+            (20.0, 10.0, -10.0),
+            (40.0, 10.0, -12.0),
+        ] {
+            assert!(
+                an.segs.iter().any(|s| !s.rapid
+                    && s.a[0] == x
+                    && s.b[0] == x
+                    && s.a[1] == y
+                    && s.b[1] == y
+                    && s.b[2] == z),
+                "plunge at X{x} Y{y} to Z{z}"
+            );
+        }
         assert!(
             an.segs
                 .iter()
