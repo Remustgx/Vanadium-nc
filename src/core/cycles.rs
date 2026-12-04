@@ -7,6 +7,8 @@
 //! Positions kept in mm, work coordinates; generated lines in the current unit.
 
 const MM: f64 = 25.4;
+/// Plunges one cycle line may generate (pecks × L).
+const MAX_PECKS: f64 = 10_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cyc {
@@ -165,30 +167,36 @@ impl Gen<'_> {
             1.0
         }
     }
+    /// 6 decimals: a G91 program copied as written (3 decimals lost a little of every
+    /// increment, and the error added up hole after hole).
     fn n(&self, mm: f64) -> String {
-        num(mm / self.u(), if self.m.inch { 4 } else { 3 })
+        num(mm / self.u(), 6)
     }
-    fn zword(&self, target: f64) -> String {
+    /// Z word to reach `target`, and the Z the controller will really be at: in G91 the
+    /// increment as written, so a rounding never adds up from one move to the next.
+    fn zword(&self, target: f64) -> (String, f64) {
         if self.m.abs {
-            format!("Z{}", self.n(target))
+            (format!("Z{}", self.n(target)), target)
         } else {
-            format!("Z{}", self.n(target - self.z))
+            let d = self.n(target - self.z);
+            let z = self.z + d.parse::<f64>().unwrap_or(0.0) * self.u();
+            (format!("Z{d}"), z)
         }
     }
     fn rapid_z(&mut self, target: f64) {
         if (target - self.z).abs() > 1e-9 {
-            let l = format!("G0{}", self.zword(target));
-            self.out.push(l);
-            self.z = target;
+            let (w, z) = self.zword(target);
+            self.out.push(format!("G0{w}"));
+            self.z = z;
         }
     }
     fn feed_z(&mut self, target: f64, f: Option<f64>) {
         let fw = f
             .map(|f| format!("F{}", num(f / self.u(), 3)))
             .unwrap_or_default();
-        let l = format!("G1{}{fw}", self.zword(target));
-        self.out.push(l);
-        self.z = target;
+        let (w, z) = self.zword(target);
+        self.out.push(format!("G1{w}{fw}"));
+        self.z = z;
     }
 }
 
@@ -360,11 +368,15 @@ impl Modal {
             if g80 || other_motion {
                 self.cycle = None;
             }
-            if g80 && emulate {
-                // G80: nothing to send for it; the rest of the line goes as is
+            // G80, G98, G99: nothing to send for them (GRBL refuses G98 / G99: error:20);
+            // the rest of the line goes as is
+            let retract = g.iter().any(|c| matches!(c, 980 | 990));
+            if (g80 || retract) && emulate {
                 self.track_native(w);
-                self.motion = 800;
-                let rest = strip(text, w, |c, v| c == 'G' && v == 800);
+                if g80 {
+                    self.motion = 800;
+                }
+                let rest = strip(text, w, |c, v| c == 'G' && matches!(v, 800 | 980 | 990));
                 return Ok(Some(if rest.is_empty() { vec![] } else { vec![rest] }));
             }
             self.track_native(w);
@@ -398,6 +410,20 @@ impl Modal {
                 &format!("plane G{} active: drilling cycles in G17 only", self.plane),
             ));
         }
+        // L0, like Haas / Fanuc: the cycle is stored (R, Z, Q, P, F), no hole and no move
+        // on this line; the next X / Y lines drill (vérifs 2026-12-04: it drilled one)
+        if let Some(l) = get(w, 'L').map(f64::round) {
+            if l < 0.0 {
+                return Err(e("L négatif", "negative L"));
+            }
+            if l == 0.0 {
+                let rest = strip(text, w, |c, v| {
+                    (c == 'G' && is_cycle_g(v))
+                        || matches!(c, 'X' | 'Y' | 'Z' | 'R' | 'Q' | 'P' | 'L' | 'F' | 'N')
+                });
+                return Ok(if rest.is_empty() { vec![] } else { vec![rest] });
+            }
+        }
         let Some(f) = self.feed else {
             return Err(e("avance F non définie", "feed F not set"));
         };
@@ -424,6 +450,25 @@ impl Modal {
         };
         if bottom >= r_abs - 1e-9 {
             return Err(e("Z doit être sous R", "Z must be below R"));
+        }
+        // a typo (Q0.000006, L100000) would make millions of lines: memory full, crash
+        let pecks = match (k.pecks(), c.q) {
+            (true, Some(q)) => ((r_abs - bottom) / q).ceil(),
+            _ => 1.0,
+        };
+        if pecks * reps as f64 > MAX_PECKS {
+            return Err(e(
+                &format!(
+                    "{} descentes à générer (Q trop petit ou L trop grand, maximum {})",
+                    num(pecks * reps as f64, 0),
+                    MAX_PECKS
+                ),
+                &format!(
+                    "{} plunges to generate (Q too small or L too large, maximum {})",
+                    num(pecks * reps as f64, 0),
+                    MAX_PECKS
+                ),
+            ));
         }
         let initial = if self.abs {
             c.initial_z
@@ -453,8 +498,9 @@ impl Modal {
         for _ in 0..reps {
             // 1) below R: go up to R first (unknown Z in G90: we go there for safety)
             if !z_known && self.abs {
-                g.out.push(format!("G0{}", g.zword(r_abs)));
-                g.z = r_abs;
+                let (w, z) = g.zword(r_abs);
+                g.out.push(format!("G0{w}"));
+                g.z = z;
             } else if g.z < r_abs - 1e-9 {
                 g.rapid_z(r_abs);
             }
@@ -861,5 +907,81 @@ mod tests {
             "trou refait au complet"
         );
         assert_eq!(t.expansion_at(&p, 4).unwrap().unwrap().lines[0], "G0X30");
+    }
+
+    /// Vérifs 2026-12-04: in G91 the hole lines are written as the program gives them (6
+    /// decimals), and Z follows what was written: no rounding adds up hole after hole.
+    #[test]
+    fn g91_sans_derive() {
+        let mut t = Translator::new(Capabilities::default());
+        let prog = [
+            "G21G90G17",
+            "G0X0Y0Z10",
+            "G91",
+            "G81X1.23456R-2.00003Z-1.00007F100L200",
+        ];
+        let mut out = vec![];
+        for (i, l) in prog.iter().enumerate() {
+            out.extend(t.translate(i, l).unwrap().lines);
+        }
+        let (mut x, mut z) = (0.0f64, 10.0f64);
+        for l in out.iter().skip(2) {
+            for (c, v) in crate::gcode::words(l) {
+                match c {
+                    'X' => x += v,
+                    'Z' => z += v,
+                    _ => {}
+                }
+            }
+        }
+        assert!((x - 200.0 * 1.23456).abs() < 1e-6, "x {x}");
+        // G98: back to the initial Z (10) after every hole
+        assert!((z - 10.0).abs() < 1e-6, "z {z}");
+    }
+
+    /// Vérifs 2026-12-04: L0 (Haas / Fanuc) stores the cycle, no hole and no move on its
+    /// line; the next X line drills with it.
+    #[test]
+    fn l0_sans_trou() {
+        let ex = run(&["G21G90G17", "G0X0Y0Z10", "G81X10Y5Z-5R2F100L0M8", "X20"]);
+        assert_eq!(lines(&ex[2]), vec!["M8"], "L0: nothing but the other words");
+        assert_eq!(
+            lines(&ex[3]),
+            vec!["G0X20", "G0Z2", "G1Z-5F100", "G0Z10"],
+            "the hole of the next line"
+        );
+        let t = Translator::new(Capabilities::default());
+        let p = ["G21G90", "G0Z10", "G81X10Y5Z-5R2F100L-2"];
+        let probs = t.check(&p);
+        assert!(probs.iter().any(|q| q.reason.contains("L")), "{probs:?}");
+    }
+
+    /// Vérifs 2026-12-04: a peck Q far too small (Q0.000006) made millions of lines: the
+    /// software ran out of memory. Refused with a reason.
+    #[test]
+    fn q_minuscule_refuse() {
+        let t = Translator::new(Capabilities::default());
+        let p = ["G21G90", "G0X0Y0Z10", "G83X0Y0Z-50R2Q0.000006F100"];
+        let probs = t.check(&p);
+        assert!(
+            probs
+                .iter()
+                .any(|q| q.line == 2 && q.reason.contains("Q trop petit")),
+            "{probs:?}"
+        );
+        let p = ["G21G90", "G0X0Y0Z10", "G91G81X1Z-5R-2F100L1000000"];
+        assert!(!t.check(&p).is_empty());
+    }
+
+    /// Vérifs 2026-12-04: G98 / G99 alone (or with G80) are not sent: GRBL answers error:20.
+    #[test]
+    fn g98_g99_pas_envoyes() {
+        let ex = run(&["G21G90", "G0X0Y0Z10", "G99", "G80G98", "G98G0X5"]);
+        assert!(
+            lines(&ex[2]).is_empty() && lines(&ex[3]).is_empty(),
+            "{ex:?}"
+        );
+        assert_eq!(lines(&ex[4]), vec!["G0X5"]);
+        on_sim(&ex);
     }
 }

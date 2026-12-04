@@ -734,9 +734,18 @@ impl App {
         }
     }
 
-    /// Line shown as active: the one the machine is running, otherwise the last accepted.
+    /// Line shown as active: the one the machine is running, otherwise the first move of the run.
     pub(super) fn active_line(&self) -> usize {
-        self.exec_line.unwrap_or(self.acked)
+        self.exec_line.unwrap_or_else(|| {
+            // not found on the path yet (first move from a point the program doesn't
+            // know): the first move of the run, not the last line accepted. The buffer
+            // is ~15 lines ahead: a RESTART from there after a RESET skipped the lines
+            // in between (vérifs 2026-12-04)
+            self.prog
+                .as_ref()
+                .and_then(|p| p.an.segs.get(self.exec_seg))
+                .map_or(self.acked, |s| (s.line as usize).min(self.acked))
+        })
     }
 
     /// (start, end) of the active block in mm, work coordinates.

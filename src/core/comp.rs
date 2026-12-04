@@ -269,6 +269,8 @@ struct St {
 }
 
 /// Formats a move: absolute or relative to `from` (G91).
+/// A move line, and the point the controller really reaches: the coordinates as written
+/// (4 decimals). In G91 the next increment starts from there, so the roundings never add up.
 fn mv_line(
     motion: i32,
     to: P,
@@ -276,11 +278,17 @@ fn mv_line(
     from: P,
     center: Option<P>,
     abs: bool,
-) -> String {
+) -> (String, P) {
     let mut s = format!("G{}", motion / 10);
     let (x, y) = if abs { to } else { sub(to, from) };
-    s += &word('X', x);
-    s += &word('Y', y);
+    let (wx, wy) = (num(x), num(y));
+    let read = |w: &str| w.parse::<f64>().unwrap_or(0.0);
+    let reached = if abs {
+        (read(&wx), read(&wy))
+    } else {
+        add(from, (read(&wx), read(&wy)))
+    };
+    s += &format!("X{wx}Y{wy}");
     if let Some((za, zb)) = z {
         s += &word('Z', if abs { zb } else { zb - za });
     }
@@ -289,7 +297,7 @@ fn mv_line(
         s += &word('I', ij.0);
         s += &word('J', ij.1);
     }
-    s
+    (s, reached)
 }
 
 /// Words of a line except motion, compensation and coordinates.
@@ -418,6 +426,39 @@ impl Run {
                 outs[i].corner = Some((corner, outs[i - 1].e));
             }
         }
+        // closed contour starting on an inside corner (a pocket started at a corner): the
+        // entry and the exit would stop square to the first and last moves, inside the
+        // other wall (the cutter bit up to a radius into it). Joined like any inside corner
+        // (vérifs 2026-12-04; Haas / Fanuc leave it to the programmer)
+        if n >= 2 && dist(self.moves[n - 1].b, self.moves[0].a) < 1e-3 {
+            let (a, b) = (&self.moves[n - 1], &self.moves[0]);
+            let p = b.a;
+            let (ta, tb) = (a.t_end(), b.t_start());
+            if self.side * cross(ta, tb) > 1e-9 {
+                let pts = intersect(self.prim(a), self.prim(b));
+                match pts
+                    .into_iter()
+                    .min_by(|x, y| dist(*x, p).total_cmp(&dist(*y, p)))
+                {
+                    Some(x) if dist(x, p) < self.r * 50.0 + 1e-6 => {
+                        outs[n - 1].e = x;
+                        outs[0].s = x;
+                    }
+                    _ => {
+                        let l = b.line;
+                        self.fail(
+                            l,
+                            t!(
+                                "{} : coin intérieur impossible avec le rayon d'outil {}",
+                                "{}: inside corner impossible with the tool radius {}",
+                                code_of(self.side),
+                                num(self.r)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         // a move cut too much would go backwards (the tool would cut the part)
         let short: Vec<usize> = self
             .moves
@@ -478,46 +519,39 @@ impl Run {
             table[m.line] = Some(v);
         };
         let z = |m: &Mv| m.has_z.then(|| (m.za.unwrap_or(0.0), m.zb.unwrap_or(0.0)));
-        emit(
-            entry,
-            vec![mv_line(
-                entry.motion,
-                entry_end,
-                z(entry),
-                at,
-                None,
-                entry.abs,
-            )],
-            table,
-        );
-        at = entry_end;
+        let (l, reached) = mv_line(entry.motion, entry_end, z(entry), at, None, entry.abs);
+        emit(entry, vec![l], table);
+        at = reached;
         for (m, o) in self.moves.iter().zip(&outs) {
             let mut v = Vec::new();
-            if let Some((corner, from)) = &o.corner {
-                match corner {
-                    Corner::Arc { c, ccw } => v.push(mv_line(
-                        if *ccw { 30 } else { 20 },
-                        o.s,
-                        None,
-                        *from,
-                        Some(*c),
-                        m.abs,
-                    )),
-                    Corner::Straight => v.push(mv_line(0, o.s, None, *from, None, m.abs)),
-                }
-                at = o.s;
+            if let Some((corner, _)) = &o.corner {
+                // a corner too small to write: its arc would start and end on the same
+                // written point, and GRBL would cut a whole circle (G2 X=start = 360°)
+                let tiny = dist(at, o.s) < 1e-3;
+                let (l, reached) = match corner {
+                    Corner::Arc { .. } if tiny => mv_line(10, o.s, None, at, None, m.abs),
+                    Corner::Arc { c, ccw } => {
+                        mv_line(if *ccw { 30 } else { 20 }, o.s, None, at, Some(*c), m.abs)
+                    }
+                    Corner::Straight => mv_line(0, o.s, None, at, None, m.abs),
+                };
+                v.push(l);
+                at = reached;
             }
-            let center = match m.geo {
-                Geo::Arc { c, .. } => Some(c),
-                Geo::Line => None,
+            // same for a move cut down to almost nothing (unless the program asks for a circle)
+            let (motion, center) = match m.geo {
+                Geo::Arc { .. } if !m.full_circle() && dist(at, o.e) < 1e-3 => (10, None),
+                Geo::Arc { c, .. } => (m.motion, Some(c)),
+                Geo::Line => (m.motion, None),
             };
-            v.push(mv_line(m.motion, o.e, z(m), at, center, m.abs));
-            at = o.e;
+            let (l, reached) = mv_line(motion, o.e, z(m), at, center, m.abs);
+            v.push(l);
+            at = reached;
             emit(m, v, table);
         }
         // exit: from the compensated end, square to the last move
         if let Some(x) = &self.exit {
-            let mut v = vec![mv_line(x.motion, x.b, z(x), at, None, x.abs)];
+            let mut v = vec![mv_line(x.motion, x.b, z(x), at, None, x.abs).0];
             if let Some(f) = v.first_mut() {
                 *f = format!("{}{}", x.rest, f);
             }
@@ -647,7 +681,7 @@ pub fn compensate<S: AsRef<str>>(lines: &[S], tools: &ToolRadii, native: bool) -
         let in_comp = st.side != 0.0 || off && run.is_some();
         if in_comp {
             if let Some(r) = run.as_mut() {
-                let bad = gs.iter().find(|g| matches!(g, 280 | 281 | 300 | 301 | 530 | 920 | 921 | 100 | 730 | 810..=890 | 180 | 190 | 380..=389))
+                let bad = gs.iter().find(|g| matches!(g, 280 | 281 | 300 | 301 | 530 | 920 | 921 | 100 | 470 | 730 | 810..=890 | 180 | 190 | 380..=389))
                     .map(|g| if g % 10 == 0 { format!("G{}", g / 10) } else { format!("G{}.{}", g / 10, g % 10) })
                     .or_else(|| w.iter().any(|(c, v)| *c == 'M' && (*v - 6.0).abs() < 1e-6).then(|| "M6".to_string()))
                     // a custom macro moves without compensation and the path would lose its position
@@ -1291,5 +1325,136 @@ mod tests {
         let p = ["G20", "G42 D1 G1 X0 Y0"];
         let pr = compensate(&p, &tools(&[(1, 6.35)], 0), true);
         assert_eq!(pr.lines(1), Some(&vec!["G1X0Y0G42.1D0.25".to_string()]));
+    }
+
+    /// Vérifs 2026-12-04: a pocket started at a corner. The entry and the exit stop on the
+    /// joined inside corner (3, 3), not square to the first / last side, inside the other
+    /// wall (the cutter bit 3 mm into it).
+    #[test]
+    fn poche_depart_dans_un_coin() {
+        let p = [
+            "G0 X10 Y10",
+            "G41 D1 G1 X0 Y0 F200",
+            "X20",
+            "Y20",
+            "X0",
+            "Y0",
+            "G40 G1 X10 Y10",
+        ];
+        let pr = run(&p, &tools(&[(1, 6.0)], 0));
+        assert!(pr.problems.is_empty(), "{:?}", pr.problems);
+        let out = flat(&p, &pr);
+        let e = ends(&out);
+        let want = [
+            (10.0, 10.0),
+            (3.0, 3.0),
+            (17.0, 3.0),
+            (17.0, 17.0),
+            (3.0, 17.0),
+            (3.0, 3.0),
+            (10.0, 10.0),
+        ];
+        assert_eq!(e.len(), want.len(), "{out:#?}");
+        for (k, (x, y)) in want.iter().enumerate() {
+            assert!(near(e[k], *x, *y), "point {k}: {:?}\n{out:#?}", e[k]);
+        }
+        // the same contour from outside (G42): outside corner, nothing changes
+        let p2 = [
+            "G0 X-10 Y-10",
+            "G42 D1 G1 X0 Y0 F200",
+            "X20",
+            "Y20",
+            "X0",
+            "Y0",
+            "G40 G1 X-10 Y-10",
+        ];
+        let out2 = flat(&p2, &run(&p2, &tools(&[(1, 6.0)], 0)));
+        let e2 = ends(&out2);
+        assert!(
+            near(e2[1], 0.0, -3.0) && near(e2[e2.len() - 2], -3.0, 0.0),
+            "{out2:#?}"
+        );
+    }
+
+    /// Vérifs 2026-12-04: an outside corner too small to write (two moves almost in line):
+    /// its arc started and ended on the same written point, and GRBL cut a whole circle.
+    #[test]
+    fn coin_minuscule_pas_de_cercle() {
+        let p = [
+            "G0 X-10 Y10",
+            "G41 D1 G1 X0 Y0 F200",
+            "X20",
+            "X40 Y-0.0001",
+            "G40 G1 X50 Y10",
+        ];
+        let pr = run(&p, &tools(&[(1, 6.0)], 0));
+        assert!(pr.problems.is_empty(), "{:?}", pr.problems);
+        let out = flat(&p, &pr);
+        assert!(
+            !out.iter()
+                .any(|l| l.starts_with("G2") || l.starts_with("G3")),
+            "{out:#?}"
+        );
+    }
+
+    /// Vérifs 2026-12-04: in G91 the written increments (4 decimals) never add up their
+    /// roundings: after 200 compensated moves the tool is where the program says.
+    #[test]
+    fn incremental_sans_derive() {
+        let mut p = vec![
+            "G21 G90 G0 X0 Y-10".to_string(),
+            "G41 D1 G1 X0 Y0 F200".to_string(),
+            "G91".to_string(),
+        ];
+        for k in 0..200 {
+            let _ = k;
+            p.push("G1 X0.12345".into());
+        }
+        p.push("G90".into());
+        p.push("G40 G1 X30 Y-10".into());
+        let pr = compensate(&p, &tools(&[(1, 6.0)], 0), false);
+        assert!(pr.problems.is_empty(), "{:?}", pr.problems);
+        // follow the written lines: absolute until G91, then the increments
+        let (mut x, mut abs) = (0.0f64, true);
+        for (i, l) in p.iter().enumerate() {
+            for out in pr.lines(i).cloned().unwrap_or_else(|| vec![l.clone()]) {
+                let w = gcode::words(&out);
+                if w.iter().any(|(c, v)| *c == 'G' && *v == 91.0) {
+                    abs = false;
+                }
+                if w.iter().any(|(c, v)| *c == 'G' && *v == 90.0) {
+                    abs = true;
+                }
+                if i == p.len() - 1 {
+                    break; // the exit: stop on the compensated end of the last move
+                }
+                if let Some((_, v)) = w.iter().find(|(c, _)| *c == 'X') {
+                    x = if abs { *v } else { x + v };
+                }
+            }
+        }
+        let want = 200.0 * 0.12345;
+        assert!((x - want).abs() < 1e-4, "x {x} ≠ {want}");
+    }
+
+    /// Vérifs 2026-12-04: G47 inside a compensation is refused (it went out mixed with the
+    /// compensated move, the controller refused the line).
+    #[test]
+    fn g47_refuse_pendant_compensation() {
+        let p = [
+            "G0 X-10 Y-10",
+            "G41 D1 G1 X0 Y0 F200",
+            "G47 P0 (A) X5 Y5 R2 Z-1 F100",
+            "X20",
+            "G40 G1 X30 Y-10",
+        ];
+        let pr = run(&p, &tools(&[(1, 6.0)], 0));
+        assert!(
+            pr.problems
+                .iter()
+                .any(|q| q.line == 2 && q.reason.contains("G47")),
+            "{:?}",
+            pr.problems
+        );
     }
 }

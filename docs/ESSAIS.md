@@ -195,6 +195,17 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] POCHE RECTANGULAIRE à 10 % et SURFAÇAGE SPIRALE à 10 % : refusés (« au moins 15 % ») ; à 15 % : les coins sont propres. Le surfaçage en zigzag accepte encore 5 %. *Rect pocket and spiral under 15 % refused.*
 - [ ] Ouvrir un SVG ou un DXF abîmé (coordonnée immense) : message « coordonnées invalides », le logiciel ne gèle pas. *Broken file refused at once.*
 
+## 24. Cycles, G41/G42 et RESTART : vérification par fuzz / *Cycles, G41/G42 and RESTART check*
+
+- [ ] En l'air : `G81 X10 Y5 Z-5 R2 F100 L0` puis `X20` : rien ne bouge sur la ligne L0, un seul trou à X20. *L0 stores the cycle, no hole.*
+- [ ] En l'air, programme en G91 avec un G81 et `L50` sur des valeurs à 4 ou 5 décimales : la position finale affichée est celle du programme, sans écart. *G91 cycles: no drift.*
+- [ ] `G83 … Q0.000006` : PROGRAM CHECK refuse la ligne (« Q trop petit »), le logiciel ne gèle pas. *Tiny peck refused.*
+- [ ] Une ligne `G98` ou `G99` seule, ou `G80 G98` : le programme passe sans `error:20`. *G98 / G99 alone are not sent.*
+- [ ] Poche G41 qui démarre et finit sur un coin (ex. carré de 0 à 20, départ en X0 Y0) : l'entrée et la sortie s'arrêtent sur le coin raccordé (X3 Y3 avec un Ø6), la paroi d'à côté n'est pas entaillée. *Pocket started at a corner: no gouge.*
+- [ ] En l'air, contour G41 avec deux droites presque alignées (`X20` puis `X40 Y-0.0001`) : l'outil passe droit, il ne fait jamais un cercle complet au coin. *Tiny corner: never a full circle.*
+- [ ] RESET pendant un cycle de perçage modal (sur une ligne `X-40` seule), puis RESTART sur cette ligne : le trou est percé, les trous suivants aussi. *RESTART on a hole line drills it.*
+- [ ] RESET pendant le tout premier rapide du programme : la ligne affichée est celle du rapide (pas une ligne plus loin) ; un RESTART dessus ne saute rien. *Active line shown before the tool is found on the path.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

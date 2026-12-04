@@ -547,10 +547,17 @@ impl Translator {
 
     /// Replays lines that are not program lines (RESTART preamble): the G41 / G42 of the
     /// program, indexed by program line, must not apply to them.
+    /// Its G0 / G1 (approach moves) don't cancel the drilling cycle of the program: a
+    /// restart on a hole line ("X-40" under a G81) drills it (vérifs 2026-12-04).
     pub fn replay_extra<S: AsRef<str>>(&mut self, lines: &[S]) {
         let c = self.comp.take();
+        let (cycle, motion) = (self.m.cycle.clone(), self.m.motion);
         self.replay(lines);
         self.comp = c;
+        if cycle.is_some() {
+            self.m.cycle = cycle;
+            self.m.motion = motion;
+        }
     }
 
     /// Expansion of line `n` of a program, modal state rebuilt from the start.
@@ -796,7 +803,8 @@ impl Translator {
             }
             Ok(Some(lines)) => Ok(Expansion {
                 source,
-                description: desc(&self.m).unwrap_or_else(|| "G80".into()),
+                description: desc(&self.m)
+                    .unwrap_or_else(|| if has(&w, 'G', 800) { "G80" } else { "G98/G99" }.into()),
                 mode: Mode::Emulated,
                 lines,
                 stops: vec![],
@@ -863,16 +871,12 @@ impl Translator {
                 "{code}: unknown macro (create it in MACHINE › MACROS)"
             )));
         };
+        // no nesting, M6, M2 / M30 (refused when saved; checked again here: a file edited by hand)
+        if let Err(e) = usermacro::validate(&m.body) {
+            return Err(err(format!("{code} {e}")));
+        }
         let mut lines = Vec::new();
         for (k, l) in usermacro::lines(&m.body).iter().enumerate() {
-            // no nesting (refused when saved; checked again here: a file edited by hand)
-            if usermacro::number_of(&gcode::words(l)).is_some() {
-                return Err(err(t!(
-                    "{code} ligne {} : une macro ne peut pas en appeler une autre",
-                    "{code} line {}: a macro cannot call another one",
-                    k + 1
-                )));
-            }
             match self.translate(source, l) {
                 Ok(e) => lines.extend(e.lines),
                 Err(p) => {
@@ -1649,5 +1653,55 @@ mod tests {
         }
         let e = t.translate(4, "G1X5").unwrap();
         assert_eq!(e.lines, vec!["G1X5".to_string()]);
+    }
+
+    /// Vérifs 2026-12-04: the RESTART preamble (G0 / G1 approach) doesn't cancel the
+    /// drilling cycle: a restart on a hole line drills it (the holes were skipped).
+    #[test]
+    fn reprise_sur_trou_garde_le_cycle() {
+        let prog = [
+            "G21G90G17",
+            "G0X0Y0Z-10",
+            "G81X-30Y-90Z-25R-15F900",
+            "X-40",
+            "X-50",
+            "G80",
+        ];
+        let mut t = Translator::new(Capabilities::default());
+        t.prepare(&prog);
+        t.replay(&prog[..3]);
+        t.replay_extra(&[
+            "G21",
+            "G53G0Z-2",
+            "G90",
+            "G0X-30Y-90",
+            "G0Z-5",
+            "G1Z-10F900",
+        ]);
+        let e = t.translate(3, prog[3]).unwrap();
+        assert_eq!(e.mode, Mode::Emulated, "{e:?}");
+        assert!(e.lines.iter().any(|l| l == "G1Z-25F900"), "{:?}", e.lines);
+    }
+
+    /// Vérifs 2026-12-04: a macro file edited by hand with M6 (or M30) is refused at the
+    /// check (GRBL would stop on M6 with error:20, without the tool change).
+    #[test]
+    fn macro_m6_refusee() {
+        let mut t = Translator::new(Capabilities::default());
+        let mut m = std::collections::BTreeMap::new();
+        m.insert(
+            150,
+            usermacro::UserMacro {
+                num: 150,
+                title: String::new(),
+                body: "T2 M6\nG0 X1".into(),
+            },
+        );
+        t.set_macros(std::sync::Arc::new(m));
+        let probs = t.check(&["G21G90", "M150"]);
+        assert!(
+            probs.iter().any(|p| p.line == 1 && p.reason.contains("M6")),
+            "{probs:?}"
+        );
     }
 }

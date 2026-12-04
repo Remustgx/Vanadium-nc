@@ -12597,6 +12597,25 @@ mod tests {
     /// jog (the hold becomes a pause: buffer emptied, spindle restarted), CYCLE START →
     /// back to the stop point, rest of the block (the arc keeps its center), same end
     /// as without the hold. In a drilling cycle: jog refused, CYCLE START goes on.
+    /// Vérifs 2026-12-04: not found on the path yet (first rapid from an unknown point),
+    /// the line shown is the first move of the run, not the last line the controller
+    /// accepted (~15 ahead): a RESTART from there after a RESET skipped the lines between.
+    #[test]
+    fn ligne_active_avant_reperage() {
+        let mut app = test_app();
+        app.load_text(
+            "p.nc".into(),
+            None,
+            "G21 G90\nG0 X-100 Y-100 Z-10\nS1000 M3\nG1 Z-20 F1500\nG1 X-60\nG1 Y-60\nG1 X-100\nM30",
+        );
+        app.exec_seg = 0;
+        app.exec_line = None;
+        app.acked = 6;
+        assert_eq!(app.active_line(), 1);
+        app.exec_line = Some(4);
+        assert_eq!(app.active_line(), 4);
+    }
+
     #[test]
     fn feed_hold_jog_simulateur() {
         let prog = "G21 G90 G17 G54\nG0 X-100 Y-100 Z-10\nS10000 M3\nM8\nG1 Z-20 F1200\nG1 X-60\nG2 X-20 Y-100 I20 J0\nG1 Y-90\nG81 X-30 Y-90 Z-25 R-15 F600\nX-40\nX-50\nX-60\nG80\nM5\nM30";
@@ -13258,6 +13277,7 @@ mod tests {
         app.start_file(0, vec![], 0);
         app.settings.serial = 43; // Event::Serial after the 1st one
         app.acked = 1;
+        app.exec_line = Some(1); // the 2nd G47 found on the path
         app.refresh_sub_cache();
         assert_eq!(
             app.sub_cache
@@ -13271,6 +13291,7 @@ mod tests {
         app.settings.serial = 50;
         app.start_file(0, vec![], 0);
         app.acked = 1;
+        app.exec_line = Some(1);
         app.refresh_sub_cache();
         assert_eq!(
             app.sub_cache
