@@ -13,6 +13,7 @@ mod engrave;
 #[cfg(not(target_arch = "wasm32"))]
 mod exemples;
 mod gcode;
+mod help;
 mod keys;
 mod link;
 mod protocol;

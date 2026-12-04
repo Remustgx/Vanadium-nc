@@ -1,0 +1,27 @@
+<!-- mots: memory programme lancer cycle start restart reprise graphics follow -->
+# Écran MEMORY
+
+Le programme chargé, prêt à usiner. **CYCLE START** le lance seulement depuis MEMORY (ou MDI).
+
+## En haut
+
+- **LIGNE / ÉCOULÉ / RESTANT / PIÈCES** : où on en est.
+- **LIST PROG** : choisir un autre programme. **RELOAD** : relire le fichier après une modification.
+
+## Vues
+
+- **PROGRAM** : le texte, la ligne en cours suit. Le champ de recherche trouve un code (T6 ne trouve pas T60).
+- **GRAPHICS** : le parcours en 3D. TOP / FRONT / SIDE / ISO, − / +, PART (cadrer sur la pièce), FOLLOW (suivre l'outil).
+- **PROGRAM CHECK** : avance réelle, vitesse, distance restante.
+
+## Reprendre au milieu
+
+Tape le numéro dans **Ligne N**, puis **RESTART…** : la fenêtre montre le préambule (Z sûr, outil, broche, approche) avant de confirmer.
+
+## Pendant l'usinage
+
+- **SINGLE BLOCK** : une ligne par CYCLE START. **OPTION STOP** : s'arrête sur M1. **BLOCK DELETE** : saute les lignes qui commencent par /.
+- **FEED HOLD** : arrêt net. Une fois arrêté, un jog est permis ; CYCLE START revient au point d'arrêt (Z d'abord) et reprend.
+- **DRY RUN** : passe à vide, Z décalé vers le haut.
+
+Voir aussi : [EDIT](ecran-edit.md), [alarmes](alarmes.md).
