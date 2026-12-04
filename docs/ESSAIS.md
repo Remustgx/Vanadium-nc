@@ -67,7 +67,7 @@ Zéro pièce Z fait sur la pièce, programme connu en MEMORY :
 
 ## 9. Pause + jog + retour (#14)
 
-- [ ] Programme lancé → **PAUSE + JOG** → jog ailleurs → CYCLE START → confirmation des mouvements → retour au point de pause (Z en haut d'abord, puis X Y, puis descente lente) → le programme continue. *Return to the pause point, program goes on.*
+- [ ] Remplacé par FEED HOLD + JOG : voir la section 16. *Replaced by FEED HOLD + JOG, see 16.*
 
 ## 10. Zone de messages (#36) / *Message zone*
 
@@ -139,6 +139,21 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] SKIP : noté dans l'historique (MACHINE), rien ne démarre, le CYCLE START suivant lance le programme. *SKIP noted.*
 - [ ] Modifier la macro avec un petit mouvement d'axe (ex. `G91 G0 X10` puis `G0 X-10`, `G90`), SAVE. Après la mise sous tension **sans** ZERO RET : la fenêtre donne la raison (« fais ZERO RET ($H) d'abord »), CONFIRM est grisé, SKIP marche. Après ZERO RET : CONFIRM fait le mouvement. *Axis move needs ZERO RET.*
 - [ ] DEFAULT remet la macro d'origine. EXPORT / IMPORT `.vanadium` : la macro WARM-UP modifiée et la case ON/OFF suivent. *Default and export/import.*
+
+## 16. FEED HOLD + JOG (0.1.9) / *Jog during a FEED HOLD*
+
+- [ ] **À vide d'abord**, outil levé (DRY RUN). Programme en cours, FEED HOLD au milieu d'une **droite** : arrêt net, message « FEED HOLD : CYCLE START reprend… ». CYCLE START **sans** jog : reprend comme avant. *Plain hold unchanged.*
+- [ ] FEED HOLD, attendre l'arrêt complet, puis un jog (touche, bouton ou manivelle) : message « FEED HOLD + JOG : arrêt dans la ligne N », **pas d'alarme**, la position ne change pas, la broche et l'arrosage repartent. Le jog marche après une fraction de seconde. *First jog: buffer emptied, no alarm, spindle back.*
+- [ ] Jogger Z+ et X, arrêter la broche (SPINDLE STOP), CYCLE START : la fenêtre montre Z sûr, XY, broche, descente, puis la fin du bloc. CONFIRM : l'outil revient **exactement** au point d'arrêt, la broche repart, le programme continue. *Back to the stop point, program goes on.*
+- [ ] Même chose au milieu d'un **arc** (G2/G3) : la fin de l'arc suit le même cercle. *Arc: same circle.*
+- [ ] FEED HOLD dans un **cycle de perçage** (G81…G89) ou un **G47** : le jog est refusé avec un message ; CYCLE START continue. *Refused in a cycle.*
+- [ ] Grbl 1.1 (Mega-5X), grblHAL et FluidNC si possible : aucune alarme au vidage. *Each firmware: no alarm.*
+
+## 17. Macros perso (#19) et compensation G41/G42 (#32) / *Custom macros, cutter comp*
+
+- [ ] MACHINE › MACROS › **+ NOUVELLE MACRO** : M101 avec un titre et du G-code, SAVE. Appel `M101` en MDI puis dans un programme ; bouton RUN (confirmation). Une macro avec mouvement d'axe exige ZERO RET. *Custom macro M100-M199.*
+- [ ] TOOL : colonnes **Usure Ø** et **Usure long.** Un contour en `G41 D1` : la simulation montre le parcours décalé ; à vide, mesurer le décalage. Changer l'usure Ø : le décalage suit. *Offset path, wear.*
+- [ ] RESTART au milieu du contour compensé : l'approche va sur le parcours décalé (pas sur la cote du programme). *Restart inside G41/G42.*
 
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
