@@ -19,8 +19,43 @@ pub const SHEETS: &[(&str, &str, &str)] = sheets!(
     "g81",
     "g82",
     "g83",
+    "g04",
+    "g05",
+    "g07",
+    "g10",
+    "g17",
+    "g20",
+    "g28",
+    "g33",
+    "g38",
+    "g40",
+    "g43",
+    "g47",
+    "g50",
+    "g53",
+    "g54",
+    "g61",
+    "g65",
+    "g73",
+    "g80",
+    "g85",
+    "g90",
+    "g92",
+    "g93",
+    "g96",
+    "g98",
+    "non-supportes",
+    "m00",
+    "m02",
     "m03",
     "m06",
+    "m07",
+    "m48",
+    "m61",
+    "m62",
+    "m70",
+    "m98",
+    "m100",
     "ecran-memory",
     "ecran-edit",
     "ecran-mdi",
@@ -83,7 +118,14 @@ pub fn norm_code(c: &str) -> Option<String> {
 
 /// Sheet explaining a code ("G83", "g03"…).
 pub fn for_code(code: &str) -> Option<&'static str> {
-    let c = norm_code(code)?;
+    let mut c = norm_code(code)?;
+    // the VANADIUM macros M100 to M199 share one sheet
+    if c.strip_prefix('M')
+        .and_then(|n| n.parse::<f64>().ok())
+        .is_some_and(|n| (100.0..200.0).contains(&n))
+    {
+        c = "M100".into();
+    }
     SHEETS
         .iter()
         .find(|s| {
@@ -431,10 +473,13 @@ mod tests {
                         if lang_c == "gcode" {
                             let lines: Vec<String> =
                                 code.lines().map(crate::gcode::clean_line).collect();
-                            let errs: Vec<_> = crate::gcode::check(&lines)
-                                .into_iter()
-                                .filter(|i| i.level == crate::gcode::Level::Error)
-                                .collect();
+                            // checked against a full grblHAL board: some sheets are
+                            // grblHAL codes (their Support table says so)
+                            let mut tools = crate::core::comp::ToolRadii::default();
+                            tools.dia.insert(1, 6.0);
+                            let errs = crate::core::translate::Translator::new(full_hal())
+                                .with_tools(tools)
+                                .check(&lines);
                             assert!(errs.is_empty(), "{lang}/{id}: {errs:?}");
                             assert!(
                                 crate::gcode::analyze_tools(&lines, 3000.0, None, 0, None)
@@ -446,6 +491,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn full_hal() -> crate::core::caps::Capabilities {
+        crate::core::caps::Capabilities {
+            firmware: crate::core::caps::Firmware::GrblHal,
+            tool_table: true,
+            spindle_sync: true,
+            extra_wcs: true,
+            splines_scaling: true,
+            drill_cycles: true,
+            ..Default::default()
+        }
+    }
+
+    /// HELP lot 2: every G / M code that GRBL, grblHAL or FluidNC runs, or that VANADIUM
+    /// emulates or refuses with a reason, has its sheet, with a Support table.
+    #[test]
+    fn tous_les_codes() {
+        let codes = "G0 G1 G2 G3 G4 G5 G5.1 G7 G8 G10 G17 G18 G19 G20 G21 G28 G28.1 G30 G30.1 G33 \
+            G38.2 G38.3 G38.4 G38.5 G40 G41 G42 G41.1 G42.1 G43 G43.1 G43.2 G47 G49 G50 G51 G53 \
+            G54 G55 G56 G57 G58 G59 G59.1 G59.2 G59.3 G61 G65 G66 G67 G73 G76 G80 G81 G82 G83 \
+            G85 G86 G89 G90 G91 G91.1 G92 G92.1 G93 G94 G95 G96 G97 G98 G99 \
+            G84 G87 G88 G12 G13 G15 G16 G52 G64 G68 G69 G74 G90.1 \
+            M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M30 M48 M49 M50 M51 M53 M56 M60 M61 M62 M63 M64 M65 \
+            M66 M67 M68 M70 M71 M72 M73 M98 M99 M100 M101 M150 M199";
+        for c in codes.split_whitespace() {
+            assert!(for_code(c).is_some(), "{c}: no sheet");
+        }
+        assert_eq!(for_code("M150"), Some("m100"));
+        assert_eq!(for_code("M200"), None);
+        for (id, fr, en) in SHEETS {
+            if id.starts_with('g') || id.starts_with('m') {
+                assert!(
+                    fr.contains("## Support") && en.contains("## Support"),
+                    "{id}: Support"
+                );
+            }
+        }
+        assert_eq!(search("G19", false).first(), Some(&"g17"));
+        assert_eq!(search("G59.2", false).first(), Some(&"g54"));
+        assert_eq!(search("taraudage", false).first(), Some(&"non-supportes"));
     }
 
     #[test]
@@ -465,7 +551,7 @@ mod tests {
                 .iter()
                 .map(|c| c.0.as_str())
                 .collect::<Vec<_>>(),
-            vec!["G83"]
+            vec!["G98", "G83"]
         );
         assert_eq!(line_codes("G0 X1 (G1 dans un commentaire)").len(), 1);
         assert_eq!(screen_sheet("MEMORY"), "ecran-memory");

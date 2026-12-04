@@ -502,12 +502,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["M6", "M3"]
         );
+        // G98 and G83 both have a sheet (lot 2): the choice is offered
         app.edit.cursor = (30, 30);
         app.help_here();
-        assert!(
-            app.help.pick.is_empty() && app.help.id == "g83",
-            "{}",
-            app.help.id
+        assert_eq!(
+            app.help
+                .pick
+                .iter()
+                .map(|p| p.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["G98", "G83"]
         );
         app.load_text("p.nc".into(), None, "G21\nG2 X1 Y0 I0.5 J0 F100\nM30");
         app.screen = Screen::Memory;

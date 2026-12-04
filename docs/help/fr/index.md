@@ -14,21 +14,90 @@ Appuie sur **HELP** sur n'importe quel écran : l'aide s'ouvre sur cet écran. D
 
 ## Codes G
 
+Les codes que GRBL, grblHAL ou FluidNC exécutent, et ceux que VANADIUM **émule** (traduits avant l'envoi). Chaque fiche a un tableau **Support** par contrôleur.
+
+### Mouvements
+
 | Code | Rôle |
 |---|---|
 | [G0](g00.md) | Déplacement rapide |
 | [G1](g01.md) | Avance en ligne droite |
 | [G2 / G3](g02.md) | Arc horaire / antihoraire |
+| [G4](g04.md) | Temporisation |
+| [G5 / G5.1](g05.md) | Splines (grblHAL) |
+| [G38.2 … G38.5](g38.md) | Palpage |
+
+### Plans, unités, distances, avance
+
+| Code | Rôle |
+|---|---|
+| [G17 / G18 / G19](g17.md) | Plan XY / XZ / YZ |
+| [G20 / G21](g20.md) | Pouces / millimètres |
+| [G90 / G91 / G91.1](g90.md) | Absolu / relatif, centres d'arc |
+| [G93 / G94 / G95](g93.md) | Temps inverse / par minute / par tour |
+| [G61](g61.md) | Arrêt exact |
+
+### Repères et positions
+
+| Code | Rôle |
+|---|---|
+| [G10](g10.md) | Écrire un repère ou un outil (L1 L2 L10 L11 L20) |
+| [G28 / G30](g28.md) | Positions enregistrées |
+| [G53](g53.md) | Coordonnées machine |
+| [G54 … G59.3](g54.md) | Repères pièce |
+| [G92 / G92.1](g92.md) | Décalage temporaire |
+| [G50 / G51](g50.md) | Mise à l'échelle (grblHAL) |
+
+### Outil
+
+| Code | Rôle |
+|---|---|
+| [G40 / G41 / G42](g40.md) | Compensation de rayon (émulée) |
+| [G43 / G43.1 / G43.2 / G49](g43.md) | Longueur d'outil |
+
+### Cycles de perçage
+
+| Code | Rôle |
+|---|---|
+| [G73](g73.md) | Brise-copeaux |
 | [G81](g81.md) | Perçage simple |
 | [G82](g82.md) | Perçage avec temporisation |
 | [G83](g83.md) | Perçage avec débourrage |
+| [G85 / G86 / G89](g85.md) | Alésage |
+| [G80](g80.md) | Fin de cycle |
+| [G98 / G99](g98.md) | Remontée entre les trous |
+
+### Tour (grblHAL)
+
+| Code | Rôle |
+|---|---|
+| [G7 / G8](g07.md) | X en diamètre / rayon |
+| [G33 / G76](g33.md) | Filetage |
+| [G96 / G97](g96.md) | Vitesse de coupe constante |
+
+### Spécial
+
+| Code | Rôle |
+|---|---|
+| [G47](g47.md) | Gravure de texte (émulée) |
+| [G65 / G66 / G67](g65.md) | Appel de macro (grblHAL) |
+| [Codes non supportés](non-supportes.md) | G84, G12, G68, G52, G64… et quoi faire à la place |
 
 ## Codes M
 
 | Code | Rôle |
 |---|---|
+| [M0 / M1 / M60](m00.md) | Arrêts programmés |
+| [M2 / M30](m02.md) | Fin de programme |
 | [M3 / M4 / M5](m03.md) | Broche horaire / antihoraire / arrêt |
 | [M6](m06.md) | Changement d'outil |
+| [M7 / M8 / M9](m07.md) | Arrosage |
+| [M48 … M53, M56](m48.md) | Corrections, parking |
+| [M61](m61.md) | Déclarer l'outil en place |
+| [M62 … M68](m62.md) | Entrées / sorties |
+| [M70 … M73](m70.md) | Sauver / rétablir l'état modal |
+| [M98 / M99](m98.md) | Sous-programmes |
+| [M100 … M199](m100.md) | Macros VANADIUM |
 
 ## Quand ça va mal
 
