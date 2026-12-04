@@ -649,7 +649,9 @@ pub fn compensate<S: AsRef<str>>(lines: &[S], tools: &ToolRadii, native: bool) -
             if let Some(r) = run.as_mut() {
                 let bad = gs.iter().find(|g| matches!(g, 280 | 281 | 300 | 301 | 530 | 920 | 921 | 100 | 730 | 810..=890 | 180 | 190 | 380..=389))
                     .map(|g| if g % 10 == 0 { format!("G{}", g / 10) } else { format!("G{}.{}", g / 10, g % 10) })
-                    .or_else(|| w.iter().any(|(c, v)| *c == 'M' && (*v - 6.0).abs() < 1e-6).then(|| "M6".to_string()));
+                    .or_else(|| w.iter().any(|(c, v)| *c == 'M' && (*v - 6.0).abs() < 1e-6).then(|| "M6".to_string()))
+                    // a custom macro moves without compensation and the path would lose its position
+                    .or_else(|| crate::core::usermacro::number_of(&w).map(|n| format!("M{n}")));
                 if let Some(b) = bad {
                     r.fail(
                         i,
@@ -795,6 +797,13 @@ fn motion_of(st: &St, w: &[(char, f64)], gs: &[i32], line: usize) -> Option<Resu
             "unknown X Y position before the compensation: make an X Y move first"
         )));
     };
+    // G91: the Z of the line is rewritten from the start Z, which must be known
+    if !st.abs && z.is_some() && st.pos[2].is_none() {
+        return Some(Err(t!(
+            "position Z inconnue en G91 pendant la compensation : fais d'abord un mouvement Z en G90",
+            "unknown Z position in G91 during the compensation: make a Z move in G90 first"
+        )));
+    }
     let (Some(bx), Some(by)) = (tgt(0, x), tgt(1, y)) else {
         return Some(Err(t!(
             "position X Y inconnue pendant la compensation",
@@ -1191,6 +1200,21 @@ mod tests {
             "G81",
         );
         bad(&["G0 X0 Y0", "G41 D1 G1 X10 Y0", "G28", "G40"], "G28");
+        // audit 2026-12-03 (2): custom macro, G91 Z with an unknown start Z
+        bad(
+            &["G0 X0 Y0", "G41 D1 G1 X10 Y0", "M101", "G40 G1 X0 Y0"],
+            "M101",
+        );
+        bad(
+            &[
+                "G0 X0 Y0",
+                "G91",
+                "G41 D1 G1 X10 Y0",
+                "G1 X10 Z-1",
+                "G40 G1 X-10 Y0",
+            ],
+            "Z inconnue",
+        );
         bad(&["G18", "G0 X0 Y0", "G41 D1 G1 X10 Y0", "G40"], "G17");
         bad(
             &["G0 X0 Y0", "G41 D1 G1 X10 Y0", "G42 D1 G1 X20", "G40"],
@@ -1236,6 +1260,18 @@ mod tests {
         assert_eq!(pr.lines(2), Some(&vec!["G1X7Y5".to_string()]));
         assert_eq!(pr.lines(3), Some(&vec!["G1X0Y25".to_string()]));
         assert_eq!(pr.lines(4), Some(&vec!["G40G1X-7Y10".to_string()]));
+        // G91 with a known Z: the Z stays incremental
+        let p = [
+            "G0 X-10 Y-10 Z5",
+            "G91",
+            "G41 D1 G1 X10 Y5",
+            "Y25 Z-1",
+            "G40 G1 X-10 Y10",
+            "G90",
+        ];
+        let pr = run(&p, &tools(&[(1, 6.0)], 0));
+        assert!(pr.problems.is_empty(), "{:?}", pr.problems);
+        assert_eq!(pr.lines(3), Some(&vec!["G1X0Y25Z-1".to_string()]));
     }
 
     /// grblHAL with CCMP: G41 D1 → G41.1 with the diameter, nothing else touched.

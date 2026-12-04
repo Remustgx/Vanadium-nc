@@ -980,13 +980,23 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             let Some((kind, line)) = front else { break };
             let n = line.len() + 1;
             if in_flight.too_long(n) {
-                emit(Event::Error(format!("Ligne trop longue ignorée : {line}")));
                 if from_manual {
+                    emit(Event::Error(format!("Ligne trop longue ignorée : {line}")));
                     manual.pop_front();
-                } else if let Some(s) = stream.as_mut() {
-                    s.pending.pop_front();
+                    continue;
                 }
-                continue;
+                // a program line can't be skipped (the next moves would start from the
+                // wrong point): the program stops, the lines already sent are held
+                stream = None;
+                out!(&[protocol::rt::FEED_HOLD]);
+                emit(Event::FileEnd {
+                    ok: false,
+                    msg: format!(
+                        "Programme arrêté {HELD} : ligne trop longue pour la carte ({} caractères) : {line}",
+                        line.len()
+                    ),
+                });
+                break;
             }
             if !in_flight.fits(n) {
                 break;
@@ -1363,6 +1373,36 @@ mod tests {
             _ => None,
         });
         assert_eq!(moved, None, "buffered lines ran");
+        tc.send(Cmd::Disconnect).unwrap();
+    }
+
+    /// Audit 2026-12-03 (2): a program line longer than the controller buffer is never
+    /// skipped (the next moves would start from the wrong point): the program stops.
+    #[test]
+    fn ligne_trop_longue_arrete() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        let long = format!("G1X1F100{}", "M8".repeat(70));
+        tc.send(Cmd::StartFile {
+            lines: vec!["G21G90".into(), "G0X5".into()],
+            start: 0,
+            preamble: vec![long],
+            tool: 0,
+            z_shift: 0.0,
+            serial: 0,
+            tools: Default::default(),
+        })
+        .unwrap();
+        let end = wait(&re, 10, |e| match e {
+            Event::FileEnd { ok, msg } => Some((*ok, msg.clone())),
+            _ => None,
+        });
+        let (ok, msg) = end.expect("program end");
+        assert!(
+            !ok && msg.contains(HELD) && msg.contains("trop longue"),
+            "{msg}"
+        );
         tc.send(Cmd::Disconnect).unwrap();
     }
 

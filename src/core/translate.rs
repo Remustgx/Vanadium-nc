@@ -451,6 +451,10 @@ pub struct Translator {
     comp: Option<Arc<Prepared>>,
     /// Between G41 / G42 and G40 (to refuse lines of a program not prepared).
     comp_on: bool,
+    /// G2 / G3 of the program before a G47: the engraving ends in G0, so the next
+    /// line that moves without its own motion code gets it back (GRBL refuses a
+    /// lone "G2", error:27).
+    after_g47: Option<i32>,
 }
 
 /// Extended feature used by a line, and how it will run.
@@ -477,6 +481,7 @@ impl Translator {
             tools: Arc::default(),
             comp: None,
             comp_on: false,
+            after_g47: None,
         }
     }
 
@@ -599,7 +604,16 @@ impl Translator {
             return out;
         }
         let code = gcode::code_part(&cl);
-        if let Some(max) = self.caps.line_max.filter(|m| code.len() > *m) {
+        // the line must also fit in the controller's receive buffer (FluidNC: 255
+        // characters per line, but only 128 bytes of buffer known)
+        let max = [
+            self.caps.line_max,
+            Some(self.caps.rx_buffer.saturating_sub(2)),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        if let Some(max) = max.filter(|m| code.len() > *m) {
             push(
                 "N".into(),
                 t!(
@@ -701,9 +715,28 @@ impl Translator {
     /// (the safety net stops everything before sending it).
     pub fn translate(&mut self, source: usize, line: &str) -> Result<Expansion, Problem> {
         let cl = gcode::clean_line(line);
-        let cl = cl.strip_prefix('/').unwrap_or(&cl).to_string();
+        let mut cl = cl.strip_prefix('/').unwrap_or(&cl).to_string();
         if cl.is_empty() || cl.starts_with('$') {
             return Ok(Expansion::native(source, line));
+        }
+        let with_motion;
+        let mut line = line;
+        if let Some(m) = self.after_g47.take() {
+            let w0 = gcode::words(&cl);
+            let motion = w0.iter().any(|(c, v)| {
+                *c == 'G'
+                    && matches!((v * 10.0).round() as i32, 0 | 10 | 20 | 30 | 382..=385 | 730 | 800..=890)
+            });
+            let moves = w0.iter().any(|(c, _)| {
+                matches!(c, 'X' | 'Y' | 'Z' | 'I' | 'J' | 'K' | 'R' | 'A' | 'B' | 'C')
+            });
+            if !motion && moves && !has(&w0, 'G', 470) {
+                cl = format!("G{}{cl}", m / 10);
+                with_motion = cl.clone();
+                line = &with_motion;
+            } else if !motion && !moves {
+                self.after_g47 = Some(m); // M8, S…, a macro call: still waiting
+            }
         }
         let w = gcode::words(&cl);
         if let Some(n) = usermacro::number_of(&w) {
@@ -931,6 +964,7 @@ impl Translator {
     /// still active. The modal state follows every line sent.
     fn engrave(&mut self, source: usize, cl: &str, emulate: bool) -> Result<Expansion, Problem> {
         let u = if self.m.inch { 25.4 } else { 1.0 };
+        let arc = Some(self.m.motion).filter(|m| matches!(m, 20 | 30));
         let dev = crate::engrave::develop(
             cl,
             &crate::engrave::Ctx {
@@ -970,6 +1004,7 @@ impl Translator {
         for l in &lines {
             let _ = self.m.line(&gcode::words(l), l, emulate);
         }
+        self.after_g47 = arc;
         let serial_next = dev.serial.then(|| self.serial.wrapping_add(1));
         if let Some(n) = serial_next {
             self.serial = n;
@@ -1522,5 +1557,59 @@ mod tests {
             (Mode::Native, "G1X0Y-5F100G41.1D6")
         );
         assert_eq!(t.translate(3, p[3]).unwrap().lines, vec!["Y20".to_string()]);
+    }
+    /// Audit 2026-12-03 (2): FluidNC allows 255 characters per line but its known
+    /// receive buffer is 128 bytes: a 130-character line is refused before the start.
+    #[test]
+    fn ligne_plus_longue_que_le_tampon() {
+        let mut c = Capabilities {
+            line_max: Some(255),
+            rx_buffer: 128,
+            ..Default::default()
+        };
+        let long = format!("G1X1{}", "Y1".repeat(63));
+        assert!(long.len() > 126);
+        let t = Translator::new(c.clone());
+        assert!(t
+            .check(&[long.as_str()])
+            .iter()
+            .any(|p| p.reason.contains("126")));
+        c.rx_buffer = 1024;
+        let t = Translator::new(c);
+        assert!(!t
+            .check(&[long.as_str()])
+            .iter()
+            .any(|p| p.reason.contains("trop longue") || p.reason.contains("too long")));
+    }
+
+    /// Audit 2026-12-03 (2): G47 ends in G0; a program in G2 / G3 gets its arc mode
+    /// back on the next line that moves without a motion code (a lone "G2" is error:27).
+    #[test]
+    fn g2_remis_apres_g47() {
+        let mut t = Translator::new(Capabilities::default());
+        let prog = [
+            "G21G90",
+            "G0X0Y0Z5",
+            "G2X10Y0I5J0F100",
+            "G47P0(A)X0Y0R2Z-1",
+            "M8",
+            "X0Y0I-5J0",
+            "X10Y0I5J0",
+        ];
+        let ex: Vec<Expansion> = prog
+            .iter()
+            .enumerate()
+            .map(|(i, l)| t.translate(i, l).unwrap())
+            .collect();
+        assert_eq!(ex[4].lines, vec!["M8".to_string()]);
+        assert_eq!(ex[5].lines, vec!["G2X0Y0I-5J0".to_string()]);
+        assert_eq!(ex[6].lines, vec!["X10Y0I5J0".to_string()], "only once");
+        // a line with its own motion code: untouched
+        let mut t = Translator::new(Capabilities::default());
+        for (i, l) in prog.iter().take(4).enumerate() {
+            t.translate(i, l).unwrap();
+        }
+        let e = t.translate(4, "G1X5").unwrap();
+        assert_eq!(e.lines, vec!["G1X5".to_string()]);
     }
 }

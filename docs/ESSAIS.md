@@ -176,6 +176,12 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] Programme de perçage `G98 G81 … Z-5 R2` puis `G80` et `G0 X.. Y..` : RESTART sur la ligne `G80` ou le `G0` : le préambule ne descend pas au fond du trou (Z de départ en G98, plan R en G99). *RESTART after a drilling cycle stays at the retract height.*
 - [ ] DRY RUN d'un programme qui appelle une macro M1xx contenant `G10`, `G92` ou `G38` : refusé, la macro est nommée. Programme avec `G65` : refusé aussi. *DRY RUN refused when a called macro writes an origin, or with G65.*
 
+## 21. Sécurité (2) : lignes longues, G41/G42, G47 / *Safety fixes (2)*
+
+- [ ] FluidNC : programme avec une ligne de plus de 126 caractères : PROGRAM CHECK la bloque avant CYCLE START (« ligne trop longue »). *Lines longer than the buffer are refused.*
+- [ ] G41/G42 avec un appel de macro `M101` entre G41 et G40 : refusé (« G40 d'abord »). En G91 avec un Z jamais donné en G90 : refusé (« position Z inconnue »). *Macro or unknown Z in compensation refused.*
+- [ ] Programme en G2/G3 (modal), puis `G47`, puis une ligne `X.. Y.. I.. J..` sans G2 : l'arc est fait en G2 (la ligne envoyée commence par G2), pas d'error. *Arc mode back after G47.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*
