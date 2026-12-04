@@ -3088,7 +3088,22 @@ impl App {
 
     /// EDIT CHECK: what GRBL does not support, and what the software adds (G80 before a G47).
     fn edit_check(caps: &Capabilities, lines: &[String]) -> Vec<gcode::Issue> {
-        let mut v = gcode::check_axes(lines, caps.rotary());
+        // errors: those of the connected controller (grblHAL runs more codes than GRBL
+        // 1.1); the notes (emulated, to check) from the line by line check
+        let mut v: Vec<gcode::Issue> = gcode::check_axes(lines, caps.rotary())
+            .into_iter()
+            .filter(|i| i.level != gcode::Level::Error)
+            .collect();
+        v.extend(
+            Translator::new(caps.clone())
+                .check(lines)
+                .into_iter()
+                .map(|p| gcode::Issue {
+                    line: p.line,
+                    level: gcode::Level::Error,
+                    msg: p.reason,
+                }),
+        );
         v.extend(
             Translator::new(caps.clone())
                 .warnings(lines)

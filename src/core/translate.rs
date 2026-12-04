@@ -9,7 +9,7 @@
 //! `translate`; the list of problems is generated from the `FEATURES`
 //! registry (codes beyond GRBL 1.1) and the basic GRBL check.
 
-use super::caps::Capabilities;
+use super::caps::{Capabilities, Firmware};
 use super::comp::{self, Prepared, ToolRadii};
 use super::cycles::{self, Modal};
 use super::usermacro::{self, UserMacros};
@@ -19,6 +19,14 @@ use std::sync::Arc;
 fn has(w: &[(char, f64)], c: char, code10: i32) -> bool {
     w.iter()
         .any(|(l, v)| *l == c && (v * 10.0).round() as i32 == code10)
+}
+
+fn hal(c: &Capabilities) -> bool {
+    c.firmware == Firmware::GrblHal
+}
+
+fn m_in(w: &[(char, f64)], codes: &[i32]) -> bool {
+    codes.iter().any(|k| has(w, 'M', *k))
 }
 
 fn txt(fr: &'static str, en: &'static str) -> &'static str {
@@ -163,15 +171,16 @@ pub static FEATURES: &[Feature] = &[
         emulate: Emu::No,
     },
     Feature {
-        code: "G43 H / G10 L1 / M61",
+        code: "G43 / G43.2 / G10 L1 L10 L11 / M61",
         description: ("table d'outils du contrôleur", "controller tool table"),
         matches: |w| {
-            (has(w, 'G', 430) && w.iter().any(|(c, _)| *c == 'H'))
-                || (has(w, 'G', 100) && has(w, 'L', 10))
+            has(w, 'G', 430)
+                || has(w, 'G', 432)
+                || (has(w, 'G', 100) && (has(w, 'L', 10) || has(w, 'L', 100) || has(w, 'L', 110)))
                 || has(w, 'M', 610)
         },
         consumes: |c, v| {
-            (c == 'G' && matches!(v, 430 | 100))
+            (c == 'G' && matches!(v, 430 | 432 | 100))
                 || (c == 'M' && v == 610)
                 || matches!(c, 'H' | 'L' | 'P' | 'Q')
         },
@@ -209,6 +218,132 @@ pub static FEATURES: &[Feature] = &[
         matches: |w| has(w, 'G', 500) || has(w, 'G', 510),
         consumes: |c, v| (c == 'G' && matches!(v, 500 | 510)) || matches!(c, 'I' | 'J' | 'K' | 'P'),
         native: |c| c.splines_scaling,
+        requires: ("nécessite grblHAL", "requires grblHAL"),
+        emulate: Emu::No,
+    },
+    // grblHAL codes (README of grblHAL core), help sheets of #11
+    Feature {
+        code: "G7/G8",
+        description: ("mode tour diamètre / rayon", "lathe diameter / radius mode"),
+        matches: |w| has(w, 'G', 70) || has(w, 'G', 80),
+        consumes: |c, v| c == 'G' && matches!(v, 70 | 80),
+        native: hal,
+        requires: (
+            "nécessite grblHAL en mode tour",
+            "requires grblHAL in lathe mode",
+        ),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "G95",
+        description: ("avance par tour", "feed per revolution"),
+        matches: |w| has(w, 'G', 950),
+        consumes: |c, v| c == 'G' && v == 950,
+        native: |c| c.spindle_sync,
+        requires: (
+            "nécessite grblHAL avec synchro broche",
+            "requires grblHAL with spindle sync",
+        ),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "G96/G97",
+        description: ("vitesse de coupe constante", "constant surface speed"),
+        matches: |w| has(w, 'G', 960) || has(w, 'G', 970),
+        consumes: |c, v| (c == 'G' && matches!(v, 960 | 970)) || c == 'D',
+        native: hal,
+        requires: (
+            "nécessite grblHAL (mode tour)",
+            "requires grblHAL (lathe mode)",
+        ),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "G65/G66/G67",
+        description: ("appel de macro", "macro call"),
+        matches: |w| has(w, 'G', 650) || has(w, 'G', 660) || has(w, 'G', 670),
+        consumes: |c, v| {
+            (c == 'G' && matches!(v, 650 | 660 | 670)) || !matches!(c, 'G' | 'M' | 'N')
+        },
+        native: hal,
+        requires: (
+            "nécessite grblHAL avec le plugin macros (clavier ou carte SD)",
+            "requires grblHAL with the macros plugin (keypad or SD card)",
+        ),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "M99",
+        description: ("retour de macro", "return from macro"),
+        matches: |w| has(w, 'M', 990),
+        consumes: |c, v| c == 'M' && v == 990,
+        native: hal,
+        requires: (
+            "nécessite grblHAL avec le plugin macros ; M98 (sous-programme) n'existe sur aucun",
+            "requires grblHAL with the macros plugin; M98 (subprogram) exists on none",
+        ),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "M48-M53",
+        description: (
+            "autoriser / bloquer les corrections",
+            "enable / disable overrides",
+        ),
+        matches: |w| m_in(w, &[480, 490, 500, 510, 530]),
+        consumes: |c, v| (c == 'M' && matches!(v, 480 | 490 | 500 | 510 | 530)) || c == 'P',
+        native: hal,
+        requires: ("nécessite grblHAL", "requires grblHAL"),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "M60",
+        description: ("changement de palette (pause)", "pallet change (pause)"),
+        matches: |w| has(w, 'M', 600),
+        consumes: |c, v| c == 'M' && v == 600,
+        native: hal,
+        requires: ("nécessite grblHAL", "requires grblHAL"),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "M62-M65/M67/M68",
+        description: (
+            "sorties numériques / analogiques",
+            "digital / analog outputs",
+        ),
+        matches: |w| m_in(w, &[620, 630, 640, 650, 670, 680]),
+        consumes: |c, v| {
+            (c == 'M' && matches!(v, 620 | 630 | 640 | 650 | 670 | 680))
+                || matches!(c, 'P' | 'E' | 'Q')
+        },
+        native: |c| hal(c) || c.firmware == Firmware::FluidNc,
+        requires: (
+            "nécessite grblHAL ou FluidNC avec des sorties configurées",
+            "requires grblHAL or FluidNC with outputs configured",
+        ),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "M66",
+        description: ("attendre une entrée", "wait for an input"),
+        matches: |w| has(w, 'M', 660),
+        consumes: |c, v| (c == 'M' && v == 660) || matches!(c, 'P' | 'E' | 'L' | 'Q'),
+        native: hal,
+        requires: (
+            "nécessite grblHAL avec des entrées configurées",
+            "requires grblHAL with inputs configured",
+        ),
+        emulate: Emu::No,
+    },
+    Feature {
+        code: "M70-M73",
+        description: (
+            "sauver / rétablir l'état modal",
+            "save / restore the modal state",
+        ),
+        matches: |w| m_in(w, &[700, 710, 720, 730]),
+        consumes: |c, v| c == 'M' && matches!(v, 700 | 710 | 720 | 730),
+        native: hal,
         requires: ("nécessite grblHAL", "requires grblHAL"),
         emulate: Emu::No,
     },
@@ -1206,6 +1341,55 @@ mod tests {
         assert!(no_g93.has_axis('A'));
         let pb = Translator::new(no_g93).check(&g93);
         assert!(pb.iter().any(|p| p.reason.contains("G93")), "{pb:?}");
+    }
+
+    /// HELP #11 lot 2: the grblHAL codes pass on grblHAL, stay refused on GRBL 1.1
+    /// with the reason.
+    #[test]
+    fn codes_grblhal() {
+        let hal = Capabilities {
+            firmware: Firmware::GrblHal,
+            tool_table: true,
+            spindle_sync: true,
+            ..Capabilities::default()
+        };
+        for l in [
+            "G43 H2",
+            "G43.2 H3",
+            "G10 L10 P1 Z-20",
+            "G10 L11 P1 Z-20",
+            "G7",
+            "G8",
+            "G95 G1 X10 F0.1",
+            "G96 S200 D3000",
+            "G97 S1000",
+            "G65 P100 A1",
+            "M99",
+            "M48",
+            "M50 P0",
+            "M60",
+            "M62 P0",
+            "M65 P1",
+            "M67 E0 Q50",
+            "M66 P0 L3 Q5",
+            "M70",
+            "M72",
+        ] {
+            let pb = Translator::new(hal.clone()).check(&[l]);
+            assert!(pb.is_empty(), "{l}: {pb:?}");
+            let pb = Translator::new(Capabilities::default()).check(&[l]);
+            assert!(!pb.is_empty(), "{l} refused on GRBL");
+        }
+        let fluid = Capabilities {
+            firmware: Firmware::FluidNc,
+            ..Capabilities::default()
+        };
+        assert!(Translator::new(fluid.clone()).check(&["M62 P1"]).is_empty());
+        assert!(!Translator::new(fluid).check(&["M66 P0 L3"]).is_empty());
+        assert!(
+            !Translator::new(hal).check(&["M98 P100"]).is_empty(),
+            "M98: on none"
+        );
     }
 
     fn with_macros(caps: Capabilities) -> Translator {
