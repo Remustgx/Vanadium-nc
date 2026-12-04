@@ -703,13 +703,7 @@ impl App {
             });
             let sz = vec2(w, ui.available_height().max(120.0));
             let env = self.env_work();
-            let hole_r = an
-                .tools
-                .first()
-                .and_then(|n| self.tools.iter().find(|t| t.num == *n))
-                .map_or(1.5, |t| t.dia as f32 / 2.0)
-                .max(0.05);
-            vps_page::preview(ui, sz, Some(an), &mut self.lp.gfx, env, hole_r);
+            vps_page::preview(ui, sz, Some(an), &mut self.lp.gfx, env);
             if do_rename {
                 let new = self.lp.rename.clone();
                 self.lp_rename(&name, &new);
