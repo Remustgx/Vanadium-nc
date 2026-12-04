@@ -1254,11 +1254,16 @@ impl App {
         ui.add_space(4.0);
 
         let rest = ui.available_rect_before_wrap();
-        // the form as wide as its widest rows (3 choices), the rest for the drawings (#52)
-        let lw = (rest.width() * 0.42).floor().clamp(420.0, 580.0);
+        // the form as wide as its rows, measured on the previous frame, its scroll bar right
+        // against them (#57); the rest for the sketch / preview
+        const BAR: f32 = 18.0;
+        let kind_w = self.vps_kind.min(self.vps_tpls.len() - 1);
+        let measured = self.vps_form_w.get(&kind_w).copied().unwrap_or(300.0);
+        let lw = (measured + BAR).clamp(300.0, (rest.width() * 0.5).floor());
         let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
         let right = Rect::from_min_max(pos2(left.max.x + 10.0, rest.min.y), rest.max);
         let mut new_inch = self.vps_c.inch;
+        let mut form_w = 0.0f32;
 
         // --- Form
         ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
@@ -1532,9 +1537,16 @@ impl App {
                     });
                     ui.end_row();
                 });
+                // width of the rows (the note below wraps to it)
+                form_w = ui.min_rect().width();
                 ui.label(RichText::new(tr("Z0 = dessus de la pièce. Broche horaire (M3) : avalant = poche/intérieur en G3, extérieur en G2.")).color(DIM));
             });
         });
+        // grows to the widest row (a row wider than the column pushes it out once)
+        let prev = self.vps_form_w.get(&kind_w).copied().unwrap_or(300.0);
+        if form_w > prev + 0.5 {
+            self.vps_form_w.insert(kind_w, form_w.ceil());
+        }
         if new_inch != self.vps_c.inch {
             self.vps_set_inch(new_inch);
         }
@@ -1586,29 +1598,28 @@ impl App {
             const NOTE_H: f32 = 24.0;
             let notes_h = NOTE_H * nwarn.min(3) as f32;
             let foot = 26.0 + notes_h + 46.0 + 24.0 + if run { 24.0 } else { 0.0 };
-            // sketch and preview side by side: each gets the full height of the column
+            // one big box (#57): the sketch OR the toolpath preview, picked above it
             let h = (ui.available_height() - foot).max(220.0);
             let w = ui.available_width();
-            // the toolpath preview gets more room than the sketch (#52)
-            let sk_w = ((w - 8.0) * 0.42).floor();
-            let pv_w = w - 8.0 - sk_w;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                schematic(ui, vec2(sk_w, h), &self.vps_tpls[kind], &self.vps_c, self.settings.serial, self.vps_drawing.as_ref());
-                ui.vertical(|ui| {
-                    ui.set_width(pv_w);
-                    // the 7 view buttons on one row down to ~380 px (2 rows below)
-                    let bw = ((pv_w - 112.0) / 5.25).clamp(50.0, 58.0);
-                    let top = ui.cursor().min.y;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        App::view_buttons(ui, &mut self.vps_gfx, vec2(bw, 32.0));
-                    });
-                    let used = ui.cursor().min.y - top;
-                    let hole_r = (self.vps_c.tool_dia * if self.vps_c.inch { 25.4 } else { 1.0 } / 2.0) as f32;
-                    preview(ui, vec2(pv_w, (h - used).max(120.0)), an.as_ref(), &mut self.vps_gfx, env, hole_r.max(0.05));
-                });
+            let top = ui.cursor().min.y;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                tc::choice(ui, &mut self.vps_show_sketch, true, &t!("SCHÉMA", "SKETCH"), vec2(110.0, 32.0));
+                tc::choice(ui, &mut self.vps_show_sketch, false, &t!("APERÇU", "PREVIEW"), vec2(110.0, 32.0));
+                if !self.vps_show_sketch {
+                    ui.add_space(10.0);
+                    let bw = ((w - 240.0 - 112.0) / 5.25).clamp(46.0, 58.0);
+                    App::view_buttons(ui, &mut self.vps_gfx, vec2(bw, 32.0));
+                }
             });
+            let used = ui.cursor().min.y - top;
+            let bh = (h - used).max(160.0);
+            if self.vps_show_sketch {
+                schematic(ui, vec2(w, bh), &self.vps_tpls[kind], &self.vps_c, self.settings.serial, self.vps_drawing.as_ref());
+            } else {
+                let hole_r = (self.vps_c.tool_dia * if self.vps_c.inch { 25.4 } else { 1.0 } / 2.0) as f32;
+                preview(ui, vec2(w, bh), an.as_ref(), &mut self.vps_gfx, env, hole_r.max(0.05));
+            }
             if let Some(an) = an {
                 ui.label(RichText::new(t!("{} lignes · durée ≈ {}", "{} lines · time ≈ {}", res.as_ref().map_or(0, |g| g.lines.len()), fmt_secs(an.total))).color(DIM));
             }

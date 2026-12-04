@@ -2021,6 +2021,10 @@ pub struct App {
     vps_c: vps::Common,
     vps_cache: Option<(String, Result<vps::Generated, String>, Option<Analysis>)>,
     vps_gfx: Gfx,
+    /// VPS (#57): the big box shows the sketch (true) or the toolpath preview.
+    vps_show_sketch: bool,
+    /// VPS (#57): width of the form rows, per template (measured).
+    vps_form_w: HashMap<usize, f32>,
     /// Drawing of the IMPORT template (#30), its load count (cache key) and the last read error.
     vps_drawing: Option<crate::drawing::Imported>,
     vps_drawing_rev: u64,
@@ -2245,6 +2249,8 @@ impl App {
             vps_c: vps::Common::default(),
             vps_cache: None,
             // VPS: framed on the part (MACHINE shows the whole travel)
+            vps_show_sketch: false,
+            vps_form_w: HashMap::new(),
             vps_gfx: Gfx {
                 yaw: 0.0,
                 pitch: 90f32.to_radians(),
