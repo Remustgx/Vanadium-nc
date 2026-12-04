@@ -128,6 +128,8 @@ src/
 ├── ui.rs        interface (pages, panel, JOG page with handwheel and GO TO)
 ├── ui/vps_page.rs  VPS "Toolpaths" page: form, dimensioned sketch, preview
 ├── ui/listprog.rs  LIST PROG page
+├── ui/run.rs       program run: start, pause, FEED HOLD + JOG, RESTART, DRY RUN
+├── ui/routine_run.rs  routines and M6 of a program
 ├── i18n.rs      description language (FR → EN table)
 ├── keys.rs      editable keyboard shortcuts
 ├── vps.rs       VPS toolpath generators (no egui, tested)

@@ -128,6 +128,8 @@ src/
 ├── ui.rs        interface (pages, panneau, page JOG avec manivelle et GO TO)
 ├── ui/vps_page.rs  page VPS « Toolpaths » : formulaire, schéma coté, aperçu
 ├── ui/listprog.rs  page LIST PROG
+├── ui/run.rs       exécution du programme : départ, pause, FEED HOLD + JOG, RESTART, DRY RUN
+├── ui/routine_run.rs  routines et M6 du programme
 ├── i18n.rs      langue des descriptions (table FR → EN)
 ├── keys.rs      raccourcis clavier modifiables
 ├── vps.rs       générateurs de parcours VPS (sans egui, testés)

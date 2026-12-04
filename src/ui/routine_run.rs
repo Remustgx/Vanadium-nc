@@ -1,0 +1,207 @@
+//! Routines: step sequences sent by the software (probing, tool change M6, WARM-UP…)
+//! and the M6 of a program.
+
+use super::*;
+
+impl App {
+    pub(super) fn start_routine(&mut self, name: String, steps: Vec<Step>, inch: bool) {
+        if !self.connected() {
+            return;
+        }
+        if self.routine.is_some() {
+            self.log(tr("[Une routine est déjà en cours]"));
+            return;
+        }
+        if self.op_pause.as_ref().is_some_and(|p| !p.returning) {
+            let w = t!(
+                "PAUSE : « {name} » interdit pendant la pause (jog seulement)",
+                "PAUSE: “{name}” not allowed during the pause (jog only)"
+            );
+            self.log(format!("[{w}]"));
+            self.hist("PAUSE", 0, w);
+            return;
+        }
+        self.log(format!("[Routine : {name}]"));
+        self.routine = Some(Routine::new(name, steps, inch));
+    }
+
+    pub(super) fn tool_change(&mut self, t: u32, from_file: bool, inch: Option<bool>) {
+        let h = self.tool_h(t);
+        let desc = self
+            .tools
+            .iter()
+            .find(|x| x.num == t)
+            .map(|x| x.desc.clone())
+            .unwrap_or_default();
+        // M6 macro: the one from MACHINE > MACROS if it was edited
+        let tpl = self.macro_text("m6");
+        let v = routines::M6Vars {
+            tool: t,
+            h,
+            desc: &desc,
+            tc: self.settings.tc_pos,
+            safe_z: self.settings.safe_z,
+        };
+        let steps = routines::tool_change_macro(&tpl, &v, from_file);
+        let inch = inch.unwrap_or_else(|| self.modal.inch());
+        self.start_routine(
+            t!("Changement d'outil T{t}", "Tool change T{t}"),
+            steps,
+            inch,
+        );
+    }
+
+    pub(super) fn on_m6(&mut self, tool: u32, line: usize) {
+        if tool != 0 && tool == self.settings.current_tool {
+            self.log(t!(
+                "[M6 : T{tool} est déjà dans la broche]",
+                "[M6: T{tool} is already in the spindle]"
+            ));
+            self.send(Cmd::ResumeFile);
+            return;
+        }
+        // worn tool: the program is already stopped at the M6, the operator chooses
+        if let Some(w) = self
+            .shop
+            .tools
+            .get(&tool)
+            .and_then(|t| t.wear())
+            .filter(|w| *w >= 1.0)
+        {
+            let m = t!(
+                "Outil T{tool} usé ({:.0} % de sa durée de vie)",
+                "Tool T{tool} worn ({:.0} % of its life)",
+                w * 100.0
+            );
+            self.log(format!("[⚠ {m}]"));
+            self.hist("OUTIL", tool, m.clone());
+            self.confirm = Some(Confirm {
+                title: t!("Outil T{tool} usé", "Tool T{tool} worn"),
+                text: t!(
+                    "{m}\n\nOK : continuer avec cet outil.\nAnnuler : arrêter le programme (changer la fraise, puis RESET de l'usure dans TOOL).",
+                    "{m}\n\nOK: go on with this tool.\nCancel: stop the program (change the cutter, then RESET its wear in TOOL)."
+                ),
+                action: ConfirmAct::WornTool { tool, line },
+            });
+            return;
+        }
+        self.on_m6_go(tool, line);
+    }
+
+    pub(super) fn on_m6_go(&mut self, tool: u32, line: usize) {
+        let inch = if self.mdi_running {
+            gcode::scan_to(&self.mdi_lines, line).inch
+        } else {
+            self.prog
+                .as_ref()
+                .is_some_and(|p| gcode::scan_to(&p.clean, line).inch)
+        };
+        self.tool_change(tool, true, Some(inch));
+    }
+
+    pub(super) fn run_probe(&mut self) {
+        let name = match self.probe_kind {
+            ProbeKind::SurfaceZ => tr("Palpage surface Z"),
+            ProbeKind::Edge(..) => tr("Palpage d'arête"),
+            ProbeKind::Corner(..) => tr("Palpage de coin"),
+            ProbeKind::Bore => tr("Centre d'alésage"),
+            ProbeKind::Boss => tr("Centre de bossage"),
+        };
+        let steps = self.probe_steps(self.probe_kind);
+        let inch = self.modal.inch();
+        self.start_routine(name.to_string(), steps, inch);
+    }
+
+    pub(super) fn tick_routine(&mut self) {
+        for _ in 0..64 {
+            let Some(mut r) = self.routine.take() else {
+                return;
+            };
+            if !matches!(r.wait, Wait::None) {
+                self.routine = Some(r);
+                return;
+            }
+            let Some(step) = r.steps.pop_front() else {
+                self.log(t!(
+                    "[Routine terminée : {}]",
+                    "[Routine finished: {}]",
+                    r.name
+                ));
+                self.send(Cmd::Hidden("$#".into()));
+                return;
+            };
+            let mut keep = true;
+            match step {
+                Step::G(s) => self.send(Cmd::Line(s)),
+                Step::Sync => {
+                    let id = self.next_id();
+                    self.send(Cmd::Sync(id));
+                    r.wait = Wait::Sync(id);
+                }
+                Step::Probe { gcode, key } => {
+                    self.last_prb = None;
+                    self.send(Cmd::Line(gcode));
+                    let id = self.next_id();
+                    self.send(Cmd::Sync(id));
+                    r.wait = Wait::Probe(id, key);
+                }
+                Step::Prompt(m) => r.wait = Wait::Prompt(m),
+                Step::Compute(f) => match f(&r.vals) {
+                    Ok(st) => {
+                        for s in st.into_iter().rev() {
+                            r.steps.push_front(s);
+                        }
+                    }
+                    Err(e) => {
+                        self.log(t!("[Routine annulée : {e}]", "[Routine cancelled: {e}]"));
+                        self.hist("ROUTINE", 0, e);
+                        keep = false;
+                    }
+                },
+                Step::SetTool(t) => {
+                    self.settings.current_tool = t;
+                    if t != 0 {
+                        self.shop.tools.entry(t).or_default().uses += 1;
+                        self.shop_dirty = true;
+                    }
+                }
+                Step::ResumeFile => {
+                    self.send(Cmd::ResumeFile);
+                    if self.op_pause.as_ref().is_some_and(|p| p.returning) {
+                        self.op_pause = None;
+                    }
+                }
+                Step::Msg(m) => {
+                    self.log(format!("[{m}]"));
+                    self.hist("MESURE", 0, m);
+                }
+            }
+            if keep {
+                self.routine = Some(r);
+            }
+        }
+    }
+
+    pub(super) fn on_synced(&mut self, id: u64) {
+        let mut abort: Option<String> = None;
+        if let Some(r) = &mut self.routine {
+            match &r.wait {
+                Wait::Sync(w) if *w == id => r.wait = Wait::None,
+                Wait::Probe(w, key) if *w == id => match self.last_prb {
+                    Some((p, true)) => {
+                        let k = key.clone();
+                        r.vals.insert(k, p);
+                        r.wait = Wait::None;
+                    }
+                    _ => abort = Some(tr("palpage sans contact").into()),
+                },
+                _ => {}
+            }
+        }
+        if let Some(m) = abort {
+            self.routine = None;
+            self.log(t!("[Routine annulée : {m}]", "[Routine cancelled: {m}]"));
+            self.hist("ROUTINE", 0, m);
+        }
+    }
+}
