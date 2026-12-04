@@ -921,6 +921,14 @@ fn draw_holes(
     }
 }
 
+/// Lamp next to the logo (#56).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum HomeLamp {
+    Needed,
+    Running,
+    Unlock,
+}
+
 /// What the file window is used for.
 #[derive(Clone, Copy, PartialEq)]
 enum BrowseFor {
@@ -5899,13 +5907,9 @@ impl App {
                 return;
             }
         }
-        let power_up = self.connected() && !self.powered_up && self.settings.power_up;
-        if power_up {
-            // only the POWER UP keys (CYCLE START = HOME ALL, RESET, FEED HOLD)
-            self.power_up_keys(ctx, &mut a);
-            ctx.request_repaint_after(Duration::from_millis(100));
-        } else {
-            self.keys(ctx, &mut a);
+        self.keys(ctx, &mut a);
+        if self.home_lamp().is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250)); // the lamp flashes
         }
         self.top_bar(ctx, &mut a);
         self.bottom_panel(ctx, &mut a);
@@ -5937,10 +5941,6 @@ impl App {
                 }
             });
         self.windows(ctx, &mut a);
-        if power_up {
-            // small POWER UP window over the interface; it closes once homing is done
-            self.power_up(ctx, &mut a);
-        }
         tc::keypad_window(ctx);
         self.apply(a, ctx);
         // placing a VPS block: cancelled when leaving its page or when a program runs (#34)
@@ -6029,6 +6029,47 @@ impl App {
 
     /// Top bar. Row 1: logo · active page · state and unit.
     /// Row 2: RESET ALARM, connection, SINGLE BLOCK / OPTION STOP / BLOCK DELETE.
+    /// Lamp next to the logo (#56): homing needed (flashes, touch = $H), homing running
+    /// (steady), or $22=0 in alarm (touch = $X). None: nothing to show.
+    fn home_lamp(&self) -> Option<HomeLamp> {
+        if !self.connected() || !self.grbl_ready || !self.settings.power_up {
+            return None;
+        }
+        if self.st.state == "Home" {
+            return Some(HomeLamp::Running);
+        }
+        if self.grbl.get(&22).is_some_and(|v| *v == 0.0) {
+            return (self.st.state == "Alarm").then_some(HomeLamp::Unlock);
+        }
+        (!self.homed).then_some(HomeLamp::Needed)
+    }
+
+    fn home_lamp_button(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let Some(l) = self.home_lamp() else { return };
+        ui.add_space(10.0);
+        let on = (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0;
+        let (label, fill, tip) = match l {
+            HomeLamp::Needed => (
+                "ZERO RET",
+                if on { AMBER } else { CARD_HI },
+                t!("Homing requis : touche pour faire le retour machine ($H). Dégage la zone d'abord.", "Homing needed: touch to home the machine ($H). Clear the area first."),
+            ),
+            HomeLamp::Running => ("ZERO RET", AMBER, t!("Retour machine en cours…", "Homing in progress…")),
+            HomeLamp::Unlock => (
+                "UNLOCK",
+                if on { AMBER } else { CARD_HI },
+                t!("Homing désactivé ($22=0) : vérifie la position, puis touche pour déverrouiller ($X).", "Homing disabled ($22=0): check the position, then touch to unlock ($X)."),
+            ),
+        };
+        let r =
+            tc::btn(ui, label, vec2(120.0, 36.0), fill, l != HomeLamp::Running).on_hover_text(tip);
+        if r.clicked() {
+            let cmd = if l == HomeLamp::Unlock { "$X" } else { "$H" };
+            a.cmds.push(Cmd::Line(cmd.into()));
+            self.log(t!("[{label} : {cmd} envoyé]", "[{label}: {cmd} sent]"));
+        }
+    }
+
     fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let c = self.connected();
         let frame = egui::Frame::none()
@@ -6037,6 +6078,7 @@ impl App {
         egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
             let row = ui.horizontal(|ui| {
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
+                self.home_lamp_button(ui, a);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // display + machine mode (G20 / G21, sent as soon as it is idle)
@@ -6181,145 +6223,6 @@ impl App {
     }
 
     /// Keyboard on the POWER UP screen: RESET, FEED HOLD, and CYCLE START = HOME ALL.
-    fn power_up_keys(&mut self, ctx: &egui::Context, a: &mut Acts) {
-        let pressed: Vec<(egui::Key, egui::Modifiers)> = ctx.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        repeat: false,
-                        modifiers,
-                        ..
-                    } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-                .collect()
-        });
-        let homing = self.st.state == "Home";
-        let hom_off = self.grbl.get(&22).is_some_and(|v| *v == 0.0);
-        for (k, m) in pressed {
-            match self.settings.keys.find(k, m) {
-                Some(keys::Action::Reset) => a.ui.push(UiAct::Reset),
-                Some(keys::Action::FeedHold) => a.cmds.push(Cmd::Realtime(rt::FEED_HOLD)),
-                Some(keys::Action::CycleStart) if self.grbl_ready && !homing && !hom_off => {
-                    a.cmds.push(Cmd::Line("$H".into()))
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// POWER UP screen (as on an industrial control): after connecting, ZERO RETURN ($H) before any
-    /// motion. Without limit switches ($22=0): unlock ($X) to continue.
-    fn power_up(&mut self, ctx: &egui::Context, a: &mut Acts) {
-        let state = self.st.state.clone();
-        let homing = state == "Home";
-        let ready = self.grbl_ready;
-        let h22 = self.grbl.get(&22).copied();
-        let hom_off = h22.is_some_and(|v| v == 0.0);
-        // the interface stays visible behind, darkened and impossible to touch
-        egui::Area::new(egui::Id::new("power-up-veil"))
-            .order(egui::Order::Middle)
-            .fixed_pos(pos2(0.0, 0.0))
-            .show(ctx, |ui| {
-                let r = ctx.screen_rect();
-                ui.allocate_rect(r, Sense::click_and_drag());
-                ui.painter()
-                    .rect_filled(r, 0.0, Color32::from_black_alpha(170));
-            });
-        egui::Window::new(RichText::new("POWER UP — ZERO RETURN").strong())
-            .id(egui::Id::new("power-up"))
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .title_bar(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-            ui.set_width(780.0);
-            ui.vertical_centered(|ui| {
-                ui.add_space(6.0);
-                ui.label(RichText::new("POWER UP — ZERO RETURN").size(26.0).strong().color(TEXT));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() - 170.0).max(0.0) / 2.0);
-                    self.state_block(ui);
-                });
-                ui.add_space(10.0);
-                let msg = if !ready {
-                    t!("Connexion à GRBL… (une carte Mega redémarre à l'ouverture du port, environ 2 s)", "Connecting to GRBL… (a Mega board restarts when the port opens, about 2 s)")
-                } else if homing {
-                    t!("Retour machine en cours… les axes vont vers leurs fins de course.", "Homing in progress… the axes are moving to their limit switches.")
-                } else if hom_off {
-                    t!("Homing désactivé dans GRBL ($22=0) : pas de fins de course. Vérifie la position, puis UNLOCK ($X) pour continuer.", "Homing is disabled in GRBL ($22=0): no limit switches. Check the position, then UNLOCK ($X) to continue.")
-                } else {
-                    t!("Fais le retour machine (ZERO RETURN) avant d'usiner : il donne les origines machine et la course.\nDégage la zone, puis appuie sur HOME ALL.", "Home the machine (ZERO RETURN) before machining: it sets the machine origins and travel.\nClear the area, then press HOME ALL.")
-                };
-                ui.label(RichText::new(msg).size(17.0).color(theme::TEXTE_DOUX));
-                let p22 = match h22 {
-                    Some(v) if v != 0.0 => t!("$22 = 1 : homing activé dans GRBL", "$22 = 1: homing enabled in GRBL"),
-                    Some(_) => t!("$22 = 0 : homing désactivé dans GRBL", "$22 = 0: homing disabled in GRBL"),
-                    None => t!("$22 : lecture des paramètres…", "$22: reading settings…"),
-                };
-                ui.label(RichText::new(p22).size(15.0).color(CYAN));
-                if let Some(n) = self.alarm {
-                    ui.label(RichText::new(format!("ALARM:{n}  {}", protocol::alarm_text(n))).size(16.0).color(theme::ETAT_ALARME));
-                }
-                ui.add_space(14.0);
-                if !hom_off {
-                    let r = tc::big(ui, "HOME ALL\n$H", vec2(300.0, 80.0), GREEN, ready && !homing)
-                        .on_hover_text(t!("Retour machine de tous les axes ($H) — touche CYCLE START", "Home all axes ($H) — CYCLE START key"));
-                    self.key_hint(ui, &r, keys::Action::CycleStart);
-                    if r.clicked() {
-                        a.cmds.push(Cmd::Line("$H".into()));
-                    }
-                    ui.add_space(14.0);
-                }
-                ui.horizontal(|ui| {
-                    let w = 4.0 * 190.0;
-                    ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                    let fill = if hom_off { GREEN } else { CARD_HI };
-                    if tc::btn(ui, "UNLOCK ($X)", vec2(180.0, 48.0), fill, ready && !homing)
-                        .on_hover_text(t!("Continuer sans homing : déverrouille la machine (positions machine non garanties)", "Continue without homing: unlocks the machine (machine positions not guaranteed)"))
-                        .clicked()
-                    {
-                        a.cmds.push(Cmd::Line("$X".into()));
-                        self.powered_up = true;
-                        self.log(t!("[POWER UP passé sans homing ($X)]", "[POWER UP skipped without homing ($X)]"));
-                    }
-                    let r = tc::btn(ui, "⏹ RESET", vec2(180.0, 48.0), RED, true);
-                    self.key_hint(ui, &r, keys::Action::Reset);
-                    if r.clicked() {
-                        a.ui.push(UiAct::Reset);
-                    }
-                    if tc::btn(ui, "DISCONNECT", vec2(180.0, 48.0), CARD_HI, !homing).clicked() {
-                        a.ui.push(UiAct::Disconnect);
-                    }
-                    if tc::btn(ui, "VIEW (LOCKED)", vec2(180.0, 48.0), CARD_HI, !homing)
-                        .on_hover_text(t!("Entrer dans l'interface sans homing ni déverrouillage : la machine reste en alarme (aucun mouvement), mais PARAMETERS, MDI ($$, $22=…) et la console sont accessibles", "Enter the interface without homing or unlocking: the machine stays in alarm (no motion), but PARAMETERS, MDI ($$, $22=…) and the console are available"))
-                        .clicked()
-                    {
-                        self.powered_up = true;
-                        self.screen = Screen::Machine;
-                        self.mach_sub = MachSub::Parameters;
-                        self.log(t!("[POWER UP : interface ouverte sans homing, machine verrouillée]", "[POWER UP: interface opened without homing, machine locked]"));
-                    }
-                });
-                // console: errors (error:5 = homing disabled, ALARM...) visible here
-                ui.add_space(12.0);
-                egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
-                    ui.set_width(760.0);
-                    let n = self.console.len();
-                    for l in self.console.iter().skip(n.saturating_sub(6)) {
-                        let col = if l.contains("error") || l.contains("ALARM") { theme::ETAT_ALARME } else { DIM };
-                        ui.label(RichText::new(l).monospace().size(13.0).color(col));
-                    }
-                });
-            });
-        });
-    }
-
     /// Port, baud rate, refresh, CONNECT (top bar and startup screen).
     fn port_picker(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         if self.ports_t.elapsed() > Duration::from_secs(2) {
@@ -10990,7 +10893,7 @@ impl App {
             ui.add_space(12.0);
             tc::section(ui, &t!("DÉMARRAGE", "START-UP"));
             ui.horizontal(|ui| {
-                ui.label(t!("Écran POWER UP (homing) après CONNECT", "POWER UP screen (homing) after CONNECT"));
+                ui.label(t!("Voyant ZERO RET (homing requis) à côté du logo", "ZERO RET lamp (homing needed) next to the logo"));
                 tc::choice(ui, &mut self.settings.power_up, true, "ON", vec2(80.0, 40.0));
                 tc::choice(ui, &mut self.settings.power_up, false, "OFF", vec2(80.0, 40.0));
             });
@@ -13980,6 +13883,32 @@ mod tests {
 
     /// #20: CYCLE START only starts a program from MEMORY or MDI, like on a Haas;
     /// anywhere else nothing moves and a message says why.
+    /// #56: no POWER UP window; a lamp next to the logo while homing is needed.
+    #[test]
+    fn voyant_zero_ret() {
+        let mut app = test_app();
+        assert_eq!(app.home_lamp(), None, "not connected");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.grbl_ready = true;
+        app.settings.power_up = true;
+        app.st.state = "Alarm".into();
+        assert_eq!(app.home_lamp(), Some(HomeLamp::Needed));
+        app.st.state = "Home".into();
+        assert_eq!(app.home_lamp(), Some(HomeLamp::Running));
+        app.st.state = "Idle".into();
+        app.homed = true;
+        assert_eq!(app.home_lamp(), None, "homing done");
+        // no limit switches: UNLOCK only while in alarm
+        app.homed = false;
+        app.grbl.insert(22, 0.0);
+        assert_eq!(app.home_lamp(), None);
+        app.st.state = "Alarm".into();
+        assert_eq!(app.home_lamp(), Some(HomeLamp::Unlock));
+        app.settings.power_up = false;
+        assert_eq!(app.home_lamp(), None, "lamp turned off in SETTING");
+    }
+
     #[test]
     fn cycle_start_seulement_memory_et_mdi() {
         let mut app = test_app();
