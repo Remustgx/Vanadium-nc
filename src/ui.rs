@@ -1987,6 +1987,10 @@ pub struct App {
     vps_show_sketch: bool,
     /// VPS (#59): common parameter whose sketch is shown (its name touched).
     vps_param: Option<vps_page::Param>,
+    /// VPS IMPORT (#60): contour groups unfolded, in the order of the roles.
+    vps_groups_open: [bool; 5],
+    /// VPS IMPORT (#60): tabs typed for a whole group.
+    vps_group_tabs: [u32; 5],
     /// VPS (#57): width of the form rows, per template (measured).
     vps_form_w: HashMap<usize, f32>,
     /// Drawing of the IMPORT template (#30), its load count (cache key) and the last read error.
@@ -2215,6 +2219,8 @@ impl App {
             // VPS: framed on the part (MACHINE shows the whole travel)
             vps_show_sketch: false,
             vps_param: None,
+            vps_groups_open: [false; 5],
+            vps_group_tabs: [4; 5],
             vps_form_w: HashMap::new(),
             vps_gfx: Gfx {
                 yaw: 0.0,

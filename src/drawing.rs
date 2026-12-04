@@ -119,6 +119,37 @@ pub struct Imported {
 }
 
 impl Imported {
+    /// Every contour of role `from` gets role `to` (#60); an open contour only takes
+    /// ON LINE or IGNORE (it has no inside) and keeps its role. Going OUTSIDE with no
+    /// tabs gives `def_tabs`. Returns how many contours were left as they were.
+    pub fn set_group_role(&mut self, from: Role, to: Role, def_tabs: u32) -> usize {
+        let mut kept = 0;
+        for i in 0..self.roles.len() {
+            if self.roles[i] != from {
+                continue;
+            }
+            if !self.drawing.contours[i].is_closed() && !matches!(to, Role::OnLine | Role::Ignore) {
+                kept += 1;
+                continue;
+            }
+            self.roles[i] = to;
+            if to == Role::Outside && self.tabs.get(i) == Some(&0) {
+                self.tabs[i] = def_tabs;
+            }
+        }
+        kept
+    }
+
+    /// `n` tabs on every closed contour of role `role` (#60).
+    pub fn set_group_tabs(&mut self, role: Role, n: u32) {
+        self.tabs.resize(self.roles.len(), 0);
+        for i in 0..self.roles.len() {
+            if self.roles[i] == role && self.drawing.contours[i].is_closed() {
+                self.tabs[i] = n;
+            }
+        }
+    }
+
     pub fn new(name: String, mut drawing: Drawing) -> Self {
         let roles = classify(&drawing.contours);
         if drawing.unit.is_none() {
@@ -862,6 +893,32 @@ pub(crate) mod tests {
         let im = Imported::new("a.dxf".into(), d);
         assert_eq!(im.roles, roles);
         assert_eq!(im.unit, Unit::Mm);
+        // #60: a whole group changed at once, one contour still on its own
+        let mut g = im;
+        let n_out = g.roles.iter().filter(|r| **r == Role::Outside).count();
+        assert_eq!(g.set_group_role(Role::Outside, Role::Inside, 4), 0);
+        assert_eq!(
+            g.roles.iter().filter(|r| **r == Role::Inside).count(),
+            roles.iter().filter(|r| **r == Role::Inside).count() + n_out
+        );
+        assert_eq!(g.set_group_role(Role::Inside, Role::Outside, 4), 0);
+        assert!(g.roles.iter().all(|r| *r != Role::Inside));
+        let outs: Vec<usize> = (0..g.roles.len())
+            .filter(|i| g.roles[*i] == Role::Outside)
+            .collect();
+        assert_eq!(outs.len(), 3);
+        assert!(
+            outs.iter().all(|i| g.tabs[*i] == 4),
+            "OUTSIDE gets the default tabs"
+        );
+        // the open line refuses OUTSIDE, stays ON LINE
+        assert_eq!(g.set_group_role(Role::OnLine, Role::Outside, 4), 1);
+        g.set_group_tabs(Role::Outside, 2);
+        // still one by one
+        g.tabs[outs[0]] = 6;
+        g.roles[outs[1]] = Role::Ignore;
+        assert_eq!((g.tabs[outs[0]], g.tabs[outs[2]]), (6, 2));
+        assert_eq!(g.roles[outs[1]], Role::Ignore);
         let none = Imported::new(
             "b.dxf".into(),
             load("b.dxf", &square_hole_dxf(None)).unwrap(),

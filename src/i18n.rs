@@ -513,6 +513,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Flèches et Page Haut / Bas au clavier", "Arrows and Page Up / Down on the keyboard"),
     ("Axe rotatif suivant", "Next rotary axis"),
     ("TOUS", "ALL"),
+    ("Tout le groupe :", "Whole group:"),
+    ("Attaches de tous", "Tabs for all"),
     ("[Course machine lue de $130 à $132]", "[Machine travel read from $130 to $132]"),
     ("[Déconnecté]", "[Disconnected]"),
     ("[MDI : les commandes $ doivent être seules (sans G-code dans le même programme)]", "[MDI: $ commands must be alone (no G-code in the same program)]"),

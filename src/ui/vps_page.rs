@@ -1787,6 +1787,8 @@ impl App {
                 let next_serial = &mut self.settings.serial;
                 let drawing = &mut self.vps_drawing;
                 let sel = &mut self.vps_param;
+                let groups = &mut self.vps_groups_open;
+                let gtabs = &mut self.vps_group_tabs;
                 let box_size = drawing.as_ref().map(|d| vps::placed(t, c, d).1).map(|b| (b[2] - b[0], b[3] - b[1]));
                 let has = |d: &Option<Imported>, r: Role| d.as_ref().is_some_and(|d| d.roles.contains(&r));
                 tc::section(ui, &t!("COTES · {}", "DIMENSIONS · {}", tr(t.name()).to_uppercase()));
@@ -1959,40 +1961,6 @@ impl App {
                     for note in &d.drawing.notes {
                         ui.label(RichText::new(format!("• {note}")).color(AMBER));
                     }
-                    ui.add_space(8.0);
-                    tc::section(ui, tr("CONTOURS"));
-                    let k = d.unit.mm() / if inch { 25.4 } else { 1.0 };
-                    let def_tabs = if let Template::Import { tabs, .. } = *t { tabs } else { 0 };
-                    d.tabs.resize(d.drawing.contours.len(), 0);
-                    for i in 0..d.drawing.contours.len() {
-                        let q = &d.drawing.contours[i];
-                        let closed = q.is_closed();
-                        let (w, h) = q.extents().map_or((0.0, 0.0), |e| ((e.max_x - e.min_x) * k, (e.max_y - e.min_y) * k));
-                        ui.horizontal(|ui| {
-                            tc::dot(ui, role_color(d.roles[i]));
-                            let kind = if closed { tr("fermé") } else { tr("ouvert") };
-                            ui.label(RichText::new(format!("{}  ·  {kind}  ·  {} × {} {}", i + 1, vnum(w, inch), vnum(h, inch), ulabel(inch))).strong());
-                        });
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for (role, txt) in ROLES {
-                                // an open contour has no inside: ON LINE or IGNORE only
-                                let ok = closed || matches!(role, Role::OnLine | Role::Ignore);
-                                let changed = ui.add_enabled_ui(ok, |ui| tc::choice(ui, &mut d.roles[i], role, txt, vec2(92.0, 36.0))).inner;
-                                if changed && role == Role::Outside && d.tabs[i] == 0 {
-                                    d.tabs[i] = def_tabs;
-                                }
-                            }
-                        });
-                        // tabs per closed OUTSIDE / INSIDE contour (#46)
-                        if closed && matches!(d.roles[i], Role::Outside | Role::Inside) {
-                            ui.horizontal(|ui| {
-                                ui.label(tr("Attaches"));
-                                tc::int_field(ui, &mut d.tabs[i], &NumSpec::new(&t!("Attaches du contour {}", "Tabs of contour {}", i + 1), 0).range(0.0, 20.0).width(110.0));
-                            });
-                        }
-                        ui.add_space(4.0);
-                    }
                 }
                 if let (Template::Import { .. }, Some(e)) = (&*t, &self.vps_import_err) {
                     ui.label(RichText::new(format!("⚠ {e}")).strong().color(Color32::from_rgb(255, 110, 90)));
@@ -2064,6 +2032,87 @@ impl App {
                     });
                     ui.end_row();
                 });
+                // contours grouped by role (#60), after the tool parameters; each group
+                // folds, changes all at once, and each contour still changes on its own
+                if let (Template::Import { tabs: def_tabs, .. }, Some(d)) = (&*t, drawing.as_mut()) {
+                    let def_tabs = *def_tabs;
+                    ui.add_space(8.0);
+                    tc::section(ui, tr("CONTOURS"));
+                    let k = d.unit.mm() / if inch { 25.4 } else { 1.0 };
+                    let n = d.drawing.contours.len();
+                    d.tabs.resize(n, 0);
+                    let mut regroup = None;
+                    for (g, (grole, gtxt)) in ROLES.iter().enumerate() {
+                        let members: Vec<usize> = (0..n).filter(|i| d.roles[*i] == *grole).collect();
+                        if members.is_empty() {
+                            continue;
+                        }
+                        let open = &mut groups[g];
+                        ui.horizontal(|ui| {
+                            let txt = format!("{}   {}  ({})", if *open { "−" } else { "+" }, gtxt, members.len());
+                            if tc::btn(ui, &txt, vec2(230.0, 38.0), CARD_HI, true).clicked() {
+                                *open = !*open;
+                            }
+                            tc::dot(ui, role_color(*grole));
+                        });
+                        if !*open {
+                            continue;
+                        }
+                        ui.indent(("vps-group", g), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(RichText::new(tr("Tout le groupe :")).color(DIM));
+                                for (role, txt) in ROLES {
+                                    if role != *grole && tc::btn(ui, txt, vec2(86.0, 34.0), CARD_HI, true).clicked() {
+                                        regroup = Some((*grole, role));
+                                    }
+                                }
+                            });
+                            if matches!(grole, Role::Outside | Role::Inside) {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(tr("Attaches de tous")).color(DIM));
+                                    tc::int_field(ui, &mut gtabs[g], &NumSpec::new(tr("Attaches de tous"), 0).range(0.0, 20.0).width(110.0));
+                                    if tc::btn(ui, tr("TOUS"), vec2(80.0, 34.0), CARD_HI, true).clicked() {
+                                        d.set_group_tabs(*grole, gtabs[g]);
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+                            for &i in &members {
+                                let q = &d.drawing.contours[i];
+                                let closed = q.is_closed();
+                                let (w, h) = q.extents().map_or((0.0, 0.0), |e| ((e.max_x - e.min_x) * k, (e.max_y - e.min_y) * k));
+                                ui.horizontal(|ui| {
+                                    tc::dot(ui, role_color(d.roles[i]));
+                                    let kind = if closed { tr("fermé") } else { tr("ouvert") };
+                                    ui.label(RichText::new(format!("{}  ·  {kind}  ·  {} × {} {}", i + 1, vnum(w, inch), vnum(h, inch), ulabel(inch))).strong());
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    for (role, txt) in ROLES {
+                                        // an open contour has no inside: ON LINE or IGNORE only
+                                        let ok = closed || matches!(role, Role::OnLine | Role::Ignore);
+                                        let changed = ui.add_enabled_ui(ok, |ui| tc::choice(ui, &mut d.roles[i], role, txt, vec2(86.0, 36.0))).inner;
+                                        if changed && role == Role::Outside && d.tabs[i] == 0 {
+                                            d.tabs[i] = def_tabs;
+                                        }
+                                    }
+                                });
+                                // tabs per closed OUTSIDE / INSIDE contour (#46)
+                                if closed && matches!(d.roles[i], Role::Outside | Role::Inside) {
+                                    ui.horizontal(|ui| {
+                                        ui.label(tr("Attaches"));
+                                        tc::int_field(ui, &mut d.tabs[i], &NumSpec::new(&t!("Attaches du contour {}", "Tabs of contour {}", i + 1), 0).range(0.0, 20.0).width(110.0));
+                                    });
+                                }
+                                ui.add_space(4.0);
+                            }
+                        });
+                    }
+                    if let Some((from, to)) = regroup {
+                        d.set_group_role(from, to, def_tabs);
+                    }
+                }
                 // width of the rows (the note below wraps to it)
                 form_w = ui.min_rect().width();
                 ui.label(RichText::new(tr("Z0 = dessus de la pièce. Broche horaire (M3) : avalant = poche/intérieur en G3, extérieur en G2.")).color(DIM));
