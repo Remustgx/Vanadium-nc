@@ -36,6 +36,9 @@ pub const SIM_FAMILY: [(&str, crate::sim::SimKind); 6] = [
 ];
 /// Port list entry: grblHAL board over the network (address in SETTING / next to it).
 pub const TCP_PORT: &str = "NETWORK (TCP)";
+/// In a FileEnd message: the program was stopped with a FEED HOLD, lines are still in
+/// the controller buffer (CYCLE START must not run them: RESET first).
+pub const HELD: &str = "(FEED HOLD)";
 const POLL: Duration = Duration::from_millis(150);
 /// Silence after opening the port, while the board restarts: the bootloader
 /// of an Arduino Mega hangs if anything is sent to it ("?" included).
@@ -949,7 +952,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 emit(Event::FileEnd {
                     ok: false,
                     msg: format!(
-                        "Programme arrêté avant la ligne {} : {}",
+                        "Programme arrêté {HELD} avant la ligne {} : {}",
                         p.line + 1,
                         p.reason
                     ),
@@ -1102,10 +1105,13 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                                 cmd,
                             });
                             if stream.take().is_some() {
+                                // the lines already in the controller buffer would still run
+                                // (GRBL only drops the refused line): stop them
+                                out!(&[protocol::rt::FEED_HOLD]);
                                 emit(Event::FileEnd {
                                     ok: false,
                                     msg: format!(
-                                        "Programme arrêté : error:{c} à la ligne {}",
+                                        "Programme arrêté {HELD} : error:{c} à la ligne {}. RESET vide la carte.",
                                         i + 1
                                     ),
                                 });
@@ -1146,9 +1152,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                                 cmd: String::new(),
                             });
                             if stream.take().is_some() {
+                                out!(&[protocol::rt::FEED_HOLD]);
                                 emit(Event::FileEnd {
                                     ok: false,
-                                    msg: format!("Reprise arrêtée : error:{c} dans le préambule"),
+                                    msg: format!("Reprise arrêtée {HELD} : error:{c} dans le préambule. RESET vide la carte."),
                                 });
                             }
                         }
@@ -1313,6 +1320,49 @@ mod tests {
             _ => None,
         });
         assert_eq!(g, Some(120.0));
+        tc.send(Cmd::Disconnect).unwrap();
+    }
+
+    /// Audit 2026-12-03: a line refused by the controller (error:X) stops the program AND
+    /// the lines already in the controller buffer (FEED HOLD): they would still run.
+    #[test]
+    fn erreur_arrete_le_tampon() {
+        let (tc, re) = spawn(Target::Sim, egui::Context::default());
+        wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(()));
+        tc.send(Cmd::Line("$X".into())).unwrap();
+        tc.send(Cmd::StartFile {
+            lines: vec![
+                "G21G90G94".into(),
+                "G0X0Y0".into(),
+                "G1X5".into(), // no F: error:22
+                "G0X50".into(),
+                "G0X60".into(),
+            ],
+            start: 0,
+            preamble: vec![],
+            tool: 0,
+            z_shift: 0.0,
+            serial: 0,
+            tools: Default::default(),
+        })
+        .unwrap();
+        let end = wait(&re, 10, |e| match e {
+            Event::FileEnd { ok, msg } => Some((*ok, msg.clone())),
+            _ => None,
+        });
+        let (ok, msg) = end.expect("program end");
+        assert!(!ok && msg.contains("error:22"), "{msg}");
+        let st = wait(&re, 10, |e| match e {
+            Event::Status(st) if st.state == "Hold" => Some(st.clone()),
+            _ => None,
+        });
+        assert!(st.is_some(), "controller in FEED HOLD");
+        // the next status reports: still held, the buffered G0 X50 / X60 don't run
+        let moved = wait(&re, 2, |e| match e {
+            Event::Status(s) if s.state != "Hold" => Some(s.state.clone()),
+            _ => None,
+        });
+        assert_eq!(moved, None, "buffered lines ran");
         tc.send(Cmd::Disconnect).unwrap();
     }
 

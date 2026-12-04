@@ -170,6 +170,12 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] Historique › une alarme › **? AIDE** : la fiche des alarmes à la bonne ligne. Langue anglaise : fiches en anglais. *Alarm help, English sheets.*
 - [ ] VPS › IMPORT d'un DXF : PARAMÈTRES COMMUNS au-dessus de CONTOURS ; groupes OUTSIDE / INSIDE… repliés ; « Tout le groupe : » et « Attaches de tous » + TOUS ; un contour se change encore seul. *Grouped contours.*
 
+## 20. Sécurité : erreur en usinage, RESTART après perçage, DRY RUN / *Safety fixes*
+
+- [ ] Programme avec une ligne refusée par la carte (ex. `G1 X5` sans F au début) suivie de mouvements : à l'`error:`, la machine s'arrête (FEED HOLD), les lignes suivantes ne bougent pas. CYCLE START est refusé avec un message ; RESET puis RESTART. *error:X stops the buffered lines too; CYCLE START refused until RESET.*
+- [ ] Programme de perçage `G98 G81 … Z-5 R2` puis `G80` et `G0 X.. Y..` : RESTART sur la ligne `G80` ou le `G0` : le préambule ne descend pas au fond du trou (Z de départ en G98, plan R en G99). *RESTART after a drilling cycle stays at the retract height.*
+- [ ] DRY RUN d'un programme qui appelle une macro M1xx contenant `G10`, `G92` ou `G38` : refusé, la macro est nommée. Programme avec `G65` : refusé aussi. *DRY RUN refused when a called macro writes an origin, or with G65.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

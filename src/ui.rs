@@ -829,8 +829,23 @@ enum ProbeKind {
     Boss,
 }
 
-/// Lines that would store a wrong origin during a DRY RUN: G38.x, G10, G92.
+/// Lines that would store a wrong origin during a DRY RUN: G38.x, G10, G92; and the
+/// subprogram calls (G65, M98) whose content is not known here.
 fn dry_block_of(clean: &[String]) -> Option<String> {
+    let sub = clean.iter().enumerate().find_map(|(i, l)| {
+        gcode::words(l).iter().find_map(|(c, v)| {
+            let g = (v * 10.0).round() as i32;
+            ((*c == 'G' && g == 650) || (*c == 'M' && g == 980))
+                .then(|| (i, format!("{c}{}", gcode_num(*v))))
+        })
+    });
+    if let Some((i, code)) = sub {
+        return Some(t!(
+            "DRY RUN impossible : {code} à la ligne {} (sous-programme pas lu par le logiciel, il pourrait écrire une origine fausse du décalage)",
+            "DRY RUN not possible: {code} at line {} (subprogram not read by the software, it could store an origin off by the offset)",
+            i + 1
+        ));
+    }
     let (i, code) = clean.iter().enumerate().find_map(|(i, l)| {
         gcode::words(l).iter().find_map(|(c, v)| {
             let g = (v * 10.0).round() as i32;
@@ -1929,6 +1944,9 @@ pub struct App {
     emu_view: Option<(usize, Result<Expansion, Problem>)>,
     /// Impossible line met while machining (safety net).
     fault: Option<String>,
+    /// Program stopped by a FEED HOLD on an error (link::HELD): its next lines are
+    /// still in the controller buffer, CYCLE START must not run them (RESET first).
+    held_stop: bool,
     /// Number of steps of the current routine (SUB-PROGRAM panel).
     routine_total: usize,
     /// (line, caps_gen, expansion) of the current line, for the SUB-PROGRAM panel.
@@ -2180,6 +2198,7 @@ impl App {
             sub_at: None,
             emu_view: None,
             fault: None,
+            held_stop: false,
             routine_total: 0,
             sub_cache: None,
             run_serial: 0,
@@ -3244,6 +3263,15 @@ impl App {
             return;
         }
         if self.st.state == "Hold" {
+            if self.held_stop {
+                let m = t!(
+                    "Programme arrêté sur une erreur : les lignes suivantes sont encore dans la carte. RESET d'abord, puis RESTART.",
+                    "Program stopped on an error: the next lines are still in the controller. RESET first, then RESTART."
+                );
+                self.log(format!("[{m}]"));
+                self.jog_note = Some((m, Instant::now()));
+                return;
+            }
             self.send(Cmd::Realtime(rt::CYCLE_START));
             return;
         }
@@ -3337,9 +3365,22 @@ impl App {
         self.start_memory();
     }
 
-    /// Why the MEMORY program can't be DRY RUN (cached at load).
+    /// Why the MEMORY program can't be DRY RUN (cached at load), or a custom macro it
+    /// calls (read now: a macro can change after the load).
     fn dry_block(&self) -> Option<String> {
-        self.prog.as_ref()?.dry_no.clone()
+        let p = self.prog.as_ref()?;
+        p.dry_no.clone().or_else(|| {
+            p.clean.iter().enumerate().find_map(|(i, l)| {
+                let n = usermacro::number_of(&gcode::words(l))?;
+                let m = self.umacros.get(&n)?;
+                let why = dry_block_of(&usermacro::lines(&m.body))?;
+                Some(t!(
+                    "Macro M{n} (ligne {}) : {why}",
+                    "Macro M{n} (line {}): {why}",
+                    i + 1
+                ))
+            })
+        })
     }
 
     /// CYCLE START during an operator pause: return to the pause point (after a
@@ -4469,6 +4510,7 @@ impl App {
             // FEED HOLD + JOG: the stream ended by our own reset, the program goes on
             Event::FileEnd { .. } if self.hold_reset => {}
             Event::FileEnd { ok, msg } if self.mdi_running => {
+                self.held_stop = !ok && msg.contains(link::HELD);
                 self.streaming = false;
                 self.paused = false;
                 self.mdi_running = false;
@@ -4478,6 +4520,7 @@ impl App {
                 }
             }
             Event::FileEnd { ok, msg } => {
+                self.held_stop = !ok && msg.contains(link::HELD);
                 self.streaming = false;
                 self.paused = false;
                 self.op_pause = None;
@@ -4558,11 +4601,13 @@ impl App {
                 self.hist("ERREUR", code, t);
             }
             Event::Reset if self.hold_reset => {
+                self.held_stop = false;
                 self.hold_reset = false;
                 self.need_tlo = self.settings.current_tool != 0;
                 self.hold_after_reset();
             }
             Event::Reset => {
+                self.held_stop = false;
                 self.dry_run = None;
                 self.pending_dry = None;
                 self.op_pause = None;
@@ -4583,6 +4628,7 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                self.held_stop = false;
                 self.op_pause = None;
                 self.pause_asked = false;
                 self.hold_reset = false;
@@ -14258,6 +14304,63 @@ mod tests {
             app.history.iter().any(|h| h.text.contains("G38")),
             "reason given"
         );
+    }
+
+    /// Audit 2026-12-03: program stopped by a FEED HOLD on error:X → CYCLE START does not
+    /// run the lines left in the controller; RESET clears it, and a normal Hold resumes.
+    #[test]
+    fn erreur_cycle_start_refuse_avant_reset() {
+        let (mut app, rx) = dry_app("G21 G90\nG0 X5\nM30");
+        app.streaming = true;
+        app.on_event(Event::FileEnd {
+            ok: false,
+            msg: format!("Programme arrêté {} : error:22 à la ligne 2", link::HELD),
+        });
+        app.st.state = "Hold".into();
+        app.cycle_start();
+        assert!(
+            !rx.try_iter()
+                .any(|c| matches!(c, Cmd::Realtime(b) if b == rt::CYCLE_START)),
+            "buffered lines not resumed"
+        );
+        app.on_event(Event::Reset);
+        app.st.state = "Hold".into();
+        app.cycle_start();
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, Cmd::Realtime(b) if b == rt::CYCLE_START)));
+    }
+
+    /// Audit 2026-12-03: a G10 / G92 / G38 inside a called macro refuses the DRY RUN
+    /// (its Z would be shifted too), like a subprogram call (content unknown).
+    #[test]
+    fn dry_run_refuse_macro_et_sous_programme() {
+        let (mut app, rx) = dry_app("G21 G90\nG0 X0 Y0 Z10\nM101\nM30");
+        app.umacros.insert(
+            101,
+            usermacro::UserMacro {
+                num: 101,
+                title: "origine".into(),
+                body: "G0 X5 (ok)\nG10 L2 P1 Z-50".into(),
+            },
+        );
+        app.start_dry(5.0);
+        assert!(!app.streaming && sent_shift(&rx).is_none(), "refused");
+        assert!(
+            app.history
+                .iter()
+                .any(|h| h.text.contains("M101") && h.text.contains("G10")),
+            "reason given"
+        );
+        // same macro without G10: accepted
+        // same macro without G10: no reason to refuse (the global macro set used by the
+        // program check is not filled in the tests, so the start itself isn't run here)
+        app.umacros.get_mut(&101).unwrap().body = "G0 X5".into();
+        assert_eq!(app.dry_block(), None, "accepted");
+
+        let (mut app, rx) = dry_app("G21 G90\nG65 P100\nM30");
+        app.start_dry(5.0);
+        assert!(!app.streaming && sent_shift(&rx).is_none(), "G65 refused");
     }
 
     #[test]

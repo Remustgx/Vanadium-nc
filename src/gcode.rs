@@ -645,6 +645,9 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         pos_mm: [0.0; 3],
         rot: [None; 3],
     };
+    // drilling cycle (G73, G81-G89): its Z is the hole depth, the tool ends at the
+    // retract plane R (G99) or back at the initial Z (G98), never at the bottom
+    let (mut cyc_on, mut cyc_init, mut cyc_r, mut g99) = (false, 0.0, None::<f64>, false);
     for l in lines.iter().take(n) {
         let l = l.trim_start_matches('/');
         if l.is_empty() || l.starts_with('$') {
@@ -684,6 +687,7 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         let mut axis: [Option<f64>; 3] = [None; 3];
         let mut rot: [Option<f64>; 3] = [None; 3];
         let mut skip_pos = false;
+        let (mut cyc_g, mut r_w) = (false, None);
         for (c, v) in words(l) {
             match c {
                 'G' => {
@@ -695,6 +699,17 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
                         900 => sc.abs = true,
                         910 => sc.abs = false,
                         540 | 550 | 560 | 570 | 580 | 590 => sc.wcs = format!("G{}", g / 10),
+                        0 | 10 | 20 | 30 | 800 => cyc_on = false,
+                        980 => g99 = false,
+                        990 => g99 = true,
+                        730 | 810..=890 if g % 10 == 0 => {
+                            if !cyc_on {
+                                cyc_init = sc.pos_mm[2];
+                                cyc_r = None;
+                            }
+                            cyc_on = true;
+                            cyc_g = true;
+                        }
                         530 | 40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 | 382
                         | 383 | 384 | 385 => skip_pos = true,
                         _ => {}
@@ -720,6 +735,7 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
                 'X' => axis[0] = Some(v),
                 'Y' => axis[1] = Some(v),
                 'Z' => axis[2] = Some(v),
+                'R' => r_w = Some(v),
                 'A' => rot[0] = Some(v),
                 'B' => rot[1] = Some(v),
                 'C' => rot[2] = Some(v),
@@ -733,6 +749,20 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
             continue;
         }
         let u = if sc.inch { 25.4 } else { 1.0 };
+        if cyc_on && (cyc_g || r_w.is_some() || axis.iter().any(Option::is_some)) {
+            if let Some(r) = r_w {
+                // G91: R is measured from the initial Z
+                cyc_r = Some(if sc.abs { r * u } else { cyc_init + r * u });
+            }
+            for k in 0..2 {
+                if let Some(v) = axis[k] {
+                    sc.pos_mm[k] = if sc.abs { v * u } else { sc.pos_mm[k] + v * u };
+                }
+            }
+            let r = cyc_r.unwrap_or(cyc_init);
+            sc.pos_mm[2] = if g99 { r } else { cyc_init.max(r) };
+            continue;
+        }
         for k in 0..3 {
             if let Some(v) = axis[k] {
                 sc.pos_mm[k] = if sc.abs { v * u } else { sc.pos_mm[k] + v * u };
@@ -1382,6 +1412,52 @@ mod tests {
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Audit 2026-12-03: after a drilling cycle the tool is at R (G99) or back at the
+    /// initial Z (G98), not at the hole bottom: a RESTART must not go down to Z-5 and
+    /// then move sideways at that depth.
+    #[test]
+    fn reprise_apres_cycle_de_percage() {
+        let p = lines(&[
+            "G21 G90 G17",
+            "G0 X0 Y0 Z10",
+            "G98 G81 X10 Y5 Z-5 R2 F100",
+            "X20 Y5",
+            "G80",
+            "G0 X50 Y50",
+        ]);
+        for n in 3..=5 {
+            let sc = scan_to(&p, n);
+            assert_eq!(
+                sc.pos_mm[2],
+                10.0,
+                "G98: initial Z (restart at line {})",
+                n + 1
+            );
+        }
+        assert_eq!(scan_to(&p, 4).pos_mm[0], 20.0, "last hole X");
+        let pre = restart_preamble(&scan_to(&p, 5), -2.0, None, 5.0);
+        assert!(
+            !pre.iter().any(|l| l.contains("Z-5")),
+            "never down to the hole bottom: {pre:?}"
+        );
+
+        let mut q = p.clone();
+        q[2] = "G99 G81 X10 Y5 Z-5 R2 F100".into();
+        assert_eq!(scan_to(&q, 5).pos_mm[2], 2.0, "G99: retract plane R");
+        // G83 in G91: R from the initial Z
+        let r = lines(&[
+            "G21 G90",
+            "G0 X0 Y0 Z10",
+            "G91 G98 G83 X5 Z-8 R-7 Q2 F100",
+            "G90 G80",
+        ]);
+        assert_eq!(scan_to(&r, 4).pos_mm[2], 10.0);
+        // a G0 after the cycle moves Z normally again
+        let mut t = p.clone();
+        t[5] = "G0 Z25".into();
+        assert_eq!(scan_to(&t, 6).pos_mm[2], 25.0);
     }
 
     #[test]
