@@ -182,6 +182,11 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] G41/G42 avec un appel de macro `M101` entre G41 et G40 : refusé (« G40 d'abord »). En G91 avec un Z jamais donné en G90 : refusé (« position Z inconnue »). *Macro or unknown Z in compensation refused.*
 - [ ] Programme en G2/G3 (modal), puis `G47`, puis une ligne `X.. Y.. I.. J..` sans G2 : l'arc est fait en G2 (la ligne envoyée commence par G2), pas d'error. *Arc mode back after G47.*
 
+## 22. Fin de programme et mots illisibles / *Program end, unreadable words*
+
+- [ ] Programme avec des lignes après `M30` (ex. un deuxième programme collé dessous) : PROGRAM CHECK avertit « N ligne(s) après le M30 … ignorées » ; à l'usinage, la machine s'arrête au M30 et rien de ce qui suit ne bouge. *Nothing after M30 / M2 is sent.*
+- [ ] Ligne `G1 X10 Y` ou `G1 Y1.2.3` : PROGRAM CHECK la marque en erreur et CYCLE START est bloqué, aussi dans un bloc G41/G42 et dans un cycle de perçage. *A word without a readable value is refused.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

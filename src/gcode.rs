@@ -93,6 +93,40 @@ pub fn tokens(line: &str) -> Vec<(char, f64, usize, usize)> {
     v
 }
 
+/// Words of a code part (no `( … )`) whose value is missing or unreadable ("X", "Y1.2.3",
+/// "GOTO"): `tokens` drops them, so they must be refused before anything is sent.
+pub fn bad_words(code: &str) -> Vec<String> {
+    let b = code.as_bytes();
+    let mut v = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() {
+            let mut j = i + 1;
+            while j < b.len()
+                && (b[j].is_ascii_digit() || b[j] == b'.' || b[j] == b'-' || b[j] == b'+')
+            {
+                j += 1;
+            }
+            if code[i + 1..j].parse::<f64>().is_err() {
+                v.push(code[i..j].to_string());
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    v
+}
+
+/// First line that ends the program (M30 or M2, not on a "/" line): the sender stops
+/// there, like a Haas control, and the lines after it are neither sent nor checked.
+pub fn end_line<S: AsRef<str>>(lines: &[S]) -> Option<usize> {
+    lines.iter().position(|l| {
+        let cl = clean_line(l.as_ref());
+        !cl.starts_with('/') && !cl.starts_with('$') && (has_m(&cl, 30.0) || has_m(&cl, 2.0))
+    })
+}
+
 pub fn words(line: &str) -> Vec<(char, f64)> {
     tokens(line)
         .into_iter()
@@ -1100,6 +1134,7 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
     let mut out: Vec<Issue> = Vec::new();
     let mut last_code: Option<usize> = None;
     let mut has_end = false;
+    let end = end_line(raw);
     for (n, r) in raw.iter().enumerate() {
         let mut push = |level: Level, msg: String| {
             if !out.iter().any(|i| i.line == n && i.msg == msg) {
@@ -1114,6 +1149,21 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
         let cl = cl.strip_prefix('/').unwrap_or(&cl).to_string();
         if cl.is_empty() {
             continue;
+        }
+        if let Some(e) = end.filter(|e| n > *e) {
+            let after = raw[n..]
+                .iter()
+                .filter(|l| !clean_line(l).is_empty())
+                .count();
+            push(
+                Level::Warn,
+                t!(
+                    "{after} ligne(s) après le M30 / M2 de la ligne {} : ignorées, jamais envoyées",
+                    "{after} line(s) after the M30 / M2 of line {}: ignored, never sent",
+                    e + 1
+                ),
+            );
+            break;
         }
         last_code = Some(n);
         if cl.starts_with('$') {
@@ -1136,23 +1186,16 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
             );
             continue;
         }
-        // Letter followed by something other than a number (e.g. "GOTO", "IF")
-        let b = code.as_bytes();
-        for (i, ch) in b.iter().enumerate() {
-            if ch.is_ascii_alphabetic() {
-                let next = b.get(i + 1).copied();
-                if !next.is_some_and(|x| x.is_ascii_digit() || x == b'.' || x == b'-' || x == b'+')
-                {
-                    push(
-                        Level::Error,
-                        t!(
-                            "« {} » n'est pas un mot G-code valide",
-                            "“{}” is not a valid G-code word",
-                            *ch as char
-                        ),
-                    );
-                }
-            }
+        // Letter without a readable number (e.g. "GOTO", "X", "Y1.2.3")
+        for w in bad_words(&code) {
+            push(
+                Level::Error,
+                t!(
+                    "« {} » n'est pas un mot G-code valide",
+                    "“{}” is not a valid G-code word",
+                    w
+                ),
+            );
         }
         // drilling cycle words (R, Q, P, L): handled by the emulation
         let drill = words(&cl).iter().any(|(c, v)| {
@@ -1214,6 +1257,21 @@ pub fn check_axes(raw: &[String], rotary: [bool; 3]) -> Vec<Issue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mots_illisibles_et_fin() {
+        assert!(bad_words("G1X10Y20").is_empty());
+        assert_eq!(bad_words("G1X10Y"), vec!["Y"]);
+        assert_eq!(bad_words("Y1.2.3X."), vec!["Y1.2.3", "X."]);
+        assert_eq!(end_line(&["G0X0", "/M30", "M2", "M30"]), Some(2));
+        assert_eq!(end_line(&["G0X0", "M20"]), None);
+        let p = lines(&["G0X0", "M30", "", "c", "G0X1"]);
+        let v = check(&p);
+        assert!(v
+            .iter()
+            .any(|i| i.line == 3 && i.level == Level::Warn && i.msg.contains('2')));
+        assert!(!v.iter().any(|i| i.level == Level::Error));
+    }
 
     #[test]
     fn nettoyage() {

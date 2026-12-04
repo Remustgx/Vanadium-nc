@@ -703,7 +703,9 @@ impl Translator {
     pub fn check<S: AsRef<str>>(&self, lines: &[S]) -> Vec<Problem> {
         let mut t = self.fresh();
         t.prepare(lines);
-        lines
+        // after M30 / M2 nothing is sent (gcode::check_axes warns about those lines)
+        let end = gcode::end_line(lines).map_or(lines.len(), |e| e + 1);
+        lines[..end]
             .iter()
             .enumerate()
             .filter_map(|(n, l)| t.translate(n, l.as_ref()).err())
@@ -737,6 +739,18 @@ impl Translator {
             } else if !motion && !moves {
                 self.after_g47 = Some(m); // M8, S…, a macro call: still waiting
             }
+        }
+        // a word without a readable value would be dropped by gcode::words (and lost
+        // in a line the software rewrites: cycle, G41 / G42, G47)
+        if let Some(b) = gcode::bad_words(&gcode::code_part(&cl)).into_iter().next() {
+            return Err(Problem {
+                line: source,
+                code: b.clone(),
+                reason: t!(
+                    "« {b} » n'est pas un mot G-code valide (valeur manquante ou illisible)",
+                    "“{b}” is not a valid G-code word (missing or unreadable value)"
+                ),
+            });
         }
         let w = gcode::words(&cl);
         if let Some(n) = usermacro::number_of(&w) {
@@ -1580,6 +1594,30 @@ mod tests {
             .check(&[long.as_str()])
             .iter()
             .any(|p| p.reason.contains("trop longue") || p.reason.contains("too long")));
+    }
+
+    /// Vérifs 2026-12-04 : a word without a readable value is refused (it would vanish
+    /// from a rewritten line), and nothing after M30 / M2 is checked.
+    #[test]
+    fn mot_sans_valeur_et_apres_m30() {
+        let t = Translator::new(Capabilities::default());
+        let p = t.check(&[
+            "G90G1X0Y0F500",
+            "G1X10Y",
+            "G1Y1.2.3",
+            "X-",
+            "G1X5",
+            "M30",
+            "c",
+            "G1X",
+        ]);
+        let bad: Vec<(usize, &str)> = p.iter().map(|p| (p.line, p.code.as_str())).collect();
+        assert_eq!(bad, vec![(1, "Y"), (2, "Y1.2.3"), (3, "X-")]);
+        // in a G41 block and in an emulated cycle too
+        let p = t.check(&["G90G0X0Y0", "G41D1G1X10Y", "G40"]);
+        assert!(p.iter().any(|p| p.line == 1 && p.code == "Y"));
+        let p = t.check(&["G90G0X0Y0Z5", "G81X1Y1Z-1R2F100", "X5Y", "G80", "M30"]);
+        assert!(p.iter().any(|p| p.line == 2 && p.code == "Y"));
     }
 
     /// Audit 2026-12-03 (2): G47 ends in G0; a program in G2 / G3 gets its arc mode

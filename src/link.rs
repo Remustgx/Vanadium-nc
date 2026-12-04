@@ -563,6 +563,10 @@ impl Stream {
             }
             let e = self.tr.translate(idx, &l)?;
             self.next += 1;
+            let cl = gcode::clean_line(&l);
+            if gcode::has_m(&cl, 30.0) || gcode::has_m(&cl, 2.0) {
+                self.next = self.lines.len(); // end of program: what follows is not sent
+            }
             if let Some(t) = gcode::t_word(&l) {
                 self.last_t = t;
             }
@@ -2018,6 +2022,20 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Vérifs 2026-12-04: nothing after M30 / M2 is sent (GRBL would run it).
+    #[test]
+    fn rien_apres_m30() {
+        let mut s = stream(&["G0X0", "G1X1F100M30", "G0X50", "c"], 0, TEST_FEATURES);
+        let v = drain(&mut s, false);
+        let sent: Vec<&str> = v
+            .iter()
+            .filter(|(k, _)| matches!(k, Kind::File(_)))
+            .map(|(_, l)| l.as_str())
+            .collect();
+        assert_eq!(sent, vec!["G0X0", "G1X1F100M30"]);
+        assert!(v.iter().any(|(k, _)| *k == Kind::EndSync));
     }
 
     #[test]
