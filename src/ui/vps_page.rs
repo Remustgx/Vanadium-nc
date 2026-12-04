@@ -151,22 +151,24 @@ fn row_len(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
 
 fn row_pos(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     ui.label(label);
+    pos_field(ui, label, v, inch);
+    ui.end_row();
+}
+
+fn pos_field(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     let spec = NumSpec::new(label, if inch { 4 } else { 3 })
         .suffix(ulabel(inch))
         .range(0.0, 1e6)
         .width(150.0);
     tc::num_field(ui, v, &spec);
-    ui.end_row();
 }
 
-fn row_feed(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
-    ui.label(label);
+fn feed_field(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     let spec = NumSpec::new(label, 1)
         .suffix(if inch { tr("po/min") } else { "mm/min" })
         .range(0.0, 1e6)
         .width(150.0);
     tc::num_field(ui, v, &spec);
-    ui.end_row();
 }
 
 fn row_pct(ui: &mut egui::Ui, label: &str, v: &mut f64) {
@@ -190,6 +192,11 @@ fn row_count(ui: &mut egui::Ui, label: &str, v: &mut u32, max: f64) {
 
 fn row_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, v: &mut T, opts: &[(T, &str)]) {
     ui.label(label);
+    choice_field(ui, v, opts);
+    ui.end_row();
+}
+
+fn choice_field<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &str)]) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         // 4 choices and more: narrower, they must fit in the form column
@@ -198,7 +205,6 @@ fn row_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, v: &mut T, op
             tc::choice(ui, v, *val, t, vec2(w, 40.0));
         }
     });
-    ui.end_row();
 }
 
 /// Lead-in / lead-out arcs (#55): ON / OFF and radius (0 = the tool radius); greyed out
@@ -389,6 +395,515 @@ fn rrect(m: &Map, x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
 fn tool_mark(p: &egui::Painter, c: egui::Pos2, r: f32) {
     p.circle_filled(c, r.max(3.0), TOOLC.gamma_multiply(0.35));
     p.circle_stroke(c, r.max(3.0), Stroke::new(1.5_f32, TOOLC));
+}
+
+/// Common VPS parameter explained in the SKETCH box (#59).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Param {
+    Tool,
+    Rpm,
+    Feed,
+    Plunge,
+    Depth,
+    StepZ,
+    SafeZ,
+    Wcs,
+    Climb,
+    Units,
+}
+
+/// Name of a common parameter followed by a small « ? »: touching it shows its sketch
+/// (touch again: back to the part). Amber while shown.
+fn param_label(ui: &mut egui::Ui, text: &str, p: Param, sel: &mut Option<Param>) {
+    let on = *sel == Some(p);
+    let col = if on { VAL } else { TEXT };
+    let r = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let r1 = ui.add(egui::Label::new(RichText::new(text).color(col)).sense(Sense::click()));
+            let (rr, r2) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+            let pt = ui.painter();
+            pt.circle_stroke(
+                rr.center(),
+                8.5,
+                Stroke::new(1.2_f32, if on { VAL } else { DIM }),
+            );
+            pt.text(
+                rr.center(),
+                Align2::CENTER_CENTER,
+                "?",
+                FontId::proportional(13.0),
+                col,
+            );
+            r1.union(r2)
+        })
+        .inner
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr("Toucher : voir en image"));
+    if r.clicked() {
+        *sel = if on { None } else { Some(p) };
+    }
+}
+
+/// Explanation under a parameter sketch (#59).
+pub(super) fn param_text(p: Param, c: &vps::Common, drill: bool) -> String {
+    let inch = c.inch;
+    let u = ulabel(inch);
+    match p {
+        Param::Tool if c.tool_dia <= 0.0 => t!("Aucun outil : ajoute ta fraise dans TOOL (numéro, diamètre), puis choisis-la ici.", "No tool: add your cutter in TOOL (number, diameter), then pick it here."),
+        Param::Tool => t!(
+            "Outil pris dans la table TOOL : VANADIUM reprend son diamètre ({} {u}) pour décaler le parcours. Pour le changer, modifie la table TOOL.",
+            "Tool taken from the TOOL table: VANADIUM uses its diameter ({} {u}) to offset the path. To change it, edit the TOOL table.",
+            vnum(c.tool_dia, inch)
+        ),
+        Param::Rpm => t!(
+            "Vitesse de rotation de la broche (S), en tours par minute. M3 = sens horaire vu du dessus. Prends la valeur conseillée pour ta fraise et ta matière.",
+            "Spindle speed (S), in revolutions per minute. M3 = clockwise seen from above. Use the value advised for your cutter and material."
+        ),
+        Param::Feed => t!(
+            "Vitesse d'avance en X Y pendant la coupe (F). Trop vite : l'outil vibre ou casse ; trop lent : il frotte et chauffe.",
+            "Feed rate in X Y while cutting (F). Too fast: the tool chatters or breaks; too slow: it rubs and heats up."
+        ),
+        Param::Plunge if drill => t!("Vitesse de descente du foret pendant le perçage (F du cycle).", "Drill feed rate going down (F of the cycle)."),
+        Param::Plunge => t!(
+            "Vitesse de descente en Z quand l'outil entre dans la matière. Plus lente que l'avance : le bout d'une fraise coupe moins bien que ses côtés.",
+            "Z feed rate when the tool enters the material. Slower than the feed: the end of a cutter cuts less well than its sides."
+        ),
+        Param::Depth => t!(
+            "Profondeur finale sous Z0 (le dessus de la pièce). Tape une valeur positive : VANADIUM descend jusqu'à Z-{}.",
+            "Final depth below Z0 (the top of the part). Type a positive value: VANADIUM goes down to Z-{}.",
+            vnum(c.depth, inch)
+        ),
+        Param::StepZ if drill => t!(
+            "Débourrage : le foret remonte tous les {} {u} pour vider les copeaux (G83). 0 = d'un seul coup.",
+            "Peck: the drill comes back up every {} {u} to clear the chips (G83). 0 = in one go.",
+            vnum(c.step_z, inch)
+        ),
+        Param::StepZ => t!(
+            "Épaisseur enlevée à chaque passe. Commence petit : la moitié du diamètre de l'outil ou moins, selon la matière.",
+            "Thickness removed at each pass. Start small: half the tool diameter or less, depending on the material."
+        ),
+        Param::SafeZ => t!(
+            "Hauteur des déplacements rapides (G0) au-dessus de Z0. Elle doit passer au-dessus des brides et des vis de bridage.",
+            "Height of the rapid moves (G0) above Z0. It must clear the clamps and their bolts."
+        ),
+        Param::Wcs => t!(
+            "Repère pièce G{} : le zéro du programme. Règle-le dans OFFSET (ou avec le palpage VPS) en touchant le coin ou le centre de la pièce.",
+            "Work offset G{}: the program zero. Set it in OFFSET (or with VPS probing) by touching the corner or the centre of the part.",
+            53 + c.wcs
+        ),
+        Param::Climb => t!(
+            "CLIMB (avalant) : la dent entre dans le copeau épais, meilleur fini ; à préférer sur une machine rigide. CONVENTIONAL (opposition) : machine avec du jeu ou brut avec croûte.",
+            "CLIMB: the tooth enters the thick chip, better finish; prefer it on a rigid machine. CONVENTIONAL: machine with backlash or rough stock with scale."
+        ),
+        Param::Units => t!(
+            "Unités du programme créé : G21 = millimètres, G20 = pouces. Les cotes sont converties quand tu changes.",
+            "Units of the created program: G21 = millimetres, G20 = inches. The dimensions are converted when you switch."
+        ),
+    }
+}
+
+/// Side view of a cutter, its tip at `tip` (#59).
+fn tool_side(p: &egui::Painter, tip: egui::Pos2, w: f32, h: f32) {
+    let r = Rect::from_min_max(tip - vec2(w / 2.0, h), tip + vec2(w / 2.0, 0.0));
+    p.rect_filled(r, 2.0, TOOLC.gamma_multiply(0.35));
+    p.rect_stroke(r, 2.0, Stroke::new(1.5_f32, TOOLC));
+    let st = Stroke::new(1.0_f32, TOOLC.gamma_multiply(0.7));
+    let k = (h * 0.6 / w).floor().max(1.0) as i32;
+    for i in 0..k {
+        let y = tip.y - h * 0.6 * i as f32 / k as f32;
+        p.line_segment([pos2(r.left(), y), pos2(r.right(), y - w * 0.6)], st);
+    }
+}
+
+/// Sketch of one common parameter (#59): its picture with the current value, and the
+/// explanation below.
+fn param_sketch(ui: &mut egui::Ui, size: Vec2, prm: Param, c: &vps::Common, drill: bool) {
+    let (resp, p) = ui.allocate_painter(size, Sense::hover());
+    let rect = resp.rect;
+    p.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+    p.text(
+        rect.left_top() + vec2(12.0, 8.0),
+        Align2::LEFT_TOP,
+        t!(
+            "SCHÉMA · AIDE DU PARAMÈTRE  (SCHÉMA = retour à la pièce)",
+            "SKETCH · PARAMETER HELP  (SKETCH = back to the part)"
+        ),
+        FontId::proportional(12.5),
+        DIM,
+    );
+    let p = p.with_clip_rect(rect.shrink(1.0));
+    let inch = c.inch;
+    let u = ulabel(inch);
+    let fu = if inch { tr("po/min") } else { "mm/min" };
+    // the explanation at the bottom
+    let g = p.layout(
+        param_text(prm, c, drill),
+        FontId::proportional(16.0),
+        TEXT,
+        rect.width() - 40.0,
+    );
+    let text_top = rect.bottom() - g.size().y - 14.0;
+    p.galley(pos2(rect.left() + 20.0, text_top), g, TEXT);
+    p.line_segment(
+        [
+            pos2(rect.left() + 16.0, text_top - 8.0),
+            pos2(rect.right() - 16.0, text_top - 8.0),
+        ],
+        Stroke::new(1.0_f32, LINE),
+    );
+    let area = Rect::from_min_max(
+        rect.min + vec2(20.0, 34.0),
+        pos2(rect.right() - 20.0, text_top - 16.0),
+    );
+    if area.height() < 40.0 {
+        return;
+    }
+    let s = area.height().min(area.width() / 3.0);
+    let cx = area.center().x;
+    let thin = Stroke::new(1.0_f32, DIMC.gamma_multiply(0.6));
+    let dashed = |a: egui::Pos2, b: egui::Pos2, col: Color32| {
+        p.extend(egui::Shape::dashed_line(
+            &[a, b],
+            Stroke::new(1.2_f32, col),
+            6.0,
+            4.0,
+        ));
+    };
+    // side view: the part, its top Z0 at `y0`
+    let y0 = area.top() + area.height() * 0.42;
+    let stock = Rect::from_min_max(pos2(cx - 1.4 * s, y0), pos2(cx + 1.4 * s, area.bottom()));
+    let side = |p: &egui::Painter| {
+        p.rect_filled(stock, 2.0, PART);
+        p.line_segment(
+            [stock.left_top(), stock.right_top()],
+            Stroke::new(2.0_f32, EDGE),
+        );
+        p.text(
+            stock.left_top() + vec2(-6.0, 0.0),
+            Align2::RIGHT_CENTER,
+            "Z0",
+            FontId::proportional(14.0),
+            EDGE,
+        );
+    };
+    let tw = (s * 0.22).max(10.0);
+    match prm {
+        Param::Tool => {
+            let tip = pos2(cx, area.bottom() - 24.0);
+            let h = (area.height() - 40.0).max(30.0);
+            let w = (h * 0.32).max(14.0);
+            tool_side(&p, tip, w, h);
+            dim(
+                &p,
+                tip - vec2(w / 2.0, 0.0),
+                tip + vec2(w / 2.0, 0.0),
+                vec2(0.0, 12.0),
+                &format!("Ø {} {u}", vnum(c.tool_dia, inch)),
+            );
+            if !c.tool_desc.is_empty() {
+                label(
+                    &p,
+                    pos2(cx + w, area.top() + 10.0),
+                    Align2::LEFT_TOP,
+                    &format!("T{}  {}", c.tool, c.tool_desc),
+                );
+            }
+        }
+        Param::Rpm => {
+            let ctr = area.center();
+            let r = s * 0.32;
+            tool_mark(&p, ctr, r);
+            // clockwise arrow around the tool (seen from above)
+            let rr = r + 18.0;
+            let pts: Vec<egui::Pos2> = (0..=40)
+                .map(|k| -150.0 + 240.0 * k as f32 / 40.0)
+                .map(|a: f32| ctr + rr * vec2(a.to_radians().cos(), a.to_radians().sin()))
+                .collect();
+            let (a, b) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+            p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, VAL)));
+            arrow(&p, b, b - a, VAL);
+            label(
+                &p,
+                ctr + vec2(rr + 16.0, 0.0),
+                Align2::LEFT_CENTER,
+                &t!(
+                    "S{} tr/min · M3 horaire",
+                    "S{} rpm · M3 clockwise",
+                    c.rpm.round()
+                ),
+            );
+            p.text(
+                pos2(area.left(), area.top()),
+                Align2::LEFT_TOP,
+                tr("vue de dessus"),
+                FontId::proportional(13.0),
+                DIM,
+            );
+        }
+        Param::Feed => {
+            let y = area.center().y;
+            let (x0, x1) = (cx - 1.4 * s, cx + 1.4 * s);
+            let xt = cx - 0.2 * s;
+            p.line_segment(
+                [pos2(x0, y), pos2(xt, y)],
+                Stroke::new(3.0_f32, Color32::from_rgb(80, 200, 120)),
+            );
+            p.line_segment([pos2(xt, y), pos2(x1, y)], Stroke::new(2.0_f32, EDGE));
+            tool_mark(&p, pos2(xt, y), tw);
+            let a = pos2(xt + tw + 10.0, y - tw - 14.0);
+            let b = a + vec2(s * 0.7, 0.0);
+            p.line_segment([a, b], Stroke::new(2.0_f32, VAL));
+            arrow(&p, b, vec2(1.0, 0.0), VAL);
+            label(
+                &p,
+                b + vec2(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                &format!("F{} {fu}", vnum(c.feed, inch)),
+            );
+            p.text(
+                pos2(area.left(), area.top()),
+                Align2::LEFT_TOP,
+                tr("vue de dessus"),
+                FontId::proportional(13.0),
+                DIM,
+            );
+        }
+        Param::Plunge => {
+            side(&p);
+            let tip = pos2(cx, y0 + (stock.height() * 0.35));
+            p.rect_filled(
+                Rect::from_min_max(pos2(cx - tw / 2.0, y0), tip + vec2(tw / 2.0, 0.0)),
+                0.0,
+                CUT,
+            );
+            tool_side(&p, tip, tw, (tip.y - area.top()).max(20.0));
+            let a = pos2(cx + tw / 2.0 + 18.0, area.top() + 6.0);
+            let b = pos2(a.x, tip.y);
+            p.line_segment([a, b], Stroke::new(2.0_f32, VAL));
+            arrow(&p, b, vec2(0.0, 1.0), VAL);
+            label(
+                &p,
+                a + vec2(8.0, 10.0),
+                Align2::LEFT_TOP,
+                &format!("F{} {fu}", vnum(c.plunge, inch)),
+            );
+        }
+        Param::Depth | Param::StepZ => {
+            side(&p);
+            let bot = y0 + stock.height() * 0.7;
+            let pocket = Rect::from_min_max(pos2(cx - 0.7 * s, y0), pos2(cx + 0.7 * s, bot));
+            p.rect_filled(pocket, 0.0, CUT);
+            p.rect_stroke(pocket, 0.0, Stroke::new(1.2_f32, EDGE));
+            if prm == Param::Depth {
+                dim(
+                    &p,
+                    pocket.right_top(),
+                    pocket.right_bottom(),
+                    vec2(s * 0.35, 0.0),
+                    &format!("{} {u}", vnum(c.depth, inch)),
+                );
+            } else {
+                let n = if c.step_z > 1e-9 {
+                    (c.depth / c.step_z - 1e-9).ceil().max(1.0) as usize
+                } else {
+                    1
+                };
+                let shown = n.min(12);
+                for k in 1..shown {
+                    let y = y0 + (bot - y0) * k as f32 / shown as f32;
+                    dashed(
+                        pos2(pocket.left(), y),
+                        pos2(pocket.right(), y),
+                        DIMC.gamma_multiply(0.7),
+                    );
+                }
+                let y1 = y0 + (bot - y0) / shown as f32;
+                dim(
+                    &p,
+                    pos2(pocket.right(), y0),
+                    pos2(pocket.right(), y1),
+                    vec2(s * 0.35, 0.0),
+                    &format!("{} {u}", vnum(c.step_z, inch)),
+                );
+                let txt = if drill {
+                    t!("{} coups", "{} pecks", n)
+                } else {
+                    t!("{} passes", "{} passes", n)
+                };
+                label(
+                    &p,
+                    pos2(pocket.left() - 12.0, (y0 + bot) / 2.0),
+                    Align2::RIGHT_CENTER,
+                    &txt,
+                );
+            }
+        }
+        Param::SafeZ => {
+            side(&p);
+            // a clamp on the part
+            let cl = Rect::from_min_max(
+                pos2(stock.left() + s * 0.2, y0 - s * 0.12),
+                pos2(stock.left() + s * 0.7, y0),
+            );
+            p.rect_filled(cl, 2.0, Color32::from_rgb(110, 118, 130));
+            let ys = area.top() + area.height() * 0.12;
+            dashed(
+                pos2(stock.left(), ys),
+                pos2(stock.right(), ys),
+                Color32::from_rgb(255, 170, 60),
+            );
+            tool_side(
+                &p,
+                pos2(cx + 0.5 * s, ys),
+                tw,
+                (ys - area.top() + 4.0).max(10.0),
+            );
+            dim(
+                &p,
+                pos2(stock.right(), y0),
+                pos2(stock.right(), ys),
+                vec2(s * 0.25, 0.0),
+                &format!("{} {u}", vnum(c.safe_z, inch)),
+            );
+            p.text(
+                pos2(stock.left(), ys - 4.0),
+                Align2::LEFT_BOTTOM,
+                tr("rapides G0"),
+                FontId::proportional(13.0),
+                Color32::from_rgb(255, 170, 60),
+            );
+        }
+        Param::Wcs => {
+            let table = Rect::from_center_size(
+                area.center(),
+                vec2((3.2 * s).min(area.width()), area.height()),
+            );
+            p.rect_filled(table, 4.0, Color32::from_rgb(28, 33, 42));
+            p.rect_stroke(table, 4.0, thin);
+            let m0 = table.left_bottom() + vec2(14.0, -14.0);
+            cross(&p, m0, "");
+            label(
+                &p,
+                m0 + vec2(12.0, -10.0),
+                Align2::LEFT_BOTTOM,
+                tr("zéro machine"),
+            );
+            let part = Rect::from_min_size(
+                pos2(table.center().x, table.top() + table.height() * 0.2),
+                vec2(table.width() * 0.32, table.height() * 0.5),
+            );
+            p.rect_filled(part, 2.0, PART);
+            p.rect_stroke(part, 2.0, Stroke::new(1.5_f32, EDGE));
+            let w0 = part.left_bottom();
+            dashed(m0, w0, DIMC.gamma_multiply(0.6));
+            cross(&p, w0, "");
+            label(
+                &p,
+                w0 + vec2(10.0, 6.0),
+                Align2::LEFT_TOP,
+                &format!("G{}  X0 Y0", 53 + c.wcs),
+            );
+            p.text(
+                pos2(area.left(), area.top()),
+                Align2::LEFT_TOP,
+                tr("vue de dessus"),
+                FontId::proportional(13.0),
+                DIM,
+            );
+        }
+        Param::Climb => {
+            // two small views: the material below the edge, the tool above it, M3
+            let half = area.width() / 2.0;
+            let bh = area.height().min(260.0);
+            for (k, climb) in [(0, true), (1, false)] {
+                let r = Rect::from_min_size(
+                    pos2(area.left() + half * k as f32, area.center().y - bh / 2.0),
+                    vec2(half, bh),
+                )
+                .shrink(10.0);
+                let on = c.climb == climb;
+                p.rect_stroke(
+                    r,
+                    6.0,
+                    Stroke::new(if on { 2.0_f32 } else { 1.0 }, if on { VAL } else { LINE }),
+                );
+                let ey = r.center().y + 6.0;
+                p.rect_filled(
+                    Rect::from_min_max(
+                        pos2(r.left() + 10.0, ey),
+                        r.right_bottom() - vec2(10.0, 8.0),
+                    ),
+                    2.0,
+                    PART,
+                );
+                p.line_segment(
+                    [pos2(r.left() + 10.0, ey), pos2(r.right() - 10.0, ey)],
+                    Stroke::new(2.0_f32, EDGE),
+                );
+                let rt = (r.height() * 0.22).min(28.0);
+                let ctr = pos2(r.center().x, ey - rt + 4.0);
+                tool_mark(&p, ctr, rt);
+                // clockwise spindle (M3)
+                let rr = rt + 8.0;
+                let pts: Vec<egui::Pos2> = (0..=20)
+                    .map(|i| -160.0 + 100.0 * i as f32 / 20.0)
+                    .map(|a: f32| ctr + rr * vec2(a.to_radians().cos(), a.to_radians().sin()))
+                    .collect();
+                let (a, b) = (pts[pts.len() - 2], pts[pts.len() - 1]);
+                p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, DIMC)));
+                arrow(&p, b, b - a, DIMC);
+                // feed direction: climb = material on the right of the travel
+                let d = if climb { 1.0 } else { -1.0 };
+                let fa = ctr + vec2(-d * (rt + 50.0), -rt * 0.2);
+                let fb = ctr + vec2(-d * (rt + 12.0), -rt * 0.2);
+                p.line_segment([fa, fb], Stroke::new(2.5_f32, VAL));
+                arrow(&p, fb, vec2(d, 0.0), VAL);
+                let name = if climb {
+                    t!("CLIMB (avalant)", "CLIMB")
+                } else {
+                    t!("CONVENTIONAL (opposition)", "CONVENTIONAL")
+                };
+                p.text(
+                    r.left_bottom() + vec2(18.0, -16.0),
+                    Align2::LEFT_BOTTOM,
+                    name,
+                    FontId::proportional(15.0),
+                    if on { VAL } else { TEXT },
+                );
+            }
+        }
+        Param::Units => {
+            let y = area.center().y;
+            let l = (2.4 * s).min(area.width() - 40.0);
+            let x0 = cx - l / 2.0;
+            p.line_segment([pos2(x0, y), pos2(x0 + l, y)], Stroke::new(2.0_f32, DIMC));
+            for i in 0..=25 {
+                let x = x0 + l * i as f32 / 25.4;
+                let h = if i % 5 == 0 { 12.0 } else { 6.0 };
+                p.line_segment([pos2(x, y), pos2(x, y + h)], thin);
+            }
+            p.line_segment(
+                [pos2(x0 + l, y - 14.0), pos2(x0 + l, y + 14.0)],
+                Stroke::new(2.0_f32, VAL),
+            );
+            dim(
+                &p,
+                pos2(x0, y - 14.0),
+                pos2(x0 + l, y - 14.0),
+                vec2(0.0, -10.0),
+                tr("1 po = 25.4 mm"),
+            );
+            let cur = if inch { "INCH (G20)" } else { "MM (G21)" };
+            label(
+                &p,
+                pos2(cx, y + 30.0),
+                Align2::CENTER_TOP,
+                &t!("programme en {cur}", "program in {cur}"),
+            );
+        }
+    }
 }
 
 /// Draws the template sketch with its dimensions.
@@ -1259,6 +1774,7 @@ impl App {
         let right = Rect::from_min_max(pos2(left.max.x + 10.0, rest.min.y), rest.max);
         let mut new_inch = self.vps_c.inch;
         let mut form_w = 0.0f32;
+        let param_before = self.vps_param;
 
         // --- Form
         ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
@@ -1270,6 +1786,7 @@ impl App {
                 let c = &mut self.vps_c;
                 let next_serial = &mut self.settings.serial;
                 let drawing = &mut self.vps_drawing;
+                let sel = &mut self.vps_param;
                 let box_size = drawing.as_ref().map(|d| vps::placed(t, c, d).1).map(|b| (b[2] - b[0], b[3] - b[1]));
                 let has = |d: &Option<Imported>, r: Role| d.as_ref().is_some_and(|d| d.roles.contains(&r));
                 tc::section(ui, &t!("COTES · {}", "DIMENSIONS · {}", tr(t.name()).to_uppercase()));
@@ -1487,7 +2004,7 @@ impl App {
                 ui.add_space(8.0);
                 tc::section(ui, tr("PARAMÈTRES COMMUNS"));
                 egui::Grid::new("vps-common").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
-                    ui.label(tr("Outil (table TOOL)"));
+                    param_label(ui, tr("Outil (table TOOL)"), Param::Tool, sel);
                     let cur = tools.iter().find(|(n, _)| *n == c.tool).map_or(tr("(aucun outil)").to_string(), |(_, d)| d.clone());
                     egui::ComboBox::from_id_salt("vps-tool").width(250.0).selected_text(RichText::new(cur).size(15.0)).show_ui(ui, |ui| {
                         for (n, d) in &tools {
@@ -1500,21 +2017,34 @@ impl App {
                         ui.label(RichText::new(t!("{} {}  (repris de TOOL)", "{} {}  (from TOOL)", vnum(c.tool_dia, inch), ulabel(inch))).color(CYAN));
                         ui.end_row();
                     }
-                    ui.label(tr("Vitesse de broche"));
+                    param_label(ui, tr("Vitesse de broche"), Param::Rpm, sel);
                     tc::num_field(ui, &mut c.rpm, &NumSpec::new(tr("Vitesse de broche"), 0).suffix(tr("tr/min")).range(1.0, 100000.0).width(150.0));
                     ui.end_row();
                     if !drill {
-                        row_feed(ui, tr("Avance"), &mut c.feed, inch);
+                        param_label(ui, tr("Avance"), Param::Feed, sel);
+                        feed_field(ui, tr("Avance"), &mut c.feed, inch);
+                        ui.end_row();
                     }
-                    row_feed(ui, if drill { tr("Avance de perçage") } else { tr("Avance de plongée") }, &mut c.plunge, inch);
-                    row_pos(ui, tr("Profondeur totale"), &mut c.depth, inch);
+                    let pl = if drill { tr("Avance de perçage") } else { tr("Avance de plongée") };
+                    param_label(ui, pl, Param::Plunge, sel);
+                    feed_field(ui, pl, &mut c.plunge, inch);
+                    ui.end_row();
+                    param_label(ui, tr("Profondeur totale"), Param::Depth, sel);
+                    pos_field(ui, tr("Profondeur totale"), &mut c.depth, inch);
+                    ui.end_row();
                     // engraving: one pass at the depth
                     if !engrave {
-                        row_pos(ui, if drill { tr("Débourrage (par coup)") } else { tr("Passe en Z") }, &mut c.step_z, inch);
+                        let sl = if drill { tr("Débourrage (par coup)") } else { tr("Passe en Z") };
+                        param_label(ui, sl, Param::StepZ, sel);
+                        pos_field(ui, sl, &mut c.step_z, inch);
+                        ui.end_row();
                     }
-                    row_pos(ui, tr("Z sécuritaire"), &mut c.safe_z, inch);
-                    ui.label(tr("Repère pièce"));
-                    ui.horizontal_wrapped(|ui| {
+                    param_label(ui, tr("Z sécuritaire"), Param::SafeZ, sel);
+                    pos_field(ui, tr("Z sécuritaire"), &mut c.safe_z, inch);
+                    ui.end_row();
+                    param_label(ui, tr("Repère pièce"), Param::Wcs, sel);
+                    // one row: it sets the form width (#57)
+                    ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for n in 1..=6usize {
                             tc::choice(ui, &mut c.wcs, n, &format!("G{}", 53 + n), vec2(54.0, 40.0));
@@ -1522,9 +2052,11 @@ impl App {
                     });
                     ui.end_row();
                     if dir_matters {
-                        row_choice(ui, tr("Sens d'usinage"), &mut c.climb, &[(true, "CLIMB"), (false, "CONVENTIONAL")]);
+                        param_label(ui, tr("Sens d'usinage"), Param::Climb, sel);
+                        choice_field(ui, &mut c.climb, &[(true, "CLIMB"), (false, "CONVENTIONAL")]);
+                        ui.end_row();
                     }
-                    ui.label(tr("Unités du programme"));
+                    param_label(ui, tr("Unités du programme"), Param::Units, sel);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         tc::choice(ui, &mut new_inch, false, "MM (G21)", vec2(120.0, 40.0));
@@ -1537,6 +2069,10 @@ impl App {
                 ui.label(RichText::new(tr("Z0 = dessus de la pièce. Broche horaire (M3) : avalant = poche/intérieur en G3, extérieur en G2.")).color(DIM));
             });
         });
+        // a parameter name touched (#59): its sketch in the big box
+        if self.vps_param.is_some() && self.vps_param != param_before {
+            self.vps_show_sketch = true;
+        }
         // grows to the widest row (a row wider than the column pushes it out once)
         let prev = self.vps_form_w.get(&kind_w).copied().unwrap_or(300.0);
         if form_w > prev + 0.5 {
@@ -1599,8 +2135,11 @@ impl App {
             let top = ui.cursor().min.y;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                tc::choice(ui, &mut self.vps_show_sketch, true, &t!("SCHÉMA", "SKETCH"), vec2(110.0, 32.0));
-                tc::choice(ui, &mut self.vps_show_sketch, false, &t!("APERÇU", "PREVIEW"), vec2(110.0, 32.0));
+                let a = tc::choice_r(ui, &mut self.vps_show_sketch, true, &t!("SCHÉMA", "SKETCH"), vec2(110.0, 32.0));
+                let b = tc::choice_r(ui, &mut self.vps_show_sketch, false, &t!("APERÇU", "PREVIEW"), vec2(110.0, 32.0));
+                if a.clicked() || b.clicked() {
+                    self.vps_param = None; // back to the part sketch
+                }
                 if !self.vps_show_sketch {
                     ui.add_space(10.0);
                     let bw = ((w - 240.0 - 112.0) / 5.25).clamp(46.0, 58.0);
@@ -1609,7 +2148,9 @@ impl App {
             });
             let used = ui.cursor().min.y - top;
             let bh = (h - used).max(160.0);
-            if self.vps_show_sketch {
+            if let (true, Some(prm)) = (self.vps_show_sketch, self.vps_param) {
+                param_sketch(ui, vec2(w, bh), prm, &self.vps_c, self.vps_tpls[kind].is_drill());
+            } else if self.vps_show_sketch {
                 schematic(ui, vec2(w, bh), &self.vps_tpls[kind], &self.vps_c, self.settings.serial, self.vps_drawing.as_ref());
             } else {
                 preview(ui, vec2(w, bh), an.as_ref(), &mut self.vps_gfx, env);

@@ -1985,6 +1985,8 @@ pub struct App {
     vps_gfx: Gfx,
     /// VPS (#57): the big box shows the sketch (true) or the toolpath preview.
     vps_show_sketch: bool,
+    /// VPS (#59): common parameter whose sketch is shown (its name touched).
+    vps_param: Option<vps_page::Param>,
     /// VPS (#57): width of the form rows, per template (measured).
     vps_form_w: HashMap<usize, f32>,
     /// Drawing of the IMPORT template (#30), its load count (cache key) and the last read error.
@@ -2212,6 +2214,7 @@ impl App {
             vps_cache: None,
             // VPS: framed on the part (MACHINE shows the whole travel)
             vps_show_sketch: false,
+            vps_param: None,
             vps_form_w: HashMap::new(),
             vps_gfx: Gfx {
                 yaw: 0.0,
@@ -13828,6 +13831,24 @@ mod tests {
 
     /// #20: CYCLE START only starts a program from MEMORY or MDI, like on a Haas;
     /// anywhere else nothing moves and a message says why.
+    /// #59: every common VPS parameter has its explanation; touching a name shows its
+    /// sketch, SKETCH / PREVIEW go back.
+    #[test]
+    fn aide_des_parametres_vps() {
+        use vps_page::Param::*;
+        let app = test_app();
+        for p in [
+            Tool, Rpm, Feed, Plunge, Depth, StepZ, SafeZ, Wcs, Climb, Units,
+        ] {
+            for drill in [false, true] {
+                assert!(
+                    vps_page::param_text(p, &app.vps_c, drill).len() > 30,
+                    "{p:?}"
+                );
+            }
+        }
+    }
+
     /// #56: no POWER UP window; a lamp next to the logo while homing is needed.
     #[test]
     fn voyant_zero_ret() {
