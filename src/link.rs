@@ -688,6 +688,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     let mut caps = Capabilities::default();
     // work position from the last status report (mm): starting point for cycle tracking
     let mut last_wpos: Option<[f64; 3]> = None;
+    // $13=1: the board reports in inches; everything is turned into mm on arrival
+    let mut rep_inch = false;
     let mut caps_rx = Capabilities::default();
     let mut in_flight: RxWindow<Kind> = RxWindow::new(caps.rx_buffer);
     let mut stream: Option<Stream> = None;
@@ -822,7 +824,12 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                             manual.push_back((if i == 0 { Kind::Manual } else { Kind::Hidden }, x));
                         }
                     } else {
+                        let unit = l.trim().starts_with("$13=");
                         manual.push_back((Kind::Manual, l));
+                        // report unit changed: read it again
+                        if unit {
+                            manual.push_back((Kind::Hidden, "$$".to_string()));
+                        }
                     }
                 }
                 Ok(Cmd::Wheel {
@@ -1050,7 +1057,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             }
 
             if line.starts_with('<') {
-                if let Some(st) = parser.parse(&line) {
+                if let Some(mut st) = parser.parse(&line) {
+                    if rep_inch {
+                        st.scale(protocol::INCH);
+                    }
                     last_wpos = Some(st.wpos);
                     wheel.state(&st.state);
                     emit(Event::Status(st));
@@ -1183,6 +1193,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     caps_rx.feed(&line);
                 }
                 if let Some(m) = protocol::parse_bracket_axes(&line, &parser.map) {
+                    let m = if rep_inch { m.scale(protocol::INCH) } else { m };
                     if let protocol::Msg::Gc(w) = &m {
                         modal_inch = w.iter().any(|x| x == "G20");
                         man_inch = modal_inch;
@@ -1198,6 +1209,9 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             } else if line.starts_with('$') && line.contains('=') {
                 if let Some((k, v)) = line[1..].split_once('=') {
                     if let (Ok(k), Ok(v)) = (k.parse::<u32>(), v.trim().parse::<f64>()) {
+                        if k == 13 {
+                            rep_inch = v == 1.0;
+                        }
                         emit(Event::Setting(k, v));
                     }
                 }

@@ -85,7 +85,30 @@ impl App {
             });
             return;
         }
-        self.on_m6_go(tool, line);
+        self.on_m6_table(tool, line);
+    }
+
+    /// M6 to a tool that is not in the TOOL table: no length is known (G49), the
+    /// program is already stopped at the M6, the operator chooses.
+    pub(super) fn on_m6_table(&mut self, tool: u32, line: usize) {
+        if tool == 0 || self.tool_h(tool).is_some() {
+            self.on_m6_go(tool, line);
+            return;
+        }
+        let m = t!(
+            "T{tool} n'est pas dans la table d'outils : aucune correction de longueur (G49)",
+            "T{tool} is not in the tool table: no length offset (G49)"
+        );
+        self.log(format!("[⚠ {m}]"));
+        self.hist("OUTIL", tool, m.clone());
+        self.confirm = Some(Confirm {
+            title: t!("Outil T{tool} hors table", "Tool T{tool} not in the table"),
+            text: t!(
+                "{m}\n\nOK : continuer sans correction de longueur.\nAnnuler : arrêter le programme (ajouter T{tool} dans TOOL, puis RESTART).",
+                "{m}\n\nOK: go on without a length offset.\nCancel: stop the program (add T{tool} in TOOL, then RESTART)."
+            ),
+            action: ConfirmAct::MissingTool { tool, line },
+        });
     }
 
     pub(super) fn on_m6_go(&mut self, tool: u32, line: usize) {
@@ -107,7 +130,16 @@ impl App {
             ProbeKind::Bore => tr("Centre d'alésage"),
             ProbeKind::Boss => tr("Centre de bossage"),
         };
-        let steps = self.probe_steps(self.probe_kind);
+        let k = self.probe_kind;
+        let sides = matches!(k, ProbeKind::Corner(..) | ProbeKind::Boss);
+        let dia = matches!(k, ProbeKind::Bore | ProbeKind::Boss);
+        if let Some(e) = routines::probe_problem(&self.settings.probe, sides, dia) {
+            let m = t!("{name} refusé : {e}", "{name} refused: {e}");
+            self.log(format!("[{m}]"));
+            self.hist("ROUTINE", 0, m);
+            return;
+        }
+        let steps = self.probe_steps(k);
         let inch = self.modal.inch();
         self.start_routine(name.to_string(), steps, inch);
     }

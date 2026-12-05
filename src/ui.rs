@@ -804,8 +804,8 @@ fn param_notes(g: &BTreeMap<u32, f64>, letters: &str, rpm: f64) -> Vec<String> {
     }
     if g.get(&13) == Some(&1.0) {
         v.push(t!(
-            "$13=1 : rapports en pouces. Ce logiciel attend des mm : mets $13=0.",
-            "$13=1: reports in inches. This software expects mm: set $13=0."
+            "$13=1 : la carte donne ses positions en pouces. VANADIUM les convertit en mm (affichage, palpage, M6).",
+            "$13=1: the board reports in inches. VANADIUM turns them into mm (display, probing, M6)."
         ));
     }
     if let Some(m) = g.get(&30) {
@@ -1477,6 +1477,12 @@ enum ConfirmAct {
         tool: u32,
         line: usize,
     },
+    /// M6 to a tool that is not in the TOOL table: OK = go on without a length (G49),
+    /// cancel = stop the program.
+    MissingTool {
+        tool: u32,
+        line: usize,
+    },
     /// RESET of the wear of a tool (new cutter).
     ResetWear(u32),
     /// FluidNC: these $/path=value lines, then the config is read again.
@@ -2081,13 +2087,27 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         style_ctx(&cc.egui_ctx);
-        let (settings, tools) = config::load();
+        let (settings, tools, lost) = config::load();
         // test files (G-code, DXF, SVG), also brought by each update
         #[cfg(not(target_arch = "wasm32"))]
         if let Err(e) = crate::exemples::install(std::path::Path::new(&settings.prog_dir)) {
             eprintln!("exemples : {e}");
         }
-        Self::build(settings, tools)
+        let mut app = Self::build(settings, tools);
+        if lost {
+            let m = t!(
+                "⚠ Table d'outils illisible : table par défaut chargée. L'ancienne est gardée dans {} : vérifie les longueurs H avant d'usiner.",
+                "⚠ Tool table unreadable: default table loaded. The old one is kept in {}: check the H lengths before machining.",
+                config::dir().join(config::UNREADABLE_TOOLS).display()
+            );
+            app.log(m.clone());
+            app.hist("SYSTÈME", 0, m.clone());
+            app.report_note = Some(ReportNote {
+                text: m,
+                url: String::new(),
+            });
+        }
+        app
     }
 
     /// The application without its window (the tests build it with default settings).
@@ -3432,10 +3452,11 @@ impl App {
         self.last_save = Instant::now();
         let snap = config::snapshot(&self.settings, &self.tools);
         if snap != self.saved {
-            if let Err(e) = config::save(&self.settings, &self.tools) {
-                self.log(t!("[Sauvegarde impossible : {e}]", "[Save failed: {e}]"));
+            match config::save(&self.settings, &self.tools) {
+                // not marked saved: tried again 3 s later
+                Err(e) => self.log(t!("[Sauvegarde impossible : {e}]", "[Save failed: {e}]")),
+                Ok(()) => self.saved = snap,
             }
-            self.saved = snap;
         }
     }
 
@@ -3736,6 +3757,18 @@ impl App {
                 }
                 self.log(format!("error:{code} : {t}"));
                 self.hist("ERREUR", code, t);
+                // a refused line of a routine (macro M6, PROBE START...): the next lines are
+                // already in the board and would run without it: stop them, like a program
+                if line.is_none() && self.routine.take().is_some() {
+                    self.send(Cmd::Realtime(rt::FEED_HOLD));
+                    self.held_stop = true;
+                    let m = t!(
+                        "Routine arrêtée (FEED HOLD) : error:{code}. RESET vide la carte.",
+                        "Routine stopped (FEED HOLD): error:{code}. RESET clears the controller."
+                    );
+                    self.log(format!("[{m}]"));
+                    self.hist("ROUTINE", code, m);
+                }
             }
             Event::Reset if self.hold_reset => {
                 self.held_stop = false;
@@ -4312,19 +4345,28 @@ impl App {
                 UiAct::Confirm(false)
                     if matches!(
                         self.confirm.as_ref().map(|c| &c.action),
-                        Some(ConfirmAct::WornTool { .. })
+                        Some(ConfirmAct::WornTool { .. } | ConfirmAct::MissingTool { .. })
                     ) =>
                 {
-                    if let Some(Confirm {
-                        action: ConfirmAct::WornTool { tool, .. },
-                        ..
-                    }) = self.confirm.take()
-                    {
+                    if let Some(Confirm { action, .. }) = self.confirm.take() {
+                        let (ConfirmAct::WornTool { tool, .. }
+                        | ConfirmAct::MissingTool { tool, .. }) = action
+                        else {
+                            continue;
+                        };
+                        let worn = matches!(action, ConfirmAct::WornTool { .. });
                         self.send(Cmd::AbortFile);
-                        let m = t!(
-                            "Programme arrêté : outil T{tool} usé",
-                            "Program stopped: tool T{tool} worn"
-                        );
+                        let m = if worn {
+                            t!(
+                                "Programme arrêté : outil T{tool} usé",
+                                "Program stopped: tool T{tool} worn"
+                            )
+                        } else {
+                            t!(
+                                "Programme arrêté : T{tool} n'est pas dans la table d'outils",
+                                "Program stopped: T{tool} is not in the tool table"
+                            )
+                        };
                         self.log(format!("[{m}]"));
                         self.hist("OUTIL", tool, m);
                     }
@@ -4415,6 +4457,17 @@ impl App {
                                         t!(
                                             "T{tool} usé : continué par l'opérateur",
                                             "T{tool} worn: continued by the operator"
+                                        ),
+                                    );
+                                    self.on_m6_table(tool, line);
+                                }
+                                ConfirmAct::MissingTool { tool, line } => {
+                                    self.hist(
+                                        "OUTIL",
+                                        tool,
+                                        t!(
+                                            "T{tool} hors table : continué sans correction de longueur par l'opérateur",
+                                            "T{tool} not in the table: continued without length offset by the operator"
                                         ),
                                     );
                                     self.on_m6_go(tool, line);
@@ -11518,8 +11571,11 @@ impl App {
                     t!("✅ Installé : redémarrage…", "✅ Installed: restarting…"),
                     Some(1.0),
                 ));
-                // settings saved, new program started, this one quits
+                // settings and shop data (counters, tool wear, history) saved, new program
+                // started, this one quits
                 let _ = config::save(&self.settings, &self.tools);
+                self.shop_dirty = true;
+                self.shop_tick();
                 match update::restart(&exe) {
                     Ok(()) => std::process::exit(0),
                     Err(e) => {
@@ -11907,6 +11963,11 @@ impl App {
             s.port = old.port.clone();
             s.baud = old.baud;
             s.last_dir = old.last_dir.clone();
+            // the tool really in the spindle: an old one would skip the next M6 to it
+            // (« already in the spindle ») and cut with the length of the other tool
+            s.current_tool = old.current_tool;
+            // serial numbers (G47 P1) never go back: an old export would engrave twice
+            s.serial = s.serial.max(old.serial);
             if !Path::new(&s.prog_dir).is_dir() {
                 s.prog_dir = old.prog_dir.clone();
             }
@@ -13242,6 +13303,118 @@ mod tests {
         assert_eq!(serial, Some(41));
         app.on_event(Event::Serial(42));
         assert_eq!(app.settings.serial, 42);
+    }
+
+    /// M6 to a tool that is not in the TOOL table: the program waits for the operator.
+    /// Cancel = program stopped; OK = the tool change goes on, without length (G49).
+    #[test]
+    fn m6_outil_hors_table() {
+        let ctx = egui::Context::default();
+        for ok in [false, true] {
+            let mut app = sim_app(&ctx, "G21\nT7 M6\nG0 X1\nM30");
+            assert!(app.tool_h(7).is_none());
+            app.cycle_start();
+            assert!(
+                pump(&mut app, &ctx, 10, |a| matches!(
+                    a.confirm.as_ref().map(|c| &c.action),
+                    Some(ConfirmAct::MissingTool { tool: 7, .. })
+                )),
+                "stop at the M6"
+            );
+            act(&mut app, &ctx, UiAct::Confirm(ok));
+            if ok {
+                assert!(app.routine.is_some(), "tool change goes on");
+                assert!(app.history.iter().any(|h| h.text.contains("continué")));
+            } else {
+                assert!(pump(&mut app, &ctx, 5, |a| !a.streaming), "program stopped");
+                assert!(app.routine.is_none());
+            }
+            app.send(Cmd::Disconnect);
+        }
+    }
+
+    /// PROBE with a back-off below 0: refused, nothing is sent to the board.
+    #[test]
+    fn palpage_recul_negatif_refuse() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21\nM30");
+        app.settings.probe.backoff = -2.0;
+        app.probe_kind = ProbeKind::SurfaceZ;
+        app.run_probe();
+        assert!(app.routine.is_none());
+        assert!(
+            app.history.iter().any(|h| h.text.contains("refusé")),
+            "{:?}",
+            app.history
+        );
+    }
+
+    /// A line refused by the board in a routine (here a typo in PROBE START) stops the
+    /// routine and holds the lines already sent: the plunge after it never runs.
+    #[test]
+    fn erreur_dans_une_routine_arrete_tout() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21\nM30");
+        app.send(Cmd::Line("G10L2P1X0Y0Z0".into()));
+        app.send(Cmd::Line("G53G0X-100Y-100Z-20".into()));
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"
+            && (a.st.mpos[2] + 20.0).abs() < 1e-3));
+        let m = "G90 G0 Z-21\nG70\nG0 Z-80\n";
+        app.macros.insert("probe_start", (m.into(), Some(m.into())));
+        app.probe_kind = ProbeKind::SurfaceZ;
+        app.run_probe();
+        assert!(
+            pump(&mut app, &ctx, 5, |a| a.routine.is_none()),
+            "routine stopped"
+        );
+        pump(&mut app, &ctx, 3, |_| false);
+        assert!(app.held_stop);
+        assert!(app.st.mpos[2] > -60.0, "plunge held: {:?}", app.st.mpos);
+        app.cycle_start();
+        pump(&mut app, &ctx, 2, |_| false);
+        assert!(
+            app.st.mpos[2] > -60.0,
+            "CYCLE START refused: {:?}",
+            app.st.mpos
+        );
+    }
+
+    /// $13=1 (reports in inches): positions, origins and the probe are turned into mm on
+    /// arrival; a Z probing writes the same origin as with $13=0 (it was 25.4 times too small).
+    #[test]
+    fn palpage_rapports_en_pouces() {
+        let ctx = egui::Context::default();
+        let mut z0 = vec![];
+        for unit in ["$13=0", "$13=1"] {
+            let mut app = sim_app(&ctx, "G21\nM30");
+            app.send(Cmd::Line(unit.into()));
+            app.send(Cmd::Line("G10L2P1X0Y0Z0".into()));
+            app.send(Cmd::Line("G53G0X-100Y-100Z-20".into()));
+            assert!(
+                pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"
+                    && (a.st.mpos[2] + 20.0).abs() < 0.03
+                    && (a.st.mpos[0] + 100.0).abs() < 0.03),
+                "{unit}: {:?}",
+                app.st.mpos
+            );
+            assert_eq!(
+                app.grbl.get(&13),
+                Some(&if unit == "$13=1" { 1.0 } else { 0.0 })
+            );
+            app.probe_kind = ProbeKind::SurfaceZ;
+            app.run_probe();
+            assert!(
+                pump(&mut app, &ctx, 20, |a| a.routine.is_none()),
+                "{unit}: routine"
+            );
+            app.send(Cmd::Hidden("$#".into()));
+            assert!(pump(&mut app, &ctx, 3, |a| a
+                .offsets
+                .get("G54")
+                .is_some_and(|o| o[2] != 0.0)));
+            z0.push(app.offsets["G54"][2]);
+        }
+        assert!((z0[0] - z0[1]).abs() < 0.05, "{z0:?}");
     }
 
     /// VIEW EMULATION and the sub-line panel show the number really engraved.
@@ -14867,6 +15040,8 @@ mod tests {
         );
         src.settings.warmup_on = true;
         src.settings.warmup_after_h = 7.5;
+        src.settings.current_tool = 3;
+        src.settings.serial = 40;
         src.shop.parts = 12;
         src.offsets.insert("G54".into(), [-200.0, -150.0, -60.0]);
         let dir = temp_dir("export");
@@ -14888,6 +15063,8 @@ mod tests {
 
         let mut dst = test_app();
         dst.settings.port = "/dev/ttyUSB9".into();
+        dst.settings.current_tool = 1;
+        dst.settings.serial = 55;
         let plan = ImportPlan::new(f.clone(), b);
         assert_eq!(
             plan.take,
@@ -14902,6 +15079,10 @@ mod tests {
             dst.settings.port, "/dev/ttyUSB9",
             "port of this computer kept"
         );
+        // vérifs 2026-12-05: the tool really in the spindle stays (T3 from the export would
+        // skip the next M6 T3 and cut with T1's length); serial numbers never go back
+        assert_eq!(dst.settings.current_tool, 1);
+        assert_eq!(dst.settings.serial, 55);
         assert_eq!(dst.tools, src.tools);
         assert_eq!(dst.macros["m6"].0, "G53 G0 Z0\nM0\n");
         assert_eq!(dst.macros["warmup"].0, "S{SMAX} M3\nG4 P60\nM5\n");

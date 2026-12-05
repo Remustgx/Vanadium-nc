@@ -344,6 +344,15 @@ pub fn check() -> Result<Latest, String> {
     parse_latest(&json).ok_or_else(|| "GitHub: no release".to_string())
 }
 
+/// A download cut short is never installed: the size GitHub gives must match.
+fn complete(file: &Path, size: Option<u64>) -> Result<(), String> {
+    let got = std::fs::metadata(file).map_or(0, |m| m.len());
+    match size.filter(|n| *n != got) {
+        Some(n) => Err(format!("download incomplete: {got} / {n} bytes")),
+        None => Ok(()),
+    }
+}
+
 /// The program file inside the unpacked package.
 fn find_binary(dir: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) {
@@ -372,7 +381,9 @@ pub fn install(l: &Latest, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Pat
         .asset
         .clone()
         .ok_or_else(|| format!("no package for this system ({})", asset_suffix()))?;
-    let tmp = std::env::temp_dir().join(format!("vanadium-nc-update-{}", l.version));
+    // in the user's own folder: /tmp is shared on Linux, another account could put its
+    // own package there between the download and the install (installed as root for a .deb)
+    let tmp = crate::config::dir().join("update");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let file = tmp.join(&name);
@@ -401,6 +412,7 @@ pub fn install(l: &Latest, tx: &std::sync::mpsc::Sender<Progress>) -> Result<Pat
     if !file.is_file() {
         return Err(format!("download failed: {name}"));
     }
+    complete(&file, l.size)?;
     let step = |text: String| {
         let _ = tx.send(Progress::Step {
             text,
@@ -479,9 +491,12 @@ fn replace(new: &Path, exe: &Path) -> Result<(), String> {
     let old = exe.with_extension("old.exe");
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).map_err(|e| format!("{}: {e}", exe.display()))?;
-    std::fs::copy(new, exe)
-        .map(|_| ())
-        .map_err(|e| format!("{}: {e}", exe.display()))
+    std::fs::copy(new, exe).map(|_| ()).map_err(|e| {
+        // copy refused (antivirus, disk full): the old program goes back, never none at all
+        let _ = std::fs::remove_file(exe);
+        let _ = std::fs::rename(&old, exe);
+        format!("{}: {e}", exe.display())
+    })
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -640,5 +655,18 @@ mod tests {
         );
         // from the build folder (cargo): an archive install
         assert_eq!(install_kind(), Install::Archive);
+    }
+
+    /// Vérifs 2026-12-05: a package shorter than the size GitHub gives is refused.
+    #[test]
+    fn paquet_incomplet_refuse() {
+        let f = std::env::temp_dir().join(format!("vanadium-upd-{}.bin", std::process::id()));
+        std::fs::write(&f, [0u8; 100]).unwrap();
+        assert!(complete(&f, Some(100)).is_ok());
+        assert!(complete(&f, None).is_ok());
+        assert!(complete(&f, Some(12_345_678))
+            .unwrap_err()
+            .contains("incomplete"));
+        let _ = std::fs::remove_file(&f);
     }
 }

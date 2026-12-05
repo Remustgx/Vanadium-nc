@@ -2,7 +2,7 @@
 
 use crate::keys::KeyMap;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeParams {
@@ -486,17 +486,41 @@ pub fn snapshot(s: &Settings, tools: &[Tool]) -> String {
     format!("{}\n---\n{}", s.to_text(), tools_to_text(tools))
 }
 
-pub fn load() -> (Settings, Vec<Tool>) {
-    let d = dir();
-    let s = std::fs::read_to_string(d.join("settings.txt"))
+/// Settings, tool table, and true when tools.txt gave no tool (kept aside as
+/// [`UNREADABLE_TOOLS`], the default table is used).
+pub fn load() -> (Settings, Vec<Tool>, bool) {
+    load_from(&dir())
+}
+
+/// Copy of a tools.txt that gave no tool.
+pub const UNREADABLE_TOOLS: &str = "tools-illisible.txt";
+
+/// Reads a text file even with a stray non-UTF-8 byte (edited with a Windows editor
+/// in another encoding): only that character is lost, not the whole file.
+fn read_lossy(p: &Path) -> Option<String> {
+    std::fs::read(p)
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+pub fn load_from(d: &Path) -> (Settings, Vec<Tool>, bool) {
+    let s = read_lossy(&d.join("settings.txt"))
         .map(|t| Settings::from_text(&t))
         .unwrap_or_default();
-    let tools = std::fs::read_to_string(d.join("tools.txt"))
-        .map(|t| tools_from_text(&t))
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(default_tools);
-    (s, tools)
+    let file = d.join("tools.txt");
+    let mut lost = false;
+    let tools = match read_lossy(&file).map(|t| tools_from_text(&t)) {
+        Some(v) if !v.is_empty() => v,
+        found => {
+            // a table that gives no tool is kept aside: the defaults are saved over it
+            // a few seconds later, the operator's lengths would be lost
+            if found.is_some() {
+                lost = std::fs::copy(&file, d.join(UNREADABLE_TOOLS)).is_ok();
+            }
+            default_tools()
+        }
+    };
+    (s, tools, lost)
 }
 
 pub fn save(s: &Settings, tools: &[Tool]) -> std::io::Result<()> {
@@ -623,5 +647,31 @@ mod tests {
         // description with numbers only: still the 6-field format
         let v = tools_from_text("2;3;0;2;HSS;12\n");
         assert_eq!((v[0].desc.as_str(), v[0].dia_wear), ("12", 0.0));
+    }
+
+    /// Vérifs 2026-12-05: a tools.txt with a byte from another encoding is read (only that
+    /// character is lost); a table that gives no tool is kept aside before the defaults are
+    /// saved over it.
+    #[test]
+    fn table_d_outils_abimee() {
+        let d = std::env::temp_dir().join(format!("vanadium-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut b = b"1;6;42.5;3;Carbure;0;0;Fraise ".to_vec();
+        b.push(0xE9); // é in Latin-1
+        b.extend_from_slice(b"bauche\n");
+        std::fs::write(d.join("tools.txt"), &b).unwrap();
+        let (_, t, lost) = load_from(&d);
+        assert!(!lost);
+        assert_eq!((t.len(), t[0].h), (1, 42.5));
+        std::fs::write(d.join("tools.txt"), "n'importe quoi\n").unwrap();
+        let (_, t, lost) = load_from(&d);
+        assert!(lost);
+        assert_eq!(t, default_tools());
+        assert!(d.join(UNREADABLE_TOOLS).is_file());
+        // no file at all: first start, nothing to keep
+        let _ = std::fs::remove_file(d.join("tools.txt"));
+        assert!(!load_from(&d).2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

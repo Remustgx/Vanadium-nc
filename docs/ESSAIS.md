@@ -206,6 +206,16 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] RESET pendant un cycle de perçage modal (sur une ligne `X-40` seule), puis RESTART sur cette ligne : le trou est percé, les trous suivants aussi. *RESTART on a hole line drills it.*
 - [ ] RESET pendant le tout premier rapide du programme : la ligne affichée est celle du rapide (pas une ligne plus loin) ; un RESTART dessus ne saute rien. *Active line shown before the tool is found on the path.*
 
+## 25. Palpage, M6, fichiers et mise à jour / *Probing, M6, files and update*
+
+- [ ] `$13=1` (dans SETTING ou en MDI) : les positions affichées restent en mm, identiques à `$13=0`. Un palpage surface Z donne le même Z0 qu'en `$13=0`. Remettre `$13=0` après. *Inch reports turned into mm.*
+- [ ] PROBE, « Recul entre 2 touches » à -2 : le palpage est refusé avec le nom du réglage, rien ne bouge. *Negative back-off refused.*
+- [ ] En l'air, macro PROBE START avec une ligne fausse (ex. `G70`) suivie d'un mouvement : la routine s'arrête en FEED HOLD sur l'erreur, le mouvement d'après ne part pas, CYCLE START est refusé jusqu'au RESET. *Error in a routine: everything stops.*
+- [ ] Programme avec `T7 M6` (T7 absent de TOOL) : fenêtre « hors table ». Annuler arrête le programme ; OK fait le changement d'outil sans correction de longueur. *M6 to a tool not in the table asks.*
+- [ ] IMPORT d'un fichier `.vanadium` ancien : l'outil en broche et le numéro de série G47 ne reculent pas. *Import keeps the spindle tool and the serial.*
+- [ ] Copie de tools.txt, puis y écrire n'importe quoi et relancer : message « Table d'outils illisible », l'ancienne est dans tools-illisible.txt. Remettre la copie. *Unreadable tool table kept aside.*
+- [ ] Mise à jour depuis le logiciel : elle se fait comme avant ; le dossier de téléchargement est ~/.config/grbl-sender/update. *Update still works.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

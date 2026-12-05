@@ -93,6 +93,48 @@ fn wcs_line(wcs: usize, parts: &[(char, f64)]) -> String {
     s
 }
 
+/// Probing parameters that would drive the probe the wrong way (a back-off or a clearance
+/// below 0 sends a rapid INTO the part after the touch): the first one, named, or None.
+/// `sides`: corner / boss (they go around the part); `dia`: bore / boss.
+pub fn probe_problem(p: &ProbeParams, sides: bool, dia: bool) -> Option<String> {
+    let mut must: Vec<(f64, &str, &str)> = vec![
+        (p.dist, "Distance max de palpage", "Max probing distance"),
+        (p.fast, "Avance de palpage rapide", "Fast probing feed"),
+        (p.slow, "Avance de palpage lente", "Slow probing feed"),
+        (
+            p.backoff,
+            "Recul entre 2 touches",
+            "Back-off between 2 touches",
+        ),
+        (p.clear, "Dégagement Z", "Z clearance"),
+    ];
+    if sides {
+        must.push((p.depth, "Profondeur des côtés", "Side depth"));
+        must.push((p.out, "Dégagement XY", "XY clearance"));
+    }
+    if dia {
+        must.push((p.dia_est, "Diamètre approximatif", "Approximate diameter"));
+    }
+    let zero_ok = [
+        (p.tip_d, "Diamètre de bille", "Tip diameter"),
+        (p.plate, "Épaisseur de plaque", "Plate thickness"),
+    ];
+    let bad = must
+        .iter()
+        .find(|(v, ..)| !(v.is_finite() && *v > 0.0))
+        .or_else(|| zero_ok.iter().find(|(v, ..)| !(v.is_finite() && *v >= 0.0)))?;
+    let (v, fr, en) = *bad;
+    let need = if must.iter().any(|m| m.1 == fr) {
+        "> 0"
+    } else {
+        "≥ 0"
+    };
+    Some(t!(
+        "{fr} = {v} : doit être {need} (PROBE, réglages)",
+        "{en} = {v}: must be {need} (PROBE, settings)"
+    ))
+}
+
 /// 2-pass probing (fast then slow) on one axis.
 pub fn probe_axis(axis: usize, dir: f64, dist: f64, p: &ProbeParams, key: &str) -> Vec<Step> {
     let a = AX[axis];
@@ -672,5 +714,46 @@ mod tests {
             .len(),
             1
         );
+    }
+
+    /// A back-off or a clearance below 0 sent a rapid into the part after the touch
+    /// (broken probe): refused before anything moves. The defaults pass.
+    #[test]
+    fn reglages_de_palpage_refuses() {
+        let d = ProbeParams::default();
+        for (s, dia) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(probe_problem(&d, s, dia), None);
+        }
+        let p = ProbeParams {
+            backoff: -2.0,
+            ..d.clone()
+        };
+        assert!(probe_problem(&p, false, false).unwrap().contains("Recul"));
+        let p = ProbeParams {
+            out: -5.0,
+            ..d.clone()
+        };
+        assert_eq!(
+            probe_problem(&p, false, false),
+            None,
+            "XY clearance: corner / boss only"
+        );
+        assert!(probe_problem(&p, true, false).is_some());
+        let p = ProbeParams {
+            clear: 0.0,
+            ..d.clone()
+        };
+        assert!(probe_problem(&p, false, false).is_some());
+        let p = ProbeParams {
+            tip_d: f64::NAN,
+            ..d.clone()
+        };
+        assert!(probe_problem(&p, false, false).is_some());
+        let p = ProbeParams {
+            plate: 0.0,
+            tip_d: 0.0,
+            ..d
+        };
+        assert_eq!(probe_problem(&p, true, true), None);
     }
 }

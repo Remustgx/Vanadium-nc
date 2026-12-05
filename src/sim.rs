@@ -61,6 +61,8 @@ pub struct Sim {
     active: usize,
     g92: [f64; 6],
     tlo: f64,
+    /// $13=1: positions, lengths and feed reported in inches.
+    rep_inch: bool,
     g28: [f64; 6],
     g30: [f64; 6],
     prb: [f64; 6],
@@ -175,6 +177,7 @@ impl Sim {
             active: 0,
             g92: [0.0; 6],
             tlo: 0.0,
+            rep_inch: false,
             g28: [0.0; 6],
             g30: p6([-2.0, -2.0, -2.0]),
             prb: [0.0; 6],
@@ -424,7 +427,7 @@ impl Sim {
         let mut s = format!(
             "<{state}|MPos:{}|FS:{:.0},{:.0}",
             self.axes_text(m),
-            feed,
+            if self.rep_inch { feed / 25.4 } else { feed },
             spin
         );
         if self.kind == Some(SimKind::Fluid) {
@@ -463,6 +466,8 @@ impl Sim {
     /// Positions as the board reports them: grbl-Mega-5X gives 5 values (XYZXY).
     /// grblHAL 4 / 5 / 6 axes: one value per axis present (XYZA, XYZAC, XYZABC).
     fn axes_text(&self, v: [f64; 6]) -> String {
+        let u = if self.rep_inch { 25.4 } else { 1.0 };
+        let v: [f64; 6] = std::array::from_fn(|k| if k < 3 { v[k] / u } else { v[k] });
         match self.kind {
             Some(SimKind::Mega5x) => format!(
                 "{:.3},{:.3},{:.3},{:.3},{:.3}",
@@ -635,7 +640,8 @@ impl Sim {
                 self.say(&format!("[G28:{}]", self.axes_text(a)));
                 self.say(&format!("[G30:{}]", self.axes_text(b)));
                 self.say(&format!("[G92:{}]", self.axes_text(c)));
-                self.say(&format!("[TLO:{:.3}]", self.tlo));
+                let u = if self.rep_inch { 25.4 } else { 1.0 };
+                self.say(&format!("[TLO:{:.3}]", self.tlo / u));
                 self.say(&format!("[PRB:{}:1]", self.axes_text(p)));
                 Ok(true)
             }
@@ -651,7 +657,7 @@ impl Sim {
                     "$10=1",
                     "$11=0.010",
                     "$12=0.002",
-                    "$13=0",
+                    if self.rep_inch { "$13=1" } else { "$13=0" },
                     "$20=1",
                     "$21=0",
                     "$22=1",
@@ -755,6 +761,10 @@ impl Sim {
                 } else {
                     "[MSG:Disabled]"
                 });
+                Ok(true)
+            }
+            "$13=0" | "$13=1" => {
+                self.rep_inch = l == "$13=1";
                 Ok(true)
             }
             _ if l.len() > 1 && l[1..].contains('=') => Ok(true),

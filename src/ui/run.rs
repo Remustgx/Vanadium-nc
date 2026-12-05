@@ -300,8 +300,8 @@ impl App {
         if self.st.state == "Hold" {
             if self.held_stop {
                 let m = t!(
-                    "Programme arrêté sur une erreur : les lignes suivantes sont encore dans la carte. RESET d'abord, puis RESTART.",
-                    "Program stopped on an error: the next lines are still in the controller. RESET first, then RESTART."
+                    "Arrêt sur une erreur : les lignes suivantes sont encore dans la carte. RESET d'abord (puis RESTART pour un programme).",
+                    "Stopped on an error: the next lines are still in the controller. RESET first (then RESTART for a program)."
                 );
                 self.log(format!("[{m}]"));
                 self.jog_note = Some((m, Instant::now()));

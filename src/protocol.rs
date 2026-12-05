@@ -57,6 +57,33 @@ impl Default for Status {
 }
 
 /// GRBL only sends WCO and Ov occasionally: the last value is kept.
+/// mm per inch: reports of a board set to inches ($13=1) are turned into mm.
+pub const INCH: f64 = 25.4;
+
+impl Status {
+    /// Linear positions and feed times `k` (A B C stay in degrees).
+    pub fn scale(&mut self, k: f64) {
+        for a in [&mut self.mpos, &mut self.wpos, &mut self.wco] {
+            for v in a.iter_mut() {
+                *v *= k;
+            }
+        }
+        self.feed *= k;
+    }
+}
+
+impl Msg {
+    /// Linear values times `k`: origins, tool length, probe position (A B C unchanged).
+    pub fn scale(self, k: f64) -> Msg {
+        match self {
+            Msg::Offset(n, l, r) => Msg::Offset(n, l.map(|v| v * k), r),
+            Msg::Tlo(v) => Msg::Tlo(v * k),
+            Msg::Prb(p, ok) => Msg::Prb(p.map(|v| v * k), ok),
+            m => m,
+        }
+    }
+}
+
 pub struct StatusParser {
     wco: [f64; 3],
     rwco: [f64; 3],
