@@ -519,6 +519,7 @@ const TABLE: &[(&str, &str)] = &[
     ("[Déconnecté]", "[Disconnected]"),
     ("[MDI : les commandes $ doivent être seules (sans G-code dans le même programme)]", "[MDI: $ commands must be alone (no G-code in the same program)]"),
     ("[Programme en cours : MEMORY ne peut pas être changé]", "[Program running: MEMORY cannot be changed]"),
+    ("[Port série autorisé : reconnexion]", "[Serial port authorized: connecting again]"),
     ("[Routine annulée (reset)]", "[Routine cancelled (reset)]"),
     ("[Routine annulée : RESET]", "[Routine cancelled: RESET]"),
     ("[Routine annulée par l'alarme]", "[Routine cancelled by the alarm]"),

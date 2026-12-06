@@ -890,6 +890,14 @@ enum BrowseFor {
 }
 
 /// In-app updates (GitHub releases).
+/// Linux refused the serial port: window with AUTORISER (port_access).
+#[derive(Default)]
+struct PortAccess {
+    port: String,
+    asking: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    failed: Option<String>,
+}
+
 #[derive(Default)]
 struct UpdateState {
     started: bool,
@@ -1893,6 +1901,9 @@ pub struct App {
     report: ReportForm,
     /// Updates from GitHub.
     upd: UpdateState,
+    /// Serial port refused by Linux (window), and whether AUTORISER already worked.
+    port_access: Option<PortAccess>,
+    port_granted: bool,
     /// M6 macro: text being edited and saved version (None = default macro).
     /// Setting descriptions provided by a grblHAL board ($ES / $EG).
     hal_settings: BTreeMap<u32, protocol::HalSetting>,
@@ -2163,6 +2174,8 @@ impl App {
             reanalyze: false,
             report: ReportForm::default(),
             upd: UpdateState::default(),
+            port_access: None,
+            port_granted: false,
             hal_settings: BTreeMap::new(),
             hal_groups: BTreeMap::new(),
             macros: EDIT_MACROS
@@ -3793,6 +3806,12 @@ impl App {
                 self.need_tlo = self.settings.current_tool != 0;
             }
             Event::Error(s) => {
+                if let Some(port) = crate::port_access::denied_port(&s) {
+                    self.port_access = Some(PortAccess {
+                        port,
+                        ..Default::default()
+                    });
+                }
                 self.last_error = Some((s.clone(), Instant::now()));
                 self.log(format!("[ERREUR] {s}"));
                 self.hist("SYSTÈME", 0, s);
@@ -11644,6 +11663,133 @@ impl App {
         }
     }
 
+    /// PORT SÉRIE window (Linux): the port was refused; AUTORISER asks the password once,
+    /// then connects again.
+    fn port_access_window(&mut self, ctx: &egui::Context) {
+        let Some(pa) = &mut self.port_access else {
+            return;
+        };
+        if let Some(rx) = &pa.asking {
+            match rx.try_recv() {
+                Ok(r) => {
+                    pa.asking = None;
+                    match r {
+                        Ok(()) => {
+                            self.port_access = None;
+                            self.port_granted = true;
+                            self.log(tr("[Port série autorisé : reconnexion]"));
+                            self.connect(ctx);
+                            return;
+                        }
+                        Err(e) => pa.failed = Some(e),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250))
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    pa.asking = None;
+                    pa.failed = Some("?".into());
+                }
+            }
+        }
+        let granted = self.port_granted;
+        let (mut allow, mut close) = (false, false);
+        egui::Window::new(
+            RichText::new(t!("PORT SÉRIE", "SERIAL PORT"))
+                .size(18.0)
+                .strong(),
+        )
+        .id(egui::Id::new("port-access"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(
+                RichText::new(t!(
+                    "🔒 Linux refuse l'accès à {}",
+                    "🔒 Linux denies access to {}",
+                    pa.port
+                ))
+                .size(18.0)
+                .strong()
+                .color(theme::ETAT_ALARME),
+            );
+            ui.add_space(6.0);
+            let text = if granted {
+                t!(
+                    "L'autorisation est faite, mais Linux refuse encore ce port. \
+                     Ferme ta session et rouvre-la (ou redémarre l'ordinateur), puis CONNECT.",
+                    "Access was granted, but Linux still denies this port. \
+                     Log out and back in (or restart the computer), then CONNECT."
+                )
+            } else {
+                t!(
+                    "Sous Linux, les ports série sont réservés au groupe « dialout ». \
+                     AUTORISER demande ton mot de passe une seule fois : tu es ajouté au groupe \
+                     et une règle udev ouvre les ports USB tout de suite. \
+                     Vanadium se reconnecte ensuite.",
+                    "On Linux, serial ports belong to the \"dialout\" group. \
+                     AUTHORIZE asks your password once: you are added to the group \
+                     and a udev rule opens the USB ports right away. \
+                     Vanadium then connects again."
+                )
+            };
+            ui.label(RichText::new(text).color(TEXT));
+            if let Some(e) = &pa.failed {
+                ui.add_space(6.0);
+                ui.label(RichText::new(t!("Échec : {e}", "Failed: {e}")).color(theme::ETAT_ALARME));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if pa.asking.is_some() {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(t!("Mot de passe demandé…", "Password asked…")).color(TEXT),
+                    );
+                } else {
+                    if !granted {
+                        allow = tc::btn(
+                            ui,
+                            &t!("AUTORISER", "AUTHORIZE"),
+                            vec2(160.0, 50.0),
+                            CARD_HI,
+                            true,
+                        )
+                        .clicked();
+                    }
+                    close = tc::btn(
+                        ui,
+                        &if granted {
+                            "OK".into()
+                        } else {
+                            t!("ANNULER", "CANCEL")
+                        },
+                        vec2(120.0, 50.0),
+                        CARD_HI,
+                        true,
+                    )
+                    .clicked();
+                }
+            });
+        });
+        if allow {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let port = pa.port.clone();
+            let ctx2 = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::port_access::grant(&port));
+                ctx2.request_repaint();
+            });
+            pa.failed = None;
+            pa.asking = Some(rx);
+        }
+        if close {
+            self.port_access = None;
+        }
+    }
+
     /// WHAT'S NEW window: release notes of this version, at its first start (#50).
     fn whats_new_window(&mut self, ctx: &egui::Context) {
         let Some(notes) = &self.whats_new else { return };
@@ -12170,6 +12316,7 @@ impl App {
         self.report_window(ctx, a);
         self.help_window(ctx);
         self.update_window(ctx);
+        self.port_access_window(ctx);
         self.whats_new_window(ctx);
         self.import_window(ctx, a);
         let mut close_browser = false;

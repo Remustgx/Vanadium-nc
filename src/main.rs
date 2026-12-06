@@ -16,6 +16,7 @@ mod gcode;
 mod help;
 mod keys;
 mod link;
+mod port_access;
 mod protocol;
 mod report;
 mod routines;
