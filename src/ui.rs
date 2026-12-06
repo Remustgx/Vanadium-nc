@@ -5021,6 +5021,8 @@ impl App {
                 self.splash_done = true;
             } else {
                 self.splash(ctx, &mut a);
+                // CONNECT is on this screen: a port refused by Linux comes back here
+                self.port_access_window(ctx);
                 self.apply(a, ctx);
                 ctx.request_repaint_after(Duration::from_millis(100));
                 return;
@@ -13090,6 +13092,27 @@ mod tests {
         assert!(
             lines.last().unwrap().contains("G91"),
             "G91 restored: {lines:?}"
+        );
+    }
+
+    /// Linux refuses the port at CONNECT: the link falls back to the startup screen
+    /// (Disconnected), and the PORT SÉRIE window must be drawn there too.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn port_refuse_fenetre_sur_ecran_de_depart() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.on_event(Event::Error(
+            "Impossible d'ouvrir /dev/ttyUSB0 : Permission denied".into(),
+        ));
+        app.on_event(Event::Disconnected);
+        assert!(!app.splash_done);
+        for _ in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| app.frame(ctx));
+        }
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::new("port-access")).is_some()),
+            "fenêtre PORT SÉRIE pas dessinée"
         );
     }
 
