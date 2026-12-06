@@ -514,10 +514,20 @@ pub fn updated_note(from: Option<&str>) -> Option<String> {
     ))
 }
 
+/// Linux: once apt has replaced the running program, current_exe() reads
+/// "/usr/bin/vanadium-nc (deleted)"; the new file is at the path without that end.
+fn live_path(exe: &Path) -> PathBuf {
+    let s = exe.to_string_lossy();
+    match s.strip_suffix(" (deleted)") {
+        Some(p) if !exe.exists() => PathBuf::from(p),
+        _ => exe.to_path_buf(),
+    }
+}
+
 /// Starts the new program (the caller then quits).
 pub fn restart(exe: &Path) -> Result<(), String> {
     // the new program says the update worked (see App::build)
-    Command::new(exe)
+    Command::new(live_path(exe))
         .env(UPDATED_FROM, VERSION)
         .spawn()
         .map(|_| ())
@@ -527,6 +537,18 @@ pub fn restart(exe: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redemarrage_apres_remplacement() {
+        assert_eq!(
+            live_path(Path::new("/usr/bin/vanadium-nc (deleted)")),
+            PathBuf::from("/usr/bin/vanadium-nc")
+        );
+        assert_eq!(
+            live_path(Path::new("/opt/vanadium-nc")),
+            PathBuf::from("/opt/vanadium-nc")
+        );
+    }
 
     #[test]
     fn versions_et_reponse_github() {
