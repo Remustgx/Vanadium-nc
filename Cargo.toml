@@ -1,6 +1,6 @@
 [package]
 name = "vanadium-nc"
-version = "0.1.15"
+version = "0.1.16"
 edition = "2021"
 description = "VANADIUM NC — industrial-style CNC control for GRBL 1.1, grblHAL and the GRBL family (Linux)"
 license = "GPL-3.0-or-later"
