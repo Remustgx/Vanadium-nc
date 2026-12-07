@@ -1878,6 +1878,20 @@ struct MemInfo {
     next_tool: Option<u32>,
 }
 
+/// MDI program and its run tracking, kept apart from MEMORY's: swapped in with
+/// `in_mdi` to reuse the PROGRAM CHECK view and the tracking (#72).
+#[derive(Default)]
+struct MdiRun {
+    prog: Option<Prog>,
+    exec_line: Option<usize>,
+    exec_seg: usize,
+    sent: usize,
+    acked: usize,
+    track_prev: [f64; 3],
+    mem_cache: Option<(usize, MemInfo)>,
+    restart_line: usize,
+}
+
 #[derive(Default)]
 struct Acts {
     cmds: Vec<Cmd>,
@@ -2104,6 +2118,12 @@ pub struct App {
     mdi_graphics: bool,
     /// MDI program toolpath (analyzed text, analysis)
     mdi_an: Option<(String, Analysis)>,
+    /// MDI program and its tracking (swapped with MEMORY's by `in_mdi`, #72)
+    mdi_run: MdiRun,
+    /// true while `in_mdi` has swapped the MDI program in
+    mdi_view: bool,
+    /// MDI screen shows the PROGRAM CHECK view (#72)
+    mdi_check: bool,
     jog_held: Option<(usize, f64)>,
     /// Rotary axis of the jog pad (3 = A) at 5-6 axes.
     rot_sel: usize,
@@ -2371,6 +2391,9 @@ impl App {
             mem_view: MemView::Program,
             mdi_graphics: false,
             mdi_an: None,
+            mdi_run: MdiRun::default(),
+            mdi_view: false,
+            mdi_check: false,
             jog_held: None,
             rot_sel: 3,
             jog_note: None,
@@ -3189,6 +3212,51 @@ impl App {
         self.start_mdi(lines, text);
     }
 
+    /// The MDI program as a MEMORY-like program, tracking from the start (#72).
+    fn mdi_run_of(&self, text: &str, clean: &[String]) -> MdiRun {
+        let an = gcode::analyze_tools(
+            clean,
+            self.settings.rapid,
+            self.kin(),
+            self.settings.serial,
+            Some(&self.tool_radii()),
+        );
+        MdiRun {
+            prog: Some(Prog {
+                name: "MDI".into(),
+                path: None,
+                raw: text.lines().map(str::to_string).collect(),
+                clean: clean.to_vec(),
+                an,
+                dry_no: None,
+            }),
+            track_prev: self.st.wpos,
+            ..Default::default()
+        }
+    }
+
+    /// Runs `f` with the MDI program and its tracking in place of MEMORY's
+    /// (program, active line, start line), then puts MEMORY's back (#72).
+    fn in_mdi<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.swap_mdi();
+        let r = f(self);
+        self.swap_mdi();
+        r
+    }
+
+    fn swap_mdi(&mut self) {
+        let m = &mut self.mdi_run;
+        std::mem::swap(&mut self.prog, &mut m.prog);
+        std::mem::swap(&mut self.exec_line, &mut m.exec_line);
+        std::mem::swap(&mut self.exec_seg, &mut m.exec_seg);
+        std::mem::swap(&mut self.sent, &mut m.sent);
+        std::mem::swap(&mut self.acked, &mut m.acked);
+        std::mem::swap(&mut self.track_prev, &mut m.track_prev);
+        std::mem::swap(&mut self.mem_cache, &mut m.mem_cache);
+        std::mem::swap(&mut self.restart_line, &mut m.restart_line);
+        self.mdi_view = !self.mdi_view;
+    }
+
     /// Only a program really sent goes into the MDI history (#72).
     fn mdi_hist_push(&mut self, text: String) {
         if self.mdi_hist.last() != Some(&text) {
@@ -3206,6 +3274,7 @@ impl App {
             return;
         }
         let n = lines.len();
+        self.mdi_run = self.mdi_run_of(&text, &lines);
         self.mdi_hist_push(text);
         self.mdi_lines = lines.clone();
         self.send_opts();
@@ -3702,6 +3771,8 @@ impl App {
                 self.flush_wcs();
                 if self.streaming && !self.mdi_running && self.op_pause.is_none() {
                     self.track_exec();
+                } else if self.streaming && self.mdi_running {
+                    self.in_mdi(|a| a.track_exec());
                 }
                 if idle && self.need_tlo {
                     self.need_tlo = false;
@@ -3777,6 +3848,9 @@ impl App {
                     self.sent = sent;
                     self.acked = acked;
                     self.sub_at = Some(at);
+                } else {
+                    self.mdi_run.sent = sent;
+                    self.mdi_run.acked = acked;
                 }
             }
             Event::Fault { line, msg } => {
@@ -7063,54 +7137,62 @@ impl App {
                     self.memory_graphics(ui)
                 });
             }
-            MemView::Check => {
-                // PROGRAM CHECK: program + distance to go on the left, graphic on the right
-                let gap = 10.0;
-                let lw = (rest.width() * 0.5).floor();
-                let dtg_h = 205.0 + 46.0;
-                let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
-                let list_r = Rect::from_min_size(
-                    left.min,
-                    vec2(lw, (left.height() - dtg_h - gap).max(120.0)),
-                );
-                let dtg_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
-                let right = Rect::from_min_max(pos2(left.max.x + gap, rest.min.y), rest.max);
-                let (list_r, sub_r) = Self::split_sub(list_r, self.sub_info().is_some());
-                ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| {
-                    self.memory_listing(ui)
-                });
-                if let Some(r) = sub_r {
-                    ui.allocate_new_ui(UiBuilder::new().max_rect(r), |ui| self.sub_panel(ui));
-                }
-                // #38: the real feed of the machine under the distance to go
-                let feed_r = Rect::from_min_max(pos2(dtg_r.min.x, dtg_r.max.y - 40.0), dtg_r.max);
-                let dtg_r = Rect::from_min_max(dtg_r.min, pos2(dtg_r.max.x, feed_r.min.y - 6.0));
-                ui.allocate_new_ui(UiBuilder::new().max_rect(dtg_r), |ui| self.dtg_card(ui));
-                let (real, rest_txt) = self.feed_line();
-                ui.allocate_new_ui(UiBuilder::new().max_rect(feed_r), |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.add_space(12.0);
-                        ui.label(head(tr("AVANCE")));
-                        ui.label(
-                            RichText::new(real)
-                                .monospace()
-                                .size(24.0)
-                                .color(if self.st.feed > 0.0 { CYAN } else { DIM }),
-                        );
-                        ui.label(RichText::new(rest_txt).size(15.0).color(DIM));
-                    });
-                });
-                ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        Self::view_buttons(ui, &mut self.mem_gfx, vec2(72.0, 36.0));
-                    });
-                    let sz = ui.available_size();
-                    self.path_view(ui, sz, GView::Check);
-                });
-            }
+            MemView::Check => self.check_view(ui, rest),
         }
         ui.allocate_rect(rest, Sense::hover());
+    }
+
+    /// PROGRAM CHECK view of MEMORY, or of MDI inside `in_mdi` (#72).
+    fn check_view(&mut self, ui: &mut egui::Ui, rest: Rect) {
+        // PROGRAM CHECK: program + distance to go on the left, graphic on the right
+        let gap = 10.0;
+        let lw = (rest.width() * 0.5).floor();
+        let dtg_h = 205.0 + 46.0;
+        let left = Rect::from_min_size(rest.min, vec2(lw, rest.height()));
+        let list_r =
+            Rect::from_min_size(left.min, vec2(lw, (left.height() - dtg_h - gap).max(120.0)));
+        let dtg_r = Rect::from_min_max(pos2(left.min.x, list_r.max.y + gap), left.max);
+        let right = Rect::from_min_max(pos2(left.max.x + gap, rest.min.y), rest.max);
+        // no SUB-PROGRAM panel for the MDI program
+        let sub = !self.mdi_view && self.sub_info().is_some();
+        let (list_r, sub_r) = Self::split_sub(list_r, sub);
+        ui.allocate_new_ui(UiBuilder::new().max_rect(list_r), |ui| {
+            self.memory_listing(ui)
+        });
+        if let Some(r) = sub_r {
+            ui.allocate_new_ui(UiBuilder::new().max_rect(r), |ui| self.sub_panel(ui));
+        }
+        // #38: the real feed of the machine under the distance to go
+        let feed_r = Rect::from_min_max(pos2(dtg_r.min.x, dtg_r.max.y - 40.0), dtg_r.max);
+        let dtg_r = Rect::from_min_max(dtg_r.min, pos2(dtg_r.max.x, feed_r.min.y - 6.0));
+        ui.allocate_new_ui(UiBuilder::new().max_rect(dtg_r), |ui| self.dtg_card(ui));
+        let (real, rest_txt) = self.feed_line();
+        ui.allocate_new_ui(UiBuilder::new().max_rect(feed_r), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.add_space(12.0);
+                ui.label(head(tr("AVANCE")));
+                ui.label(
+                    RichText::new(real)
+                        .monospace()
+                        .size(24.0)
+                        .color(if self.st.feed > 0.0 { CYAN } else { DIM }),
+                );
+                ui.label(RichText::new(rest_txt).size(15.0).color(DIM));
+            });
+        });
+        ui.allocate_new_ui(UiBuilder::new().max_rect(right), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                Self::view_buttons(ui, &mut self.mem_gfx, vec2(72.0, 36.0));
+            });
+            let sz = ui.available_size();
+            self.path_view(ui, sz, GView::Check);
+        });
+    }
+
+    /// The program shown is the one running (MEMORY, or MDI inside `in_mdi`).
+    fn shown_running(&self) -> bool {
+        self.streaming && self.mdi_running == self.mdi_view
     }
 
     /// Program on the left, SUB-PROGRAM panel on the right (if visible).
@@ -7268,7 +7350,7 @@ impl App {
     /// Program list: active line (blue) or start line (yellow), touch = choose N.
     fn memory_listing(&mut self, ui: &mut egui::Ui) {
         let Some(p) = &self.prog else { return };
-        let run = self.streaming;
+        let run = self.streaming && (!self.mdi_view || self.mdi_running);
         let cur = self.active_line();
         let row_h = 30.0;
         let restart = self.restart_line;
@@ -7614,7 +7696,7 @@ impl App {
     /// DISTANCE TO GO and work position.
     fn dtg_card(&self, ui: &mut egui::Ui) {
         let inch = self.settings.inch;
-        let run = self.streaming && !self.mdi_running;
+        let run = self.shown_running();
         let pos = self.st.wpos;
         let mv = if run { self.active_move() } else { None };
         let wcs = self.modal.wcs();
@@ -8147,7 +8229,7 @@ impl App {
             );
         }
         // Toolpath: done / current block / to do
-        let mem_run = self.streaming && !self.mdi_running;
+        let mem_run = self.shown_running();
         let progress = !mdi && (mem_run || self.acked > 0);
         let done = if mem_run {
             self.active_line()
@@ -9828,6 +9910,10 @@ impl App {
             self.placing_view(ui, a, FontId::monospace(19.0));
             return;
         }
+        if self.mdi_check {
+            self.mdi_check_screen(ui);
+            return;
+        }
         let c = self.connected();
         let ok = c && !self.streaming && self.routine.is_none();
         // Locked while a program is running (MEMORY or MDI).
@@ -9877,6 +9963,9 @@ impl App {
                 }
                 if tc::lamp(ui, "GRAPHICS", self.mdi_graphics, vec2(140.0, 52.0)).on_hover_text(tr("Parcours du programme MDI et position de l'outil")).clicked() {
                     self.mdi_graphics = !self.mdi_graphics;
+                }
+                if tc::lamp(ui, "PROGRAM CHECK", false, vec2(170.0, 52.0)).on_hover_text(t!("Même vue que MEMORY : programme MDI, ligne en cours, distance restante, avance, parcours", "Same view as MEMORY: MDI program, current line, distance to go, feed, toolpath")).clicked() {
+                    self.mdi_check = true;
                 }
             });
             ui.label(RichText::new(tr("SINGLE BLOCK, OPTION STOP, BLOCK DELETE et M6 s'appliquent aussi en MDI.")).color(DIM));
@@ -9986,6 +10075,47 @@ impl App {
         if run && ok {
             a.ui.push(UiAct::CycleStart);
         }
+    }
+
+    /// MDI in PROGRAM CHECK (#72): the MEMORY view on the MDI program (the one
+    /// running, otherwise the text of MDI).
+    fn mdi_check_screen(&mut self, ui: &mut egui::Ui) {
+        if !self.mdi_running {
+            let raw: Vec<String> = self
+                .mdi
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if self.mdi_run.prog.as_ref().is_none_or(|p| p.raw != raw) {
+                let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+                self.mdi_run = self.mdi_run_of(&raw.join("\n"), &clean);
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if tc::lamp(ui, "PROGRAM CHECK", true, vec2(170.0, 44.0))
+                .on_hover_text(t!("Retour au texte MDI", "Back to the MDI text"))
+                .clicked()
+            {
+                self.mdi_check = false;
+            }
+            ui.label(head(tr("MDI : PETIT PROGRAMME, EXÉCUTÉ PAR CYCLE START")));
+            if self.mdi_running {
+                ui.label(
+                    RichText::new(tr("(en cours)"))
+                        .strong()
+                        .color(theme::ETAT_RUN),
+                );
+            }
+        });
+        let rest = ui.available_rect_before_wrap();
+        if self.mdi_run.prog.as_ref().is_none_or(|p| p.raw.is_empty()) {
+            ui.label(RichText::new(t!("Programme MDI vide", "MDI program empty")).color(DIM));
+        } else {
+            self.in_mdi(|a| a.check_view(ui, rest));
+        }
+        ui.allocate_rect(rest, Sense::hover());
     }
 
     fn mdi_console(&self, ui: &mut egui::Ui) {
@@ -15427,6 +15557,43 @@ mod tests {
         app.mdi = "G21 G90\nG0 X5".into();
         app.cycle_start();
         assert!(app.streaming && app.confirm.is_none());
+    }
+
+    /// #72: PROGRAM CHECK in MDI lists the running MDI program and follows its
+    /// active line; MEMORY (program, start line, tracking) is untouched.
+    #[test]
+    fn program_check_mdi_suit_le_programme() {
+        let mut app = test_app();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.st.state = "Idle".into();
+        app.settings.env_min = [-1000.0; 3];
+        app.settings.env_max = [1000.0; 3];
+        app.load_text("p.nc".into(), None, "G21 G90\nG0 X1\nG0 X2\nM30");
+        app.restart_line = 2;
+        app.screen = Screen::Mdi;
+        app.mdi = "G21 G90\nG1 X10 F600\nG1 Y10\nG1 X0".into();
+        app.cycle_start();
+        assert!(app.mdi_running);
+        let raw = app.in_mdi(|a| a.prog.as_ref().map(|p| p.raw.clone()));
+        assert_eq!(raw.unwrap_or_default()[1], "G1 X10 F600");
+        let mut s = app.st.clone();
+        s.state = "Run".into();
+        for (pos, line) in [([10.0, 5.0, 0.0], 2), ([5.0, 10.0, 0.0], 3)] {
+            s.wpos = pos;
+            app.on_event(Event::Status(s.clone()));
+            assert_eq!(app.in_mdi(|a| a.active_line()), line, "at {pos:?}");
+        }
+        // the PROGRAM CHECK screen of MDI draws, MEMORY put back after
+        app.mdi_check = true;
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| app.frame(ctx));
+        assert!(!app.mdi_view);
+        assert_eq!(app.in_mdi(|a| a.active_line()), 3);
+        // MEMORY untouched
+        assert_eq!(app.prog.as_ref().unwrap().raw[1], "G0 X1");
+        assert_eq!(app.restart_line, 2);
+        assert_eq!(app.exec_line, None);
     }
 
     /// #72: only an MDI program really sent goes into the MDI history.
