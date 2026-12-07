@@ -1831,6 +1831,10 @@ pub struct App {
     /// Homing done since the connection (machine position known): GO TO allowed.
     homed: bool,
     homing_sent: bool,
+    /// Last alarm keeps the position (#65): the Alarm state doesn't drop `homed`.
+    alarm_kept: bool,
+    /// RESET sent by us: the next greeting is not a board restart.
+    reset_sent: bool,
     /// RAPIDS 5 % active (software).
     rapid5: bool,
     /// Boards detected on USB (port path) and their names.
@@ -2130,6 +2134,8 @@ impl App {
             op_zero: [0.0; 6],
             homed: false,
             homing_sent: false,
+            alarm_kept: false,
+            reset_sent: false,
             rapid5: false,
             boards: vec![],
             show_more: false,
@@ -3522,6 +3528,7 @@ impl App {
             Event::Status(s) => {
                 if s.state != "Alarm" {
                     self.alarm = None;
+                    self.alarm_kept = false;
                 }
                 if s.state.starts_with("Door") && !self.st.state.starts_with("Door") {
                     self.hist(
@@ -3546,7 +3553,7 @@ impl App {
                 }
                 let idle = s.state == "Idle";
                 // homed: $H sent and the machine is idle again after moving (GO TO needs it)
-                if s.state == "Alarm" {
+                if s.state == "Alarm" && !self.alarm_kept {
                     self.homed = false;
                 } else if idle && self.homing_sent && self.st.state != "Idle" {
                     self.homed = true;
@@ -3753,6 +3760,10 @@ impl App {
             }
             Event::Alarm(n) => {
                 self.alarm = Some(n);
+                self.alarm_kept = protocol::alarm_keeps_position(n);
+                if !self.alarm_kept {
+                    self.homed = false;
+                }
                 if let Some(p) = self.op_pause.as_mut() {
                     p.unreliable.get_or_insert_with(|| {
                         t!("alarme pendant la pause", "alarm during the pause")
@@ -3790,6 +3801,10 @@ impl App {
                 self.hold_after_reset();
             }
             Event::Reset => {
+                // restart not asked by us (power cut, board reset): position unknown
+                if !std::mem::take(&mut self.reset_sent) {
+                    self.alarm_kept = false;
+                }
                 self.held_stop = false;
                 self.dry_run = None;
                 self.pending_dry = None;
@@ -3824,6 +3839,8 @@ impl App {
                 self.rapid5 = false;
                 self.homed = false;
                 self.homing_sent = false;
+                self.alarm_kept = false;
+                self.reset_sent = false;
                 self.hal_settings.clear();
                 self.hal_groups.clear();
                 // back to the startup screen; on the next CONNECT, the POWER UP screen comes back
@@ -3993,6 +4010,7 @@ impl App {
                         );
                     }
                     self.send(Cmd::SoftReset);
+                    self.reset_sent = true;
                     self.placing = None;
                     // RESET clears the messages to read (#36); state messages stay while their state lasts
                     self.fault = None;
@@ -4661,6 +4679,7 @@ impl App {
                 UiAct::AbortRoutine => {
                     self.routine = None;
                     self.send(Cmd::SoftReset);
+                    self.reset_sent = true;
                     self.log(tr("[Routine annulée : RESET]"));
                 }
                 UiAct::ReadEnvelope => {
@@ -13215,6 +13234,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn status_of(state: &str) -> Event {
+        Event::Status(Status {
+            state: state.into(),
+            ..Default::default()
+        })
+    }
+
+    /// #65: a simple alarm (soft limit, probe) cleared by RESET keeps the homing:
+    /// no ZERO RET asked, no $H sent.
+    #[test]
+    fn reset_alarme_simple_garde_homing() {
+        let ctx = egui::Context::default();
+        for n in [2, 4, 5] {
+            let mut app = test_app();
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.tx = Some(tx);
+            app.grbl_ready = true;
+            app.settings.power_up = true;
+            app.homed = true;
+            app.on_event(status_of("Idle"));
+            app.on_event(Event::Alarm(n));
+            app.on_event(status_of("Alarm"));
+            assert!(app.homed, "ALARM:{n}: position kept");
+            // RESET: GRBL greets again and stays locked in alarm
+            act(&mut app, &ctx, UiAct::Reset);
+            app.on_event(Event::Reset);
+            app.on_event(status_of("Alarm"));
+            assert!(app.homed, "ALARM:{n} + RESET: position kept");
+            act(&mut app, &ctx, UiAct::Rewind);
+            app.on_event(status_of("Alarm"));
+            app.on_event(status_of("Idle"));
+            assert!(app.homed, "ALARM:{n} cleared: still homed");
+            assert_eq!(app.home_lamp(), None, "ALARM:{n}: no ZERO RET asked");
+            let sent: Vec<_> = rx.try_iter().collect();
+            assert!(
+                !sent.iter().any(|c| matches!(c, Cmd::Line(l) if l == "$H")),
+                "ALARM:{n}: no homing sent"
+            );
+            assert!(sent.iter().any(|c| matches!(c, Cmd::Line(l) if l == "$X")));
+        }
+    }
+
+    /// #65: alarms that can lose the position still ask for the homing, even after RESET.
+    #[test]
+    fn alarme_position_perdue_demande_homing() {
+        let ctx = egui::Context::default();
+        // hard limit, reset in motion, homing failed, grblHAL homing required / e-stop
+        for n in [1, 3, 6, 9, 10, 11, 13, 14, 99] {
+            let mut app = test_app();
+            let (tx, _rx) = std::sync::mpsc::channel();
+            app.tx = Some(tx);
+            app.grbl_ready = true;
+            app.settings.power_up = true;
+            app.homed = true;
+            app.on_event(status_of("Idle"));
+            app.on_event(Event::Alarm(n));
+            app.on_event(status_of("Alarm"));
+            act(&mut app, &ctx, UiAct::Reset);
+            app.on_event(Event::Reset);
+            app.on_event(status_of("Alarm"));
+            act(&mut app, &ctx, UiAct::Rewind);
+            app.on_event(status_of("Idle"));
+            assert!(!app.homed, "ALARM:{n}: homing asked again");
+            assert_eq!(app.home_lamp(), Some(HomeLamp::Needed), "ALARM:{n}");
+        }
+        // alarm with no code (power-up lock): homing asked
+        let mut app = test_app();
+        app.homed = true;
+        app.on_event(status_of("Alarm"));
+        assert!(!app.homed, "alarm without a code");
+        // simple alarm, then the board restarts on its own (not our RESET): homing asked
+        let mut app = test_app();
+        app.homed = true;
+        app.on_event(Event::Alarm(5));
+        app.on_event(status_of("Alarm"));
+        assert!(app.homed);
+        app.on_event(Event::Reset);
+        app.on_event(status_of("Alarm"));
+        assert!(!app.homed, "board restarted by itself");
     }
 
     /// #56: no POWER UP window; a lamp next to the logo while homing is needed.

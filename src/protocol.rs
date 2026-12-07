@@ -365,6 +365,12 @@ fn describe_fr(w: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// Alarms where the machine position stays good (#65): soft limit, probe failures.
+/// Any other code (hard limit, reset in motion, homing, e-stop, unknown) may lose it.
+pub fn alarm_keeps_position(n: u32) -> bool {
+    matches!(n, 2 | 4 | 5)
+}
+
 /// Text of an alarm; an unknown code is shown with its number.
 pub fn alarm_text(n: u32) -> String {
     match alarm_fr(n) {
