@@ -1501,8 +1501,8 @@ fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
 
 enum ConfirmAct {
     Start,
-    /// Start this checked MDI program (travel exceeded, #72)
-    StartMdi(Vec<String>),
+    /// Start this checked MDI program: clean lines, text for the history (travel exceeded, #72)
+    StartMdi(Vec<String>, String),
     /// Replace the MDI program with this VPS block (title, lines), #72
     MdiReplace(String, Vec<String>),
     /// Discard the EDIT changes, then: new program
@@ -3132,14 +3132,9 @@ impl App {
             return;
         }
         let text = raw.join("\n");
-        if self.mdi_hist.last() != Some(&text) {
-            self.mdi_hist.push(text);
-            if self.mdi_hist.len() > 60 {
-                self.mdi_hist.remove(0);
-            }
-        }
         let sys = raw.iter().filter(|l| l.starts_with('$')).count();
         if sys == raw.len() {
+            self.mdi_hist_push(text);
             for l in raw {
                 self.send(Cmd::Line(l));
             }
@@ -3188,19 +3183,30 @@ impl App {
             Some(&self.tool_radii()),
         );
         if let Some(w) = self.travel_check(&an, 0.0) {
-            self.confirm = Some(travel_confirm(&w, ConfirmAct::StartMdi(lines)));
+            self.confirm = Some(travel_confirm(&w, ConfirmAct::StartMdi(lines, text)));
             return;
         }
-        self.start_mdi(lines);
+        self.start_mdi(lines, text);
+    }
+
+    /// Only a program really sent goes into the MDI history (#72).
+    fn mdi_hist_push(&mut self, text: String) {
+        if self.mdi_hist.last() != Some(&text) {
+            self.mdi_hist.push(text);
+            if self.mdi_hist.len() > 60 {
+                self.mdi_hist.remove(0);
+            }
+        }
     }
 
     /// Sends the checked MDI program (CYCLE START or CONFIRM of the travel window).
-    fn start_mdi(&mut self, lines: Vec<String>) {
+    fn start_mdi(&mut self, lines: Vec<String>, text: String) {
         if !self.connected() || self.streaming || self.routine.is_some() || self.st.state != "Idle"
         {
             return;
         }
         let n = lines.len();
+        self.mdi_hist_push(text);
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
@@ -4574,7 +4580,7 @@ impl App {
                                 ConfirmAct::Restart { start, pre, tool } => {
                                     self.start_file(start, pre, tool)
                                 }
-                                ConfirmAct::StartMdi(lines) => self.start_mdi(lines),
+                                ConfirmAct::StartMdi(lines, text) => self.start_mdi(lines, text),
                                 ConfirmAct::MdiReplace(title, lines) => {
                                     self.mdi_replace(&title, &lines)
                                 }
@@ -15421,6 +15427,43 @@ mod tests {
         app.mdi = "G21 G90\nG0 X5".into();
         app.cycle_start();
         assert!(app.streaming && app.confirm.is_none());
+    }
+
+    /// #72: only an MDI program really sent goes into the MDI history.
+    #[test]
+    fn historique_mdi_seulement_si_envoye() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.st.state = "Idle".into();
+        app.screen = Screen::Mdi;
+        app.settings.env_min = [-1000.0; 3];
+        // refused by the check: not in the history
+        app.settings.env_max = [1000.0; 3];
+        app.mdi = "G1 A90 F500".into();
+        app.cycle_start();
+        assert!(app.mdi_hist.is_empty(), "{:?}", app.mdi_hist);
+        // travel window cancelled: not in the history
+        app.settings.env_max = [0.0; 3];
+        app.mdi = "G0 X50".into();
+        app.cycle_start();
+        assert!(app.confirm.is_some());
+        act(&mut app, &ctx, UiAct::Confirm(false));
+        assert!(app.mdi_hist.is_empty(), "{:?}", app.mdi_hist);
+        // so VPS -> MDI still asks before replacing it
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(PlaceIn::Mdi, "V".into(), vec!["G0 X7".into()]),
+        );
+        assert!(app.confirm.is_some());
+        act(&mut app, &ctx, UiAct::Confirm(false));
+        // confirmed and sent: in the history
+        app.cycle_start();
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(app.streaming);
+        assert_eq!(app.mdi_hist.last().map(String::as_str), Some("G0 X50"));
     }
 
     #[test]
