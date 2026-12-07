@@ -441,6 +441,67 @@ fn wcs_index(k: &str) -> Option<usize> {
     }
 }
 
+/// Name of a work offset row: G54…G59, G59.1…G59.3.
+fn wcs_name(n: usize) -> String {
+    if n < 6 {
+        format!("G{}", 54 + n)
+    } else {
+        format!("G59.{}", n - 5)
+    }
+}
+
+/// G10 L2 lines of a program (#64): (line, row, X Y Z in mm, A B C in degrees), and the
+/// lines of the G10 L20 (they depend on the position at run time). `inch` / `active`: the
+/// controller units and work offset before the program.
+#[allow(clippy::type_complexity)]
+fn prog_offsets(
+    clean: &[String],
+    mut inch: bool,
+    mut active: usize,
+) -> (Vec<(usize, usize, [Option<f64>; 6])>, Vec<usize>) {
+    let (mut l2, mut l20) = (vec![], vec![]);
+    for (i, line) in clean.iter().enumerate() {
+        let w = gcode::words(line);
+        let g10 = w
+            .iter()
+            .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 100);
+        // units and offset select of the same block act before G10
+        for (c, v) in &w {
+            match (*c, (v * 10.0).round() as i32) {
+                ('G', 200) => inch = true,
+                ('G', 210) => inch = false,
+                ('G', g @ (540 | 550 | 560 | 570 | 580 | 590)) => active = (g / 10 - 54) as usize,
+                ('G', g @ 591..=593) => active = (g - 585) as usize,
+                _ => {}
+            }
+        }
+        if !g10 {
+            continue;
+        }
+        let get = |k: char| w.iter().find(|(c, _)| *c == k).map(|(_, v)| *v);
+        match get('L').map(|v| v.round() as i32) {
+            Some(2) => {}
+            Some(20) => {
+                l20.push(i);
+                continue;
+            }
+            _ => continue,
+        }
+        let row = match get('P').map(|v| v.round() as i32) {
+            Some(0) => active,
+            Some(p @ 1..=9) => p as usize - 1,
+            _ => continue,
+        };
+        let k = if inch { protocol::INCH } else { 1.0 };
+        let mut v = [None; 6];
+        for (j, c) in ['X', 'Y', 'Z', 'A', 'B', 'C'].iter().enumerate() {
+            v[j] = get(*c).map(|x| if j < 3 { x * k } else { x });
+        }
+        l2.push((i, row, v));
+    }
+    (l2, l20)
+}
+
 // ---------------------------------------------------------------------------
 // Interface types
 // ---------------------------------------------------------------------------
@@ -2687,6 +2748,7 @@ impl App {
             .set_doc(name.clone(), path.clone(), text.to_string(), path.is_some());
         self.mem_rev = self.edit.rev;
         let dry_no = dry_block_of(&clean);
+        self.take_prog_offsets(&clean);
         self.prog = Some(Prog {
             name,
             path,
@@ -3564,6 +3626,7 @@ impl App {
                 }
                 self.st = s;
                 self.apply_guesses();
+                self.flush_wcs();
                 if self.streaming && !self.mdi_running && self.op_pause.is_none() {
                     self.track_exec();
                 }
@@ -8362,8 +8425,8 @@ impl App {
                         let names: Vec<String> = axes.iter().map(|i| LETTERS[*i].to_string()).collect();
                         ui.label(RichText::new(names.join(" · ")).color(DIM));
                         ui.label(RichText::new("(?)").color(DIM)).on_hover_text(t!(
-                            "Coordonnées machine (A B C en degrés). Toucher une valeur puis WRITE (G10 L2), ou choisir les axes en haut puis ZERO sur la ligne : zéro à la position actuelle (G10 L20).",
-                            "Machine coordinates (A B C in degrees). Tap a value then WRITE (G10 L2), or choose the axes at the top then ZERO on the row: zero at the current position (G10 L20)."
+                            "Coordonnées machine (A B C en degrés). Une valeur touchée est écrite tout de suite dans le contrôleur (G10 L2), ou dès que la machine est connectée et à l'arrêt (WRITE l'écrit à la main). Les G10 L2 d'un programme chargé sont repris ici. Choisir les axes en haut puis ZERO sur la ligne : zéro à la position actuelle (G10 L20).",
+                            "Machine coordinates (A B C in degrees). A value you tap is written to the controller right away (G10 L2), or as soon as the machine is connected and idle (WRITE writes it by hand). The G10 L2 of a loaded program are taken here. Choose the axes at the top then ZERO on the row: zero at the current position (G10 L20)."
                         ));
                     });
                     // axis selector of the ZERO buttons
@@ -8397,16 +8460,14 @@ impl App {
                                     let mut d = self.wcs_edit[n][id] / u;
                                     let spec = NumSpec::new(format!("{name} {}", LETTERS[id]), if inch { 4 } else { 3 }).width(fw).height(30.0);
                                     if tc::num_field(ui, &mut d, &spec) {
-                                        self.wcs_edit[n][id] = d * u;
-                                        self.wcs_dirty[n] = true;
+                                        self.wcs_set(n, id, d * u);
                                     }
                                 } else {
                                     // degrees, never scaled by G20
                                     let mut d = self.wcs_rot_edit[n][id - 3];
                                     let spec = NumSpec::new(format!("{name} {}", LETTERS[id]), 3).suffix("°").width(fw).height(30.0);
                                     if tc::num_field(ui, &mut d, &spec) {
-                                        self.wcs_rot_edit[n][id - 3] = d;
-                                        self.wcs_rot_dirty[n] = true;
+                                        self.wcs_set(n, id, d);
                                     }
                                 }
                             }
@@ -12218,6 +12279,111 @@ impl App {
         self.connected() && self.can_move() && !self.streaming
     }
 
+    /// Changed work offsets are written by themselves (#64): idle, no alarm, no program,
+    /// modal units known (`send_mm` needs them).
+    fn wcs_auto_ok(&self) -> bool {
+        self.offsets_writable()
+            && self.st.state == "Idle"
+            && self.alarm.is_none()
+            && !self.modal.words.is_empty()
+    }
+
+    /// OFFSET page: value of row `n`, axis `id` (mm, or degrees for A B C), written now.
+    fn wcs_set(&mut self, n: usize, id: usize, v: f64) {
+        if id < 3 {
+            self.wcs_edit[n][id] = v;
+            self.wcs_dirty[n] = true;
+        } else {
+            self.wcs_rot_edit[n][id - 3] = v;
+            self.wcs_rot_dirty[n] = true;
+        }
+        self.flush_wcs();
+        if self.wcs_dirty[n] || self.wcs_rot_dirty[n] {
+            self.log(t!(
+                "[{} : pas encore écrit, il le sera dès que la machine sera connectée et à l'arrêt]",
+                "[{}: not written yet, it will be once the machine is connected and idle]",
+                wcs_name(n)
+            ));
+        }
+    }
+
+    /// Writes the changed work offset rows (G10 L2) when allowed (#64).
+    fn flush_wcs(&mut self) {
+        if !self.wcs_auto_ok() {
+            return;
+        }
+        let rot: Vec<usize> = self
+            .axes()
+            .iter()
+            .filter(|x| x.id >= 3)
+            .map(|x| x.id)
+            .collect();
+        let mut any = false;
+        for n in 0..9 {
+            if !(self.wcs_dirty[n] || self.wcs_rot_dirty[n]) || (n >= 6 && !self.caps.extra_wcs) {
+                continue;
+            }
+            let (v, r) = (self.wcs_edit[n], self.wcs_rot_edit[n]);
+            let mut l = format!("G10L2P{}X{:.4}Y{:.4}Z{:.4}", n + 1, v[0], v[1], v[2]);
+            for id in &rot {
+                l += &format!("{}{:.4}", LETTERS[*id], r[id - 3]);
+            }
+            self.send_mm(l.clone());
+            self.wcs_dirty[n] = false;
+            self.wcs_rot_dirty[n] = false;
+            self.log(t!(
+                "[{} écrit dans le contrôleur : {l}]",
+                "[{} written to the controller: {l}]",
+                wcs_name(n)
+            ));
+            any = true;
+        }
+        if any {
+            self.send(Cmd::Hidden("$#".into()));
+        }
+    }
+
+    /// G10 L2 of the program just loaded: into the OFFSET page, then the controller (#64).
+    fn take_prog_offsets(&mut self, clean: &[String]) {
+        let active = wcs_index(&self.modal.wcs()).unwrap_or(0);
+        let (l2, l20) = prog_offsets(clean, self.modal.inch(), active);
+        for (i, n, v) in &l2 {
+            for (j, x) in v.iter().enumerate() {
+                let Some(x) = *x else { continue };
+                if j < 3 {
+                    self.wcs_edit[*n][j] = x;
+                    self.wcs_dirty[*n] = true;
+                } else {
+                    self.wcs_rot_edit[*n][j - 3] = x;
+                    self.wcs_rot_dirty[*n] = true;
+                }
+            }
+            self.log(t!(
+                "[Programme ligne {} : {} repris dans OFFSET]",
+                "[Program line {}: {} taken into OFFSET]",
+                i + 1,
+                wcs_name(*n)
+            ));
+        }
+        for i in &l20 {
+            self.log(t!(
+                "[Programme ligne {} : G10 L20 pas repris (dépend de la position pendant l'usinage)]",
+                "[Program line {}: G10 L20 not taken (depends on the position while machining)]",
+                i + 1
+            ));
+        }
+        if l2.is_empty() {
+            return;
+        }
+        self.flush_wcs();
+        if (0..9).any(|n| self.wcs_dirty[n] || self.wcs_rot_dirty[n]) {
+            self.log(t!(
+                "[Origines du programme pas encore écrites : elles le seront dès que la machine sera connectée et à l'arrêt]",
+                "[Program work offsets not written yet: they will be once the machine is connected and idle]"
+            ));
+        }
+    }
+
     /// IMPORT window: what the file holds, a box per part, APPLY / CANCEL.
     fn import_window(&mut self, ctx: &egui::Context, a: &mut Acts) {
         let writable = self.offsets_writable();
@@ -12602,6 +12768,128 @@ mod tests {
             dwell: 3.0,
             z_max: 0.0,
         }
+    }
+
+    /// #64: connected app, idle, units known (G21 G54).
+    fn wcs_app() -> (App, std::sync::mpsc::Receiver<Cmd>) {
+        let mut app = test_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.st.state = "Idle".into();
+        app.modal.words = gc("G0 G54 G17 G21 G90 G94");
+        (app, rx)
+    }
+
+    fn sent_lines(rx: &std::sync::mpsc::Receiver<Cmd>) -> Vec<String> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                Cmd::Line(l) | Cmd::Hidden(l) => Some(l),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn status(app: &mut App, state: &str) {
+        let mut s = app.st.clone();
+        s.state = state.into();
+        app.on_event(Event::Status(s));
+    }
+
+    /// #64: a value typed on the OFFSET page goes to the controller right away.
+    #[test]
+    fn origine_ecrite_des_la_saisie() {
+        let (mut app, rx) = wcs_app();
+        app.wcs_set(1, 0, 12.5);
+        assert_eq!(sent_lines(&rx), vec!["G10L2P2X12.5000Y0.0000Z0.0000", "$#"]);
+        assert!(!app.wcs_dirty[1]);
+        assert!(app
+            .console
+            .iter()
+            .any(|l| l.contains("G55") && l.contains("G10L2P2")));
+        // machine in G20: values stay in mm, G21 forced then G20 restored
+        app.modal.words = gc("G0 G54 G17 G20 G90 G94");
+        app.wcs_set(0, 2, -25.4);
+        assert_eq!(
+            sent_lines(&rx),
+            vec!["G21", "G10L2P1X0.0000Y0.0000Z-25.4000", "G20", "$#"]
+        );
+    }
+
+    /// #64: nothing written while machining, in alarm or before the units are known;
+    /// written as soon as the machine is idle again.
+    #[test]
+    fn origine_attend_la_machine_a_l_arret() {
+        let (mut app, rx) = wcs_app();
+        app.streaming = true;
+        app.wcs_set(0, 0, 5.0);
+        assert!(sent_lines(&rx).is_empty());
+        assert!(app.wcs_dirty[0]);
+        app.streaming = false;
+        status(&mut app, "Alarm");
+        app.alarm = Some(1);
+        status(&mut app, "Alarm");
+        assert!(sent_lines(&rx).is_empty(), "alarm");
+        app.alarm = None;
+        app.modal.words.clear();
+        status(&mut app, "Idle");
+        assert!(sent_lines(&rx).is_empty(), "units unknown");
+        app.modal.words = gc("G0 G54 G21");
+        status(&mut app, "Idle");
+        assert_eq!(sent_lines(&rx), vec!["G10L2P1X5.0000Y0.0000Z0.0000", "$#"]);
+        assert!(!app.wcs_dirty[0]);
+    }
+
+    /// #64: the G10 L2 of a loaded program fill the OFFSET page and are written at once
+    /// (G20 of the program turned into mm, P0 = active offset, G10 L20 left to the run).
+    #[test]
+    fn origines_du_programme_ecrites_au_chargement() {
+        let (mut app, rx) = wcs_app();
+        app.wcs_edit[2] = [1.0, 2.0, 3.0];
+        app.load_text(
+            "p.nc".into(),
+            None,
+            "G20\nG10 L2 P1 X1 Y2 Z-0.5\nG21 G55\nG10 L2 P3 X10\nG10 L2 P0 Y-7\nG10 L20 P1 Z0\nG0 X0\nM30",
+        );
+        assert_eq!(app.wcs_edit[0], [25.4, 50.8, -12.7]);
+        assert_eq!(app.wcs_edit[2], [10.0, 2.0, 3.0]);
+        assert_eq!(app.wcs_edit[1][1], -7.0);
+        let l = sent_lines(&rx);
+        assert!(
+            l.contains(&"G10L2P1X25.4000Y50.8000Z-12.7000".to_string()),
+            "{l:?}"
+        );
+        assert!(
+            l.contains(&"G10L2P2X0.0000Y-7.0000Z0.0000".to_string()),
+            "{l:?}"
+        );
+        assert!(
+            l.contains(&"G10L2P3X10.0000Y2.0000Z3.0000".to_string()),
+            "{l:?}"
+        );
+        assert!(!l.iter().any(|x| x.contains("L20")), "{l:?}");
+        assert!(app
+            .console
+            .iter()
+            .any(|c| c.contains("L20") && c.contains("6")));
+    }
+
+    /// #64: program loaded while disconnected: values kept, written at the connection.
+    #[test]
+    fn origines_du_programme_ecrites_a_la_connexion() {
+        let mut app = test_app();
+        app.load_text("p.nc".into(), None, "G21\nG10 L2 P2 X-100 Y-50 Z-20\nM30");
+        assert_eq!(app.wcs_edit[1], [-100.0, -50.0, -20.0]);
+        assert!(app.wcs_dirty[1]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        // the controller reports its own values: the program ones are kept
+        app.on_event(Event::Msg(Msg::Offset("G55".into(), [0.0; 3], [0.0; 3])));
+        app.modal.words = gc("G0 G54 G21");
+        status(&mut app, "Idle");
+        assert_eq!(
+            sent_lines(&rx),
+            vec!["G10L2P2X-100.0000Y-50.0000Z-20.0000", "$#"]
+        );
     }
 
     fn gc(w: &str) -> Vec<String> {
