@@ -1751,6 +1751,17 @@ fn home_set_rule(
     HomeSet::Ok
 }
 
+/// #69: dialogs that answer Enter / Escape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Dlg {
+    Confirm,
+    DryRun,
+    Import,
+    Port,
+    Update,
+    WhatsNew,
+}
+
 struct Confirm {
     title: String,
     text: String,
@@ -2159,6 +2170,10 @@ pub struct App {
     /// Parameter file read, waiting for the operator's choices (IMPORT).
     import_plan: Option<ImportPlan>,
     confirm: Option<Confirm>,
+    /// #69: Enter (true) / Escape (false) for this dialog, this frame only.
+    dlg_key: Option<(Dlg, bool)>,
+    /// #69: dialog on top when the windows were last drawn (kind, title).
+    dlg_seen: Option<(Dlg, String)>,
     last_offsets_req: Instant,
 }
 
@@ -2406,6 +2421,8 @@ impl App {
             browser: None,
             import_plan: None,
             confirm: None,
+            dlg_key: None,
+            dlg_seen: None,
             last_offsets_req: Instant::now(),
         };
         // VPS: tool in the spindle (or the first in the table), display units
@@ -3942,6 +3959,74 @@ impl App {
 
     // ---- Keyboard ---------------------------------------------------------------
 
+    /// #69: the dialog on top (the one Enter / Escape go to), with its title.
+    fn top_dialog(&self) -> Option<(Dlg, String)> {
+        if let Some(c) = &self.confirm {
+            Some((Dlg::Confirm, format!("{}\n{}", c.title, c.text)))
+        } else if self.dry_ask.is_some() {
+            Some((Dlg::DryRun, String::new()))
+        } else if self.import_plan.is_some() {
+            Some((Dlg::Import, String::new()))
+        } else if self.port_access.is_some() {
+            Some((Dlg::Port, String::new()))
+        } else if self.upd.failed.is_some() {
+            Some((Dlg::Update, String::new()))
+        } else {
+            self.whats_new
+                .is_some()
+                .then(|| (Dlg::WhatsNew, String::new()))
+        }
+    }
+
+    /// #69: with a dialog open, Enter / Escape are taken out of the input before anything
+    /// is drawn: nothing behind (CYCLE START, RESET, MDI, a focused button) sees them.
+    /// Only a plain, non-repeated press counts, and only for a dialog already drawn.
+    fn dialog_keys(&mut self, ctx: &egui::Context) {
+        self.dlg_key = None;
+        let Some(top) = self.top_dialog() else {
+            return;
+        };
+        if tc::keypad_open(ctx) {
+            return; // the numeric keypad has its own Enter / Escape
+        }
+        // an info window (OK only) left open must not steal the keys of a field in use
+        if matches!(top.0, Dlg::Update | Dlg::WhatsNew) && ctx.wants_keyboard_input() {
+            return;
+        }
+        // the other dialogs have no text field: a field focused behind them lets go
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let mut k = None;
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Key {
+                    key: key @ (egui::Key::Enter | egui::Key::Escape),
+                    pressed,
+                    repeat,
+                    modifiers,
+                    ..
+                } => {
+                    if *pressed && !*repeat && modifiers.is_none() && k.is_none() {
+                        k = Some(*key == egui::Key::Enter);
+                    }
+                    false
+                }
+                _ => true,
+            })
+        });
+        if self.dlg_seen.as_ref() == Some(&top) {
+            self.dlg_key = k.map(|k| (top.0, k));
+        }
+    }
+
+    /// #69: Enter (true) / Escape (false) pressed for this dialog.
+    fn dlg_key(&self, d: Dlg) -> Option<bool> {
+        self.dlg_key.filter(|x| x.0 == d).map(|x| x.1)
+    }
+
     fn keys(&mut self, ctx: &egui::Context, a: &mut Acts) {
         if tc::keypad_open(ctx) || self.confirm.is_some() {
             return;
@@ -5110,6 +5195,7 @@ impl App {
             None => self.routine_total = 0,
         }
         let mut a = Acts::default();
+        self.dialog_keys(ctx);
         if !self.splash_done {
             if self.connected() {
                 self.splash_done = true;
@@ -5117,6 +5203,8 @@ impl App {
                 self.splash(ctx, &mut a);
                 // CONNECT is on this screen: a port refused by Linux comes back here
                 self.port_access_window(ctx);
+                // only this window is drawn here
+                self.dlg_seen = self.top_dialog().filter(|d| d.0 == Dlg::Port);
                 self.apply(a, ctx);
                 ctx.request_repaint_after(Duration::from_millis(100));
                 return;
@@ -11752,7 +11840,7 @@ impl App {
                 });
             }
         });
-        if ok {
+        if ok || self.dlg_key(Dlg::Update).is_some() {
             self.upd.failed = None;
         }
     }
@@ -11788,7 +11876,11 @@ impl App {
             }
         }
         let granted = self.port_granted;
-        let (mut allow, mut close) = (false, false);
+        let (mut allow, mut close) = match (self.dlg_key, &pa.asking) {
+            // Enter = AUTORISER (OK once granted), Escape = ANNULER / OK
+            (Some((Dlg::Port, k)), None) => (k && !granted, !k || granted),
+            _ => (false, false),
+        };
         egui::Window::new(
             RichText::new(t!("PORT SÉRIE", "SERIAL PORT"))
                 .size(18.0)
@@ -11844,7 +11936,7 @@ impl App {
                     );
                 } else {
                     if !granted {
-                        allow = tc::btn(
+                        allow |= tc::btn(
                             ui,
                             &t!("AUTORISER", "AUTHORIZE"),
                             vec2(160.0, 50.0),
@@ -11853,7 +11945,7 @@ impl App {
                         )
                         .clicked();
                     }
-                    close = tc::btn(
+                    close |= tc::btn(
                         ui,
                         &if granted {
                             "OK".into()
@@ -11935,7 +12027,7 @@ impl App {
             ui.add_space(10.0);
             ok = tc::btn(ui, "OK", vec2(120.0, 50.0), CARD_HI, true).clicked();
         });
-        if ok {
+        if ok || self.dlg_key(Dlg::WhatsNew).is_some() {
             self.whats_new = None;
         }
     }
@@ -12446,9 +12538,10 @@ impl App {
         let Some(plan) = &mut self.import_plan else {
             return;
         };
+        let key = self.dlg_key.filter(|x| x.0 == Dlg::Import).map(|x| x.1);
         let b = &plan.bundle;
         let mut open = true;
-        let mut cancel = false;
+        let mut cancel = key == Some(false);
         egui::Window::new(RichText::new(t!("IMPORT DES PARAMÈTRES", "PARAMETER IMPORT")).strong())
             .id(egui::Id::new("import-window"))
             .open(&mut open)
@@ -12490,7 +12583,8 @@ impl App {
                 .color(DIM));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if tc::btn(ui, "APPLY", vec2(180.0, 50.0), GREEN, plan.take.iter().any(|t| *t)).clicked() {
+                    let can = plan.take.iter().any(|t| *t);
+                    if tc::btn(ui, "APPLY", vec2(180.0, 50.0), GREEN, can).clicked() || (key == Some(true) && can) {
                         a.ui.push(UiAct::ApplyImport);
                     }
                     if tc::btn(ui, "CANCEL", vec2(150.0, 50.0), CARD_HI, true).clicked() {
@@ -12741,7 +12835,8 @@ impl App {
         // DRY RUN offset (#31): display unit, > 0
         if let Some(mut v) = self.dry_ask {
             let inch = self.settings.inch;
-            let (mut go, mut cancel) = (false, false);
+            let key = self.dlg_key(Dlg::DryRun);
+            let (mut go, mut cancel) = (key == Some(true) && v > 0.0, key == Some(false));
             egui::Window::new(RichText::new("DRY RUN").size(18.0).strong())
                 .collapsible(false)
                 .resizable(false)
@@ -12755,8 +12850,8 @@ impl App {
                     tc::num_field(ui, &mut v, &spec);
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        go = tc::btn(ui, "▶ START", vec2(170.0, 54.0), GREEN, v > 0.0).clicked();
-                        cancel = tc::btn(ui, "CANCEL", vec2(150.0, 54.0), CARD_HI, true).clicked();
+                        go |= tc::btn(ui, "▶ START", vec2(170.0, 54.0), GREEN, v > 0.0).clicked();
+                        cancel |= tc::btn(ui, "CANCEL", vec2(150.0, 54.0), CARD_HI, true).clicked();
                     });
                 });
             self.dry_ask = (!go && !cancel).then_some(v);
@@ -12771,7 +12866,16 @@ impl App {
             Some(ConfirmAct::Warmup)
         ) || self.warmup_refusal().is_none();
         if let Some(cf) = &self.confirm {
-            let mut res: Option<bool> = None;
+            // Enter = CONFIRM, Escape = CANCEL; going on with a worn / missing tool needs a touch
+            let mut res: Option<bool> = match self.dlg_key(Dlg::Confirm) {
+                Some(true) => (warm_ok
+                    && !matches!(
+                        cf.action,
+                        ConfirmAct::WornTool { .. } | ConfirmAct::MissingTool { .. }
+                    ))
+                .then_some(true),
+                k => k,
+            };
             egui::Window::new(RichText::new(cf.title.clone()).size(18.0).strong())
                 .collapsible(false)
                 .resizable(false)
@@ -12797,6 +12901,7 @@ impl App {
                 a.ui.push(UiAct::Confirm(r));
             }
         }
+        self.dlg_seen = self.top_dialog();
     }
 }
 
@@ -13470,6 +13575,150 @@ mod tests {
             lines.last().unwrap().contains("G91"),
             "G91 restored: {lines:?}"
         );
+    }
+
+    /// #69: one key event for a full frame.
+    fn key_frame(app: &mut App, ctx: &egui::Context, key: egui::Key) {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |c| app.frame(c));
+    }
+
+    /// #69: a confirmation already drawn once.
+    fn shown_confirm(action: ConfirmAct) -> (App, egui::Context) {
+        let mut app = test_app();
+        app.splash_done = true;
+        app.shop.batch = 5;
+        app.confirm = Some(Confirm {
+            title: "T".into(),
+            text: "x".into(),
+            action,
+        });
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |c| app.frame(c));
+        (app, ctx)
+    }
+
+    #[test]
+    fn confirmation_entree_confirme() {
+        let (mut app, ctx) = shown_confirm(ConfirmAct::ResetCounter(Counter::Batch));
+        key_frame(&mut app, &ctx, egui::Key::Enter);
+        assert!(app.confirm.is_none());
+        assert_eq!(app.shop.batch, 0, "CONFIRM done");
+    }
+
+    #[test]
+    fn confirmation_echap_annule() {
+        let (mut app, ctx) = shown_confirm(ConfirmAct::ResetCounter(Counter::Batch));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        key_frame(&mut app, &ctx, egui::Key::Escape);
+        assert!(app.confirm.is_none());
+        assert_eq!(app.shop.batch, 5, "nothing done");
+        assert!(
+            !rx.try_iter().any(|c| matches!(c, Cmd::Realtime(_))),
+            "Escape is not RESET here"
+        );
+    }
+
+    /// #69: a held key, or a window not drawn yet, is not confirmed.
+    #[test]
+    fn confirmation_pas_de_repetition_ni_fenetre_pas_vue() {
+        let (mut app, ctx) = shown_confirm(ConfirmAct::ResetCounter(Counter::Batch));
+        let other = |app: &mut App, t: &str| {
+            app.shop.batch = 5;
+            app.confirm = Some(Confirm {
+                title: t.into(),
+                text: "y".into(),
+                action: ConfirmAct::ResetCounter(Counter::Batch),
+            });
+        };
+        key_frame(&mut app, &ctx, egui::Key::Enter);
+        assert_eq!(app.shop.batch, 0);
+        // Enter still held: the next window stays open
+        other(&mut app, "B");
+        let _ = ctx.run(Default::default(), |c| app.frame(c));
+        key_frame(&mut app, &ctx, egui::Key::Enter);
+        assert!(app.confirm.is_some(), "repeat ignored");
+        let up = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(up.clone(), |c| app.frame(c));
+        // a window opened in the very frame of the key
+        other(&mut app, "C");
+        key_frame(&mut app, &ctx, egui::Key::Enter);
+        assert!(app.confirm.is_some(), "window not drawn yet");
+        assert_eq!(app.shop.batch, 5);
+        let _ = ctx.run(up.clone(), |c| app.frame(c));
+        key_frame(&mut app, &ctx, egui::Key::Enter);
+        assert!(app.confirm.is_none());
+        assert_eq!(app.shop.batch, 0);
+    }
+
+    /// #69: Enter bound to CYCLE START: with the DRY RUN window open it only answers the window.
+    #[test]
+    fn fenetre_entree_pas_de_cycle_start() {
+        let (mut app, ctx) = shown_confirm(ConfirmAct::ResetCounter(Counter::Batch));
+        app.confirm = None;
+        app.settings.keys.set(
+            keys::Action::CycleStart,
+            0,
+            Some(keys::Combo::plain(egui::Key::Enter)),
+        );
+        app.dry_ask = Some(7.5);
+        let _ = ctx.run(Default::default(), |c| app.frame(c));
+        key_frame(&mut app, &ctx, egui::Key::Enter);
+        assert!(app.dry_ask.is_none(), "DRY RUN window answered");
+        assert_eq!(app.settings.dry_z, 7.5, "START of the window");
+        // Escape on the window: CANCEL, not RESET
+        app.dry_ask = Some(3.0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        let _ = ctx.run(Default::default(), |c| app.frame(c));
+        key_frame(&mut app, &ctx, egui::Key::Escape);
+        assert!(app.dry_ask.is_none());
+        assert_eq!(app.settings.dry_z, 7.5);
+        assert!(!rx.try_iter().any(|c| matches!(c, Cmd::Realtime(_))));
+    }
+
+    /// #69: tool worn: Enter does not go on, Escape stops.
+    #[test]
+    fn outil_use_entree_ne_continue_pas() {
+        let (mut app, ctx) = shown_confirm(ConfirmAct::WornTool { tool: 2, line: 3 });
+        key_frame(&mut app, &ctx, egui::Key::Enter);
+        assert!(app.confirm.is_some(), "a touch is needed to go on");
+        key_frame(&mut app, &ctx, egui::Key::Escape);
+        assert!(app.confirm.is_none());
+    }
+
+    /// #69: OK-only windows close with Enter or Escape.
+    #[test]
+    fn fenetre_ok_entree_ou_echap() {
+        let (mut app, ctx) = shown_confirm(ConfirmAct::ResetCounter(Counter::Batch));
+        app.confirm = None;
+        app.whats_new = Some("# Notes".into());
+        let _ = ctx.run(Default::default(), |c| app.frame(c));
+        key_frame(&mut app, &ctx, egui::Key::Escape);
+        assert!(app.whats_new.is_none());
+        app.upd.failed = Some("e".into());
+        let _ = ctx.run(Default::default(), |c| app.frame(c));
+        key_frame(&mut app, &ctx, egui::Key::Enter);
+        assert!(app.upd.failed.is_none());
     }
 
     /// Linux refuses the port at CONNECT: the link falls back to the startup screen
