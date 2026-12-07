@@ -1971,7 +1971,8 @@ impl App {
                 }
                 let drill = t.is_drill();
                 let engrave = matches!(t, Template::Engrave { .. });
-                let dir_matters = !matches!(t, Template::Face { .. } | Template::Slot { .. }) && !drill && !engrave;
+                // facing: only SPIRAL has a cutting direction to choose (#66)
+                let dir_matters = !matches!(t, Template::Face { pattern: FacePattern::ZigzagX | FacePattern::ZigzagY | FacePattern::OneWayX, .. } | Template::Slot { .. }) && !drill && !engrave;
 
                 ui.add_space(8.0);
                 tc::section(ui, tr("PARAMÈTRES COMMUNS"));

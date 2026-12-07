@@ -9,7 +9,8 @@
 //! - Z0 = top of the part, depth is given as a positive value;
 //! - clockwise spindle (M3): when climb milling, a pocket or an inside contour is
 //!   cut counterclockwise (G3), an outside contour
-//!   clockwise (G2). Conventional milling is the opposite.
+//!   clockwise (G2), like the SPIRAL facing (rings closing in). Conventional milling
+//!   is the opposite.
 
 use crate::i18n::tr;
 use std::f64::consts::TAU;
@@ -1107,10 +1108,11 @@ pub fn generate_with(
                         plunge_to(&mut body, c, prev, z);
                         body.g1(Some(lx), Some(ly), None, c.feed);
                         loop {
+                            // material inside the ring: climb (M3) = clockwise (#66)
                             let corners = if c.climb {
-                                [(hx, ly), (hx, hy), (lx, hy), (lx, ly)]
-                            } else {
                                 [(lx, hy), (hx, hy), (hx, ly), (lx, ly)]
+                            } else {
+                                [(hx, ly), (hx, hy), (lx, hy), (lx, ly)]
                             };
                             for (px, py) in corners {
                                 body.g1(Some(px), Some(py), None, c.feed);
@@ -1122,11 +1124,16 @@ pub fn generate_with(
                             body.g1(Some(nlx), Some(nly), None, c.feed);
                             (lx, ly, hx, hy) = (nlx, nly, nhx, nhy);
                         }
-                        // the middle left inside the last ring: zigzag along its longer side
+                        // the middle left inside the last ring: zigzag along its longer side,
+                        // without the first and last rows, already cut by the ring (#66)
+                        let inner = |lo, hi| {
+                            let r = rows(lo, hi, step);
+                            r[1..r.len().saturating_sub(1).max(1)].to_vec()
+                        };
                         if hx - lx >= hy - ly {
-                            fill(&mut body, c, true, lx, hx, &rows(ly, hy, step));
+                            fill(&mut body, c, true, lx, hx, &inner(ly, hy));
                         } else {
-                            fill(&mut body, c, false, ly, hy, &rows(lx, hx, step));
+                            fill(&mut body, c, false, ly, hy, &inner(lx, hx));
                         }
                     }
                 }
@@ -3441,6 +3448,63 @@ mod tests {
         ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         // 30 % of Ø6 = 1.8 at most between rows
         assert!(ys.windows(2).all(|w| w[1] - w[0] <= 1.8 + 1e-3), "{ys:?}");
+    }
+
+    /// #66: the middle of the SPIRAL facing does not go again over the last ring.
+    #[test]
+    fn surfacage_spirale_sans_doublon_au_centre() {
+        let c = Common {
+            depth: 0.5,
+            step_z: 0.5,
+            ..common()
+        };
+        for (len, wid) in [(100.0, 60.0), (37.0, 23.0), (60.0, 100.0), (50.0, 50.0)] {
+            let t = Template::Face {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                len,
+                wid,
+                stepover: 70.0,
+                pattern: FacePattern::Spiral,
+            };
+            let segs = feed_xy(&generate(&t, &c).unwrap(), -0.5);
+            let key = |p: (f64, f64)| ((p.0 * 1e4).round() as i64, (p.1 * 1e4).round() as i64);
+            let mut seen = std::collections::HashSet::new();
+            for (a, b) in &segs {
+                let (ka, kb) = (key(*a), key(*b));
+                let k = if ka <= kb { (ka, kb) } else { (kb, ka) };
+                assert!(seen.insert(k), "{len}x{wid}: {a:?} -> {b:?} cut twice");
+            }
+        }
+    }
+
+    /// #66: SPIRAL facing closes in from the outside, the material is inside the ring:
+    /// climb (M3) = clockwise, conventional = counterclockwise.
+    #[test]
+    fn surfacage_spirale_avalant_opposition() {
+        for climb in [true, false] {
+            let c = Common {
+                depth: 0.5,
+                step_z: 0.5,
+                climb,
+                ..common()
+            };
+            let t = Template::Face {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                len: 100.0,
+                wid: 60.0,
+                stepover: 70.0,
+                pattern: FacePattern::Spiral,
+            };
+            let segs = feed_xy(&generate(&t, &c).unwrap(), -0.5);
+            // segs[0]: entry from outside along X; segs[1]: first side of the first ring
+            let (a, b) = segs[1];
+            let up = (a.0 - b.0).abs() < 1e-6 && b.1 > a.1;
+            assert_eq!(up, climb, "climb {climb}: first side {a:?} -> {b:?}");
+        }
     }
 
     /// Passe VPS 2026-12-04: rectangular rings leave material in the corners under 15 %
