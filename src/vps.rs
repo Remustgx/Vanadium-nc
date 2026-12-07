@@ -238,8 +238,10 @@ pub enum Template {
     },
     /// Slot from point A to point B, width = tool diameter.
     Slot { ax: f64, ay: f64, bx: f64, by: f64 },
-    /// Grid drilling: nx × ny holes spaced dx, dy from (x, y).
+    /// Grid drilling: nx × ny holes spaced dx, dy; the `anchor` point of the box of
+    /// the hole centers at (x, y) (#71).
     DrillGrid {
+        anchor: Anchor,
         x: f64,
         y: f64,
         nx: u32,
@@ -386,6 +388,7 @@ impl Template {
                 by: 0.0,
             },
             Template::DrillGrid {
+                anchor: Anchor::LowerLeft,
                 x: 10.0,
                 y: 10.0,
                 nx: 4,
@@ -1450,6 +1453,7 @@ pub fn generate_with(
             }
         }
         Template::DrillGrid {
+            anchor,
             x,
             y,
             nx,
@@ -1466,6 +1470,8 @@ pub fn generate_with(
             if (nx > 1 && dx.abs() < 1e-9) || (ny > 1 && dy.abs() < 1e-9) {
                 return Err(tr("l'espacement entre les trous ne peut pas être 0").into());
             }
+            // first hole: lower-left of the box of the hole centers (#71)
+            let (x, y) = rect_origin(anchor, x, y, dx * (nx - 1) as f64, dy * (ny - 1) as f64);
             let mut pts = Vec::new();
             for j in 0..ny {
                 for i in 0..nx {
@@ -2541,6 +2547,7 @@ mod tests {
                 .count()
         };
         let t = Template::DrillGrid {
+            anchor: Anchor::LowerLeft,
             x: 0.0,
             y: 0.0,
             nx: 3,
@@ -2556,6 +2563,7 @@ mod tests {
         let an = gcode::analyze(&clean(&g), 3000.0);
         assert!(close(an.max[0], 20.0) && close(an.max[1], 20.0));
         let t = Template::DrillGrid {
+            anchor: Anchor::LowerLeft,
             x: 0.0,
             y: 0.0,
             nx: 3,
@@ -2589,10 +2597,44 @@ mod tests {
         }
     }
 
+    /// #71: the grid placed by a reference point like RECT, on the box of the hole
+    /// centers; LOWER LEFT = the first hole, as before.
+    #[test]
+    fn grille_point_de_reference() {
+        let grid = |anchor| Template::DrillGrid {
+            anchor,
+            x: 0.0,
+            y: 0.0,
+            nx: 3,
+            ny: 2,
+            dx: 10.0,
+            dy: 20.0,
+            mode: Drill::Simple,
+            hole_dia: 10.0,
+            finish: HoleFinish::default(),
+        };
+        let bounds = |a| {
+            let g = generate(&grid(a), &common()).unwrap();
+            let an = gcode::analyze(&clean(&g), 3000.0);
+            (an.min[0], an.min[1], an.max[0], an.max[1])
+        };
+        let near = |(a, b, c, d): (f64, f64, f64, f64), e: [f64; 4]| {
+            [a, b, c, d]
+                .iter()
+                .zip(e)
+                .all(|(v, w)| (v - w).abs() < 1e-3)
+        };
+        assert!(near(bounds(Anchor::LowerLeft), [0.0, 0.0, 20.0, 20.0]));
+        assert!(near(bounds(Anchor::Center), [-10.0, -10.0, 10.0, 10.0]));
+        assert!(near(bounds(Anchor::UpperRight), [-20.0, -20.0, 0.0, 0.0]));
+        assert!(near(bounds(Anchor::Top), [-10.0, -20.0, 10.0, 0.0]));
+    }
+
     /// #25: HELIX mills each hole of Ø hole_dia (larger than the tool) with a helix.
     #[test]
     fn percage_en_helice() {
         let t = Template::DrillGrid {
+            anchor: Anchor::LowerLeft,
             x: 0.0,
             y: 0.0,
             nx: 2,
@@ -2645,6 +2687,7 @@ mod tests {
     #[test]
     fn helice_trou_avance_de_coupe() {
         let t = Template::DrillGrid {
+            anchor: Anchor::LowerLeft,
             x: 0.0,
             y: 0.0,
             nx: 1,
@@ -2678,6 +2721,7 @@ mod tests {
     #[test]
     fn helice_trou_profondeur_par_tour() {
         let t = Template::DrillGrid {
+            anchor: Anchor::LowerLeft,
             x: 0.0,
             y: 0.0,
             nx: 1,
@@ -2782,6 +2826,7 @@ mod tests {
     #[test]
     fn helice_trou_passe_de_finition() {
         let hole = |finish| Template::DrillGrid {
+            anchor: Anchor::LowerLeft,
             x: 0.0,
             y: 0.0,
             nx: 1,
