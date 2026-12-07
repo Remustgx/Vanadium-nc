@@ -107,7 +107,7 @@ Avec un dessin simple (plaque avec 2 trous et une poche), d'abord à vide :
 - [ ] Les rôles proposés sont justes (plaque = OUTSIDE, trous = INSIDE, poche = POCKET) ; on peut les changer contour par contour. *Roles right and editable.*
 - [ ] Dans une chute, **mesurer** : la plaque a la bonne taille (le décalage est **à l'extérieur**), les trous ont le bon diamètre (décalage **à l'intérieur**). *Measure: offsets on the right side.*
 - [ ] Les trous et la poche sont faits **avant** le contour extérieur ; une pièce dessinée dans un trou est coupée **avant** ce trou. *Insides first.*
-- [ ] Une poche avec un îlot : l'îlot reste, la poche est propre (pas de reste à 50 % de recouvrement ou plus). Sous 50 % : refusé avec un message. *Island kept, clean pocket, under 50 % refused.*
+- [ ] Une poche avec un îlot : l'îlot reste, la poche est propre (pas de reste avec un pas latéral de 50 % du Ø outil ou moins). Au-dessus de 50 % : refusé avec un message. *Island kept, clean pocket, stepover over 50 % of tool Ø refused.*
 - [ ] **Attaches** en TRAPEZOID puis en RECT : elles tiennent la pièce, à la bonne hauteur, et se cassent proprement. *Tabs hold the part.*
 - [ ] Traits ouverts (ON LINE) : case cochée → gravés à leur petite profondeur ; décochée → pas faits. *Open lines optional, own depth.*
 - [ ] Un arc du DXF sort en **G2/G3** dans le programme (pas en petits segments). *Arcs as G2/G3.*

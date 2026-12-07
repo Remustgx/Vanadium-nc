@@ -171,14 +171,16 @@ fn feed_field(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     tc::num_field(ui, v, &spec);
 }
 
-fn row_pct(ui: &mut egui::Ui, label: &str, v: &mut f64) {
-    ui.label(label);
+/// Distance between passes, in % of the tool diameter: 100 % = one diameter (#63).
+fn row_stepover(ui: &mut egui::Ui, v: &mut f64) {
+    let label = t!("Pas latéral (% du Ø outil)", "Stepover (% of tool Ø)");
+    ui.label(&label);
     tc::num_field(
         ui,
         v,
-        &NumSpec::new(label, 0)
+        &NumSpec::new(&label, 0)
             .suffix("%")
-            .range(5.0, 90.0)
+            .range(10.0, 95.0)
             .width(150.0),
     );
     ui.end_row();
@@ -1793,30 +1795,30 @@ impl App {
                 let has = |d: &Option<Imported>, r: Role| d.as_ref().is_some_and(|d| d.roles.contains(&r));
                 tc::section(ui, &t!("COTES · {}", "DIMENSIONS · {}", tr(t.name()).to_uppercase()));
                 egui::Grid::new(("vps-cotes", kind)).num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| match t {
-                    Template::Face { anchor, x, y, len, wid, overlap, pattern } => {
+                    Template::Face { anchor, x, y, len, wid, stepover, pattern } => {
                         row_anchor(ui, anchor);
                         row_len(ui, "X", x, inch);
                         row_len(ui, "Y", y, inch);
                         row_pos(ui, tr("Longueur (X)"), len, inch);
                         row_pos(ui, tr("Largeur (Y)"), wid, inch);
-                        row_pct(ui, tr("Recouvrement"), overlap);
+                        row_stepover(ui, stepover);
                         row_choice(ui, tr("Parcours"), pattern, &[(FacePattern::ZigzagX, "ZIGZAG X"), (FacePattern::ZigzagY, "ZIGZAG Y"), (FacePattern::OneWayX, "ONE WAY"), (FacePattern::Spiral, "SPIRAL")]);
                     }
-                    Template::RectPocket { anchor, x, y, len, wid, corner_r, overlap } => {
+                    Template::RectPocket { anchor, x, y, len, wid, corner_r, stepover } => {
                         row_anchor(ui, anchor);
                         row_len(ui, "X", x, inch);
                         row_len(ui, "Y", y, inch);
                         row_pos(ui, tr("Longueur (X)"), len, inch);
                         row_pos(ui, tr("Largeur (Y)"), wid, inch);
                         row_pos(ui, tr("Rayon de coin"), corner_r, inch);
-                        row_pct(ui, tr("Recouvrement"), overlap);
+                        row_stepover(ui, stepover);
                     }
-                    Template::CircPocket { x, y, dia, helix, overlap } => {
+                    Template::CircPocket { x, y, dia, helix, stepover } => {
                         row_len(ui, tr("X du centre"), x, inch);
                         row_len(ui, tr("Y du centre"), y, inch);
                         row_pos(ui, tr("Diamètre"), dia, inch);
                         row_choice(ui, tr("Entrée"), helix, &[(true, "HELIX"), (false, "PLUNGE")]);
-                        row_pct(ui, tr("Recouvrement"), overlap);
+                        row_stepover(ui, stepover);
                     }
                     Template::RectContour { anchor, x, y, len, wid, corner_r, side } => {
                         row_anchor(ui, anchor);
@@ -1893,7 +1895,7 @@ impl App {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
                         }
                     }
-                    Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent } => {
+                    Template::Import { anchor, x, y, stepover, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent } => {
                         ui.label(tr("Dessin"));
                         ui.horizontal(|ui| {
                             if tc::btn(ui, "OPEN FILE…", vec2(150.0, 40.0), CARD_HI, true).on_hover_text(tr("Choisir un dessin .dxf ou .svg")).clicked() {
@@ -1920,7 +1922,7 @@ impl App {
                         row_len(ui, "X", x, inch);
                         row_len(ui, "Y", y, inch);
                         if has(drawing, Role::Pocket) {
-                            row_pct(ui, tr("Recouvrement"), overlap);
+                            row_stepover(ui, stepover);
                         }
                         if has(drawing, Role::Outside) {
                             ui.label(tr("Attaches par défaut (OUTSIDE)"));
@@ -1967,7 +1969,8 @@ impl App {
                 }
                 let drill = t.is_drill();
                 let engrave = matches!(t, Template::Engrave { .. });
-                let dir_matters = !matches!(t, Template::Face { .. } | Template::Slot { .. }) && !drill && !engrave;
+                // facing: only SPIRAL has a cutting direction to choose (#66)
+                let dir_matters = !matches!(t, Template::Face { pattern: FacePattern::ZigzagX | FacePattern::ZigzagY | FacePattern::OneWayX, .. } | Template::Slot { .. }) && !drill && !engrave;
 
                 ui.add_space(8.0);
                 tc::section(ui, tr("PARAMÈTRES COMMUNS"));
@@ -2115,7 +2118,7 @@ impl App {
                 }
                 // width of the rows (the note below wraps to it)
                 form_w = ui.min_rect().width();
-                ui.label(RichText::new(tr("Z0 = dessus de la pièce. Broche horaire (M3) : avalant = poche/intérieur en G3, extérieur en G2.")).color(DIM));
+                ui.label(RichText::new(tr("Z0 = dessus de la pièce. Broche horaire (M3) : avalant = poche/intérieur en G3, extérieur et surfaçage SPIRAL en G2.")).color(DIM));
             });
         });
         // a parameter name touched (#59): its sketch in the big box

@@ -9,7 +9,8 @@
 //! - Z0 = top of the part, depth is given as a positive value;
 //! - clockwise spindle (M3): when climb milling, a pocket or an inside contour is
 //!   cut counterclockwise (G3), an outside contour
-//!   clockwise (G2). Conventional milling is the opposite.
+//!   clockwise (G2), like the SPIRAL facing (rings closing in). Conventional milling
+//!   is the opposite.
 
 use crate::i18n::tr;
 use std::f64::consts::TAU;
@@ -161,14 +162,15 @@ pub enum Descent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
-    /// Zigzag facing along X, from (x, y) over len × wid; stepover in %.
+    /// Facing from (x, y) over len × wid.
     Face {
         anchor: Anchor,
         x: f64,
         y: f64,
         len: f64,
         wid: f64,
-        overlap: f64,
+        /// Distance between passes, in % of the tool diameter (#63).
+        stepover: f64,
         pattern: FacePattern,
     },
     /// Rectangular pocket len (X) × wid (Y), corner radius, stepover in %.
@@ -179,7 +181,7 @@ pub enum Template {
         len: f64,
         wid: f64,
         corner_r: f64,
-        overlap: f64,
+        stepover: f64,
     },
     /// Circular pocket centered on (x, y), helical or plunge entry.
     CircPocket {
@@ -187,7 +189,7 @@ pub enum Template {
         y: f64,
         dia: f64,
         helix: bool,
-        overlap: f64,
+        stepover: f64,
     },
     /// Contour of a rectangle, tool inside or outside.
     RectContour {
@@ -249,7 +251,7 @@ pub enum Template {
         anchor: Anchor,
         x: f64,
         y: f64,
-        overlap: f64,
+        stepover: f64,
         tabs: u32,
         tab_w: f64,
         tab_h: f64,
@@ -308,7 +310,7 @@ impl Template {
                 y: 0.0,
                 len: 100.0,
                 wid: 60.0,
-                overlap: 30.0,
+                stepover: 70.0,
                 pattern: FacePattern::ZigzagX,
             },
             Template::RectPocket {
@@ -318,14 +320,14 @@ impl Template {
                 len: 50.0,
                 wid: 30.0,
                 corner_r: 5.0,
-                overlap: 50.0,
+                stepover: 50.0,
             },
             Template::CircPocket {
                 x: 0.0,
                 y: 0.0,
                 dia: 30.0,
                 helix: true,
-                overlap: 50.0,
+                stepover: 50.0,
             },
             Template::RectContour {
                 anchor: Anchor::LowerLeft,
@@ -381,7 +383,7 @@ impl Template {
                 anchor: Anchor::LowerLeft,
                 x: 0.0,
                 y: 0.0,
-                overlap: 50.0,
+                stepover: 50.0,
                 tabs: 4,
                 tab_w: 5.0,
                 tab_h: 1.0,
@@ -917,18 +919,25 @@ pub fn engrave_start(anchor: Anchor, x: f64, y: f64, w: f64, h: f64, angle: f64)
     (x + u * c - v * s, y + u * s + v * c)
 }
 
-fn step_from_overlap(dia: f64, overlap: f64) -> Result<f64, String> {
-    if !(5.0..=90.0).contains(&overlap) {
-        return Err(tr("le recouvrement doit être entre 5 % et 90 %").into());
+/// Distance between passes from the stepover, in % of the tool diameter (#63).
+fn step_from_stepover(dia: f64, stepover: f64) -> Result<f64, String> {
+    if !(10.0..=95.0).contains(&stepover) {
+        return Err(t!(
+            "le pas latéral doit être entre 10 % et 95 % du diamètre de l'outil",
+            "the stepover must be between 10 % and 95 % of the tool diameter"
+        ));
     }
-    Ok(dia * (1.0 - overlap / 100.0))
+    Ok(dia * stepover / 100.0)
 }
 
 /// Rectangular rings (RECT POCKET, SPIRAL facing): between two rings the corner gap is
-/// √2 × the step; under 15 % overlap the tool no longer reaches the middle of it.
-fn corner_overlap(overlap: f64) -> Result<(), String> {
-    if overlap < 15.0 {
-        return Err(tr("le recouvrement doit être d'au moins 15 % (sinon il reste de la matière dans les coins)").into());
+/// √2 × the step; over 85 % stepover the tool no longer reaches the middle of it.
+fn corner_stepover(stepover: f64) -> Result<(), String> {
+    if stepover > 85.0 {
+        return Err(t!(
+            "le pas latéral doit être d'au plus 85 % du diamètre de l'outil (sinon il reste de la matière dans les coins)",
+            "the stepover must be at most 85 % of the tool diameter (otherwise material is left in the corners)"
+        ));
     }
     Ok(())
 }
@@ -1052,14 +1061,14 @@ pub fn generate_with(
             y,
             len,
             wid,
-            overlap,
+            stepover,
             pattern,
         } => {
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
-            let step = step_from_overlap(c.tool_dia, overlap)?;
+            let step = step_from_stepover(c.tool_dia, stepover)?;
             if pattern == FacePattern::Spiral {
-                corner_overlap(overlap)?;
+                corner_stepover(stepover)?;
             }
             let over = 0.1 * c.tool_dia;
             let (fx, fy) = rect_origin(anchor, x, y, len, wid);
@@ -1096,10 +1105,11 @@ pub fn generate_with(
                         plunge_to(&mut body, c, prev, z);
                         body.g1(Some(lx), Some(ly), None, c.feed);
                         loop {
+                            // material inside the ring: climb (M3) = clockwise (#66)
                             let corners = if c.climb {
-                                [(hx, ly), (hx, hy), (lx, hy), (lx, ly)]
-                            } else {
                                 [(lx, hy), (hx, hy), (hx, ly), (lx, ly)]
+                            } else {
+                                [(hx, ly), (hx, hy), (lx, hy), (lx, ly)]
                             };
                             for (px, py) in corners {
                                 body.g1(Some(px), Some(py), None, c.feed);
@@ -1111,11 +1121,16 @@ pub fn generate_with(
                             body.g1(Some(nlx), Some(nly), None, c.feed);
                             (lx, ly, hx, hy) = (nlx, nly, nhx, nhy);
                         }
-                        // the middle left inside the last ring: zigzag along its longer side
+                        // the middle left inside the last ring: zigzag along its longer side,
+                        // without the first and last rows, already cut by the ring (#66)
+                        let inner = |lo, hi| {
+                            let r = rows(lo, hi, step);
+                            r[1..r.len().saturating_sub(1).max(1)].to_vec()
+                        };
                         if hx - lx >= hy - ly {
-                            fill(&mut body, c, true, lx, hx, &rows(ly, hy, step));
+                            fill(&mut body, c, true, lx, hx, &inner(ly, hy));
                         } else {
-                            fill(&mut body, c, false, ly, hy, &rows(lx, hx, step));
+                            fill(&mut body, c, false, ly, hy, &inner(lx, hx));
                         }
                     }
                 }
@@ -1129,12 +1144,12 @@ pub fn generate_with(
             len,
             wid,
             corner_r,
-            overlap,
+            stepover,
         } => {
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
-            let step = step_from_overlap(c.tool_dia, overlap)?;
-            corner_overlap(overlap)?;
+            let step = step_from_stepover(c.tool_dia, stepover)?;
+            corner_stepover(stepover)?;
             let half = len.min(wid) / 2.0;
             if corner_r < 0.0 || corner_r > half + 1e-9 {
                 return Err(t!(
@@ -1206,10 +1221,10 @@ pub fn generate_with(
             y,
             dia,
             helix,
-            overlap,
+            stepover,
         } => {
             pos(dia, tr("le diamètre"))?;
-            let step = step_from_overlap(c.tool_dia, overlap)?;
+            let step = step_from_stepover(c.tool_dia, stepover)?;
             let rmax = dia / 2.0 - r;
             if rmax <= 1e-6 {
                 return Err(t!(
@@ -1886,7 +1901,7 @@ mod tests {
             len: 50.0,
             wid: 30.0,
             corner_r: 5.0,
-            overlap: 50.0,
+            stepover: 50.0,
         };
         let g = generate(&t, &common()).unwrap();
         let (mn, mx) = feed_box(&g, -3.0);
@@ -1914,7 +1929,7 @@ mod tests {
             len: 50.0,
             wid: 30.0,
             corner_r: 5.0,
-            overlap: 50.0,
+            stepover: 50.0,
         };
         let (mn2, mx2) = feed_box(&generate(&t2, &common()).unwrap(), -3.0);
         assert!(close(mn2[0], mn[0]) && close(mx2[1], mx[1]));
@@ -1929,7 +1944,7 @@ mod tests {
             len: 5.0,
             wid: 20.0,
             corner_r: 0.0,
-            overlap: 50.0,
+            stepover: 50.0,
         };
         assert!(generate(&t, &common())
             .unwrap_err()
@@ -1941,7 +1956,7 @@ mod tests {
             len: 40.0,
             wid: 20.0,
             corner_r: 1.0,
-            overlap: 50.0,
+            stepover: 50.0,
         };
         let g = generate(&t, &common()).unwrap();
         assert!(g.warnings.iter().any(|w| w.contains("rayon de coin")));
@@ -1950,7 +1965,7 @@ mod tests {
             y: 0.0,
             dia: 6.0,
             helix: true,
-            overlap: 50.0,
+            stepover: 50.0,
         };
         assert!(generate(&t, &common()).is_err());
         let bad = Common {
@@ -2155,7 +2170,7 @@ mod tests {
             y: 0.0,
             dia: 30.0,
             helix: true,
-            overlap: 50.0,
+            stepover: 50.0,
         };
         let g = generate(&t, &common()).unwrap();
         assert!(
@@ -2203,7 +2218,7 @@ mod tests {
             len: 50.0,
             wid: 30.0,
             corner_r: 5.0,
-            overlap: 50.0,
+            stepover: 50.0,
         };
         let (mn, mx) = feed_box(&generate(&t, &common()).unwrap(), -3.0);
         assert!(
@@ -2251,7 +2266,7 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: 30.0,
+            stepover: 70.0,
             pattern: FacePattern::ZigzagX,
         };
         let c = Common {
@@ -2337,14 +2352,14 @@ mod tests {
             FacePattern::OneWayX,
             FacePattern::Spiral,
         ] {
-            for (len, wid, ovl) in [(100.0, 60.0, 30.0), (37.0, 23.0, 15.0), (8.0, 50.0, 50.0)] {
+            for (len, wid, ovl) in [(100.0, 60.0, 70.0), (37.0, 23.0, 85.0), (8.0, 50.0, 50.0)] {
                 let t = Template::Face {
                     anchor: Anchor::LowerLeft,
                     x: 0.0,
                     y: 0.0,
                     len,
                     wid,
-                    overlap: ovl,
+                    stepover: ovl,
                     pattern: pat,
                 };
                 let g = generate(&t, &c).unwrap();
@@ -2360,7 +2375,7 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: 30.0,
+            stepover: 70.0,
             pattern: FacePattern::OneWayX,
         };
         assert!(an(&ow)
@@ -2375,7 +2390,7 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: 30.0,
+            stepover: 70.0,
             pattern: FacePattern::ZigzagY,
         };
         assert!(
@@ -2393,7 +2408,7 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: 30.0,
+            stepover: 70.0,
             pattern: FacePattern::Spiral,
         };
         face_covered(
@@ -2578,7 +2593,7 @@ mod tests {
             anchor: Anchor::LowerLeft,
             x: 0.0,
             y: 0.0,
-            overlap: 50.0,
+            stepover: 50.0,
             tabs: 0,
             tab_w: 5.0,
             tab_h: 1.0,
@@ -2848,7 +2863,7 @@ mod tests {
         for a in Anchor::ALL {
             let t = match import_tpl() {
                 Template::Import {
-                    overlap,
+                    stepover,
                     tabs,
                     tab_w,
                     tab_h,
@@ -2861,7 +2876,7 @@ mod tests {
                     anchor: a,
                     x: 100.0,
                     y: 200.0,
-                    overlap,
+                    stepover,
                     tabs,
                     tab_w,
                     tab_h,
@@ -3044,7 +3059,7 @@ mod tests {
                 anchor,
                 x,
                 y,
-                overlap,
+                stepover,
                 tabs,
                 tab_w,
                 tab_h,
@@ -3056,7 +3071,7 @@ mod tests {
                 anchor,
                 x,
                 y,
-                overlap,
+                stepover,
                 tabs,
                 tab_w,
                 tab_h,
@@ -3248,7 +3263,7 @@ mod tests {
     /// A pocket that splits into lobes: the lobe that closes first gets its middle too.
     #[test]
     fn poche_en_lobes_sans_reste() {
-        // 40 × 40 and 22 × 22 joined by a neck 8 wide; overlap 50 %: rings every 3,
+        // 40 × 40 and 22 × 22 joined by a neck 8 wide; stepover 50 %: rings every 3,
         // the small lobe ends between two rings
         let pts = [
             (0, 0),
@@ -3287,7 +3302,7 @@ mod tests {
                 anchor,
                 x,
                 y,
-                overlap: 50.0,
+                stepover: 50.0,
                 tabs,
                 tab_w,
                 tab_h,
@@ -3309,10 +3324,10 @@ mod tests {
         covers(&g, -3.0, &grid, 3.0).unwrap();
     }
 
-    /// Pocket of an import: under 50 % overlap a ring that ends on one side only (around
+    /// Pocket of an import: over 50 % stepover a ring that ends on one side only (around
     /// an island) leaves a thin wall standing, so it is refused (passe VPS 2026-12-04).
     #[test]
-    fn poche_import_recouvrement_min_50() {
+    fn poche_import_pas_lateral_max_50() {
         let mut d = imp(&dxf(Some(4), &square(0.0, 0.0, 50.0)));
         d.roles = vec![Role::Pocket];
         let with = |o: f64| match import_tpl() {
@@ -3332,7 +3347,7 @@ mod tests {
                 anchor,
                 x,
                 y,
-                overlap: o,
+                stepover: o,
                 tabs,
                 tab_w,
                 tab_h,
@@ -3343,7 +3358,7 @@ mod tests {
             },
             _ => unreachable!(),
         };
-        let e = generate_with(&with(49.0), &common(), Some(&d)).unwrap_err();
+        let e = generate_with(&with(51.0), &common(), Some(&d)).unwrap_err();
         assert!(e.contains("50"), "{e}");
         assert!(generate_with(&with(50.0), &common(), Some(&d)).is_ok());
     }
@@ -3385,10 +3400,159 @@ mod tests {
         assert!(!near(7.0), "7 mm apart");
     }
 
-    /// Passe VPS 2026-12-04: rectangular rings leave material in the corners under 15 %
-    /// overlap (RECT POCKET, SPIRAL facing): refused. The zigzag facing keeps 5 %.
+    /// Feed moves in X Y at depth `z`, as ((x0, y0), (x1, y1)).
+    fn feed_xy(g: &Generated, z: f64) -> Vec<((f64, f64), (f64, f64))> {
+        gcode::analyze(&clean(g), 3000.0)
+            .segs
+            .iter()
+            .filter(|s| {
+                !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4
+            })
+            .map(|s| {
+                (
+                    (s.a[0] as f64, s.a[1] as f64),
+                    (s.b[0] as f64, s.b[1] as f64),
+                )
+            })
+            .filter(|(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs() > 1e-6)
+            .collect()
+    }
+
+    /// #63: the facing percentage is the stepover in % of the tool diameter
+    /// (100 % = one diameter between passes).
     #[test]
-    fn recouvrement_min_15_coins() {
+    fn surfacage_pas_lateral_en_pct_du_diametre() {
+        let c = Common {
+            depth: 0.5,
+            step_z: 0.5,
+            ..common()
+        };
+        let t = Template::Face {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 100.0,
+            wid: 60.0,
+            stepover: 30.0,
+            pattern: FacePattern::ZigzagX,
+        };
+        let mut ys: Vec<f64> = feed_xy(&generate(&t, &c).unwrap(), -0.5)
+            .iter()
+            .filter(|(a, b)| (a.1 - b.1).abs() < 1e-6)
+            .map(|(a, _)| a.1)
+            .collect();
+        ys.sort_by(f64::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        // 30 % of Ø6 = 1.8 at most between rows
+        assert!(ys.windows(2).all(|w| w[1] - w[0] <= 1.8 + 1e-3), "{ys:?}");
+    }
+
+    /// #63: the pockets take the stepover too, in % of the tool diameter:
+    /// 30 % of Ø6 = 1.8 between rings.
+    #[test]
+    fn poches_pas_lateral_en_pct_du_diametre() {
+        let c = Common {
+            depth: 0.5,
+            step_z: 0.5,
+            ..common()
+        };
+        let rect = Template::RectPocket {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 50.0,
+            wid: 30.0,
+            corner_r: 0.0,
+            stepover: 30.0,
+        };
+        let mut ys: Vec<f64> = feed_xy(&generate(&rect, &c).unwrap(), -0.5)
+            .iter()
+            .filter(|(a, b)| (a.1 - b.1).abs() < 1e-6 && a.1 < 15.0 - 1e-6)
+            .map(|(a, _)| a.1)
+            .collect();
+        ys.sort_by(f64::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        assert!(ys.windows(2).all(|w| w[1] - w[0] <= 1.8 + 1e-3), "{ys:?}");
+        assert!(ys.windows(2).any(|w| w[1] - w[0] > 1.8 - 1e-3), "{ys:?}");
+        let circ = Template::CircPocket {
+            x: 0.0,
+            y: 0.0,
+            dia: 40.0,
+            helix: false,
+            stepover: 30.0,
+        };
+        // moves from one ring to the next, along +X on Y0
+        let steps: Vec<f64> = feed_xy(&generate(&circ, &c).unwrap(), -0.5)
+            .iter()
+            .filter(|(a, b)| a.1.abs() < 1e-6 && b.1.abs() < 1e-6 && b.0 > a.0)
+            .map(|(a, b)| b.0 - a.0)
+            .collect();
+        assert!(!steps.is_empty());
+        assert!(steps.iter().all(|d| *d <= 1.8 + 1e-3), "{steps:?}");
+        assert!(steps.iter().any(|d| *d > 1.8 - 1e-3), "{steps:?}");
+    }
+
+    /// #66: the middle of the SPIRAL facing does not go again over the last ring.
+    #[test]
+    fn surfacage_spirale_sans_doublon_au_centre() {
+        let c = Common {
+            depth: 0.5,
+            step_z: 0.5,
+            ..common()
+        };
+        for (len, wid) in [(100.0, 60.0), (37.0, 23.0), (60.0, 100.0), (50.0, 50.0)] {
+            let t = Template::Face {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                len,
+                wid,
+                stepover: 70.0,
+                pattern: FacePattern::Spiral,
+            };
+            let segs = feed_xy(&generate(&t, &c).unwrap(), -0.5);
+            let key = |p: (f64, f64)| ((p.0 * 1e4).round() as i64, (p.1 * 1e4).round() as i64);
+            let mut seen = std::collections::HashSet::new();
+            for (a, b) in &segs {
+                let (ka, kb) = (key(*a), key(*b));
+                let k = if ka <= kb { (ka, kb) } else { (kb, ka) };
+                assert!(seen.insert(k), "{len}x{wid}: {a:?} -> {b:?} cut twice");
+            }
+        }
+    }
+
+    /// #66: SPIRAL facing closes in from the outside, the material is inside the ring:
+    /// climb (M3) = clockwise, conventional = counterclockwise.
+    #[test]
+    fn surfacage_spirale_avalant_opposition() {
+        for climb in [true, false] {
+            let c = Common {
+                depth: 0.5,
+                step_z: 0.5,
+                climb,
+                ..common()
+            };
+            let t = Template::Face {
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                len: 100.0,
+                wid: 60.0,
+                stepover: 70.0,
+                pattern: FacePattern::Spiral,
+            };
+            let segs = feed_xy(&generate(&t, &c).unwrap(), -0.5);
+            // segs[0]: entry from outside along X; segs[1]: first side of the first ring
+            let (a, b) = segs[1];
+            let up = (a.0 - b.0).abs() < 1e-6 && b.1 > a.1;
+            assert_eq!(up, climb, "climb {climb}: first side {a:?} -> {b:?}");
+        }
+    }
+
+    /// Passe VPS 2026-12-04: rectangular rings leave material in the corners over 85 %
+    /// stepover (RECT POCKET, SPIRAL facing): refused. The zigzag facing keeps 95 %.
+    #[test]
+    fn pas_lateral_max_85_coins() {
         let pocket = |o: f64| Template::RectPocket {
             anchor: Anchor::LowerLeft,
             x: 0.0,
@@ -3396,7 +3560,7 @@ mod tests {
             len: 50.0,
             wid: 30.0,
             corner_r: 0.0,
-            overlap: o,
+            stepover: o,
         };
         let face = |o: f64, pattern| Template::Face {
             anchor: Anchor::LowerLeft,
@@ -3404,18 +3568,21 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: o,
+            stepover: o,
             pattern,
         };
-        assert!(generate(&pocket(14.0), &common())
+        assert!(generate(&pocket(86.0), &common())
             .unwrap_err()
-            .contains("15"));
-        assert!(generate(&pocket(15.0), &common()).is_ok());
-        assert!(generate(&face(10.0, FacePattern::Spiral), &common())
+            .contains("85"));
+        assert!(generate(&pocket(85.0), &common()).is_ok());
+        // facing: stepover (#63), 85 % at most in SPIRAL, 95 % in zigzag
+        assert!(generate(&face(90.0, FacePattern::Spiral), &common())
             .unwrap_err()
-            .contains("15"));
-        assert!(generate(&face(15.0, FacePattern::Spiral), &common()).is_ok());
-        assert!(generate(&face(5.0, FacePattern::ZigzagX), &common()).is_ok());
+            .contains("85"));
+        assert!(generate(&face(85.0, FacePattern::Spiral), &common()).is_ok());
+        assert!(generate(&face(95.0, FacePattern::ZigzagX), &common()).is_ok());
+        assert!(generate(&face(96.0, FacePattern::ZigzagX), &common()).is_err());
+        assert!(generate(&face(9.0, FacePattern::ZigzagX), &common()).is_err());
     }
 
     /// A contour that leaves no toolpath is an error naming it, whatever its role.
@@ -3453,7 +3620,7 @@ mod tests {
                 anchor,
                 x,
                 y,
-                overlap: 90.0,
+                stepover: 10.0,
                 tabs,
                 tab_w,
                 tab_h,
