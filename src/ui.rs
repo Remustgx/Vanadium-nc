@@ -36,7 +36,7 @@ mod routine_run;
 mod run;
 mod vps_page;
 
-use run::dry_block_of;
+use run::{blocked_by, dry_block_of, travel_confirm};
 
 const GREEN: Color32 = theme::CYCLE_START;
 const AMBER: Color32 = theme::FEED_HOLD;
@@ -1501,6 +1501,10 @@ fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
 
 enum ConfirmAct {
     Start,
+    /// Start this checked MDI program (travel exceeded, #72)
+    StartMdi(Vec<String>),
+    /// Replace the MDI program with this VPS block (title, lines), #72
+    MdiReplace(String, Vec<String>),
     /// Discard the EDIT changes, then: new program
     EditNew,
     /// ... or open this file in EDIT
@@ -2929,16 +2933,20 @@ impl App {
 
     /// Travel check with the program raised by `dz_mm` in Z (DRY RUN).
     fn limit_check_dz(&self, dz_mm: f64) -> Option<String> {
-        let p = self.prog.as_ref()?;
-        if !p.an.has_motion {
+        self.travel_check(&self.prog.as_ref()?.an, dz_mm)
+    }
+
+    /// Travel check of a program analysis (MEMORY or MDI), raised by `dz_mm` in Z.
+    fn travel_check(&self, an: &Analysis, dz_mm: f64) -> Option<String> {
+        if !an.has_motion {
             return None;
         }
         let inch = self.settings.inch;
         let mut v = Vec::new();
         for k in 0..3 {
             let dz = if k == 2 { dz_mm } else { 0.0 };
-            let lo = p.an.min[k] + self.st.wco[k] + dz;
-            let hi = p.an.max[k] + self.st.wco[k] + dz;
+            let lo = an.min[k] + self.st.wco[k] + dz;
+            let hi = an.max[k] + self.st.wco[k] + dz;
             if lo < self.settings.env_min[k] - 0.001 || hi > self.settings.env_max[k] + 0.001 {
                 v.push(t!(
                     "{} : programme de {} à {} (machine), course de {} à {}",
@@ -3156,6 +3164,43 @@ impl App {
             self.log(format!("[MDI : {w}]"));
             return;
         }
+        // same PROGRAM CHECK as MEMORY (#72): incompatible lines refused, warnings
+        // shown, travel exceeded asked first
+        let t = Translator::new(self.caps.clone()).with_tools(self.tool_radii());
+        let problems = t.check(&raw);
+        if let Some(b) = blocked_by(&problems) {
+            self.log(format!("[MDI : {b}]"));
+            for p in &problems {
+                let l = raw.get(p.line).map_or("", String::as_str);
+                self.log(format!("[MDI : {l} : {}]", p.reason));
+            }
+            self.start_note = Some((b, Instant::now()));
+            return;
+        }
+        for w in t.warnings(&raw) {
+            self.log(format!("[⚠ MDI : {}]", w.reason));
+        }
+        let an = gcode::analyze_tools(
+            &lines,
+            self.settings.rapid,
+            self.kin(),
+            self.settings.serial,
+            Some(&self.tool_radii()),
+        );
+        if let Some(w) = self.travel_check(&an, 0.0) {
+            self.confirm = Some(travel_confirm(&w, ConfirmAct::StartMdi(lines)));
+            return;
+        }
+        self.start_mdi(lines);
+    }
+
+    /// Sends the checked MDI program (CYCLE START or CONFIRM of the travel window).
+    fn start_mdi(&mut self, lines: Vec<String>) {
+        if !self.connected() || self.streaming || self.routine.is_some() || self.st.state != "Idle"
+        {
+            return;
+        }
+        let n = lines.len();
         self.mdi_lines = lines.clone();
         self.send_opts();
         let tool = self.settings.current_tool;
@@ -3174,7 +3219,7 @@ impl App {
         self.log(t!(
             "[MDI : CYCLE START, {} ligne(s)]",
             "[MDI: CYCLE START, {} line(s)]",
-            raw.len()
+            n
         ));
     }
 
@@ -3371,6 +3416,14 @@ impl App {
             }
             PlaceIn::Mdi => self.mdi = vps::insert_block(&self.mdi, &p.lines, &p.title, at).0,
         }
+    }
+
+    /// The MDI program becomes this VPS block (never while a program runs).
+    fn mdi_replace(&mut self, title: &str, lines: &[String]) {
+        if self.streaming {
+            return;
+        }
+        self.mdi = vps::insert_block("", lines, title, 0).0;
     }
 
     /// Messages of the top bar zone (#36), most serious first.
@@ -4360,6 +4413,31 @@ impl App {
                     if self.streaming {
                         continue;
                     }
+                    // MDI: the VPS block replaces the MDI program (#72), asked first
+                    // when its lines were never run
+                    if target == PlaceIn::Mdi {
+                        self.screen = Screen::Mdi;
+                        let cur: Vec<&str> = self
+                            .mdi
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .collect();
+                        let run = self.mdi_hist.last().map(String::as_str);
+                        if cur.is_empty() || run == Some(cur.join("\n").as_str()) {
+                            self.mdi_replace(&title, &lines);
+                        } else {
+                            self.confirm = Some(Confirm {
+                                title: tr("Remplacer le programme MDI ?").into(),
+                                text: t!(
+                                    "Le programme MDI contient des lignes pas encore exécutées.\n\nLes remplacer par « {title} » ?",
+                                    "The MDI program has lines not run yet.\n\nReplace them with “{title}”?"
+                                ),
+                                action: ConfirmAct::MdiReplace(title, lines),
+                            });
+                        }
+                        continue;
+                    }
                     let (empty, at) = match target {
                         PlaceIn::Edit => (
                             self.edit.text.trim().is_empty(),
@@ -4495,6 +4573,10 @@ impl App {
                                 }
                                 ConfirmAct::Restart { start, pre, tool } => {
                                     self.start_file(start, pre, tool)
+                                }
+                                ConfirmAct::StartMdi(lines) => self.start_mdi(lines),
+                                ConfirmAct::MdiReplace(title, lines) => {
+                                    self.mdi_replace(&title, &lines)
                                 }
                                 ConfirmAct::EditNew => self.edit.set_doc(
                                     "nouveau.nc".into(),
@@ -15140,17 +15222,14 @@ mod tests {
     fn touches_pendant_le_placement() {
         let mut app = test_app();
         let ctx = egui::Context::default();
-        app.mdi = "G0 X0\n".into();
+        app.edit
+            .set_doc("p.nc".into(), None, "G0 X0\nM30".into(), true);
         act(
             &mut app,
             &ctx,
-            UiAct::VpsPlace(PlaceIn::Mdi, "T".into(), vec!["G0 X5".into()]),
+            UiAct::VpsPlace(PlaceIn::Edit, "T".into(), vec!["G0 X5".into()]),
         );
-        assert_eq!(
-            app.placing.as_ref().unwrap().at,
-            1,
-            "after the last line, not after the empty one"
-        );
+        assert!(app.placing.is_some());
         let key = |key, ctrl| egui::Event::Key {
             key,
             physical_key: None,
@@ -15248,22 +15327,100 @@ mod tests {
         assert!(app.placing.is_none());
         assert!(app.mdi.contains("G0 X5"));
         assert_eq!(app.screen, Screen::Mdi);
-        // MDI with text: placement, starting at the end
+    }
+
+    /// #72: VPS -> MDI replaces the MDI program (asks first if it was never run).
+    #[test]
+    fn vps_vers_mdi_remplace() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        // MDI already run (in the history): replaced right away
+        app.mdi = "G0 X1\nG0 Y1".into();
+        app.mdi_hist.push("G0 X1\nG0 Y1".into());
         act(
             &mut app,
             &ctx,
             UiAct::VpsPlace(PlaceIn::Mdi, "U".into(), vec!["G0 X6".into()]),
         );
-        assert_eq!(
-            app.placing.as_ref().unwrap().at,
-            app.mdi.split('\n').count()
+        assert!(app.placing.is_none() && app.confirm.is_none());
+        assert_eq!(app.screen, Screen::Mdi);
+        assert!(app.mdi.contains("G0 X6"));
+        assert!(!app.mdi.contains("G0 X1"), "{}", app.mdi);
+        // lines never run: asks first, CANCEL keeps them
+        app.mdi = "G0 X2".into();
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(PlaceIn::Mdi, "V".into(), vec!["G0 X7".into()]),
         );
-        let (t, r) = app.placing_preview().unwrap();
-        assert_eq!(t.split('\n').nth(r.start), Some("INSERTION ICI"));
-        assert_eq!(r.len(), 1);
-        assert!(!t.contains("G0 X6"));
-        act(&mut app, &ctx, UiAct::PlaceCancel);
-        assert!(app.placing.is_none() && !app.mdi.contains("G0 X6"));
+        assert!(app.confirm.is_some());
+        assert_eq!(app.mdi, "G0 X2");
+        act(&mut app, &ctx, UiAct::Confirm(false));
+        assert_eq!(app.mdi, "G0 X2");
+        // ... CONFIRM replaces them
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(PlaceIn::Mdi, "V".into(), vec!["G0 X7".into()]),
+        );
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(app.mdi.contains("G0 X7") && !app.mdi.contains("G0 X2"));
+        // nothing changes while a program runs
+        app.streaming = true;
+        let before = app.mdi.clone();
+        act(
+            &mut app,
+            &ctx,
+            UiAct::VpsPlace(PlaceIn::Mdi, "W".into(), vec!["G0 X8".into()]),
+        );
+        assert_eq!(app.mdi, before);
+        assert!(app.confirm.is_none());
+    }
+
+    /// #72: CYCLE START in MDI goes through the PROGRAM CHECK of MEMORY.
+    #[test]
+    fn mdi_program_check_comme_memory() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.st.state = "Idle".into();
+        app.screen = Screen::Mdi;
+        app.settings.env_min = [-1000.0; 3];
+        app.settings.env_max = [1000.0; 3];
+        // incompatible line (A on 3 axes): refused, nothing sent
+        app.mdi = "G21 G90\nG1 A90 F500".into();
+        app.cycle_start();
+        assert!(!app.streaming && app.confirm.is_none());
+        assert!(rx.try_recv().is_err(), "nothing sent");
+        assert!(
+            app.start_note
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("BLOQUÉ")),
+            "{:?}",
+            app.start_note
+        );
+        // out of travel: asked first, like MEMORY
+        app.start_note = None;
+        app.settings.env_max = [0.0; 3];
+        app.mdi = "G21 G90\nG0 X50".into();
+        app.cycle_start();
+        assert!(!app.streaming);
+        assert!(rx.try_recv().is_err(), "nothing sent before CONFIRM");
+        let cf = app.confirm.as_ref().expect("travel confirmation");
+        assert_eq!(cf.title, "Attention : course machine");
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(app.streaming && app.mdi_running);
+        assert!(rx.try_iter().any(
+            |c| matches!(c, Cmd::StartFile { lines, .. } if lines.iter().any(|l| l.contains("X50")))
+        ));
+        // within travel: starts right away
+        app.streaming = false;
+        app.mdi_running = false;
+        app.settings.env_max = [1000.0; 3];
+        app.mdi = "G21 G90\nG0 X5".into();
+        app.cycle_start();
+        assert!(app.streaming && app.confirm.is_none());
     }
 
     #[test]

@@ -438,6 +438,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Recul entre 2 touches", "Back-off between 2 touches"),
     ("Remplacer le fichier ?", "Replace the file?"),
     ("Remplacer le programme ?", "Replace the program?"),
+    ("Remplacer le programme MDI ?", "Replace the MDI program?"),
     ("Remplacer par", "Replace with"),
     ("Reprise de programme", "Program restart"),
     ("Repère non supporté (G54 à G59 seulement).", "Unsupported work offset (G54 to G59 only)."),
