@@ -499,8 +499,8 @@ pub(super) fn param_text(p: Param, c: &vps::Common, drill: bool) -> String {
             vnum(c.step_z, inch)
         ),
         Param::StepZ => t!(
-            "Épaisseur enlevée à chaque passe. Commence petit : la moitié du diamètre de l'outil ou moins, selon la matière.",
-            "Thickness removed at each pass. Start small: half the tool diameter or less, depending on the material."
+            "Épaisseur enlevée à chaque passe. Commence petit : la moitié du diamètre de l'outil ou moins, selon la matière. Trou HELIX : l'hélice descend de la « Profondeur par tour » à chaque tour ; au-delà d'une pente de 3° l'outil risque de talonner (avertissement, désactivable dans SETTING).",
+            "Thickness removed at each pass. Start small: half the tool diameter or less, depending on the material. HELIX hole: the helix goes down by the « Depth per turn » at each turn; over a 3° slope the tool may rub with its heel (warning, can be turned off in SETTING)."
         ),
         Param::SafeZ => t!(
             "Hauteur des déplacements rapides (G0) au-dessus de Z0. Elle doit passer au-dessus des brides et des vis de bridage.",
@@ -1894,6 +1894,7 @@ impl App {
                         row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
                         if *mode == Drill::Helix {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+                            row_pos(ui, tr("Profondeur par tour"), &mut c.hole_pitch, inch);
                             row_finish(ui, finish, inch);
                         }
                     }
@@ -1928,6 +1929,7 @@ impl App {
                         row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
                         if *mode == Drill::Helix {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+                            row_pos(ui, tr("Profondeur par tour"), &mut c.hole_pitch, inch);
                             row_finish(ui, finish, inch);
                         }
                     }
@@ -2172,6 +2174,7 @@ impl App {
 
         // --- Generation (cached as long as nothing changes)
         self.vps_c.z_top = self.vps_z_top();
+        self.vps_c.helix_warn = self.settings.vps_helix_warn;
         let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
         let mut key = format!(
             "{:?}|{:?}|{}",

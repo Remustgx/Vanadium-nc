@@ -543,6 +543,8 @@ const TABLE: &[(&str, &str)] = &[
     ("la largeur", "the width"),
     ("la longueur", "the length"),
     ("la passe en Z", "the Z step-down"),
+    ("la profondeur par tour", "the depth per turn"),
+    ("Profondeur par tour", "Depth per turn"),
     ("la profondeur totale", "the total depth"),
     ("la vitesse de broche", "the spindle speed"),
     ("le Z sécuritaire", "the safe Z"),

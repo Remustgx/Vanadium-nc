@@ -50,6 +50,10 @@ pub struct Common {
     pub lead: bool,
     /// Radius of those arcs; 0 = the tool radius.
     pub lead_r: f64,
+    /// Depth per turn of a HELIX hole (#70): the helix pitch.
+    pub hole_pitch: f64,
+    /// Warn when that helix is steeper than 3° (software setting, #70).
+    pub helix_warn: bool,
 }
 
 impl Default for Common {
@@ -70,6 +74,9 @@ impl Default for Common {
             z_top: Some(-1.0),
             lead: true,
             lead_r: 0.0,
+            // the former automatic pitch gave 5 turns on the default hole (#70)
+            hole_pitch: 0.6,
+            helix_warn: true,
         }
     }
 }
@@ -503,6 +510,7 @@ impl Common {
             safe_z: self.safe_z * k,
             z_top: self.z_top.map(|z| z * k),
             lead_r: self.lead_r * k,
+            hole_pitch: self.hole_pitch * k,
             ..self.clone()
         }
     }
@@ -1466,7 +1474,7 @@ pub fn generate_with(
                     pts.push((x + ii as f64 * dx, y + j as f64 * dy));
                 }
             }
-            holes(&mut body, c, &pts, mode, hole_dia, finish)?;
+            holes(&mut body, &mut warn, c, &pts, mode, hole_dia, finish)?;
         }
         Template::BoltCircle {
             x,
@@ -1488,7 +1496,7 @@ pub fn generate_with(
                     (x + dia / 2.0 * a.cos(), y + dia / 2.0 * a.sin())
                 })
                 .collect();
-            holes(&mut body, c, &pts, mode, hole_dia, finish)?;
+            holes(&mut body, &mut warn, c, &pts, mode, hole_dia, finish)?;
         }
         Template::Import { .. } => import::body(&mut body, &mut warn, t, c, drawing)?,
     }
@@ -1570,6 +1578,7 @@ pub fn generate_with(
 /// The holes of a drilling template, drilled or milled with a helix.
 fn holes(
     o: &mut Out,
+    warn: &mut Vec<String>,
     c: &Common,
     pts: &[(f64, f64)],
     mode: Drill,
@@ -1605,8 +1614,19 @@ fn holes(
     } else {
         rh
     };
-    // same pitch as the circular pocket: at most the Z step-down and a 3° slope
-    let pitch = c.step_z.min(TAU * rh * 3f64.to_radians().tan());
+    // pitch = depth per turn (#70); over a 3° slope the tool may rub with its heel
+    pos(c.hole_pitch, tr("la profondeur par tour"))?;
+    let pitch = c.hole_pitch;
+    let max = TAU * rh * 3f64.to_radians().tan();
+    if c.helix_warn && pitch > max + 1e-9 {
+        warn.push(t!(
+            "hélice à {:.2}° (plus de 3°) : l'outil risque de talonner, profondeur par tour conseillée {} {} au plus",
+            "helix at {:.2}° (over 3°): the tool may rub with its heel, advised depth per turn {} {} at most",
+            (pitch / (TAU * rh)).atan().to_degrees(),
+            o.num(max),
+            if c.inch { "po" } else { "mm" }
+        ));
+    }
     let turns = ((c.depth / pitch) - 1e-9).ceil().max(1.0) as usize;
     for &(x, y) in pts {
         o.g0(None, None, Some(c.safe_z));
@@ -2651,6 +2671,110 @@ mod tests {
                 s.feed
             );
         }
+    }
+
+    /// #70: the depth per turn sets the helix pitch of a HELIX hole; over a 3° slope a
+    /// warning (not a refusal), unless turned off in the settings.
+    #[test]
+    fn helice_trou_profondeur_par_tour() {
+        let t = Template::DrillGrid {
+            x: 0.0,
+            y: 0.0,
+            nx: 1,
+            ny: 1,
+            dx: 0.0,
+            dy: 0.0,
+            mode: Drill::Helix,
+            hole_dia: 12.0,
+            finish: HoleFinish::default(),
+        };
+        let downs = |g: &Generated| {
+            g.lines
+                .iter()
+                .filter(|l| l.starts_with("G3") && l.contains(" Z"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let slope = |g: &Generated| g.warnings.iter().any(|w| w.contains("talonner"));
+        // 0.5 per turn: 6 turns down to Z-3, below 3° on a radius 3 (max 0.988)
+        let c = Common {
+            hole_pitch: 0.5,
+            ..common()
+        };
+        let g = generate(&t, &c).unwrap();
+        let d = downs(&g);
+        assert_eq!(d.len(), 6, "{}", g.text());
+        assert!(d[0].contains("Z-0.5") && d[5].contains("Z-3"), "{d:?}");
+        assert!(!slope(&g), "{:?}", g.warnings);
+        // 1.5 per turn, more than the Z step-down: 2 turns, steeper than 3°: warned
+        let c = Common {
+            hole_pitch: 1.5,
+            ..common()
+        };
+        let g = generate(&t, &c).unwrap();
+        assert_eq!(downs(&g).len(), 2, "{}", g.text());
+        assert!(slope(&g), "{:?}", g.warnings);
+        assert!(
+            g.lines.iter().any(|l| l.contains("talonner")),
+            "in the header"
+        );
+        // warning turned off in the settings
+        let g = generate(
+            &t,
+            &Common {
+                helix_warn: false,
+                ..c.clone()
+            },
+        )
+        .unwrap();
+        assert!(!slope(&g), "{:?}", g.warnings);
+        // 0 per turn: refused
+        assert!(generate(
+            &t,
+            &Common {
+                hole_pitch: 0.0,
+                ..common()
+            }
+        )
+        .is_err());
+        // SIMPLE / PECK don't use it
+        let mut simple = t.clone();
+        if let Template::DrillGrid { mode, .. } = &mut simple {
+            *mode = Drill::Simple;
+        }
+        assert!(generate(
+            &simple,
+            &Common {
+                hole_pitch: 0.0,
+                ..common()
+            }
+        )
+        .is_ok());
+    }
+
+    /// #70: default values: the default depth per turn gives the same helix as the
+    /// former automatic pitch (5 turns of 0.6 to Z-3 on the default Ø10 hole).
+    #[test]
+    fn helice_trou_profondeur_par_tour_defaut() {
+        let mut t = Template::defaults()
+            .into_iter()
+            .find(|t| matches!(t, Template::DrillGrid { .. }))
+            .unwrap();
+        if let Template::DrillGrid { mode, .. } = &mut t {
+            *mode = Drill::Helix;
+        }
+        let g = generate(&t, &Common::default()).unwrap();
+        let first = g
+            .lines
+            .iter()
+            .position(|l| l.starts_with("G3") && l.contains(" Z"))
+            .unwrap();
+        let z: Vec<_> = g.lines[first..first + 5]
+            .iter()
+            .map(|l| l.split(' ').find(|w| w.starts_with('Z')).unwrap())
+            .collect();
+        assert_eq!(z, ["Z-0.6", "Z-1.2", "Z-1.8", "Z-2.4", "Z-3"]);
+        assert!(!g.warnings.iter().any(|w| w.contains("talonner")));
     }
 
     /// #67: HELIX hole with a finishing pass: the helix leaves `stock` on the radius,
