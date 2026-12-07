@@ -461,8 +461,8 @@ pub(super) fn param_text(p: Param, c: &vps::Common, drill: bool) -> String {
             "Spindle speed (S), in revolutions per minute. M3 = clockwise seen from above. Use the value advised for your cutter and material."
         ),
         Param::Feed => t!(
-            "Vitesse d'avance en X Y pendant la coupe (F). Trop vite : l'outil vibre ou casse ; trop lent : il frotte et chauffe.",
-            "Feed rate in X Y while cutting (F). Too fast: the tool chatters or breaks; too slow: it rubs and heats up."
+            "Vitesse d'avance en X Y pendant la coupe (F), aussi pour l'hélice d'un trou HELIX. Trop vite : l'outil vibre ou casse ; trop lent : il frotte et chauffe.",
+            "Feed rate in X Y while cutting (F), also for the helix of a HELIX hole. Too fast: the tool chatters or breaks; too slow: it rubs and heats up."
         ),
         Param::Plunge if drill => t!("Vitesse de descente du foret pendant le perçage (F du cycle).", "Drill feed rate going down (F of the cycle)."),
         Param::Plunge => t!(

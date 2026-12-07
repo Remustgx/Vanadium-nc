@@ -292,10 +292,13 @@ impl Template {
         }
     }
 
+    /// Holes drilled straight down (SIMPLE / PECK): no tool Ø, no cutting feed. HELIX
+    /// holes are milled: tool Ø, cutting feed and direction apply (#68).
     pub fn is_drill(&self) -> bool {
         matches!(
             self,
-            Template::DrillGrid { .. } | Template::BoltCircle { .. }
+            Template::DrillGrid { mode, .. } | Template::BoltCircle { mode, .. }
+                if *mode != Drill::Helix
         )
     }
 
@@ -1552,7 +1555,7 @@ fn holes(
                 rh,
                 c.climb,
                 Some(-c.depth * k as f64 / turns as f64),
-                c.plunge,
+                c.feed,
             );
         }
         // one full turn at the bottom finishes the hole, then back to its center
@@ -2536,6 +2539,38 @@ mod tests {
             hole_dia: 6.0,
         };
         assert!(generate(&small, &common()).is_err_and(|e| e.contains("6")));
+    }
+
+    /// #68: the helix of a HELIX hole goes at the cutting feed; the plunge feed
+    /// stays for the straight Z plunges only.
+    #[test]
+    fn helice_trou_avance_de_coupe() {
+        let t = Template::DrillGrid {
+            x: 0.0,
+            y: 0.0,
+            nx: 1,
+            ny: 1,
+            dx: 0.0,
+            dy: 0.0,
+            mode: Drill::Helix,
+            hole_dia: 12.0,
+        };
+        let c = common();
+        let g = generate(&t, &c).unwrap();
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        let cut: Vec<_> = an.segs.iter().filter(|s| !s.rapid).collect();
+        let xy = |s: &gcode::Seg| (s.a[0] - s.b[0]).abs() + (s.a[1] - s.b[1]).abs() > 1e-4;
+        let down = |s: &gcode::Seg| s.b[2] < s.a[2] - 1e-4;
+        assert!(cut.iter().any(|s| xy(s) && down(s)), "a helix");
+        for s in &cut {
+            let f = if xy(s) { c.feed } else { c.plunge };
+            assert!(
+                (s.feed as f64 - f).abs() < 1e-3,
+                "line {}: F{}",
+                s.line,
+                s.feed
+            );
+        }
     }
 
     #[test]
