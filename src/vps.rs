@@ -141,7 +141,7 @@ pub enum Drill {
 }
 
 /// Finishing pass of a HELIX hole (#67): the helix leaves `stock` on the radius, then
-/// one full turn at the final Ø, at the bottom, at `feed`.
+/// one full turn at the final Ø, at the bottom, at `feed`, with tangent lead arcs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoleFinish {
     pub on: bool,
@@ -1612,8 +1612,12 @@ fn holes(
         // one full turn at the bottom finishes the hole, then back to its center
         full_circle(o, x, y, rh, c.climb, None, c.feed);
         if finish.on {
-            o.g1(Some(x + rf), Some(y), None, finish.feed);
-            full_circle(o, x, y, rf, c.climb, None, finish.feed);
+            // tangent lead-in / lead-out: half turns of a circle tangent inside the
+            // helix turn (at X+rh) and inside the wall (at X-rf)
+            let (lc, lr) = (x - (rf - rh) / 2.0, (rf + rh) / 2.0);
+            o.arc(c.climb, x - rf, y, None, lc - (x + rh), 0.0, finish.feed);
+            o.arc(c.climb, x - rf, y, None, rf, 0.0, finish.feed);
+            o.arc(c.climb, x + rh, y, None, lr, 0.0, finish.feed);
         }
         o.g1(Some(x), Some(y), None, c.feed);
     }
@@ -2686,8 +2690,71 @@ mod tests {
         let arcs = |g: &Generated| g.lines.iter().filter(|l| l.starts_with("G3")).count();
         assert_eq!(
             arcs(&g),
-            arcs(&generate(&hole(HoleFinish::default()), &c).unwrap()) + 1
+            arcs(&generate(&hole(HoleFinish::default()), &c).unwrap()) + 3
         );
+        // tangent lead-in / lead-out: a half turn of radius (2.5 + 3) / 2 centered on
+        // X-0.25 from the helix radius to the wall, the full turn, the other half back
+        let i = g.lines.iter().position(|l| l.contains("F300")).unwrap();
+        assert_eq!(
+            g.lines[i..i + 3],
+            [
+                "G3 X-3 Y0 I-2.75 J0 F300",
+                "G3 X-3 Y0 I3 J0",
+                "G3 X2.5 Y0 I2.75 J0"
+            ]
+        );
+        assert!(g.lines[i - 1].starts_with("G3 X2.5 Y0 I-2.5 J0"));
+        // CONVENTIONAL: the same arcs, all clockwise
+        let cv = Common {
+            climb: false,
+            ..c.clone()
+        };
+        let gv = generate(&hole(f), &cv).unwrap();
+        let k = gv.lines.iter().position(|l| l.contains("F300")).unwrap();
+        assert!(gv.lines[k - 1].starts_with("G2 X2.5 Y0 I-2.5 J0"));
+        assert_eq!(
+            gv.lines[k..k + 3],
+            [
+                "G2 X-3 Y0 I-2.75 J0 F300",
+                "G2 X-3 Y0 I3 J0",
+                "G2 X2.5 Y0 I2.75 J0"
+            ]
+        );
+        // the moves from the last helix turn to the end of the lead-out, as chords
+        let segs: Vec<_> = an
+            .segs
+            .iter()
+            .filter(|s| !s.rapid && close(s.b[2] as f64, -3.0) && close(s.a[2] as f64, -3.0))
+            .filter(|s| (s.a[0] - s.b[0]).abs() + (s.a[1] - s.b[1]).abs() > 1e-6)
+            .collect();
+        let last = segs
+            .iter()
+            .rposition(|s| (s.feed as f64 - 300.0).abs() < 1e-3)
+            .unwrap();
+        let path = &segs[..=last];
+        assert!(
+            path.iter().all(|s| r(s.b) <= 3.0 + 1e-4),
+            "inside the final Ø"
+        );
+        assert!(close(path[last].b[0] as f64, 2.5) && close(path[last].b[1] as f64, 0.0));
+        for w in path.windows(2) {
+            // joined, same turning sense (CCW for CLIMB), no corner (chords only)
+            let d = |s: &gcode::Seg| {
+                let (x, y) = ((s.b[0] - s.a[0]) as f64, (s.b[1] - s.a[1]) as f64);
+                let l = x.hypot(y);
+                (x / l, y / l)
+            };
+            let (a, b) = (d(w[0]), d(w[1]));
+            assert!(close(w[0].b[0] as f64, w[1].a[0] as f64));
+            assert!(close(w[0].b[1] as f64, w[1].a[1] as f64));
+            let cross = a.0 * b.1 - a.1 * b.0;
+            let dot = a.0 * b.0 + a.1 * b.1;
+            assert!(
+                cross > -1e-6 && dot > 15f64.to_radians().cos(),
+                "corner at line {}",
+                w[1].line
+            );
+        }
         // stock larger than the room around the tool: refused
         let big = HoleFinish { stock: 3.0, ..f };
         assert!(generate(&hole(big), &c).is_err());
