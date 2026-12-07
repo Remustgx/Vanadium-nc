@@ -12309,6 +12309,14 @@ impl App {
 
     /// Writes the changed work offset rows (G10 L2) when allowed (#64).
     fn flush_wcs(&mut self) {
+        // rows the known controller does not have: dropped, never left waiting
+        for n in 0..9 {
+            if (self.wcs_dirty[n] || self.wcs_rot_dirty[n]) && self.wcs_missing(n) {
+                self.wcs_dirty[n] = false;
+                self.wcs_rot_dirty[n] = false;
+                self.log_wcs_missing(n);
+            }
+        }
         if !self.wcs_auto_ok() {
             return;
         }
@@ -12343,11 +12351,28 @@ impl App {
         }
     }
 
+    /// Row `n` is absent on the known controller (G59.1-G59.3 without grblHAL).
+    fn wcs_missing(&self, n: usize) -> bool {
+        n >= 6 && self.grbl_ready && !self.caps.extra_wcs
+    }
+
+    fn log_wcs_missing(&mut self, n: usize) {
+        self.log(t!(
+            "[{} : repère absent sur ce contrôleur, pas écrit]",
+            "[{}: work offset absent on this controller, not written]",
+            wcs_name(n)
+        ));
+    }
+
     /// G10 L2 of the program just loaded: into the OFFSET page, then the controller (#64).
     fn take_prog_offsets(&mut self, clean: &[String]) {
         let active = wcs_index(&self.modal.wcs()).unwrap_or(0);
         let (l2, l20) = prog_offsets(clean, self.modal.inch(), active);
         for (i, n, v) in &l2 {
+            if self.wcs_missing(*n) {
+                self.log_wcs_missing(*n);
+                continue;
+            }
             for (j, x) in v.iter().enumerate() {
                 let Some(x) = *x else { continue };
                 if j < 3 {
@@ -12890,6 +12915,39 @@ mod tests {
             sent_lines(&rx),
             vec!["G10L2P2X-100.0000Y-50.0000Z-20.0000", "$#"]
         );
+    }
+
+    /// #64: G10 L2 P7..P9 on a controller without G59.1-G59.3: not taken, said so,
+    /// never left waiting.
+    #[test]
+    fn origine_g59_1_absente_pas_en_attente() {
+        // controller known at load
+        let (mut app, rx) = wcs_app();
+        app.grbl_ready = true;
+        app.load_text("p.nc".into(), None, "G10 L2 P7 X5\nG10 L2 P1 X1\nM30");
+        assert_eq!(sent_lines(&rx), vec!["G10L2P1X1.0000Y0.0000Z0.0000", "$#"]);
+        assert!(!app.wcs_dirty[6]);
+        assert_eq!(app.wcs_edit[6], [0.0; 3]);
+        assert!(app
+            .console
+            .iter()
+            .any(|c| c.contains("G59.1") && c.contains("absent")));
+        assert!(!app.console.iter().any(|c| c.contains("pas encore écrites")));
+        // loaded while disconnected: dropped once the controller is known
+        let mut app = test_app();
+        app.load_text("p.nc".into(), None, "G10 L2 P8 X5\nM30");
+        assert!(app.wcs_dirty[7]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.grbl_ready = true;
+        app.modal.words = gc("G0 G54 G21");
+        status(&mut app, "Idle");
+        assert!(sent_lines(&rx).is_empty());
+        assert!(!app.wcs_dirty[7]);
+        assert!(app
+            .console
+            .iter()
+            .any(|c| c.contains("G59.2") && c.contains("absent")));
     }
 
     fn gc(w: &str) -> Vec<String> {
