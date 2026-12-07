@@ -84,7 +84,7 @@ Zéro pièce Z fait sur la pièce, programme connu en MEMORY :
 - [ ] Flèches **haut / bas**, **Page haut / bas**, **clic sur une ligne** : la ligne « INSERTION ICI » se déplace ; **la machine ne jogge pas** pendant ce temps. *Marker moves, no jog.*
 - [ ] **ENTRÉE** (ou ACCEPT) : le bloc est inséré à la place de la ligne « INSERTION ICI », MEMORY l'a ; **SAVE** l'écrit dans le fichier. *Inserted at the marker, SAVE writes it.*
 - [ ] Recommencer, puis **RESET** (ou CANCEL) : rien n'est changé. Changer de page pendant le placement : annulé aussi. *Cancelled, text unchanged.*
-- [ ] **ADD TO MDI** avec MDI vide : inséré tout de suite ; avec du texte en MDI : placement comme dans EDIT, départ à la fin. *Empty MDI: direct; otherwise placed.*
+- [ ] **TO MDI** : remplace le programme MDI ; s'il contient des lignes pas encore exécutées, confirmation d'abord (#72). *Replaces the MDI program; asks first if its lines were never run.*
 - [ ] Pendant un placement en MDI, **Ctrl+Entrée** lance le MDI (CYCLE START) au lieu d'insérer. *Ctrl+Enter still runs.*
 
 ## 12. Gravure G47 (#26) / *G47 engraving*

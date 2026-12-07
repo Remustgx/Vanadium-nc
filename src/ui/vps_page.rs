@@ -2290,8 +2290,8 @@ impl App {
                         a.ui.push(UiAct::VpsPlace(super::PlaceIn::Edit, title.clone(), g.lines.clone()));
                     }
                 }
-                if tc::big(ui, "ADD TO MDI", bs, tc::ACCENT_BG, ok)
-                    .on_hover_text(t!("Placer ce parcours dans MDI : flèches ou clic, ENTRÉE pour accepter", "Place this toolpath in MDI: arrows or click, ENTER to accept"))
+                if tc::big(ui, "TO MDI", bs, tc::ACCENT_BG, ok)
+                    .on_hover_text(t!("Remplacer le programme MDI par ce parcours (CYCLE START en MDI pour l'exécuter)", "Replace the MDI program with this toolpath (CYCLE START in MDI to run it)"))
                     .clicked()
                 {
                     if let Ok(g) = res {

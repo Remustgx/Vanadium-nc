@@ -174,19 +174,7 @@ impl App {
 
     /// Why CYCLE START and resume are blocked (None = program can run).
     pub(super) fn blocked(&self) -> Option<String> {
-        if self.problems.is_empty() {
-            return None;
-        }
-        let n = self
-            .problems
-            .iter()
-            .map(|p| p.line)
-            .collect::<HashSet<_>>()
-            .len();
-        Some(t!(
-            "PROGRAMME BLOQUÉ — {n} lignes incompatibles",
-            "PROGRAM BLOCKED — {n} incompatible lines"
-        ))
+        blocked_by(&self.problems)
     }
 
     /// A program is never streamed to a board on WiFi (dropped packets = ruined part):
@@ -404,11 +392,7 @@ impl App {
                 return;
             }
             if let Some(w) = self.limit_check_dz(self.pending_dry.unwrap_or(0.0)) {
-                self.confirm = Some(Confirm {
-                    title: tr("Attention : course machine").into(),
-                    text: t!("{w}\n\nLe programme dépasse la course définie dans SETTING\n(calcul fait avec l'origine pièce active).\n\nDémarrer quand même ?", "{w}\n\nThe program exceeds the travel set in SETTING\n(computed with the active work offset).\n\nStart anyway?"),
-                    action: ConfirmAct::Start,
-                });
+                self.confirm = Some(travel_confirm(&w, ConfirmAct::Start));
             } else {
                 let t = self.settings.current_tool;
                 self.start_file(0, vec![], t);
@@ -835,5 +819,30 @@ impl App {
             self.mem_cache = Some((line, info));
         }
         self.mem_cache.as_ref().map(|(_, i)| i)
+    }
+}
+
+/// Why a program with these problems can't start (None = it can).
+pub(super) fn blocked_by(problems: &[Problem]) -> Option<String> {
+    if problems.is_empty() {
+        return None;
+    }
+    let n = problems
+        .iter()
+        .map(|p| p.line)
+        .collect::<HashSet<_>>()
+        .len();
+    Some(t!(
+        "PROGRAMME BLOQUÉ — {n} lignes incompatibles",
+        "PROGRAM BLOCKED — {n} incompatible lines"
+    ))
+}
+
+/// Travel exceeded (`w`): asked before the start (MEMORY or MDI).
+pub(super) fn travel_confirm(w: &str, action: ConfirmAct) -> Confirm {
+    Confirm {
+        title: tr("Attention : course machine").into(),
+        text: t!("{w}\n\nLe programme dépasse la course définie dans SETTING\n(calcul fait avec l'origine pièce active).\n\nDémarrer quand même ?", "{w}\n\nThe program exceeds the travel set in SETTING\n(computed with the active work offset).\n\nStart anyway?"),
+        action,
     }
 }
