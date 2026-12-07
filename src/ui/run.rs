@@ -709,9 +709,7 @@ impl App {
             return;
         }
         // DRY RUN: the toolpath is the program's, the machine is dz higher (#62)
-        let dz = self.dry_run.unwrap_or(0.0);
-        let w = self.st.wpos;
-        let pos = [w[0], w[1], w[2] - dz];
+        let pos = self.prog_pos();
         let prev = self.track_prev;
         let mv = [pos[0] - prev[0], pos[1] - prev[1], pos[2] - prev[2]];
         let moving = norm(mv) > 0.002;
@@ -765,6 +763,12 @@ impl App {
         if moving {
             self.track_prev = pos;
         }
+    }
+
+    /// Work position on the program's toolpath: DRY RUN offset taken off Z.
+    pub(super) fn prog_pos(&self) -> [f64; 3] {
+        let w = self.st.wpos;
+        [w[0], w[1], w[2] - self.dry_run.unwrap_or(0.0)]
     }
 
     /// Line shown as active: the one the machine is running, otherwise the first move of the run.

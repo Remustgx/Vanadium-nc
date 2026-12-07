@@ -2702,6 +2702,8 @@ impl App {
         self.restart_line = 0;
         self.mem_cache = None;
         self.exec_line = None;
+        // a DRY RUN kept after the warm-up was for the old program (#61)
+        self.warm_dry = None;
         self.acked = 0;
         self.sent = 0;
     }
@@ -2765,6 +2767,8 @@ impl App {
         }
         self.mem_cache = None;
         self.exec_line = None;
+        // a DRY RUN kept after the warm-up was for the old program (#61)
+        self.warm_dry = None;
         self.acked = 0;
         self.sent = 0;
     }
@@ -7483,7 +7487,7 @@ impl App {
                 let (txt, col, frac) = match mv {
                     // the distance to go is known for X Y Z (A B C: the position only)
                     Some((s, e)) if k < 3 => {
-                        let d = e[k] - pos[k];
+                        let d = e[k] - self.prog_pos()[k];
                         let len = (e[k] - s[k]).abs();
                         let frac = if len > 1e-6 {
                             1.0 - (d.abs() / len).min(1.0)
@@ -13523,6 +13527,32 @@ mod tests {
             app.cycle_start();
             assert_eq!(sent_shift(&rx), Some(0.0));
         }
+        // another program loaded meanwhile: the DRY RUN was chosen for the old one
+        let (mut app, rx) = dry_app("G21 G90\nG0 Z-1\nM30");
+        app.settings.warmup_on = true;
+        app.settings.warmup_after_h = 4.0;
+        app.settings.spindle_max = 10000.0;
+        app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
+        app.start_dry(5.0);
+        act(&mut app, &ctx, UiAct::WarmupSkip);
+        app.load_text("q.nc".into(), None, "G21 G90\nG0 Z-2\nM30");
+        app.cycle_start();
+        assert_eq!(sent_shift(&rx), Some(0.0), "new program: normal start");
+        // same with MEMORY changed from EDIT
+        let (mut app, rx) = dry_app("G21 G90\nG0 Z-1\nM30");
+        app.settings.warmup_on = true;
+        app.settings.warmup_after_h = 4.0;
+        app.settings.spindle_max = 10000.0;
+        app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
+        app.start_dry(5.0);
+        act(&mut app, &ctx, UiAct::WarmupSkip);
+        app.edit.text = "G21 G90\nG0 Z-3\nM30".into();
+        app.edit.rev += 1;
+        app.edit.last_change = Instant::now() - Duration::from_secs(1);
+        app.sync_mem_from_edit();
+        assert!(app.prog.as_ref().unwrap().raw[1].contains("Z-3"));
+        app.cycle_start();
+        assert_eq!(sent_shift(&rx), Some(0.0), "MEMORY changed: normal start");
         // CANCEL forgets it
         let (mut app, rx) = dry_app("G21 G90\nG0 Z-1\nM30");
         app.settings.warmup_on = true;
@@ -13534,6 +13564,28 @@ mod tests {
         app.shop.last_spindle = crate::shop::unix_now();
         app.cycle_start();
         assert_eq!(sent_shift(&rx), Some(0.0));
+    }
+
+    /// #61: during a DRY RUN, DISTANCE TO GO in Z is against the raised move, not off
+    /// by the offset: 0 at the end of the block.
+    #[test]
+    fn dry_run_distance_restante_z() {
+        let (mut app, _rx) = dry_app("G21 G90\nG0 X0 Y0 Z1\nG1 Z-2 F100\nM30");
+        app.streaming = true;
+        app.dry_run = Some(5.0);
+        app.exec_seg = 1;
+        app.exec_line = Some(2);
+        let (_, e) = app.active_move().expect("active move");
+        assert_eq!(e, [0.0, 0.0, -2.0]);
+        app.st.wpos = [0.0, 0.0, 3.0]; // end of the block, 5 mm higher
+        let d = e[2] - app.prog_pos()[2];
+        assert!(d.abs() < 1e-9, "Z to go at the end: {d}");
+        app.dry_run = None;
+        app.st.wpos = [0.0, 0.0, -2.0];
+        assert!(
+            (e[2] - app.prog_pos()[2]).abs() < 1e-9,
+            "normal run unchanged"
+        );
     }
 
     /// #31 DRY RUN: connected app with this program in MEMORY, wide travel.
