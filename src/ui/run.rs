@@ -226,6 +226,7 @@ impl App {
         }
         self.sub_at = None;
         self.fault = None;
+        self.warm_dry = None;
         let Some(p) = &self.prog else { return };
         let lines = p.clean.clone();
         let first_seg =
@@ -270,7 +271,8 @@ impl App {
         self.cycle_t = Some(Instant::now());
         self.exec_line = None;
         self.exec_seg = first_seg;
-        self.track_prev = self.st.wpos;
+        let w = self.st.wpos;
+        self.track_prev = [w[0], w[1], w[2] - dz];
         self.log(t!(
             "[CYCLE START, ligne {}]",
             "[CYCLE START, line {}]",
@@ -330,7 +332,28 @@ impl App {
             return;
         }
         self.pending_dry = None;
+        // DRY RUN stopped by the warm-up window: run it again from line 1 (#61)
+        if !self.streaming && self.routine.is_none() && self.st.state == "Idle" {
+            if let Some(dz) = self.warm_dry.take() {
+                self.start_dry(dz);
+                return;
+            }
+        }
         self.start_memory();
+    }
+
+    /// Warm-up window closed (CONFIRM or SKIP) during a DRY RUN start: nothing starts,
+    /// the DRY RUN is kept for the next CYCLE START (#61).
+    pub(super) fn keep_dry(&mut self) {
+        if let Some(dz) = self.pending_dry.take() {
+            self.warm_dry = Some(dz);
+            let m = t!(
+                "DRY RUN gardé : CYCLE START après le réchauffement relance le DRY RUN depuis la ligne 1",
+                "DRY RUN kept: CYCLE START after the warm-up runs the DRY RUN again from line 1"
+            );
+            self.log(format!("[{m}]"));
+            self.hist("PROGRAMME", 0, m);
+        }
     }
 
     /// Start of the MEMORY program (CYCLE START or DRY RUN): warm-up proposal, travel
@@ -365,6 +388,12 @@ impl App {
                     text += &t!(
                         "\nBroche seulement, aucun mouvement d'axe.\n⚠ Aucun outil en contact, porte fermée.",
                         "\nSpindle only, no axis move.\n⚠ No tool touching anything, door closed."
+                    );
+                }
+                if self.pending_dry.is_some() {
+                    text += &t!(
+                        "\n\nDRY RUN : rien ne démarre après cette fenêtre.\nCYCLE START ensuite = DRY RUN depuis la ligne 1.",
+                        "\n\nDRY RUN: nothing starts after this window.\nCYCLE START afterwards = DRY RUN from line 1."
                     );
                 }
                 self.confirm = Some(Confirm {
@@ -599,7 +628,8 @@ impl App {
         self.acked = start;
         self.exec_line = None;
         self.exec_seg = first_seg;
-        self.track_prev = self.st.wpos;
+        let w = self.st.wpos;
+        self.track_prev = [w[0], w[1], w[2] - dz];
         let m = t!(
             "Retour de pause lancé : reprise à la ligne {}",
             "Pause return started: resume at line {}",
@@ -678,7 +708,10 @@ impl App {
         if self.exec_seg >= segs.len() {
             return;
         }
-        let pos = self.st.wpos;
+        // DRY RUN: the toolpath is the program's, the machine is dz higher (#62)
+        let dz = self.dry_run.unwrap_or(0.0);
+        let w = self.st.wpos;
+        let pos = [w[0], w[1], w[2] - dz];
         let prev = self.track_prev;
         let mv = [pos[0] - prev[0], pos[1] - prev[1], pos[2] - prev[2]];
         let moving = norm(mv) > 0.002;

@@ -2056,6 +2056,8 @@ pub struct App {
     dry_run: Option<f64>,
     /// DRY RUN asked, waiting for the start checks (travel confirmation...).
     pending_dry: Option<f64>,
+    /// DRY RUN stopped by the warm-up window: the next CYCLE START runs it again (#61).
+    warm_dry: Option<f64>,
     /// DRY RUN window open: offset being typed (display unit).
     dry_ask: Option<f64>,
     /// The rotary axes have their own row under the jog pad (this frame).
@@ -2310,6 +2312,7 @@ impl App {
             placing: None,
             dry_run: None,
             pending_dry: None,
+            warm_dry: None,
             dry_ask: None,
             jog_rot_row: false,
             exec_seg: 0,
@@ -3793,6 +3796,7 @@ impl App {
                 self.held_stop = false;
                 self.dry_run = None;
                 self.pending_dry = None;
+                self.warm_dry = None;
                 self.op_pause = None;
                 self.pause_asked = false;
                 self.exec_line = None;
@@ -3840,6 +3844,7 @@ impl App {
                 self.conn_name.clear();
                 self.dry_run = None;
                 self.pending_dry = None;
+                self.warm_dry = None;
                 // the error that caused it (just before), not an old one of the session
                 self.conn_error = self
                     .last_error
@@ -4392,7 +4397,9 @@ impl App {
                 }
                 UiAct::Confirm(ok) => {
                     if !ok {
-                        self.pending_dry = None; // a cancelled start forgets the DRY RUN
+                        // a cancelled start forgets the DRY RUN
+                        self.pending_dry = None;
+                        self.warm_dry = None;
                     }
                     if let Some(cf) = self.confirm.take() {
                         if ok {
@@ -4443,8 +4450,8 @@ impl App {
                                     }
                                 }
                                 ConfirmAct::Warmup => {
-                                    // the DRY RUN is asked again after the warm-up
-                                    self.pending_dry = None;
+                                    // the DRY RUN waits for the next CYCLE START (#61)
+                                    self.keep_dry();
                                     if let Some(w) = self.warmup_refusal() {
                                         self.log(format!("[{w}]"));
                                         self.hist("MACHINE", 0, w);
@@ -4730,8 +4737,9 @@ impl App {
                             "Machine warm-up skipped by the operator"
                         ),
                     );
-                    // like after the warm-up: CYCLE START again starts the program (#42)
-                    self.pending_dry = None;
+                    // like after the warm-up: CYCLE START again starts the program (#42),
+                    // a DRY RUN stays a DRY RUN (#61)
+                    self.keep_dry();
                 }
                 UiAct::MaintDone(i) => {
                     if let Some(name) = self.shop.maint.get(i).map(|m| m.name.clone()) {
@@ -13432,6 +13440,100 @@ mod tests {
         app.lp_scan();
         assert!(app.lp.marked.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #62: during a DRY RUN the running line follows the program into a custom macro
+    /// (M1xx): SUBPROGRAM panel on its lines, its moves drawn done, like a normal run.
+    #[test]
+    fn dry_run_suit_le_sous_programme() {
+        let ctx = egui::Context::default();
+        let m = usermacro::UserMacro {
+            num: 162,
+            title: "carre".into(),
+            body: "G1 Y10 F600\nG1 X20\nG1 Y0".into(),
+        };
+        usermacro::insert_global(m.clone());
+        let mut app = sim_app(
+            &ctx,
+            "G21 G90\nG0 X0 Y0 Z1\nG1 X10 F600\nM162\nG1 X0 Y-10\nM30",
+        );
+        app.umacros.insert(162, m);
+        app.settings.env_min = [-1000.0; 3];
+        app.settings.env_max = [1000.0; 3];
+        app.screen = Screen::Memory;
+        app.homed = true;
+        app.start_dry(5.0);
+        assert!(app.streaming && app.dry_run == Some(5.0));
+        let (mut lines, mut sub) = (vec![], None);
+        let end = Instant::now() + Duration::from_secs(20);
+        while app.streaming && Instant::now() < end {
+            app.poll_events();
+            app.tick_routine();
+            app.refresh_sub_cache();
+            if lines.last() != Some(&app.exec_line) {
+                lines.push(app.exec_line);
+            }
+            if app.exec_line == Some(3) && sub.is_none() {
+                sub = app.sub_info().map(|i| i.lines.len());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(lines.contains(&Some(3)), "macro line followed: {lines:?}");
+        assert!(lines.contains(&Some(4)), "line after the macro: {lines:?}");
+        assert_eq!(sub, Some(3), "SUBPROGRAM panel shows the macro lines");
+        app.send(Cmd::Disconnect);
+    }
+
+    /// #61: DRY RUN → warm-up window (SKIP or warm-up done): nothing starts by itself and
+    /// the next CYCLE START is the DRY RUN again from line 1, never the program at real Z.
+    #[test]
+    fn dry_run_garde_apres_rechauffement() {
+        let ctx = egui::Context::default();
+        for skip in [true, false] {
+            let (mut app, rx) = dry_app("G21 G90\nG0 Z-1\nM30");
+            app.settings.warmup_on = true;
+            app.settings.warmup_after_h = 4.0;
+            app.settings.spindle_max = 10000.0;
+            app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
+            app.start_dry(5.0);
+            let c = app.confirm.as_ref().expect("warm-up proposed");
+            assert!(matches!(c.action, ConfirmAct::Warmup));
+            assert!(c.text.contains("DRY RUN"), "{}", c.text);
+            if skip {
+                act(&mut app, &ctx, UiAct::WarmupSkip);
+            } else {
+                act(&mut app, &ctx, UiAct::Confirm(true));
+                assert!(app.routine.is_some(), "warm-up running");
+                app.cycle_start(); // during the warm-up: nothing
+                app.routine = None; // warm-up finished
+                app.shop.last_spindle = crate::shop::unix_now();
+            }
+            assert!(
+                !app.streaming && sent_shift(&rx).is_none(),
+                "nothing starts by itself"
+            );
+            app.cycle_start();
+            assert_eq!(
+                sent_shift(&rx),
+                Some(5.0),
+                "skip={skip}: DRY RUN again, Z raised"
+            );
+            // the run after it is a normal one
+            app.streaming = false;
+            app.cycle_start();
+            assert_eq!(sent_shift(&rx), Some(0.0));
+        }
+        // CANCEL forgets it
+        let (mut app, rx) = dry_app("G21 G90\nG0 Z-1\nM30");
+        app.settings.warmup_on = true;
+        app.settings.warmup_after_h = 4.0;
+        app.settings.spindle_max = 10000.0;
+        app.shop.last_spindle = crate::shop::unix_now() - 5 * 3600;
+        app.start_dry(5.0);
+        act(&mut app, &ctx, UiAct::Confirm(false));
+        app.shop.last_spindle = crate::shop::unix_now();
+        app.cycle_start();
+        assert_eq!(sent_shift(&rx), Some(0.0));
     }
 
     /// #31 DRY RUN: connected app with this program in MEMORY, wide travel.
