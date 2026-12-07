@@ -140,6 +140,27 @@ pub enum Drill {
     Helix,
 }
 
+/// Finishing pass of a HELIX hole (#67): the helix leaves `stock` on the radius, then
+/// one full turn at the final Ø, at the bottom, at `feed`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoleFinish {
+    pub on: bool,
+    /// Radial stock left by the helix.
+    pub stock: f64,
+    /// Finishing feed (units/min).
+    pub feed: f64,
+}
+
+impl Default for HoleFinish {
+    fn default() -> Self {
+        Self {
+            on: false,
+            stock: 0.2,
+            feed: 400.0,
+        }
+    }
+}
+
 /// Shape of the tabs left on an outside contour (#30).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TabShape {
@@ -218,6 +239,8 @@ pub enum Template {
         dy: f64,
         mode: Drill,
         hole_dia: f64,
+        /// HELIX only (#67).
+        finish: HoleFinish,
     },
     /// Bolt circle: n holes on diameter dia, 1st hole at start_deg.
     BoltCircle {
@@ -228,6 +251,8 @@ pub enum Template {
         start_deg: f64,
         mode: Drill,
         hole_dia: f64,
+        /// HELIX only (#67).
+        finish: HoleFinish,
     },
     /// Haas G47 engraving (#26): the text, or the serial number on `digits` digits
     /// (`serial`), letters `height` high, frame turned by `angle`° around (x, y).
@@ -360,6 +385,7 @@ impl Template {
                 dy: 15.0,
                 mode: Drill::Simple,
                 hole_dia: 10.0,
+                finish: HoleFinish::default(),
             },
             Template::BoltCircle {
                 x: 0.0,
@@ -369,6 +395,7 @@ impl Template {
                 start_deg: 0.0,
                 mode: Drill::Peck,
                 hole_dia: 10.0,
+                finish: HoleFinish::default(),
             },
             Template::Engrave {
                 anchor: Anchor::LowerLeft,
@@ -429,15 +456,21 @@ impl Template {
                 dx,
                 dy,
                 hole_dia,
+                finish,
                 ..
-            } => [x, y, dx, dy, hole_dia].into_iter().for_each(|v| *v *= k),
+            } => [x, y, dx, dy, hole_dia, &mut finish.stock, &mut finish.feed]
+                .into_iter()
+                .for_each(|v| *v *= k),
             Template::BoltCircle {
                 x,
                 y,
                 dia,
                 hole_dia,
+                finish,
                 ..
-            } => [x, y, dia, hole_dia].into_iter().for_each(|v| *v *= k),
+            } => [x, y, dia, hole_dia, &mut finish.stock, &mut finish.feed]
+                .into_iter()
+                .for_each(|v| *v *= k),
             Template::Engrave { x, y, height, .. } => {
                 [x, y, height].into_iter().for_each(|v| *v *= k)
             }
@@ -1402,6 +1435,7 @@ pub fn generate_with(
             dy,
             mode,
             hole_dia,
+            finish,
         } => {
             if nx == 0 || ny == 0 {
                 return Err(tr("il faut au moins 1 trou en X et en Y").into());
@@ -1417,7 +1451,7 @@ pub fn generate_with(
                     pts.push((x + ii as f64 * dx, y + j as f64 * dy));
                 }
             }
-            holes(&mut body, c, &pts, mode, hole_dia)?;
+            holes(&mut body, c, &pts, mode, hole_dia, finish)?;
         }
         Template::BoltCircle {
             x,
@@ -1427,6 +1461,7 @@ pub fn generate_with(
             start_deg,
             mode,
             hole_dia,
+            finish,
         } => {
             pos(dia, tr("le diamètre du cercle"))?;
             if n == 0 {
@@ -1438,7 +1473,7 @@ pub fn generate_with(
                     (x + dia / 2.0 * a.cos(), y + dia / 2.0 * a.sin())
                 })
                 .collect();
-            holes(&mut body, c, &pts, mode, hole_dia)?;
+            holes(&mut body, c, &pts, mode, hole_dia, finish)?;
         }
         Template::Import { .. } => import::body(&mut body, &mut warn, t, c, drawing)?,
     }
@@ -1524,6 +1559,7 @@ fn holes(
     pts: &[(f64, f64)],
     mode: Drill,
     hole_dia: f64,
+    finish: HoleFinish,
 ) -> Result<(), String> {
     if mode != Drill::Helix {
         drill(o, c, pts, mode == Drill::Peck);
@@ -1539,6 +1575,21 @@ fn holes(
             o.num(c.tool_dia)
         ));
     }
+    // finishing pass: the helix leaves the stock, one turn at rf finishes the Ø
+    let rf = rh;
+    let rh = if finish.on {
+        if finish.stock < 0.0 || rh - finish.stock <= 1e-6 {
+            return Err(t!(
+                "passe de finition : la surépaisseur doit être entre 0 et {}",
+                "finishing pass: the stock must be between 0 and {}",
+                o.num(rh)
+            ));
+        }
+        pos(finish.feed, tr("l'avance de finition"))?;
+        rh - finish.stock
+    } else {
+        rh
+    };
     // same pitch as the circular pocket: at most the Z step-down and a 3° slope
     let pitch = c.step_z.min(TAU * rh * 3f64.to_radians().tan());
     let turns = ((c.depth / pitch) - 1e-9).ceil().max(1.0) as usize;
@@ -1560,6 +1611,10 @@ fn holes(
         }
         // one full turn at the bottom finishes the hole, then back to its center
         full_circle(o, x, y, rh, c.climb, None, c.feed);
+        if finish.on {
+            o.g1(Some(x + rf), Some(y), None, finish.feed);
+            full_circle(o, x, y, rf, c.climb, None, finish.feed);
+        }
         o.g1(Some(x), Some(y), None, c.feed);
     }
     Ok(())
@@ -2455,6 +2510,7 @@ mod tests {
             dy: 20.0,
             mode: Drill::Simple,
             hole_dia: 10.0,
+            finish: HoleFinish::default(),
         };
         let g = generate(&t, &common()).unwrap();
         assert_eq!(g.lines.iter().filter(|l| l.contains("Z-3")).count(), 6);
@@ -2469,6 +2525,7 @@ mod tests {
             dy: 20.0,
             mode: Drill::Peck,
             hole_dia: 10.0,
+            finish: HoleFinish::default(),
         };
         let g = generate(&t, &common()).unwrap();
         assert_eq!(plunges(&g), 18, "{}", g.text());
@@ -2481,6 +2538,7 @@ mod tests {
             start_deg: 0.0,
             mode: Drill::Simple,
             hole_dia: 10.0,
+            finish: HoleFinish::default(),
         };
         let g = generate(&t, &common()).unwrap();
         for p in ["X10 Y0", "X0 Y10", "X-10 Y0", "X0 Y-10"] {
@@ -2504,6 +2562,7 @@ mod tests {
             dy: 0.0,
             mode: Drill::Helix,
             hole_dia: 12.0,
+            finish: HoleFinish::default(),
         };
         let g = generate(&t, &common()).unwrap();
         // tool Ø6 in a Ø12 hole: the tool center turns on a radius 3 around each hole
@@ -2537,6 +2596,7 @@ mod tests {
             start_deg: 0.0,
             mode: Drill::Helix,
             hole_dia: 6.0,
+            finish: HoleFinish::default(),
         };
         assert!(generate(&small, &common()).is_err_and(|e| e.contains("6")));
     }
@@ -2554,6 +2614,7 @@ mod tests {
             dy: 0.0,
             mode: Drill::Helix,
             hole_dia: 12.0,
+            finish: HoleFinish::default(),
         };
         let c = common();
         let g = generate(&t, &c).unwrap();
@@ -2571,6 +2632,65 @@ mod tests {
                 s.feed
             );
         }
+    }
+
+    /// #67: HELIX hole with a finishing pass: the helix leaves `stock` on the radius,
+    /// then one full turn at the final Ø, at the bottom, at the finishing feed.
+    #[test]
+    fn helice_trou_passe_de_finition() {
+        let hole = |finish| Template::DrillGrid {
+            x: 0.0,
+            y: 0.0,
+            nx: 1,
+            ny: 1,
+            dx: 0.0,
+            dy: 0.0,
+            mode: Drill::Helix,
+            hole_dia: 12.0,
+            finish,
+        };
+        let c = common();
+        let f = HoleFinish {
+            on: true,
+            stock: 0.5,
+            feed: 300.0,
+        };
+        let g = generate(&hole(f), &c).unwrap();
+        let an = gcode::analyze(&clean(&g), 3000.0);
+        let r = |p: [f32; 3]| (p[0] as f64).hypot(p[1] as f64);
+        // the helix turns on 3 - 0.5 = 2.5 at the cutting feed
+        let helix: Vec<_> = an
+            .segs
+            .iter()
+            .filter(|s| !s.rapid && s.b[2] < s.a[2] - 1e-4 && s.a[0] != s.b[0])
+            .collect();
+        assert!(!helix.is_empty());
+        assert!(helix
+            .iter()
+            .all(|s| (r(s.b) - 2.5).abs() < 0.02 && (s.feed as f64 - c.feed).abs() < 1e-3));
+        // the finishing turn: radius 3 at Z-3, finishing feed, same direction
+        let fin: Vec<_> = an
+            .segs
+            .iter()
+            .filter(|s| !s.rapid && (s.feed as f64 - 300.0).abs() < 1e-3)
+            .collect();
+        assert!(fin
+            .iter()
+            .any(|s| (r(s.b) - 3.0).abs() < 0.02 && close(s.b[2] as f64, -3.0)));
+        assert!(fin.iter().all(|s| close(s.b[2] as f64, -3.0)));
+        let (mn, mx) = feed_box(&g, -3.0);
+        assert!(
+            (mn[0] + 3.0).abs() < 0.02 && (mx[0] - 3.0).abs() < 0.02,
+            "{mn:?} {mx:?}"
+        );
+        let arcs = |g: &Generated| g.lines.iter().filter(|l| l.starts_with("G3")).count();
+        assert_eq!(
+            arcs(&g),
+            arcs(&generate(&hole(HoleFinish::default()), &c).unwrap()) + 1
+        );
+        // stock larger than the room around the tool: refused
+        let big = HoleFinish { stock: 3.0, ..f };
+        assert!(generate(&hole(big), &c).is_err());
     }
 
     #[test]

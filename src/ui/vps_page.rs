@@ -209,6 +209,23 @@ fn choice_field<T: PartialEq + Copy>(ui: &mut egui::Ui, v: &mut T, opts: &[(T, &
 
 /// Lead-in / lead-out arcs (#55): ON / OFF and radius (0 = the tool radius); greyed out
 /// in HELIX descent, where there are none.
+/// Finishing pass of a HELIX hole (#67): ON / OFF, then its stock and feed.
+fn row_finish(ui: &mut egui::Ui, f: &mut vps::HoleFinish, inch: bool) {
+    row_choice(
+        ui,
+        tr("Passe de finition"),
+        &mut f.on,
+        &[(false, "OFF"), (true, "ON")],
+    );
+    if f.on {
+        row_pos(ui, tr("Surépaisseur (rayon)"), &mut f.stock, inch);
+        let l = tr("Avance de finition");
+        ui.label(l);
+        feed_field(ui, l, &mut f.feed, inch);
+        ui.end_row();
+    }
+}
+
 fn row_lead(ui: &mut egui::Ui, c: &mut vps::Common, inch: bool, helix: bool) {
     let label = tr("Entrée / sortie (arc)");
     if helix {
@@ -461,8 +478,8 @@ pub(super) fn param_text(p: Param, c: &vps::Common, drill: bool) -> String {
             "Spindle speed (S), in revolutions per minute. M3 = clockwise seen from above. Use the value advised for your cutter and material."
         ),
         Param::Feed => t!(
-            "Vitesse d'avance en X Y pendant la coupe (F), aussi pour l'hélice d'un trou HELIX. Trop vite : l'outil vibre ou casse ; trop lent : il frotte et chauffe.",
-            "Feed rate in X Y while cutting (F), also for the helix of a HELIX hole. Too fast: the tool chatters or breaks; too slow: it rubs and heats up."
+            "Vitesse d'avance en X Y pendant la coupe (F), aussi pour l'hélice d'un trou HELIX (sa passe de finition a sa propre avance). Trop vite : l'outil vibre ou casse ; trop lent : il frotte et chauffe.",
+            "Feed rate in X Y while cutting (F), also for the helix of a HELIX hole (its finishing pass has its own feed). Too fast: the tool chatters or breaks; too slow: it rubs and heats up."
         ),
         Param::Plunge if drill => t!("Vitesse de descente du foret pendant le perçage (F du cycle).", "Drill feed rate going down (F of the cycle)."),
         Param::Plunge => t!(
@@ -500,6 +517,21 @@ pub(super) fn param_text(p: Param, c: &vps::Common, drill: bool) -> String {
             "Unités du programme créé : G21 = millimètres, G20 = pouces. Les cotes sont converties quand tu changes.",
             "Units of the created program: G21 = millimetres, G20 = inches. The dimensions are converted when you switch."
         ),
+    }
+}
+
+/// Schematic label of a HELIX hole, with its finishing pass (#67).
+fn helix_label(hole_dia: f64, f: vps::HoleFinish, inch: bool) -> String {
+    let n = |v: f64| vnum(v, inch);
+    if f.on {
+        t!(
+            "hélice Ø {} · finition {}",
+            "helix Ø {} · finish {}",
+            n(hole_dia),
+            n(f.stock)
+        )
+    } else {
+        t!("hélice Ø {}", "helix Ø {}", n(hole_dia))
     }
 }
 
@@ -1217,6 +1249,7 @@ fn schematic(
             dy,
             mode,
             hole_dia,
+            finish,
         } => {
             let helix = mode == Drill::Helix;
             let (x1, y1) = (
@@ -1280,7 +1313,7 @@ fn schematic(
                     &p,
                     rect.right_top() + vec2(-12.0, 48.0),
                     Align2::RIGHT_TOP,
-                    &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)),
+                    &helix_label(hole_dia, finish, inch),
                 );
             }
             // label outside the first hole (drawn at its real size in HELIX)
@@ -1300,6 +1333,7 @@ fn schematic(
             start_deg,
             mode,
             hole_dia,
+            finish,
         } => {
             let helix = mode == Drill::Helix;
             let rad = dia / 2.0;
@@ -1354,7 +1388,7 @@ fn schematic(
                     &p,
                     rect.right_top() + vec2(-12.0, 28.0),
                     Align2::RIGHT_TOP,
-                    &t!("hélice Ø {}", "helix Ø {}", n(hole_dia)),
+                    &helix_label(hole_dia, finish, inch),
                 );
             }
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
@@ -1848,7 +1882,7 @@ impl App {
                         ui.label(RichText::new(t!("= Ø de l'outil ({} {})", "= tool Ø ({} {})", vnum(c.tool_dia, inch), ulabel(inch))).color(DIM));
                         ui.end_row();
                     }
-                    Template::DrillGrid { x, y, nx, ny, dx, dy, mode, hole_dia } => {
+                    Template::DrillGrid { x, y, nx, ny, dx, dy, mode, hole_dia, finish } => {
                         row_len(ui, tr("X du 1er trou"), x, inch);
                         row_len(ui, tr("Y du 1er trou"), y, inch);
                         row_count(ui, tr("Trous en X"), nx, 200.0);
@@ -1858,6 +1892,7 @@ impl App {
                         row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
                         if *mode == Drill::Helix {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+                            row_finish(ui, finish, inch);
                         }
                     }
                     Template::Engrave { anchor, x, y, text, serial, digits, height, angle } => {
@@ -1880,7 +1915,7 @@ impl App {
                         tc::num_field(ui, angle, &NumSpec::new(tr("Angle"), 2).suffix("°").range(-360.0, 360.0).width(150.0));
                         ui.end_row();
                     }
-                    Template::BoltCircle { x, y, dia, n, start_deg, mode, hole_dia } => {
+                    Template::BoltCircle { x, y, dia, n, start_deg, mode, hole_dia, finish } => {
                         row_len(ui, tr("X du centre"), x, inch);
                         row_len(ui, tr("Y du centre"), y, inch);
                         row_pos(ui, tr("Diamètre du cercle"), dia, inch);
@@ -1891,6 +1926,7 @@ impl App {
                         row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
                         if *mode == Drill::Helix {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+                            row_finish(ui, finish, inch);
                         }
                     }
                     Template::Import { anchor, x, y, overlap, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent } => {
