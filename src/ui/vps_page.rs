@@ -1793,13 +1793,17 @@ impl App {
                 let has = |d: &Option<Imported>, r: Role| d.as_ref().is_some_and(|d| d.roles.contains(&r));
                 tc::section(ui, &t!("COTES · {}", "DIMENSIONS · {}", tr(t.name()).to_uppercase()));
                 egui::Grid::new(("vps-cotes", kind)).num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| match t {
-                    Template::Face { anchor, x, y, len, wid, overlap, pattern } => {
+                    Template::Face { anchor, x, y, len, wid, stepover, pattern } => {
                         row_anchor(ui, anchor);
                         row_len(ui, "X", x, inch);
                         row_len(ui, "Y", y, inch);
                         row_pos(ui, tr("Longueur (X)"), len, inch);
                         row_pos(ui, tr("Largeur (Y)"), wid, inch);
-                        row_pct(ui, tr("Recouvrement"), overlap);
+                        // #63: distance between passes, 100 % = one tool diameter
+                        let l = t!("Pas latéral (% du Ø outil)", "Stepover (% of tool Ø)");
+                        ui.label(&l);
+                        tc::num_field(ui, stepover, &NumSpec::new(&l, 0).suffix("%").range(10.0, 95.0).width(150.0));
+                        ui.end_row();
                         row_choice(ui, tr("Parcours"), pattern, &[(FacePattern::ZigzagX, "ZIGZAG X"), (FacePattern::ZigzagY, "ZIGZAG Y"), (FacePattern::OneWayX, "ONE WAY"), (FacePattern::Spiral, "SPIRAL")]);
                     }
                     Template::RectPocket { anchor, x, y, len, wid, corner_r, overlap } => {

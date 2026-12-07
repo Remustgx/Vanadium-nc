@@ -161,14 +161,15 @@ pub enum Descent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Template {
-    /// Zigzag facing along X, from (x, y) over len × wid; stepover in %.
+    /// Facing from (x, y) over len × wid.
     Face {
         anchor: Anchor,
         x: f64,
         y: f64,
         len: f64,
         wid: f64,
-        overlap: f64,
+        /// Distance between passes, in % of the tool diameter (#63).
+        stepover: f64,
         pattern: FacePattern,
     },
     /// Rectangular pocket len (X) × wid (Y), corner radius, stepover in %.
@@ -308,7 +309,7 @@ impl Template {
                 y: 0.0,
                 len: 100.0,
                 wid: 60.0,
-                overlap: 30.0,
+                stepover: 70.0,
                 pattern: FacePattern::ZigzagX,
             },
             Template::RectPocket {
@@ -924,7 +925,7 @@ fn step_from_overlap(dia: f64, overlap: f64) -> Result<f64, String> {
     Ok(dia * (1.0 - overlap / 100.0))
 }
 
-/// Rectangular rings (RECT POCKET, SPIRAL facing): between two rings the corner gap is
+/// Rectangular rings (RECT POCKET): between two rings the corner gap is
 /// √2 × the step; under 15 % overlap the tool no longer reaches the middle of it.
 fn corner_overlap(overlap: f64) -> Result<(), String> {
     if overlap < 15.0 {
@@ -1052,15 +1053,25 @@ pub fn generate_with(
             y,
             len,
             wid,
-            overlap,
+            stepover,
             pattern,
         } => {
             pos(len, tr("la longueur"))?;
             pos(wid, tr("la largeur"))?;
-            let step = step_from_overlap(c.tool_dia, overlap)?;
-            if pattern == FacePattern::Spiral {
-                corner_overlap(overlap)?;
+            // same limits as the overlap of the pockets: 5 to 90 % (15 % in SPIRAL)
+            if !(10.0..=95.0).contains(&stepover) {
+                return Err(t!(
+                    "le pas latéral doit être entre 10 % et 95 % du diamètre de l'outil",
+                    "the stepover must be between 10 % and 95 % of the tool diameter"
+                ));
             }
+            if pattern == FacePattern::Spiral && stepover > 85.0 {
+                return Err(t!(
+                    "SPIRAL : le pas latéral doit être d'au plus 85 % du diamètre de l'outil (sinon il reste de la matière dans les coins)",
+                    "SPIRAL: the stepover must be at most 85 % of the tool diameter (otherwise material is left in the corners)"
+                ));
+            }
+            let step = c.tool_dia * stepover / 100.0;
             let over = 0.1 * c.tool_dia;
             let (fx, fy) = rect_origin(anchor, x, y, len, wid);
             // tool center: passes from outside to outside, rows from edge to edge
@@ -2251,7 +2262,7 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: 30.0,
+            stepover: 70.0,
             pattern: FacePattern::ZigzagX,
         };
         let c = Common {
@@ -2337,14 +2348,14 @@ mod tests {
             FacePattern::OneWayX,
             FacePattern::Spiral,
         ] {
-            for (len, wid, ovl) in [(100.0, 60.0, 30.0), (37.0, 23.0, 15.0), (8.0, 50.0, 50.0)] {
+            for (len, wid, ovl) in [(100.0, 60.0, 70.0), (37.0, 23.0, 85.0), (8.0, 50.0, 50.0)] {
                 let t = Template::Face {
                     anchor: Anchor::LowerLeft,
                     x: 0.0,
                     y: 0.0,
                     len,
                     wid,
-                    overlap: ovl,
+                    stepover: ovl,
                     pattern: pat,
                 };
                 let g = generate(&t, &c).unwrap();
@@ -2360,7 +2371,7 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: 30.0,
+            stepover: 70.0,
             pattern: FacePattern::OneWayX,
         };
         assert!(an(&ow)
@@ -2375,7 +2386,7 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: 30.0,
+            stepover: 70.0,
             pattern: FacePattern::ZigzagY,
         };
         assert!(
@@ -2393,7 +2404,7 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: 30.0,
+            stepover: 70.0,
             pattern: FacePattern::Spiral,
         };
         face_covered(
@@ -3385,6 +3396,53 @@ mod tests {
         assert!(!near(7.0), "7 mm apart");
     }
 
+    /// Feed moves in X Y at depth `z`, as ((x0, y0), (x1, y1)).
+    fn feed_xy(g: &Generated, z: f64) -> Vec<((f64, f64), (f64, f64))> {
+        gcode::analyze(&clean(g), 3000.0)
+            .segs
+            .iter()
+            .filter(|s| {
+                !s.rapid && (s.a[2] as f64 - z).abs() < 1e-4 && (s.b[2] as f64 - z).abs() < 1e-4
+            })
+            .map(|s| {
+                (
+                    (s.a[0] as f64, s.a[1] as f64),
+                    (s.b[0] as f64, s.b[1] as f64),
+                )
+            })
+            .filter(|(a, b)| (a.0 - b.0).abs() + (a.1 - b.1).abs() > 1e-6)
+            .collect()
+    }
+
+    /// #63: the facing percentage is the stepover in % of the tool diameter
+    /// (100 % = one diameter between passes).
+    #[test]
+    fn surfacage_pas_lateral_en_pct_du_diametre() {
+        let c = Common {
+            depth: 0.5,
+            step_z: 0.5,
+            ..common()
+        };
+        let t = Template::Face {
+            anchor: Anchor::LowerLeft,
+            x: 0.0,
+            y: 0.0,
+            len: 100.0,
+            wid: 60.0,
+            stepover: 30.0,
+            pattern: FacePattern::ZigzagX,
+        };
+        let mut ys: Vec<f64> = feed_xy(&generate(&t, &c).unwrap(), -0.5)
+            .iter()
+            .filter(|(a, b)| (a.1 - b.1).abs() < 1e-6)
+            .map(|(a, _)| a.1)
+            .collect();
+        ys.sort_by(f64::total_cmp);
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        // 30 % of Ø6 = 1.8 at most between rows
+        assert!(ys.windows(2).all(|w| w[1] - w[0] <= 1.8 + 1e-3), "{ys:?}");
+    }
+
     /// Passe VPS 2026-12-04: rectangular rings leave material in the corners under 15 %
     /// overlap (RECT POCKET, SPIRAL facing): refused. The zigzag facing keeps 5 %.
     #[test]
@@ -3404,18 +3462,21 @@ mod tests {
             y: 0.0,
             len: 100.0,
             wid: 60.0,
-            overlap: o,
+            stepover: o,
             pattern,
         };
         assert!(generate(&pocket(14.0), &common())
             .unwrap_err()
             .contains("15"));
         assert!(generate(&pocket(15.0), &common()).is_ok());
-        assert!(generate(&face(10.0, FacePattern::Spiral), &common())
+        // facing: stepover (#63), 85 % at most in SPIRAL, 95 % in zigzag
+        assert!(generate(&face(90.0, FacePattern::Spiral), &common())
             .unwrap_err()
-            .contains("15"));
-        assert!(generate(&face(15.0, FacePattern::Spiral), &common()).is_ok());
-        assert!(generate(&face(5.0, FacePattern::ZigzagX), &common()).is_ok());
+            .contains("85"));
+        assert!(generate(&face(85.0, FacePattern::Spiral), &common()).is_ok());
+        assert!(generate(&face(95.0, FacePattern::ZigzagX), &common()).is_ok());
+        assert!(generate(&face(96.0, FacePattern::ZigzagX), &common()).is_err());
+        assert!(generate(&face(9.0, FacePattern::ZigzagX), &common()).is_err());
     }
 
     /// A contour that leaves no toolpath is an error naming it, whatever its role.
