@@ -162,7 +162,7 @@ assets/          VANADIUM NC logos, icons and banners (dark, light, mono)
 | MACHINE | Ctrl+9 | **CALIBRATION**: steps per mm motor by motor (axes with 1 or 2 motors, like gSender) and 3-point X/Y squaring (offset to correct over the gantry width). **MACROS**: editable M6, PROBE START, PROBE END and WARM-UP (machine warm-up offered at CYCLE START after some hours without spindle, ON/OFF in SETTING; spindle steps by default, axis moves allowed once ZERO RET is done); editable M6 macro (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, SYNC / PROMPT / MSG lines, saved in `macros/m6.nc`) and probing previews. **PARAMETERS**: every `$` of the board (axes 4-5 named from `$I`, grblHAL settings) and value checks (2 motors of one axis that differ, $30...). **SETTING** (software settings, language, shortcuts), **ALARMS**, **CURRENT COMMANDS** |
 
 ## VPS: toolpaths
-Templates: facing (zigzag), rectangular pocket (corner or center, corner radius), circular pocket (helical entry), rectangle and circle contour (inside / outside), slot A → B, grid drilling and bolt circle (simple or peck).
+Templates: facing (zigzag), rectangular pocket (corner or center, corner radius), circular pocket (helical entry), rectangle and circle contour (inside / outside), slot A → B, grid drilling (placed by a corner, a side middle or the center of the hole grid, like the rectangular pocket) and bolt circle (simple, peck or helix).
 
 - Shared parameters: tool chosen in TOOL (diameter taken automatically), spindle, feed, plunge, total depth, Z step-down, safe Z, work offset G54 to G59, climb / conventional, mm / in.
 - GRBL has neither G41/G42 nor G81-G83 cycles: everything is expanded into G0/G1/G2/G3 and the radius compensation is computed by the software.

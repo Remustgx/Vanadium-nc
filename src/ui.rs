@@ -10187,6 +10187,12 @@ impl App {
                 ui.label(t!("Marge des GO TO (page JOG)", "GO TO margin (JOG page)"));
                 len_edit(ui, &t!("Marge des GO TO", "GO TO margin"), &mut s.goto_margin, inch);
                 ui.end_row();
+                ui.label(t!("VPS : avertir si l'hélice d'un trou HELIX dépasse 3°", "VPS: warn when a HELIX hole helix is steeper than 3°"));
+                ui.horizontal(|ui| {
+                    tc::choice(ui, &mut s.vps_helix_warn, true, "ON", vec2(90.0, 40.0));
+                    tc::choice(ui, &mut s.vps_helix_warn, false, "OFF", vec2(90.0, 40.0));
+                });
+                ui.end_row();
             });
             ui.label(RichText::new(tr("La vitesse des rapides sert au temps estimé : recharge le programme après l'avoir changée.")).color(DIM));
 

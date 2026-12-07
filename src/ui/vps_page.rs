@@ -499,8 +499,8 @@ pub(super) fn param_text(p: Param, c: &vps::Common, drill: bool) -> String {
             vnum(c.step_z, inch)
         ),
         Param::StepZ => t!(
-            "Épaisseur enlevée à chaque passe. Commence petit : la moitié du diamètre de l'outil ou moins, selon la matière.",
-            "Thickness removed at each pass. Start small: half the tool diameter or less, depending on the material."
+            "Épaisseur enlevée à chaque passe. Commence petit : la moitié du diamètre de l'outil ou moins, selon la matière. Trou HELIX : l'hélice descend de la « Profondeur par tour » à chaque tour ; au-delà d'une pente de 3° l'outil risque de talonner (avertissement, désactivable dans SETTING).",
+            "Thickness removed at each pass. Start small: half the tool diameter or less, depending on the material. HELIX hole: the helix goes down by the « Depth per turn » at each turn; over a 3° slope the tool may rub with its heel (warning, can be turned off in SETTING)."
         ),
         Param::SafeZ => t!(
             "Hauteur des déplacements rapides (G0) au-dessus de Z0. Elle doit passer au-dessus des brides et des vis de bridage.",
@@ -1243,8 +1243,9 @@ fn schematic(
             );
         }
         Template::DrillGrid {
-            x,
-            y,
+            anchor,
+            x: rx,
+            y: ry,
             nx,
             ny,
             dx,
@@ -1254,10 +1255,10 @@ fn schematic(
             finish,
         } => {
             let helix = mode == Drill::Helix;
-            let (x1, y1) = (
-                x + dx * (nx.max(1) - 1) as f64,
-                y + dy * (ny.max(1) - 1) as f64,
-            );
+            // box of the hole centers, its reference point at (rx, ry) (#71)
+            let (lx, ly) = (dx * (nx.max(1) - 1) as f64, dy * (ny.max(1) - 1) as f64);
+            let (x, y) = vps::rect_origin(anchor, rx, ry, lx, ly);
+            let (x1, y1) = (x + lx, y + ly);
             let mg = dx.abs().max(dy.abs()).max(1.0) * 0.5;
             let m = Map::fit(
                 rect,
@@ -1318,13 +1319,24 @@ fn schematic(
                     &helix_label(hole_dia, finish, inch),
                 );
             }
-            // label outside the first hole (drawn at its real size in HELIX)
-            cross(&p, m.p(x, y), "");
+            // box of the hole centers, dashed, and its reference point like RECT (#71)
+            let (b0, b1) = (m.p(x.min(x1), y.min(y1)), m.p(x.max(x1), y.max(y1)));
+            let (bl, br) = (pos2(b0.x, b1.y), pos2(b1.x, b0.y));
+            p.add(egui::Shape::dashed_line(
+                &[b0, br, b1, bl, b0],
+                Stroke::new(1.0_f32, DIMC),
+                6.0,
+                4.0,
+            ));
+            let (fx, fy) = anchor.frac();
+            let rp = m.p(x + fx * lx, y + fy * ly);
+            cross(&p, rp, "");
+            // label outside the hole there (drawn at its real size in HELIX)
             label(
                 &p,
-                m.p(x, y) + vec2(-(hr + 4.0), hr + 2.0),
+                rp + vec2(-(hr + 4.0), hr + 2.0),
                 Align2::RIGHT_TOP,
-                &t!("1er trou X{} Y{}", "1st hole X{} Y{}", n(x), n(y)),
+                &format!("X{} Y{}", n(rx), n(ry)),
             );
         }
         Template::BoltCircle {
@@ -1884,9 +1896,10 @@ impl App {
                         ui.label(RichText::new(t!("= Ø de l'outil ({} {})", "= tool Ø ({} {})", vnum(c.tool_dia, inch), ulabel(inch))).color(DIM));
                         ui.end_row();
                     }
-                    Template::DrillGrid { x, y, nx, ny, dx, dy, mode, hole_dia, finish } => {
-                        row_len(ui, tr("X du 1er trou"), x, inch);
-                        row_len(ui, tr("Y du 1er trou"), y, inch);
+                    Template::DrillGrid { anchor, x, y, nx, ny, dx, dy, mode, hole_dia, finish } => {
+                        row_anchor(ui, anchor);
+                        row_len(ui, "X", x, inch);
+                        row_len(ui, "Y", y, inch);
                         row_count(ui, tr("Trous en X"), nx, 200.0);
                         row_count(ui, tr("Trous en Y"), ny, 200.0);
                         row_len(ui, "Pas en X", dx, inch);
@@ -1894,6 +1907,7 @@ impl App {
                         row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
                         if *mode == Drill::Helix {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+                            row_pos(ui, tr("Profondeur par tour"), &mut c.hole_pitch, inch);
                             row_finish(ui, finish, inch);
                         }
                     }
@@ -1928,6 +1942,7 @@ impl App {
                         row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
                         if *mode == Drill::Helix {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+                            row_pos(ui, tr("Profondeur par tour"), &mut c.hole_pitch, inch);
                             row_finish(ui, finish, inch);
                         }
                     }
@@ -2172,6 +2187,7 @@ impl App {
 
         // --- Generation (cached as long as nothing changes)
         self.vps_c.z_top = self.vps_z_top();
+        self.vps_c.helix_warn = self.settings.vps_helix_warn;
         let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
         let mut key = format!(
             "{:?}|{:?}|{}",

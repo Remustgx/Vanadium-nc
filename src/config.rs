@@ -80,6 +80,8 @@ pub struct Settings {
     pub warmup_on: bool,
     pub warmup_after_h: f64,
     pub warmup_step_min: f64,
+    /// VPS: warn when a HELIX hole helix is steeper than 3° (#70).
+    pub vps_helix_warn: bool,
     pub probe: ProbeParams,
     /// Machine folder: LIST PROG programs.
     pub prog_dir: String,
@@ -143,6 +145,7 @@ impl Default for Settings {
             warmup_on: true,
             warmup_after_h: 4.0,
             warmup_step_min: 2.0,
+            vps_helix_warn: true,
             probe: ProbeParams::default(),
             prog_dir: default_prog_dir(),
             data_dir: String::new(),
@@ -261,8 +264,8 @@ impl Settings {
             self.px_per_mm
         );
         s += &format!(
-            "serial={}\nseen_version={}\n",
-            self.serial, self.seen_version
+            "serial={}\nseen_version={}\nvps_helix_warn={}\n",
+            self.serial, self.seen_version, self.vps_helix_warn
         );
         s += &self.keys.to_text();
         s
@@ -329,6 +332,10 @@ impl Settings {
                 .filter(|h| *h > 0.0)
                 .unwrap_or(d.warmup_after_h),
             warmup_step_min: f("warmup_step_min", d.warmup_step_min).max(0.05),
+            vps_helix_warn: m
+                .get("vps_helix_warn")
+                .map(|v| *v != "false")
+                .unwrap_or(true),
             english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
             nav_right: m.get("nav_right").map(|v| *v == "true").unwrap_or(false),
@@ -592,6 +599,7 @@ mod tests {
         s.serial = 42;
         s.seen_version = "0.1.8".into();
         s.warmup_on = false;
+        s.vps_helix_warn = false;
         s.keys.set(
             crate::keys::Action::CycleStart,
             0,
@@ -613,6 +621,13 @@ mod tests {
         );
         assert!(Settings::from_text("warmup_after_h=6\n").warmup_on);
         assert!(Settings::from_text("").warmup_on, "on by default");
+    }
+
+    /// #70: the VPS helix slope warning is on in an older file without the field.
+    #[test]
+    fn ancien_avertissement_helice() {
+        assert!(Settings::from_text("warmup_on=true\n").vps_helix_warn);
+        assert!(!Settings::from_text("vps_helix_warn=false\n").vps_helix_warn);
     }
 
     #[test]
