@@ -515,7 +515,7 @@ pub(super) fn body(
     d: Option<&Imported>,
 ) -> Result<(), String> {
     let Template::Import {
-        overlap,
+        stepover,
         tab_w,
         tab_h,
         tab_shape,
@@ -570,11 +570,11 @@ pub(super) fn body(
     if has(Role::OnLine) {
         pos(on_line_depth, tr("la profondeur ON LINE"))?;
     }
-    // under 50 % a ring that ends on one side only (around an island, in a lobe) can
+    // over 50 % a ring that ends on one side only (around an island, in a lobe) can
     // leave a thin wall standing; at 50 % the step is at most the tool radius and every
     // point of the pocket is within reach of a ring
-    if has(Role::Pocket) && overlap < 50.0 {
-        return Err(t!("POCKET : le recouvrement doit être d'au moins 50 % (sinon une fine paroi peut rester debout)", "POCKET: the overlap must be at least 50 % (otherwise a thin wall can be left standing)"));
+    if has(Role::Pocket) && stepover > 50.0 {
+        return Err(t!("POCKET : le pas latéral doit être d'au plus 50 % du diamètre de l'outil (sinon une fine paroi peut rester debout)", "POCKET: the stepover must be at most 50 % of the tool diameter (otherwise a thin wall can be left standing)"));
     }
     // a closed contour that crosses itself has no inside: its offset comes back open
     // and each pass would join its end to its start at depth, across the part
@@ -592,7 +592,7 @@ pub(super) fn body(
         }
     }
     let step = if has(Role::Pocket) {
-        step_from_overlap(c.tool_dia, overlap)?
+        step_from_stepover(c.tool_dia, stepover)?
     } else {
         0.0
     };
