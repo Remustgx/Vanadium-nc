@@ -577,6 +577,7 @@ const TABLE: &[(&str, &str)] = &[
     ("restant", "remaining"),
     ("rotation de repère (G68/G69) non supportée par GRBL", "coordinate rotation (G68/G69) not supported by GRBL"),
     ("sans contact", "no contact"),
+    ("programme MDI : départ ligne 1", "MDI program: starts at line 1"),
     ("toucher une ligne = départ (ligne N)", "tap a line = start (line N)"),
     ("variables et expressions (#, [ ]) non supportées par GRBL", "variables and expressions (#, [ ]) not supported by GRBL"),
     ("zigzag : les passes alternent avalant et opposition", "zigzag: passes alternate climb and conventional"),

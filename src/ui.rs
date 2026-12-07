@@ -7505,6 +7505,9 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(head(if run {
                             tr("bloc en cours d'exécution")
+                        } else if self.mdi_view {
+                            // MDI always starts at its first line
+                            tr("programme MDI : départ ligne 1")
                         } else {
                             tr("toucher une ligne = départ (ligne N)")
                         }));
