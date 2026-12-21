@@ -356,10 +356,18 @@ fn repo_slug() -> &'static str {
 /// Error of a send when GitHub CLI is not installed: the interface opens the browser form instead.
 pub const GH_MISSING: &str = "gh absent";
 
+/// Windows: a console tool (gh, curl) runs without opening a console window (#73).
+pub(crate) fn hidden(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(c, 0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
 /// Runs `gh` with `args`, `input` on stdin. Returns stdout, or the first error line.
 fn gh(args: &[&str], input: Option<&str>) -> Result<String, String> {
     let mut c = Command::new("gh");
-    c.args(args)
+    hidden(&mut c)
+        .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
         .stdin(if input.is_some() {
