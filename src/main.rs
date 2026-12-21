@@ -1,4 +1,6 @@
 //! VANADIUM NC — industrial-style milling machine control for GRBL 1.1 and grblHAL.
+// Windows release: no console window next to the interface (#73).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[macro_use]
 mod i18n;

@@ -240,7 +240,7 @@ fn slug() -> &'static str {
 }
 
 fn run(prog: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(prog)
+    let out = crate::report::hidden(&mut Command::new(prog))
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
@@ -276,7 +276,7 @@ fn download(
     total: Option<u64>,
     tx: &std::sync::mpsc::Sender<Progress>,
 ) -> Result<(), String> {
-    let mut child = Command::new(prog)
+    let mut child = crate::report::hidden(&mut Command::new(prog))
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
