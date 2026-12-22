@@ -24,4 +24,4 @@ Tape le numéro dans **Ligne N**, puis **RESTART…** : la fenêtre montre le pr
 - **FEED HOLD** : arrêt net. Une fois arrêté, un jog est permis ; CYCLE START revient au point d'arrêt (Z d'abord) et reprend.
 - **DRY RUN** : passe à vide, Z décalé vers le haut.
 
-Voir aussi : [EDIT](ecran-edit.md), [alarmes](alarmes.md).
+Voir aussi : [Sécurité](securite.md), [EDIT](ecran-edit.md), [alarmes](alarmes.md).

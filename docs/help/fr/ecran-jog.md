@@ -24,4 +24,4 @@ Déplacer la machine à la main.
 
 Une fois la machine arrêtée, le jog est permis : VANADIUM retient le point d'arrêt. CYCLE START revient au point et reprend.
 
-Voir aussi : [OFFSET](ecran-offset.md), [alarmes](alarmes.md).
+Voir aussi : [Sécurité](securite.md), [Commandes $](commandes.md), [OFFSET](ecran-offset.md), [alarmes](alarmes.md).

@@ -55,7 +55,7 @@ Axe double (deux moteurs) : un des deux interrupteurs n'a pas répondu.
 |---|---|---|
 | error:1 | Mot sans lettre | Corriger la ligne dans EDIT |
 | error:2 | Nombre manquant ou invalide | Ex. « X » seul, « X1.2.3 » |
-| error:3 | Commande $ inconnue | Voir MDI › COMMANDES GRBL |
+| error:3 | Commande $ inconnue | Voir [Commandes $](commandes.md) |
 | error:8 | Commande $ pendant un mouvement | Attendre l'arrêt (Idle) |
 | error:9 | G-code bloqué en alarme | RESET puis $H (ou $X) |
 | error:15 | Jog hors course | Jogger moins loin |
@@ -64,4 +64,4 @@ Axe double (deux moteurs) : un des deux interrupteurs n'a pas répondu.
 | error:24 | Deux codes de mouvement dans le même bloc | Séparer en deux lignes |
 | error:33 | Arc impossible | Point d'arrivée hors du cercle : voir [G2 / G3](g02.md) |
 
-Voir aussi : [JOG](ecran-jog.md).
+Voir aussi : [Sécurité](securite.md), [JOG](ecran-jog.md).
