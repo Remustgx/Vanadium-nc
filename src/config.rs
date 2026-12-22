@@ -37,8 +37,62 @@ impl Default for ProbeParams {
     }
 }
 
+/// Kind of machine (#40): it chooses the interface.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MachineType {
+    #[default]
+    Mill,
+    Plasma,
+    /// Later (#16): not offered yet, treated like the mill.
+    Lathe,
+}
+
+impl MachineType {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Mill => "mill",
+            Self::Plasma => "plasma",
+            Self::Lathe => "lathe",
+        }
+    }
+
+    fn from_id(s: &str) -> Option<Self> {
+        [Self::Mill, Self::Plasma, Self::Lathe]
+            .into_iter()
+            .find(|m| m.id() == s)
+    }
+}
+
+/// Plasma cut settings (#40), in mm, mm/min and s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutParams {
+    /// Width of the cut.
+    pub kerf: f64,
+    pub feed: f64,
+    /// Torch height above the sheet and wait while piercing.
+    pub pierce_h: f64,
+    pub pierce_s: f64,
+    /// Torch height above the sheet while cutting.
+    pub cut_h: f64,
+}
+
+impl Default for CutParams {
+    fn default() -> Self {
+        Self {
+            kerf: 1.5,
+            feed: 2500.0,
+            pierce_h: 3.8,
+            pierce_s: 0.5,
+            cut_h: 1.5,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// None: never answered (asked at the connection), the interface is the mill's.
+    pub machine: Option<MachineType>,
+    pub cut: CutParams,
     pub inch: bool,
     pub jog_feed: f64,
     /// GO TO (JOG page): stop this far (mm) inside the machine travel.
@@ -117,6 +171,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            machine: None,
+            cut: CutParams::default(),
             inch: false,
             jog_feed: 1000.0,
             goto_margin: 2.0,
@@ -227,6 +283,10 @@ fn p3(s: &str) -> Option<[f64; 3]> {
 }
 
 impl Settings {
+    pub fn plasma(&self) -> bool {
+        self.machine == Some(MachineType::Plasma)
+    }
+
     pub fn to_text(&self) -> String {
         let p = &self.probe;
         let z_ref = self.z_ref.map(|v| v.to_string()).unwrap_or_default();
@@ -267,6 +327,16 @@ impl Settings {
             "serial={}\nseen_version={}\nvps_helix_warn={}\n",
             self.serial, self.seen_version, self.vps_helix_warn
         );
+        let c = &self.cut;
+        s += &format!(
+            "machine_type={}\ncut_kerf={}\ncut_feed={}\ncut_pierce_h={}\ncut_pierce_s={}\ncut_h={}\n",
+            self.machine.map_or("", MachineType::id),
+            c.kerf,
+            c.feed,
+            c.pierce_h,
+            c.pierce_s,
+            c.cut_h
+        );
         s += &self.keys.to_text();
         s
     }
@@ -281,7 +351,17 @@ impl Settings {
         let f = |k: &str, def: f64| m.get(k).and_then(|v| v.parse().ok()).unwrap_or(def);
         let v3 = |k: &str, def: [f64; 3]| m.get(k).and_then(|v| p3(v)).unwrap_or(def);
         let dp = ProbeParams::default();
+        // a cut value of 0 or less is refused by the generator: back to the default
+        let cut = |k: &str, def: f64| Some(f(k, def)).filter(|v| *v > 0.0).unwrap_or(def);
         Self {
+            machine: m.get("machine_type").and_then(|v| MachineType::from_id(v)),
+            cut: CutParams {
+                kerf: cut("cut_kerf", d.cut.kerf),
+                feed: cut("cut_feed", d.cut.feed),
+                pierce_h: cut("cut_pierce_h", d.cut.pierce_h),
+                pierce_s: f("cut_pierce_s", d.cut.pierce_s).max(0.0),
+                cut_h: cut("cut_h", d.cut.cut_h),
+            },
             inch: m.get("inch").map(|v| *v == "true").unwrap_or(d.inch),
             jog_feed: f("jog_feed", d.jog_feed),
             goto_margin: f("goto_margin", d.goto_margin),
@@ -600,6 +680,9 @@ mod tests {
         s.seen_version = "0.1.8".into();
         s.warmup_on = false;
         s.vps_helix_warn = false;
+        s.machine = Some(MachineType::Plasma);
+        s.cut.kerf = 1.2;
+        s.cut.pierce_s = 0.0;
         s.keys.set(
             crate::keys::Action::CycleStart,
             0,
@@ -628,6 +711,21 @@ mod tests {
     fn ancien_avertissement_helice() {
         assert!(Settings::from_text("warmup_on=true\n").vps_helix_warn);
         assert!(!Settings::from_text("vps_helix_warn=false\n").vps_helix_warn);
+    }
+
+    /// #40: an older file (or an unknown value) has no type: mill interface, question asked.
+    #[test]
+    fn ancien_fichier_fraiseuse() {
+        for t in ["inch=false\n", "machine_type=\n", "machine_type=robot\n"] {
+            let s = Settings::from_text(t);
+            assert_eq!(s.machine, None, "{t}");
+            assert_eq!(s.machine.unwrap_or_default(), MachineType::Mill);
+            assert!(!s.plasma());
+        }
+        let s = Settings::from_text("machine_type=lathe\ncut_kerf=0\n");
+        assert_eq!(s.machine, Some(MachineType::Lathe));
+        assert!(!s.plasma(), "lathe: mill interface for now (#16)");
+        assert_eq!(s.cut, CutParams::default());
     }
 
     #[test]

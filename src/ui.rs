@@ -912,6 +912,31 @@ struct Gfx {
     pan: Vec2,
     /// Framed on the toolpath (PART) instead of the whole machine travel (default).
     part: bool,
+    /// 2D top view only (plasma, #40): dragging moves instead of turning.
+    flat: bool,
+}
+
+impl Gfx {
+    /// Called every frame; leaving the plasma type gives the ISO view back.
+    fn lock_top(&mut self, on: bool) {
+        if on {
+            (self.yaw, self.pitch) = (0.0, std::f32::consts::FRAC_PI_2);
+        } else if self.flat {
+            (self.yaw, self.pitch) = ((-35f32).to_radians(), 35f32.to_radians());
+        }
+        self.flat = on;
+    }
+
+    /// One finger / left click: turns the view (or moves it when flat).
+    fn drag(&mut self, d: Vec2) {
+        if self.flat {
+            self.pan += d;
+        } else {
+            self.yaw += d.x * 0.01;
+            self.pitch = (self.pitch + d.y * 0.01)
+                .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+        }
+    }
 }
 
 /// The 8 corners of a box.
@@ -1764,6 +1789,8 @@ enum Dlg {
     Port,
     Update,
     WhatsNew,
+    /// FRAISEUSE / PLASMA / TOUR, at the first connection (#40)
+    Machine,
 }
 
 struct Confirm {
@@ -2053,6 +2080,8 @@ pub struct App {
     /// Machine warm-up running: start and the total of its dwells (s); skipped this session.
     warmup: Option<(Instant, f64)>,
     warmup_skipped: bool,
+    /// LATER on the machine type question (#40).
+    machine_later: bool,
 
     prog: Option<Prog>,
     edit: Editor,
@@ -2327,6 +2356,7 @@ impl App {
             maint_hidden: false,
             warmup: None,
             warmup_skipped: false,
+            machine_later: false,
             prog: None,
             edit: Editor::new(),
             lp: listprog::ListProg::new(),
@@ -2365,6 +2395,7 @@ impl App {
                 zoom: 1.0,
                 pan: Vec2::ZERO,
                 part: true,
+                flat: false,
             },
             vps_drawing: None,
             vps_drawing_rev: 0,
@@ -2388,6 +2419,7 @@ impl App {
                 zoom: 1.0,
                 pan: Vec2::ZERO,
                 part: false,
+                flat: false,
             },
             mem_gfx: Gfx {
                 yaw: (-35f32).to_radians(),
@@ -2395,6 +2427,7 @@ impl App {
                 zoom: 1.0,
                 pan: Vec2::ZERO,
                 part: false,
+                flat: false,
             },
             mdi_gfx: Gfx {
                 yaw: 0.0,
@@ -2402,6 +2435,7 @@ impl App {
                 zoom: 1.0,
                 pan: Vec2::ZERO,
                 part: false,
+                flat: false,
             },
             mem_view: MemView::Program,
             mdi_graphics: false,
@@ -3419,6 +3453,7 @@ impl App {
         let h = self.settings.warmup_after_h;
         let idle = (crate::shop::unix_now() - self.shop.last_spindle) as f64;
         self.settings.warmup_on
+            && !self.settings.plasma()
             && h > 0.0
             && !self.warmup_skipped
             && self.settings.spindle_max > 0.0
@@ -4105,9 +4140,12 @@ impl App {
         } else if self.upd.failed.is_some() {
             Some((Dlg::Update, String::new()))
         } else {
-            self.whats_new
-                .is_some()
-                .then(|| (Dlg::WhatsNew, String::new()))
+            let d = if self.whats_new.is_some() {
+                Some(Dlg::WhatsNew)
+            } else {
+                self.ask_machine().then_some(Dlg::Machine)
+            };
+            d.map(|d| (d, String::new()))
         }
     }
 
@@ -4123,7 +4161,8 @@ impl App {
             return; // the numeric keypad has its own Enter / Escape
         }
         // an info window (OK only) left open must not steal the keys of a field in use
-        if matches!(top.0, Dlg::Update | Dlg::WhatsNew) && ctx.wants_keyboard_input() {
+        if matches!(top.0, Dlg::Update | Dlg::WhatsNew | Dlg::Machine) && ctx.wants_keyboard_input()
+        {
             return;
         }
         // the other dialogs have no text field: a field focused behind them lets go
@@ -5356,6 +5395,17 @@ impl App {
             Some(r) => self.routine_total = self.routine_total.max(r.steps.len()),
             None => self.routine_total = 0,
         }
+        let plasma = self.settings.plasma();
+        for g in [
+            &mut self.gfx,
+            &mut self.mem_gfx,
+            &mut self.mdi_gfx,
+            &mut self.vps_gfx,
+            &mut self.lp.gfx,
+            &mut self.help.gfx,
+        ] {
+            g.lock_top(plasma);
+        }
         let mut a = Acts::default();
         self.dialog_keys(ctx);
         if !self.splash_done {
@@ -5912,6 +5962,7 @@ impl App {
         let c = self.connected();
         let free = self.can_move();
         let ov = self.st.ov;
+        let plasma = self.settings.plasma();
         let frame = egui::Frame::none()
             .fill(tc::PANEL)
             .inner_margin(egui::Margin::symmetric(10.0, 10.0));
@@ -5953,7 +6004,9 @@ impl App {
                 }
                 vsep(ui, bh);
                 Self::ov_group(ui, a, tr("AVANCE"), ov[0], [rt::FEED_MINUS_10, rt::FEED_100, rt::FEED_PLUS_10], c);
-                Self::ov_group(ui, a, tr("BROCHE"), ov[2], [rt::SPINDLE_MINUS_10, rt::SPINDLE_100, rt::SPINDLE_PLUS_10], c);
+                if !plasma {
+                    Self::ov_group(ui, a, tr("BROCHE"), ov[2], [rt::SPINDLE_MINUS_10, rt::SPINDLE_100, rt::SPINDLE_PLUS_10], c);
+                }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     // RAPIDS 5 %: done by the software (GRBL stops at 25 %)
@@ -5988,6 +6041,17 @@ impl App {
                     });
                 });
                 vsep(ui, bh);
+                if plasma {
+                    // S at the maximum: with M3 S0, GRBL keeps the output off
+                    let on = if self.torch_on() { AMBER } else { CARD_HI };
+                    if tc::big(ui, &t!("TORCHE\nON", "TORCH\nON"), vec2(130.0, bh), on, free).on_hover_text(t!("M3 : allume l'arc tout de suite", "M3: lights the arc at once")).clicked() {
+                        a.cmds.push(Cmd::Line(format!("M3S{:.0}", self.settings.spindle_max.max(1.0))));
+                    }
+                    if tc::big(ui, &t!("TORCHE\nOFF", "TORCH\nOFF"), vec2(130.0, bh), CARD_HI, free).on_hover_text("M5").clicked() {
+                        a.cmds.push(Cmd::Line("M5".into()));
+                    }
+                    return;
+                }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
@@ -6342,7 +6406,7 @@ impl App {
                     if tc::btn(ui, "UNLOCK\n$X", vec2(w, 52.0), CARD_HI, c && !run).on_hover_text(tr("Déverrouiller l'alarme")).clicked() {
                         a.cmds.push(Cmd::Line("$X".into()));
                     }
-                    if tc::btn(ui, "NEXT\nTOOL", vec2(w, 52.0), CARD_HI, free).on_hover_text(tr("Charger l'outil suivant de la table")).clicked() {
+                    if !self.settings.plasma() && tc::btn(ui, "NEXT\nTOOL", vec2(w, 52.0), CARD_HI, free).on_hover_text(tr("Charger l'outil suivant de la table")).clicked() {
                         a.ui.push(UiAct::NextTool);
                     }
                 });
@@ -7060,10 +7124,19 @@ impl App {
                     ui.label(RichText::new(sub).color(Color32::WHITE));
                     ui.horizontal(|ui| {
                         let ok = self.st.state == "Idle";
-                        if tc::btn(ui, "SPINDLE STOP (M5)", vec2(190.0, 44.0), dark, ok).clicked() {
+                        let plasma = self.settings.plasma();
+                        let stop = if plasma {
+                            "TORCH OFF (M5)"
+                        } else {
+                            "SPINDLE STOP (M5)"
+                        };
+                        if tc::btn(ui, stop, vec2(190.0, 44.0), dark, ok).clicked() {
                             a.cmds.push(Cmd::Line("M5".into()));
                         }
-                        if tc::btn(ui, "COOLANT OFF (M9)", vec2(190.0, 44.0), dark, ok).clicked() {
+                        if !plasma
+                            && tc::btn(ui, "COOLANT OFF (M9)", vec2(190.0, 44.0), dark, ok)
+                                .clicked()
+                        {
                             a.cmds.push(Cmd::Line("M9".into()));
                         }
                     });
@@ -7610,6 +7683,9 @@ impl App {
             ("SIDE", -90.0, 0.0),
             ("ISO", -35.0, 35.0),
         ] {
+            if g.flat {
+                break;
+            }
             if tc::btn(ui, name, size, CARD_HI, true).clicked() {
                 g.yaw = yaw.to_radians();
                 g.pitch = pitch.to_radians();
@@ -7976,37 +8052,51 @@ impl App {
             .map(|t| t.elapsed().as_secs_f64())
             .unwrap_or(0.0);
 
+        let plasma = self.settings.plasma();
+        let (torch, cut) = (self.torch_on(), self.settings.cut.clone());
         ui.columns(2, |c| {
             let prog_dir = match pdir {
                 3 => " M3",
                 4 => " M4",
                 _ => " M5",
             };
-            tile(
-                &mut c[0],
-                tr("BROCHE"),
-                &format!("{:.0}", self.st.spindle),
-                tr("tr/min"),
-                if self.st.spindle > 0.0 { TEXT } else { DIM },
-                Some((
-                    (self.st.spindle / smax) as f32,
-                    Color32::from_rgb(90, 215, 205),
-                )),
-                &[
-                    (
-                        t!(
-                            "S{:.0}{prog_dir} programmé",
-                            "S{:.0}{prog_dir} programmed",
-                            ps
+            if plasma {
+                tile(
+                    &mut c[0],
+                    &t!("TORCHE", "TORCH"),
+                    if torch { "ON" } else { "OFF" },
+                    "",
+                    if torch { AMBER } else { DIM },
+                    None,
+                    &[(t!("{} programmé", "{} programmed", prog_dir.trim()), TEXT)],
+                );
+            } else {
+                tile(
+                    &mut c[0],
+                    tr("BROCHE"),
+                    &format!("{:.0}", self.st.spindle),
+                    tr("tr/min"),
+                    if self.st.spindle > 0.0 { TEXT } else { DIM },
+                    Some((
+                        (self.st.spindle / smax) as f32,
+                        Color32::from_rgb(90, 215, 205),
+                    )),
+                    &[
+                        (
+                            t!(
+                                "S{:.0}{prog_dir} programmé",
+                                "S{:.0}{prog_dir} programmed",
+                                ps
+                            ),
+                            TEXT,
                         ),
-                        TEXT,
-                    ),
-                    (
-                        t!("{}  ·  corr. {} %", "{}  ·  ovr. {} %", dir.0, ov[2]),
-                        if ov[2] == 100 { dir.1 } else { tc::LAMP },
-                    ),
-                ],
-            );
+                        (
+                            t!("{}  ·  corr. {} %", "{}  ·  ovr. {} %", dir.0, ov[2]),
+                            if ov[2] == 100 { dir.1 } else { tc::LAMP },
+                        ),
+                    ],
+                );
+            }
             tile(
                 &mut c[1],
                 tr("AVANCE"),
@@ -8044,42 +8134,65 @@ impl App {
             );
         });
         ui.columns(2, |c| {
-            let (desc, dia, h) = tool.clone().unwrap_or((String::new(), 0.0, 0.0));
-            let mut lines = vec![(
-                if desc.is_empty() {
-                    tr("(pas de description)").to_string()
-                } else {
-                    desc
-                },
-                TEXT,
-            )];
-            lines.push((
-                format!("Ø {}   ·   H {}", fmt_len(dia, inch), fmt_len(h, inch)),
-                DIM,
-            ));
-            let nxt = match next {
-                Some(n) => t!("Suivant : T{n}", "Next: T{n}"),
-                None => tr("Suivant : —").into(),
-            };
-            lines.push((nxt, if next.is_some() { tc::LAMP } else { DIM }));
-            if ptool != 0 && ptool != cur_t && run {
+            if plasma {
+                tile(
+                    &mut c[0],
+                    &t!("SAIGNÉE", "KERF"),
+                    &fmt_len(cut.kerf, inch),
+                    ulabel(inch),
+                    Color32::from_rgb(225, 135, 255),
+                    None,
+                    &[
+                        (
+                            t!(
+                                "Perçage {} · {} s",
+                                "Pierce {} · {} s",
+                                fmt_len(cut.pierce_h, inch),
+                                cut.pierce_s
+                            ),
+                            TEXT,
+                        ),
+                        (t!("Coupe {}", "Cut {}", fmt_len(cut.cut_h, inch)), DIM),
+                    ],
+                );
+            } else {
+                let (desc, dia, h) = tool.clone().unwrap_or((String::new(), 0.0, 0.0));
+                let mut lines = vec![(
+                    if desc.is_empty() {
+                        tr("(pas de description)").to_string()
+                    } else {
+                        desc
+                    },
+                    TEXT,
+                )];
                 lines.push((
-                    t!(
-                        "⚠ Le programme attend T{ptool}",
-                        "⚠ The program expects T{ptool}"
-                    ),
-                    Color32::from_rgb(255, 120, 80),
+                    format!("Ø {}   ·   H {}", fmt_len(dia, inch), fmt_len(h, inch)),
+                    DIM,
                 ));
+                let nxt = match next {
+                    Some(n) => t!("Suivant : T{n}", "Next: T{n}"),
+                    None => tr("Suivant : —").into(),
+                };
+                lines.push((nxt, if next.is_some() { tc::LAMP } else { DIM }));
+                if ptool != 0 && ptool != cur_t && run {
+                    lines.push((
+                        t!(
+                            "⚠ Le programme attend T{ptool}",
+                            "⚠ The program expects T{ptool}"
+                        ),
+                        Color32::from_rgb(255, 120, 80),
+                    ));
+                }
+                tile(
+                    &mut c[0],
+                    tr("OUTIL"),
+                    &format!("T{cur_t}"),
+                    "",
+                    Color32::from_rgb(225, 135, 255),
+                    None,
+                    &lines,
+                );
             }
-            tile(
-                &mut c[0],
-                tr("OUTIL"),
-                &format!("T{cur_t}"),
-                "",
-                Color32::from_rgb(225, 135, 255),
-                None,
-                &lines,
-            );
             let tfrac = if total > 0.0 && run {
                 1.0 - (remain / total) as f32
             } else {
@@ -8160,10 +8273,7 @@ impl App {
             g.pan += m.translation_delta;
         } else {
             if resp.dragged_by(egui::PointerButton::Primary) {
-                let d = resp.drag_delta();
-                g.yaw += d.x * 0.01;
-                g.pitch = (g.pitch + d.y * 0.01)
-                    .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+                g.drag(resp.drag_delta());
             }
             if resp.dragged_by(egui::PointerButton::Secondary)
                 || resp.dragged_by(egui::PointerButton::Middle)
@@ -8306,7 +8416,7 @@ impl App {
             .max(1.0)
             * 0.12;
         let o = to_s([0.0; 3]);
-        for k in 0..3 {
+        for k in 0..if g.flat { 2 } else { 3 } {
             let mut e = [0.0f32; 3];
             e[k] = len;
             let pe = to_s(e);
@@ -8376,7 +8486,11 @@ impl App {
             painter.text(
                 rect.right_bottom() + vec2(-12.0, -8.0),
                 Align2::RIGHT_BOTTOM,
-                tr("glisser : tourner · 2 doigts : zoom · double-toucher : recadrer"),
+                if g.flat {
+                    tr("glisser : déplacer · 2 doigts : zoom · double-toucher : recadrer")
+                } else {
+                    tr("glisser : tourner · 2 doigts : zoom · double-toucher : recadrer")
+                },
                 FontId::proportional(11.5),
                 DIM,
             );
@@ -8456,9 +8570,11 @@ impl App {
             tc::dot(ui, theme::ETAT_ALARME);
             ui.colored_label(theme::ETAT_ALARME, tr("outil"));
             ui.label(
-                RichText::new(tr(
-                    "· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer",
-                ))
+                RichText::new(if self.gfx.flat {
+                    tr("glisser : déplacer · 2 doigts : zoom · double-toucher : recadrer")
+                } else {
+                    tr("· glisser : tourner · 2 doigts : zoom · double-toucher : recadrer")
+                })
                 .color(DIM),
             );
         });
@@ -8631,7 +8747,12 @@ impl App {
                 (false, true) => tr("Brouillard"),
                 _ => tr("Arrêt"),
             };
-            tc::card(ui, tr("OUTIL, BROCHE, ARROSAGE"), |ui| {
+            let title = if self.settings.plasma() {
+                t!("TORCHE", "TORCH")
+            } else {
+                tr("OUTIL, BROCHE, ARROSAGE").to_string()
+            };
+            tc::card(ui, &title, |ui| {
                 ui.set_min_width(ui.available_width());
                 egui::Grid::new("tool")
                     .striped(true)
@@ -8651,12 +8772,18 @@ impl App {
                         ui.label(tr("TLO appliqué par GRBL"));
                         ui.monospace(fmt_len(self.tlo, inch));
                         ui.end_row();
-                        ui.label(tr("Broche"));
-                        ui.monospace(format!("{spin}  {:.0} tr/min", self.st.spindle));
-                        ui.end_row();
-                        ui.label(tr("Arrosage"));
-                        ui.monospace(cool);
-                        ui.end_row();
+                        if self.settings.plasma() {
+                            ui.label(t!("Torche", "Torch"));
+                            ui.monospace(if self.torch_on() { "ON" } else { "OFF" });
+                            ui.end_row();
+                        } else {
+                            ui.label(tr("Broche"));
+                            ui.monospace(format!("{spin}  {:.0} tr/min", self.st.spindle));
+                            ui.end_row();
+                            ui.label(tr("Arrosage"));
+                            ui.monospace(cool);
+                            ui.end_row();
+                        }
                         ui.label(tr("Entrées actives (Pn)"));
                         ui.monospace(if self.st.pins.is_empty() {
                             tr("aucune").to_string()
@@ -8869,7 +8996,59 @@ impl App {
         });
     }
 
+    /// TOOL page of a plasma machine (#40): one set of cut settings.
+    fn screen_cut(&mut self, ui: &mut egui::Ui) {
+        let inch = self.settings.inch;
+        let c = &mut self.settings.cut;
+        tc::section(ui, &t!("TOOL : RÉGLAGES DE COUPE", "TOOL: CUT SETTINGS"));
+        ui.label(
+            RichText::new(t!(
+                "Utilisés par les contours VPS. Valeurs de départ à remplacer par celles de la table du poste plasma (épaisseur, courant, buse).",
+                "Used by the VPS contours. Starting values, to replace with those of the plasma unit's cut chart (thickness, current, nozzle)."
+            ))
+            .color(DIM),
+        );
+        ui.add_space(8.0);
+        egui::Grid::new("cut")
+            .striped(true)
+            .num_columns(2)
+            .spacing([16.0, 10.0])
+            .show(ui, |ui| {
+                let l = t!("Saignée (largeur de coupe)", "Kerf (width of the cut)");
+                ui.label(&l);
+                len_edit(ui, &l, &mut c.kerf, inch);
+                ui.end_row();
+                let l = t!("Vitesse de coupe", "Cutting feed");
+                ui.label(&l);
+                feed_edit(ui, &l, &mut c.feed, inch);
+                ui.end_row();
+                let l = t!("Hauteur de perçage", "Pierce height");
+                ui.label(&l);
+                len_edit(ui, &l, &mut c.pierce_h, inch);
+                ui.end_row();
+                let l = t!("Temps de perçage", "Pierce delay");
+                ui.label(&l);
+                tc::num_field(
+                    ui,
+                    &mut c.pierce_s,
+                    &NumSpec::new(&l, 2)
+                        .suffix("s")
+                        .range(0.0, 60.0)
+                        .width(120.0),
+                );
+                ui.end_row();
+                let l = t!("Hauteur de coupe", "Cut height");
+                ui.label(&l);
+                len_edit(ui, &l, &mut c.cut_h, inch);
+                ui.end_row();
+            });
+    }
+
     fn screen_tools(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        if self.settings.plasma() {
+            self.screen_cut(ui);
+            return;
+        }
         let inch = self.settings.inch;
         let free = self.can_move();
         let c = self.connected();
@@ -9508,9 +9687,14 @@ impl App {
     }
 
     fn screen_vps(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        // plasma: no probe, toolpaths only
+        let plasma = self.settings.plasma();
         ui.horizontal(|ui| {
             ui.label(RichText::new("VPS").size(22.0).strong().color(ACCENT));
             ui.label(RichText::new("Visual Programming System").color(DIM));
+            if plasma {
+                return;
+            }
             ui.add_space(16.0);
             tc::choice(
                 ui,
@@ -9529,8 +9713,8 @@ impl App {
         });
         ui.separator();
         match self.vps_tab {
-            VpsTab::Probe => self.screen_probe(ui, a),
-            VpsTab::Paths => self.screen_vps_paths(ui, a),
+            VpsTab::Probe if !plasma => self.screen_probe(ui, a),
+            _ => self.screen_vps_paths(ui, a),
         }
     }
 
@@ -10251,7 +10435,11 @@ impl App {
             });
             ui.label(RichText::new(tr("Réglages de ce programme, enregistrés sur l'ordinateur (~/.config/grbl-sender/). Les réglages de la carte GRBL sont dans PARAMÈTRES.")).color(DIM));
             let s = &mut self.settings;
+            let plasma = s.plasma();
             egui::Grid::new("set").striped(true).num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                ui.label(t!("Type de machine", "Machine type"));
+                Self::machine_buttons(ui, &mut s.machine, vec2(120.0, 40.0));
+                ui.end_row();
                 ui.label(tr("Langue des descriptions (les boutons restent en anglais)"));
                 ui.horizontal(|ui| {
                     tc::choice(ui, &mut s.english, true, "ENGLISH", vec2(110.0, 40.0));
@@ -10381,6 +10569,7 @@ impl App {
                 ui.add_enabled(native, egui::Checkbox::new(&mut s.m6_native, t!("M6 natif (sinon VANADIUM fait le changement)", "Native M6 (otherwise VANADIUM does the change)")))
                     .on_disabled_hover_text(t!("Ce contrôleur n'annonce pas de changement d'outil (TC)", "This controller does not report a tool change (TC)"));
                 ui.end_row();
+                if !plasma {
                 ui.label(t!("Proposer le réchauffement machine (macro WARM-UP)", "Offer the machine warm-up (WARM-UP macro)"));
                 ui.horizontal(|ui| {
                     tc::choice(ui, &mut s.warmup_on, true, "ON", vec2(90.0, 40.0));
@@ -10393,6 +10582,7 @@ impl App {
                 ui.label(t!("Réchauffement : durée par palier ({{STEP_S}})", "Warm-up: time per step ({{STEP_S}})"));
                 tc::num_field(ui, &mut s.warmup_step_min, &NumSpec::new(&t!("Durée par palier (min)", "Time per step (min)"), 1).range(0.1, 60.0).suffix("min"));
                 ui.end_row();
+                }
                 ui.label(t!("Retour de pause : dégagement Z", "Pause return: Z clearance"));
                 len_edit(ui, &t!("Dégagement Z du retour de pause", "Pause return Z clearance"), &mut s.pause_clear, inch);
                 ui.end_row();
@@ -11234,8 +11424,10 @@ impl App {
     /// PROBE END are editable; probing cycles are shown exactly as they will be sent.
     fn screen_macros(&mut self, ui: &mut egui::Ui) {
         let run = self.streaming || self.routine.is_some();
+        let plasma = self.settings.plasma();
         let mut list: Vec<(MacroSel, String)> = EDIT_MACROS
             .iter()
+            .filter(|m| !(plasma && m.0 == "warmup"))
             .map(|(id, n, _)| (MacroSel::Edit(id), n.to_string()))
             .collect();
         list.extend([
@@ -12203,6 +12395,73 @@ impl App {
         }
     }
 
+    /// #40: the type of machine was never chosen: asked once connected (LATER: mill
+    /// interface, asked again at the next start).
+    fn ask_machine(&self) -> bool {
+        self.settings.machine.is_none()
+            && !self.machine_later
+            && self.connected()
+            && self.grbl_ready
+            && !self.streaming
+            && self.routine.is_none()
+    }
+
+    /// Buttons of the machine type (question and SETTING).
+    fn machine_buttons(ui: &mut egui::Ui, cur: &mut Option<config::MachineType>, size: Vec2) {
+        use config::MachineType::{Mill, Plasma};
+        ui.horizontal(|ui| {
+            tc::choice(ui, cur, Some(Mill), &t!("FRAISEUSE", "MILL"), size);
+            tc::choice(ui, cur, Some(Plasma), "PLASMA", size);
+            tc::btn(ui, &t!("TOUR", "LATHE"), size, CARD_HI, false)
+                .on_disabled_hover_text(t!("Tour : plus tard (#16)", "Lathe: later (#16)"));
+        });
+    }
+
+    fn machine_window(&mut self, ctx: &egui::Context) {
+        if !matches!(self.top_dialog(), Some((Dlg::Machine, _))) {
+            return;
+        }
+        // Escape = LATER; Enter chooses nothing
+        let mut later = self.dlg_key(Dlg::Machine) == Some(false);
+        egui::Window::new(
+            RichText::new(t!("TYPE DE MACHINE", "MACHINE TYPE"))
+                .size(18.0)
+                .strong(),
+        )
+        .id(egui::Id::new("machine-type"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(
+                RichText::new(t!(
+                    "Quelle machine est branchée ?",
+                    "Which machine is connected?"
+                ))
+                .size(18.0)
+                .color(TEXT),
+            );
+            ui.label(
+                RichText::new(t!(
+                    "L'interface s'adapte. Rien n'est écrit dans la carte. Modifiable dans MACHINE › SETTING. Tour : plus tard.",
+                    "The interface adapts. Nothing is written to the board. Can be changed in MACHINE › SETTING. Lathe: later."
+                ))
+                .color(DIM),
+            );
+            ui.add_space(10.0);
+            Self::machine_buttons(ui, &mut self.settings.machine, vec2(165.0, 84.0));
+            ui.add_space(10.0);
+            later |= tc::btn(ui, &t!("PLUS TARD", "LATER"), vec2(150.0, 54.0), CARD_HI, true).clicked();
+        });
+        self.machine_later |= later;
+    }
+
+    /// Torch on in the last report (M3, or M4 of a program).
+    fn torch_on(&self) -> bool {
+        self.st.acc.contains(['S', 'C'])
+    }
+
     /// WHAT'S NEW window: release notes of this version, at its first start (#50).
     fn whats_new_window(&mut self, ctx: &egui::Context) {
         let Some(notes) = &self.whats_new else { return };
@@ -12522,6 +12781,8 @@ impl App {
             s.port = old.port.clone();
             s.baud = old.baud;
             s.last_dir = old.last_dir.clone();
+            // an export from before the machine types says nothing about it (#40)
+            s.machine = s.machine.or(old.machine);
             // the tool really in the spindle: an old one would skip the next M6 to it
             // (« already in the spindle ») and cut with the length of the other tool
             s.current_tool = old.current_tool;
@@ -12863,6 +13124,7 @@ impl App {
         self.update_window(ctx);
         self.port_access_window(ctx);
         self.whats_new_window(ctx);
+        self.machine_window(ctx);
         self.import_window(ctx, a);
         let mut close_browser = false;
         if let Some(b) = &mut self.browser {
@@ -13143,6 +13405,7 @@ mod tests {
             config::Settings {
                 english: false,
                 warmup_on: false,
+                machine: Some(config::MachineType::Mill),
                 ..Default::default()
             },
             vec![],
@@ -14994,6 +15257,94 @@ mod tests {
         app
     }
 
+    /// #40, on both simulators: the type is asked at the connection (Escape = LATER, no
+    /// RESET behind), then a plasma machine: no 3D, warm-up, DRY RUN or milling
+    /// template, and a VPS contour runs with the torch never on above the pierce height.
+    #[test]
+    fn plasma_simulateurs() {
+        for port in [SIM_PORT, SIM_HAL_PORT] {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            style_ctx(&ctx);
+            let mut app = test_app();
+            app.settings.machine = None;
+            assert!(!app.ask_machine(), "not connected");
+            app.port = port.to_string();
+            app.connect(&ctx);
+            assert!(
+                pump(&mut app, &ctx, 10, |a| a.grbl_ready
+                    && a.st.state != "Déconnecté"),
+                "{port}"
+            );
+            app.splash_done = true;
+            assert!(matches!(app.top_dialog(), Some((Dlg::Machine, _))));
+            let _ = ctx.run(crate::capture::input(1400.0, 900.0, 0.0), |c| app.frame(c));
+            key_frame(&mut app, &ctx, egui::Key::Escape);
+            assert!(app.machine_later && !app.ask_machine());
+            assert!(!app.reset_sent, "Escape must not reach RESET");
+            assert_eq!(app.settings.machine, None);
+
+            app.settings.machine = Some(config::MachineType::Plasma);
+            app.settings.warmup_on = true;
+            app.shop.last_spindle = 0;
+            assert!(!app.warmup_needed());
+            app.vps_kind = 6; // DRILL GRID left from the mill
+            app.settings.cut.feed = 6000.0;
+            for screen in MAIN_SCREENS.map(|s| s.0) {
+                app.screen = screen;
+                let _ = ctx.run(crate::capture::input(1400.0, 900.0, 0.2), |c| app.frame(c));
+            }
+            assert!(app.gfx.flat && app.gfx.yaw == 0.0);
+            assert!(app.vps_tpls[app.vps_kind].for_plasma());
+            // work zero in the middle of the travel, then the contour of the VPS page
+            app.send(Cmd::Line("$X".into()));
+            app.send(Cmd::Line("G10L2P1X-150Y-150Z-50".into()));
+            app.vps_kind = 4;
+            app.vps_c.z_top = None;
+            app.screen = Screen::Vps;
+            let _ = ctx.run(crate::capture::input(1400.0, 900.0, 0.3), |c| app.frame(c));
+            let text = match &app.vps_cache {
+                Some((_, Ok(g), _)) => g.text(),
+                other => panic!("{port}: {:?}", other.as_ref().map(|x| &x.1)),
+            };
+            app.load_text("plasma.nc".into(), None, &text);
+            assert!(app.blocked().is_none(), "{:?}", app.blocked());
+            assert!(app.dry_block().is_some());
+            // RESTART: refused inside the cut (its preamble lights the torch), fine before
+            let clean = &app.prog.as_ref().unwrap().clean;
+            let m3 = clean.iter().position(|l| l.ends_with("M3")).unwrap();
+            app.restart_line = m3 + 3;
+            app.prepare_restart();
+            assert!(app.confirm.is_none() && app.start_note.is_some());
+            app.restart_line = m3 - 1;
+            app.prepare_restart();
+            assert!(app.confirm.take().is_some());
+            app.screen = Screen::Memory;
+            assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"
+                && (a.st.wco[2] + 50.0).abs() < 1e-3));
+            app.start_file(0, vec![], 0);
+            assert!(pump(&mut app, &ctx, 5, |a| a.streaming), "{port}: started");
+            let (mut lit, mut high) = (false, f64::MIN);
+            let done = pump(&mut app, &ctx, 60, |a| {
+                if a.st.spindle > 0.0 {
+                    lit = true;
+                    high = high.max(a.st.wpos[2]);
+                }
+                !a.streaming && a.st.state == "Idle"
+            });
+            assert!(done && lit, "{port}: done {done}, torch seen {lit}");
+            assert!(high <= app.settings.cut.pierce_h + 1e-3, "{port}: Z {high}");
+            assert!(app.last_error.is_none());
+            // back to the mill: warm-up (the torch counted as a spindle) and 3D again
+            app.settings.machine = Some(config::MachineType::Mill);
+            app.shop.last_spindle = 0;
+            assert!(app.warmup_needed());
+            let _ = ctx.run(crate::capture::input(1400.0, 900.0, 0.4), |c| app.frame(c));
+            assert!(!app.gfx.flat && app.gfx.yaw != 0.0);
+            app.send(Cmd::Disconnect);
+        }
+    }
+
     /// The shipped test program loads without any blocked line on GRBL 1.1 (the
     /// emulated codes: M6, G47, drilling cycles, M01, block delete).
     #[test]
@@ -16609,10 +16960,23 @@ pub mod shots {
     /// The application connected to the simulator with `n` axes, unlocked,
     /// rotary axes at a few angles (A beyond 360° to show the modulo).
     pub fn sim_app(n: u8, ctx: &egui::Context) -> App {
+        let port = match n {
+            3 => SIM_PORT.to_string(),
+            n => link::SIM_FAMILY
+                .iter()
+                .find(|(_, k)| *k == crate::sim::SimKind::HalAxes(n))
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default(),
+        };
+        sim_app_on(port, ctx)
+    }
+
+    fn sim_app_on(port: String, ctx: &egui::Context) -> App {
         let mut app = App::build(
             config::Settings {
                 english: false,
                 warmup_on: false,
+                machine: Some(config::MachineType::Mill),
                 power_up: false,
                 ..Default::default()
             },
@@ -16621,14 +16985,7 @@ pub mod shots {
         // never touch the operator's settings, counters and history
         app.dry = true;
         app.splash_done = true;
-        app.port = match n {
-            3 => SIM_PORT.to_string(),
-            n => link::SIM_FAMILY
-                .iter()
-                .find(|(_, k)| *k == crate::sim::SimKind::HalAxes(n))
-                .map(|(p, _)| p.to_string())
-                .unwrap_or_default(),
-        };
+        app.port = port;
         app.connect(ctx);
         let end = Instant::now() + Duration::from_secs(10);
         while Instant::now() < end && !(app.grbl_ready && app.st.state != "Déconnecté") {
@@ -16762,6 +17119,29 @@ pub mod shots {
                 }
             }
             times.push((n, sum / (SCREENS.len() * RES.len()) as u32));
+            app.send(Cmd::Disconnect);
+        }
+        // plasma interface (#40), on both simulators
+        for (sim, port) in [("grbl", SIM_PORT), ("grblhal", SIM_HAL_PORT)] {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            style_ctx(&ctx);
+            let mut app = sim_app_on(port.to_string(), &ctx);
+            let mut raster = Raster::default();
+            let mut shots = vec![("question", Screen::Jog, MachSub::Current)];
+            shots.extend(SCREENS);
+            shots.extend([
+                ("tool", Screen::Tool, MachSub::Current),
+                ("vps", Screen::Vps, MachSub::Current),
+                ("setting", Screen::Machine, MachSub::Setting),
+            ]);
+            for (name, screen, sub) in shots {
+                app.settings.machine = (name != "question").then_some(config::MachineType::Plasma);
+                let s = shot(&mut app, &ctx, &mut raster, 1366.0, 768.0, screen, sub);
+                s.img
+                    .save(dir.join(format!("plasma-{sim}-{name}.png")))
+                    .map_err(std::io::Error::other)?;
+            }
             app.send(Cmd::Disconnect);
         }
         report += "\nTemps moyen d'une image (interface + tessellation, CPU) :\n";

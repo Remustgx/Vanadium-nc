@@ -255,12 +255,21 @@ fn row_lead(ui: &mut egui::Ui, c: &mut vps::Common, inch: bool, helix: bool) {
                     .width(150.0),
             );
             ui.label(
-                RichText::new(t!(
-                    "0 = rayon d'outil ({} {})",
-                    "0 = tool radius ({} {})",
-                    vnum(c.tool_dia / 2.0, inch),
-                    ulabel(inch)
-                ))
+                RichText::new(if c.plasma.is_some() {
+                    t!(
+                        "0 = 3 saignées ({} {})",
+                        "0 = 3 kerfs ({} {})",
+                        vnum(c.tool_dia * 3.0, inch),
+                        ulabel(inch)
+                    )
+                } else {
+                    t!(
+                        "0 = rayon d'outil ({} {})",
+                        "0 = tool radius ({} {})",
+                        vnum(c.tool_dia / 2.0, inch),
+                        ulabel(inch)
+                    )
+                })
                 .color(DIM),
             );
         });
@@ -1541,10 +1550,7 @@ pub(super) fn preview(
     painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
     painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
     if resp.dragged_by(egui::PointerButton::Primary) {
-        let d = resp.drag_delta();
-        g.yaw += d.x * 0.01;
-        g.pitch =
-            (g.pitch + d.y * 0.01).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+        g.drag(resp.drag_delta());
     }
     if resp.dragged_by(egui::PointerButton::Secondary) {
         g.pan += resp.drag_delta();
@@ -1650,7 +1656,7 @@ pub(super) fn preview(
     }
     let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(1.0) * 0.12;
     let o = to_s([0.0; 3]);
-    for k in 0..3 {
+    for k in 0..if g.flat { 2 } else { 3 } {
         let mut e = [0.0f32; 3];
         e[k] = len;
         let pe = to_s(e);
@@ -1666,7 +1672,11 @@ pub(super) fn preview(
     p.text(
         rect.right_bottom() + vec2(-12.0, -8.0),
         Align2::RIGHT_BOTTOM,
-        tr("pointillé : rapide · bleu : avance (plus clair = plus profond) · glisser : tourner"),
+        if g.flat {
+            tr("pointillé : rapide · bleu : coupe · glisser : déplacer")
+        } else {
+            tr("pointillé : rapide · bleu : avance (plus clair = plus profond) · glisser : tourner")
+        },
         FontId::proportional(11.5),
         DIM,
     );
@@ -1785,8 +1795,32 @@ impl App {
     }
 
     pub(super) fn screen_vps_paths(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let plasma = self.settings.plasma();
+        self.vps_c.plasma = None;
         // Tool: diameter and description taken from the TOOL table
-        if let Some(t) = self.tools.iter().find(|t| t.num == self.vps_c.tool) {
+        if plasma {
+            // #40: the kerf and the cut settings of the TOOL page
+            let (s, k) = (&self.settings.cut, if self.vps_c.inch { 25.4 } else { 1.0 });
+            self.vps_c.tool_dia = s.kerf / k;
+            self.vps_c.plasma = Some(vps::Plasma {
+                feed: s.feed / k,
+                rpm: self.settings.spindle_max.max(1.0),
+                pierce_h: s.pierce_h / k,
+                pierce_s: s.pierce_s,
+                cut_h: s.cut_h / k,
+            });
+            if !self
+                .vps_tpls
+                .get(self.vps_kind)
+                .is_some_and(|t| t.for_plasma())
+            {
+                self.vps_kind = self
+                    .vps_tpls
+                    .iter()
+                    .position(|t| t.for_plasma())
+                    .unwrap_or(0);
+            }
+        } else if let Some(t) = self.tools.iter().find(|t| t.num == self.vps_c.tool) {
             self.vps_c.tool_dia = t.dia / if self.vps_c.inch { 25.4 } else { 1.0 };
             self.vps_c.tool_desc = t.desc.clone();
         } else {
@@ -1806,6 +1840,9 @@ impl App {
                 0.0
             };
             for (i, k) in KINDS.iter().enumerate() {
+                if plasma && !self.vps_tpls[i].for_plasma() {
+                    continue;
+                }
                 tc::choice(ui, &mut self.vps_kind, i, k, vec2(w, 42.0));
             }
         });
@@ -2026,6 +2063,11 @@ impl App {
                 ui.add_space(8.0);
                 tc::section(ui, tr("PARAMÈTRES COMMUNS"));
                 egui::Grid::new("vps-common").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
+                    if plasma {
+                        ui.label(t!("Saignée, avance, hauteurs", "Kerf, feed, heights"));
+                        ui.label(RichText::new(t!("réglées dans TOOL", "set in TOOL")).color(CYAN));
+                        ui.end_row();
+                    } else {
                     param_label(ui, tr("Outil (table TOOL)"), Param::Tool, sel);
                     let cur = tools.iter().find(|(n, _)| *n == c.tool).map_or(tr("(aucun outil)").to_string(), |(_, d)| d.clone());
                     egui::ComboBox::from_id_salt("vps-tool").width(250.0).selected_text(RichText::new(cur).size(15.0)).show_ui(ui, |ui| {
@@ -2060,6 +2102,7 @@ impl App {
                         param_label(ui, sl, Param::StepZ, sel);
                         pos_field(ui, sl, &mut c.step_z, inch);
                         ui.end_row();
+                    }
                     }
                     param_label(ui, tr("Z sécuritaire"), Param::SafeZ, sel);
                     pos_field(ui, tr("Z sécuritaire"), &mut c.safe_z, inch);
@@ -2169,7 +2212,12 @@ impl App {
                 }
                 // width of the rows (the note below wraps to it)
                 form_w = ui.min_rect().width();
-                ui.label(RichText::new(tr("Z0 = dessus de la pièce. Broche horaire (M3) : avalant = poche/intérieur en G3, extérieur et surfaçage SPIRAL en G2.")).color(DIM));
+                let note = if plasma {
+                    tr("Z0 = dessus de la tôle. La torche s'allume à la hauteur de perçage et s'éteint avant la remontée.")
+                } else {
+                    tr("Z0 = dessus de la pièce. Broche horaire (M3) : avalant = poche/intérieur en G3, extérieur et surfaçage SPIRAL en G2.")
+                };
+                ui.label(RichText::new(note).color(DIM));
             });
         });
         // a parameter name touched (#59): its sketch in the big box

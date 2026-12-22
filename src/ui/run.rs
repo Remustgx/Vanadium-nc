@@ -78,6 +78,10 @@ impl App {
                 .any(|s| dist_seg(stop, s.a.map(|v| v as f64), s.b.map(|v| v as f64)) < 0.05)
         });
         let res = match line {
+            _ if self.settings.plasma() => Err(t!(
+                "plasma : la torche se rallumerait pendant le jog",
+                "plasma: the torch would light again during the jog"
+            )),
             None => Err(t!(
                 "point d'arrêt pas trouvé sur le parcours",
                 "stop point not found on the toolpath"
@@ -417,6 +421,12 @@ impl App {
     /// calls (read now: a macro can change after the load).
     pub(super) fn dry_block(&self) -> Option<String> {
         let p = self.prog.as_ref()?;
+        if self.settings.plasma() {
+            return Some(t!(
+                "DRY RUN pas encore fait pour le plasma : la torche s'allumerait",
+                "DRY RUN not made for plasma yet: the torch would light"
+            ));
+        }
         p.dry_no.clone().or_else(|| {
             p.clean.iter().enumerate().find_map(|(i, l)| {
                 let n = usermacro::number_of(&gcode::words(l))?;
@@ -630,6 +640,18 @@ impl App {
         }
         let n = self.restart_line.min(p.clean.len() - 1);
         let mut sc = gcode::scan_to(&p.clean, n);
+        if self.settings.plasma() && sc.spindle != 5 {
+            // the preamble would light the torch before the approach, above the sheet
+            let w = t!(
+                "RESTART impossible à la ligne {} : torche allumée à cet endroit. Reprendre avant l'allumage (M3) de ce contour.",
+                "RESTART not possible at line {}: torch on there. Restart before this contour lights it (M3).",
+                n + 1
+            );
+            self.log(format!("[{w}]"));
+            self.hist("RESTART", 0, w.clone());
+            self.start_note = Some((w, Instant::now()));
+            return;
+        }
         // inside G41 / G42 (#32): approach the compensated path, not the programmed point
         if gcode::comp_active_at(&p.clean, n) {
             if self.caps.cutter_comp {
