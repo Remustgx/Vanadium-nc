@@ -1071,6 +1071,8 @@ enum BrowseFor {
     Drawing,
     /// Mach3 profile (.xml)
     Mach3,
+    /// Settings of a machine (.vcnc)
+    Machine,
 }
 
 /// In-app updates (GitHub releases).
@@ -1208,8 +1210,8 @@ impl Default for ReportForm {
 struct ImportPlan {
     path: PathBuf,
     bundle: backup::Bundle,
-    /// Settings, tools, macros, shop data, work offsets.
-    take: [bool; 5],
+    /// Settings, tools, macros, shop data, work offsets, Mach3 machine.
+    take: [bool; 6],
 }
 
 impl ImportPlan {
@@ -1222,6 +1224,7 @@ impl ImportPlan {
             !b.macros.is_empty(),
             b.shop.is_some(),
             false,
+            b.machine.is_some(),
         ];
         Self { path, bundle, take }
     }
@@ -1250,6 +1253,7 @@ impl Browser {
             BrowseFor::Params => &params,
             BrowseFor::Drawing => &drawings,
             BrowseFor::Mach3 => &[".xml"],
+            BrowseFor::Machine => &[".vcnc"],
             _ => &gcode,
         };
         let mut entries: Vec<(String, bool)> = std::fs::read_dir(&dir)
@@ -2025,6 +2029,8 @@ enum UiAct {
     WarmupSkip,
     WriteGrbl,
     Mach3File(PathBuf),
+    Mach3Save,
+    Mach3Export,
     RevertGrbl,
     ExportGrbl,
     /// Software parameters: export to a file, choose a file to import, apply the import.
@@ -2161,6 +2167,13 @@ pub struct App {
     port_access: Option<PortAccess>,
     /// What to check after the import of a Mach3 profile.
     mach3_notes: Vec<String>,
+    /// Mach3 USB board: its settings file, the values it had when last read, and those
+    /// of the page.
+    mach3_file: PathBuf,
+    mach3_base: BTreeMap<u32, f64>,
+    mach3_edit: BTreeMap<u32, f64>,
+    /// Last reading of the file: when, and whether the machine is set up.
+    mach3_read: Option<(Instant, Result<bool, String>)>,
     port_granted: bool,
     /// M6 macro: text being edited and saved version (None = default macro).
     /// Setting descriptions provided by a grblHAL board ($ES / $EG).
@@ -2465,6 +2478,17 @@ impl App {
             upd: UpdateState::default(),
             port_access: None,
             mach3_notes: Vec::new(),
+            // the tests never see the machine of the user
+            mach3_file: if cfg!(test) {
+                std::env::temp_dir()
+                    .join("vnc-aucune")
+                    .join(config::MACHINE_FILE)
+            } else {
+                config::dir().join(config::MACHINE_FILE)
+            },
+            mach3_base: BTreeMap::new(),
+            mach3_edit: BTreeMap::new(),
+            mach3_read: None,
             port_granted: false,
             hal_settings: BTreeMap::new(),
             hal_groups: BTreeMap::new(),
@@ -3173,7 +3197,8 @@ impl App {
             | BrowseFor::Export
             | BrowseFor::Params
             | BrowseFor::Drawing
-            | BrowseFor::Mach3 => last,
+            | BrowseFor::Mach3
+            | BrowseFor::Machine => last,
             BrowseFor::SaveAs => self
                 .edit
                 .path
@@ -5550,33 +5575,35 @@ impl App {
                         Err(e) => self.log(t!("[Export impossible : {e}]", "[Export failed: {e}]")),
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 UiAct::Mach3File(p) => {
                     self.browser = None;
-                    #[cfg(not(target_arch = "wasm32"))]
                     self.mach3_import(&p);
-                    #[cfg(target_arch = "wasm32")]
-                    let _ = p;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAct::Mach3Save => self.mach3_save(),
+                #[cfg(not(target_arch = "wasm32"))]
+                UiAct::Mach3Export => match self.mach3_export(&config::dir()) {
+                    Ok(f) => {
+                        self.browse(BrowseFor::Export);
+                        if let Some(b) = &mut self.browser {
+                            b.src = Some(f);
+                        }
+                    }
+                    Err(e) => self.mach3_notes = vec![e],
+                },
+                #[cfg(target_arch = "wasm32")]
+                UiAct::Mach3File(_) | UiAct::Mach3Save | UiAct::Mach3Export => {}
                 UiAct::WriteGrbl => {
-                    // steps per mm always written: it is what allows the first move
-                    let m3 = self.caps.variant.starts_with("Mach3");
                     let changes: Vec<(u32, f64)> = self
                         .grbl_edit
                         .iter()
-                        .filter(|(k, v)| {
-                            self.grbl.get(*k).map_or(m3, |g| (*g - **v).abs() > 1e-9)
-                                || (m3 && (100..103).contains(*k))
-                        })
+                        .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
                         .map(|(k, v)| (*k, *v))
                         .collect();
                     for (k, v) in &changes {
-                        self.send(Cmd::Line(if m3 {
-                            format!("${k}={v}")
-                        } else {
-                            format!("${k}={}", fmt_param(*v))
-                        }));
+                        self.send(Cmd::Line(format!("${k}={}", fmt_param(*v))));
                     }
-                    self.mach3_notes.clear();
                     self.send(Cmd::Hidden("$$".into()));
                     self.log(t!(
                         "[{} paramètre(s) machine écrit(s)]",
@@ -13568,6 +13595,10 @@ impl App {
             settings: Some(self.settings.to_text()),
             tools: Some(config::tools_to_text(&self.tools)),
             shop: Some(self.shop.to_text()),
+            #[cfg(not(target_arch = "wasm32"))]
+            machine: self.mach3_text(),
+            #[cfg(target_arch = "wasm32")]
+            machine: None,
             // only the macros edited in MACHINE > MACROS (the others are the defaults)
             // plus the custom macros M100-M199 (#19)
             macros: self
@@ -13710,6 +13741,10 @@ impl App {
             self.shop = crate::shop::Shop::from_kv(&kv);
             self.shop_dirty = true;
             done.push(t!("données d'atelier", "shop data"));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (true, Some(t)) = (plan.take[5], &b.machine) {
+            done.push(self.mach3_restore(t));
         }
         if plan.take[4] && !b.offsets.is_empty() {
             if self.offsets_writable() {
@@ -13905,6 +13940,7 @@ impl App {
                     (!b.macros.is_empty(), t!("Macros modifiées : {}", "Edited macros: {}", if macro_names.is_empty() { "—".to_string() } else { macro_names.join(", ") })),
                     (b.shop.is_some(), t!("Données d'atelier : compteurs, usure des outils, entretien", "Shop data: counters, tool wear, maintenance")),
                     (!b.offsets.is_empty() && writable, t!("Décalages de travail {} : écrits dans le contrôleur (G10 L2)", "Work offsets {}: written to the controller (G10 L2)", if offs.is_empty() { "—".to_string() } else { offs.join(" ") })),
+                    (b.machine.is_some(), t!("Machine sur carte Mach3 USB (axes, entrées, sorties)", "Machine on a Mach3 USB board (axes, inputs, outputs)")),
                 ];
                 for (k, (avail, label)) in rows.into_iter().enumerate() {
                     if !avail {
@@ -14006,7 +14042,11 @@ impl App {
                     "IMPORT : fichier de paramètres (.vanadium)",
                     "IMPORT: parameter file (.vanadium)"
                 ),
-                BrowseFor::Mach3 => t!("Profil de Mach3 (.xml)", "Mach3 profile (.xml)"),
+                BrowseFor::Mach3 => t!(
+                    "Convertir un profil de Mach3 (.xml)",
+                    "Convert a Mach3 profile (.xml)"
+                ),
+                BrowseFor::Machine => t!("Machine VANADIUM (.vcnc)", "VANADIUM machine (.vcnc)"),
                 BrowseFor::Drawing => t!(
                     "VPS : dessin à importer (.dxf, .svg)",
                     "VPS: drawing to import (.dxf, .svg)"
@@ -14121,6 +14161,10 @@ impl App {
                                                 "Aucun dossier ni fichier .vanadium ici.",
                                                 "No folder or .vanadium file here."
                                             ),
+                                            BrowseFor::Machine => t!(
+                                                "Aucun dossier ni fichier .vcnc ici.",
+                                                "No folder or .vcnc file here."
+                                            ),
                                             BrowseFor::Mach3 => t!(
                                                 "Aucun dossier ni fichier .xml ici.",
                                                 "No folder or .xml file here."
@@ -14160,7 +14204,7 @@ impl App {
                                                     BrowseFor::Params => {
                                                         a.ui.push(UiAct::ParamsFile(p))
                                                     }
-                                                    BrowseFor::Mach3 => {
+                                                    BrowseFor::Mach3 | BrowseFor::Machine => {
                                                         a.ui.push(UiAct::Mach3File(p))
                                                     }
                                                     BrowseFor::Drawing => {
@@ -15193,9 +15237,9 @@ mod tests {
         std::fs::write(&f, "<profile><Units>0</Units><Steps0>400.25</Steps0><Vel0>50.</Vel0><Acc0>300.</Acc0><Steps1>400.</Steps1><Vel1>50.</Vel1><Acc1>300.</Acc1></profile>").unwrap();
         act(&mut app, &ctx, UiAct::Mach3File(f.clone()));
         std::fs::remove_file(&f).unwrap();
-        assert_eq!(app.grbl_edit[&100], 400.25);
+        assert_eq!(app.mach3_edit[&100], 400.25);
         assert_ne!(app.grbl[&100], 400.25, "nothing written before WRITE");
-        act(&mut app, &ctx, UiAct::WriteGrbl);
+        act(&mut app, &ctx, UiAct::Mach3Save);
         assert!(pump(&mut app, &ctx, 5, |a| a.grbl[&100] == 400.25
             && a.grbl[&110] == 3000.0));
         app.send(Cmd::Line("$X".into()));
@@ -15211,6 +15255,52 @@ mod tests {
             && (a.st.wpos[0] - 3.0).abs() < 0.01
             && (a.st.wpos[1] - 4.0).abs() < 0.01));
         app.send(Cmd::Disconnect);
+    }
+
+    /// Settings of a Mach3 machine without the board: set, saved, exported, imported in
+    /// another one, carried by the export of the whole software.
+    #[test]
+    fn machine_mach3_sans_carte() {
+        let ctx = egui::Context::default();
+        let dir = temp_dir("mach3-vcnc");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = test_app();
+        app.port = MACH3_PORT.into();
+        app.mach3_file = dir.join(config::MACHINE_FILE);
+        app.mach3_sync();
+        assert_eq!(
+            app.mach3_read.as_ref().unwrap().1,
+            Ok(false),
+            "not set up yet"
+        );
+        assert!(app.params_bundle().machine.is_none());
+        app.mach3_edit.insert(100, 640.0);
+        app.mach3_edit.insert(646, 40.0);
+        act(&mut app, &ctx, UiAct::Mach3Save);
+        assert_eq!(app.mach3_read.as_ref().unwrap().1, Ok(true));
+        assert!(app.mach3_changed().is_empty(), "{:?}", app.mach3_changed());
+        let f = app.mach3_export(&dir).unwrap();
+        assert_eq!(f.extension().unwrap(), "vcnc");
+
+        let mut two = test_app();
+        two.port = MACH3_SIM.into();
+        two.mach3_file = dir.join("deux").join(config::MACHINE_FILE);
+        act(&mut two, &ctx, UiAct::Mach3File(f));
+        assert_eq!(two.mach3_changed(), vec![100, 646]);
+        assert!(!two.mach3_file.exists(), "nothing saved before SAVE");
+        // not a machine file: refused, the page does not change
+        let bad = dir.join("faux.vcnc");
+        std::fs::write(&bad, "G0 X0\n").unwrap();
+        act(&mut two, &ctx, UiAct::Mach3File(bad));
+        assert_eq!(two.mach3_changed(), vec![100, 646]);
+
+        let b = backup::Bundle::parse(&app.params_bundle().to_text()).unwrap();
+        let mut three = test_app();
+        three.mach3_file = dir.join("trois").join(config::MACHINE_FILE);
+        three.apply_import(&ImportPlan::new("x.vanadium".into(), b), &dir);
+        let p = crate::mach3::Profile::load(&three.mach3_file).unwrap();
+        assert!(p.ready && p.get(100) == 640.0 && p.get(646) == 40.0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// FluidNC editor: only the changed values are sent (after a confirmation),
@@ -18519,7 +18609,7 @@ mod tests {
         let plan = ImportPlan::new(f.clone(), b);
         assert_eq!(
             plan.take,
-            [true, true, true, true, false],
+            [true, true, true, true, false, false],
             "offsets: only when asked"
         );
         let mut p2 = plan;
@@ -18908,7 +18998,21 @@ pub mod shots {
             let mut app = sim_app_on(MACH3_SIM.into(), &ctx);
             app.port = MACH3_SIM.into();
             let mut raster = Raster::default();
-            for (name, w, h) in [("mach3", 1366.0, 768.0), ("mach3-haut", 1366.0, 1700.0)] {
+            for (name, w, h) in [("mach3-haut", 1366.0, 1700.0), ("mach3", 1366.0, 768.0)] {
+                app.mach3_sync();
+                app.mach3_edit.insert(100, 640.0);
+                app.mach3_edit.insert(3, 2.0);
+                app.mach3_edit.insert(604, 5.0);
+                if name == "mach3" {
+                    // without the board
+                    app.send(Cmd::Disconnect);
+                    let end = Instant::now() + Duration::from_secs(3);
+                    while app.connected() && Instant::now() < end {
+                        app.poll_events();
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    app.splash_done = true;
+                }
                 let s = shot(
                     &mut app,
                     &ctx,

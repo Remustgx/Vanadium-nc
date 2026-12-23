@@ -1063,7 +1063,9 @@ impl<B: Board> Ctl<B> {
             if !p.ready {
                 return;
             }
-            p.pos = Profile::load(&f).map(|q| q.pos).unwrap_or_default();
+            // and a real board asks to check and save before it moves
+            let real = Profile::load(&f).unwrap_or_default();
+            (p.pos, p.ready) = (real.pos, real.ready);
         }
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);

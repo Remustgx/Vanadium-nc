@@ -285,7 +285,8 @@ Bêta, essayé seulement avec le simulateur. Fiche d'aide : « Carte Mach3 USB (
 - [ ] Carte branchée, Mach3 fermé : le port MACH3 USB (RNR) apparaît (noter Windows, Mac ou Linux). *The port shows up (tell which system).*
 - [ ] Linux : AUTORISER, puis la connexion marche sans redémarrer. *Linux: ALLOW, then it connects.*
 - [ ] IMPORT MACH3 : les valeurs sont celles de Mach3 (pas/mm, vitesses, accélérations, entrées). *Imported values match Mach3.*
-- [ ] Avant ÉCRIRE, un jog est refusé. *Before WRITE, a jog is refused.*
+- [ ] Avant ENREGISTRER, un jog est refusé. *Before SAVE, a jog is refused.*
+- [ ] EXPORT de la machine (`.vcnc`), IMPORT sur un autre ordinateur : mêmes valeurs. *Export the machine, import it on another computer: same values.*
 - [ ] Moteurs coupés : chaque capteur, le palpeur et l'arrêt d'urgence s'affichent dans ENTRÉES. *Each input shows up.*
 - [ ] Jog de 1 mm, puis 100 mm par axe : bon sens, bonne distance (à mesurer). *Right direction and distance.*
 - [ ] ZERO RET deux fois : même position au comparateur. *Homing twice: same position.*

@@ -129,8 +129,18 @@ impl Profile {
         pin > 0 && (raw >> (pin - 1) & 1 == 1) != self.on(IN_LOW + i)
     }
 
+    /// The settings without what belongs to one job: the work offsets.
+    pub fn to_export(&self) -> String {
+        let p = Self {
+            pos: BTreeMap::new(),
+            build: String::new(),
+            ..self.clone()
+        };
+        p.to_text()
+    }
+
     pub fn to_text(&self) -> String {
-        let mut s = String::from("vanadium-mach3=1\n");
+        let mut s = String::from("# VANADIUM NC - machine\nvanadium-mach3=1\n");
         s += &format!("ready={}\nbuild={}\n", self.ready, self.build);
         for (n, v) in &self.v {
             s += &format!("{n}={v}\n");
@@ -144,8 +154,15 @@ impl Profile {
     /// A value that cannot be read or is out of range makes the whole file refused: a
     /// machine must not run on half of its settings.
     pub fn from_text(t: &str) -> Result<Self, String> {
+        if !t.contains("vanadium-mach3=") {
+            return Err(crate::t!(
+                "ce n'est pas un fichier de machine VANADIUM (.vcnc)",
+                "this is not a VANADIUM machine file (.vcnc)"
+            ));
+        }
         let mut p = Self::default();
-        for l in t.lines().filter(|l| !l.trim().is_empty()) {
+        let skip = |l: &str| l.is_empty() || l.starts_with('#');
+        for l in t.lines().map(str::trim).filter(|l| !skip(l)) {
             let bad = || crate::t!("ligne illisible : {l}", "unreadable line: {l}");
             let (k, v) = l.split_once('=').ok_or_else(bad)?;
             if let Ok(n) = k.parse::<u32>() {
@@ -499,8 +516,11 @@ mod tests {
         assert_eq!(p.set(100, 0.0), Err(4));
         assert_eq!(p.set(600, 1.5), Err(4));
         assert_eq!(p.set(99, 1.0), Err(3));
-        assert!(Profile::from_text("100=abc").is_err());
-        assert!(Profile::from_text("100=-3").is_err());
+        assert!(Profile::from_text("vanadium-mach3=1\n100=abc").is_err());
+        assert!(Profile::from_text("vanadium-mach3=1\n100=-3").is_err());
+        assert!(Profile::from_text("G0 X0\nM30\n").is_err());
+        let e = Profile::from_text(&p.to_export()).unwrap();
+        assert!(e.pos.is_empty() && e.all().eq(p.all()));
     }
 
     #[test]

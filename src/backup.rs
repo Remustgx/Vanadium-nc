@@ -30,6 +30,8 @@ pub struct Bundle {
     pub settings: Option<String>,
     pub tools: Option<String>,
     pub shop: Option<String>,
+    /// Settings of the Mach3 USB machine (`machine.vcnc` text).
+    pub machine: Option<String>,
     /// Edited macros: (id, text).
     pub macros: Vec<(String, String)>,
     /// Work offsets (G54 ... G59.3): machine X Y Z (mm), A B C (degrees).
@@ -73,6 +75,9 @@ impl Bundle {
         if let Some(t) = &self.shop {
             push_section(&mut s, "shop", t);
         }
+        if let Some(t) = &self.machine {
+            push_section(&mut s, "machine", t);
+        }
         if !self.offsets.is_empty() {
             let body: String = self
                 .offsets
@@ -99,6 +104,7 @@ impl Bundle {
                 "settings" => b.settings = Some(body),
                 "tools" => b.tools = Some(body),
                 "shop" => b.shop = Some(body),
+                "machine" => b.machine = Some(body),
                 "offsets" => {
                     for l in body.lines().filter(|l| !l.trim().is_empty()) {
                         let (k, v) = l
@@ -170,6 +176,7 @@ mod tests {
             settings: Some("inch=true\njog_feed=1200\n".into()),
             tools: Some("1;6;0.5;Fraise\n".into()),
             shop: Some("parts=12\n".into()),
+            machine: Some("vanadium-mach3=1\n100=400\n".into()),
             macros: vec![("m6".into(), "G53 G0 Z0\n@@@ piège\nM0\n".into())],
             offsets: vec![
                 ("G54".into(), [-200.0, -150.5, -60.0], [0.0; 3]),

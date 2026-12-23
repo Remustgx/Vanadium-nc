@@ -752,7 +752,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         Target::Mach3(_) => Err("Mach3 USB".into()),
         #[cfg(not(target_arch = "wasm32"))]
         Target::Mach3(sim) => {
-            let file = crate::config::dir().join("mach3.txt");
+            let file = crate::config::dir().join(crate::config::MACHINE_FILE);
             if sim {
                 // the tests must not depend on the settings of the user
                 let file = (!cfg!(test)).then_some(file);

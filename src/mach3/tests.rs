@@ -379,6 +379,24 @@ fn slices(c: &mut Ctl<Fake>, g: &str) -> Vec<[i32; AXES]> {
     out
 }
 
+/// Saved in simulation: the values are kept, a real board still waits for a check.
+#[test]
+fn simulation_n_autorise_pas_la_vraie_carte() {
+    let f = std::env::temp_dir().join(format!("vnc-sim-{}.vcnc", std::process::id()));
+    let mut c = new(prof());
+    (c.sim, c.file) = (true, Some(f.clone()));
+    all(&mut c, "$100=640\n");
+    let p = Profile::load(&f).unwrap();
+    assert!(p.get(100) == 640.0 && !p.ready);
+    c.sim = false;
+    all(&mut c, "$100=641\n");
+    c.sim = true;
+    all(&mut c, "$100=642\n");
+    let p = Profile::load(&f).unwrap();
+    std::fs::remove_file(&f).unwrap();
+    assert!(p.get(100) == 642.0 && p.ready);
+}
+
 /// Program of `comme_grbl2mach`, with the S-curve time in ms: slices.
 fn reference(ms: f64) -> Vec<[i32; AXES]> {
     let mut p = Profile::default();

@@ -8,12 +8,16 @@ Pour les cartes USB vendues avec Mach3 et le plugin `RnRMotion.dll` (USB `a720:f
 ## Première connexion
 
 1. Branche la carte, choisis le port **MACH3 USB (RNR)**, puis CONNECT. Sous Linux, AUTORISER la première fois. Sans carte : **SIMULATION Mach3 USB**.
-2. Ouvre MACHINE › PARAMETERS. **IMPORT MACH3** lit le profil `.xml` du dossier de Mach3 (souvent `C:\Mach3\Mach3Mill.xml`). Sans profil, remplis la page à la main.
-3. Vérifie chaque valeur, puis **ÉCRIRE**. Avant ça, aucun mouvement n'est accepté.
+2. Ouvre MACHINE › PARAMETERS. **IMPORT MACH3** convertit le profil `.xml` du dossier de Mach3 (souvent `C:\Mach3\Mach3Mill.xml`) : axes, vitesses, accélérations, courses, entrées, sorties, broche. Sans profil, remplis la page à la main. La page marche aussi sans la carte. Des réglages enregistrés en simulation restent à vérifier et à ENREGISTRER avec la vraie carte.
+3. Vérifie chaque valeur (celles qui changent sont encadrées en jaune), puis **ENREGISTRER**. Avant ça, aucun mouvement n'est accepté.
 4. Moteurs coupés, appuie sur chaque capteur et sur l'arrêt d'urgence : la ligne ENTRÉES doit les montrer.
 5. Moteurs en marche, fais un jog de 1 mm par axe : le sens et la distance doivent être justes. Ensuite seulement, ZERO RET.
 
-Les réglages sont dans le fichier `mach3.txt` du dossier de réglages de VANADIUM : garde une copie.
+## Sauvegarder, changer d'ordinateur
+
+- **EXPORT** copie la machine dans un fichier `.vcnc`, à garder sur une clé USB. **IMPORT** la reprend.
+- MACHINE › SETTING › **EXPORT** (fichier `.vanadium`) contient aussi la machine, avec tout le reste : outils, macros, préférences.
+- Les zéros pièce ne sont pas dans le fichier `.vcnc`.
 
 ## S-curve (accélération progressive)
 

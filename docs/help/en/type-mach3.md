@@ -8,12 +8,16 @@ For the USB boards sold with Mach3 and the `RnRMotion.dll` plugin (USB `a720:f80
 ## First connection
 
 1. Plug the board in, choose the port **MACH3 USB (RNR)**, then CONNECT. On Linux, ALLOW the first time. Without a board: **SIMULATION Mach3 USB**.
-2. Open MACHINE › PARAMETERS. **IMPORT MACH3** reads the `.xml` profile of the Mach3 folder (often `C:\Mach3\Mach3Mill.xml`). Without a profile, fill the page in by hand.
-3. Check every value, then **WRITE**. Before that, no move is accepted.
+2. Open MACHINE › PARAMETERS. **IMPORT MACH3** converts the `.xml` profile of the Mach3 folder (often `C:\Mach3\Mach3Mill.xml`): axes, speeds, accelerations, travels, inputs, outputs, spindle. Without a profile, fill the page in by hand. The page works without the board too. Settings saved in simulation still have to be checked and SAVED with the real board.
+3. Check every value (those that change have a yellow frame), then **SAVE**. Before that, no move is accepted.
 4. Motors off, press each switch and the emergency stop: the INPUTS line must show them.
 5. Motors on, jog 1 mm on each axis: direction and distance must be right. Only then, ZERO RET.
 
-The settings are in the file `mach3.txt` of the VANADIUM settings folder: keep a copy.
+## Backup, another computer
+
+- **EXPORT** copies the machine to a `.vcnc` file, to keep on a USB key. **IMPORT** takes it back.
+- MACHINE › SETTING › **EXPORT** (`.vanadium` file) holds the machine too, with everything else: tools, macros, preferences.
+- The work offsets are not in the `.vcnc` file.
 
 ## S-curve (gradual acceleration)
 
