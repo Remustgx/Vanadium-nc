@@ -1,0 +1,33 @@
+<!-- mots: mach3 rnr usb a720 rnrmotion board axes xml profile motors ports pins -->
+# Mach3 USB board (RNR)
+
+⚠ **Experimental**: only tried with the simulator, never on a real board. First try with the **motors off**, then without a tool, hand on a **wired emergency stop that cuts the power of the motors**.
+
+For the USB boards sold with Mach3 and the `RnRMotion.dll` plugin (USB `a720:f803`). The board keeps no settings and does not know G-code: VANADIUM works out every move. Mach3 must be closed.
+
+## First connection
+
+1. Plug the board in, choose the port **MACH3 USB (RNR)**, then CONNECT. On Linux, ALLOW the first time. Without a board: **SIMULATION Mach3 USB**.
+2. Open MACHINE › PARAMETERS. **IMPORT MACH3** reads the `.xml` profile of the Mach3 folder (often `C:\Mach3\Mach3Mill.xml`). Without a profile, fill the page in by hand.
+3. Check every value, then **WRITE**. Before that, no move is accepted.
+4. Motors off, press each switch and the emergency stop: the INPUTS line must show them.
+5. Motors on, jog 1 mm on each axis: direction and distance must be right. Only then, ZERO RET.
+
+The settings are in the file `mach3.txt` of the VANADIUM settings folder: keep a copy.
+
+## Safety
+
+⚠ The board does not watch the computer: if it crashes, the spindle may keep turning. RESET goes through USB, it does not replace the wired emergency stop.
+
+The computer must stay awake during a program: turn sleep off.
+
+## Limits
+
+- Axes X, Y, Z and A; motors in the order X, Y, Z, A. No homing of A.
+- The exact reaction of the board to the limit switches is not confirmed.
+- Not the other Mach3 boards (Ethernet, parallel port, another plugin).
+- No plasma THC and no lathe threading with this board.
+
+The protocol of the board comes from the free project GRBL2MACH (`github.com/manuprendlair/GRBL2MACH`).
+
+See also: [MACHINE](ecran-machine.md), [Alarms](alarmes.md), [Safety](securite.md).

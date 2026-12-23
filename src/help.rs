@@ -68,6 +68,7 @@ pub const SHEETS: &[(&str, &str, &str)] = sheets!(
     "type-plasma",
     "type-tour",
     "type-atc",
+    "type-mach3",
     "commandes",
     "securite",
     "alarmes",

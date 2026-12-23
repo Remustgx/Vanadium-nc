@@ -49,6 +49,10 @@ During homing the switch was not found within the search travel. Check the wirin
 
 Dual axis (two motors): one of the two switches did not answer.
 
+## ALARM:90 and ALARM:91 — Mach3 USB board
+
+90: the emergency stop input of the board is active. 91: the board stopped by itself, was unplugged or lost steps; the position is **lost**, run $H again. See [Mach3 USB board](type-mach3.md).
+
 ## Common errors
 
 | Error | Cause | What to do |

@@ -300,6 +300,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Homing : interrupteur introuvable dans la course de recherche.", "Homing: switch not found within the search distance."),
     ("Homing : porte de sécurité ouverte pendant le homing.", "Homing: safety door opened during homing."),
     ("Homing : reset pendant le cycle de homing.", "Homing: reset during the homing cycle."),
+    ("Arrêt d'urgence de la carte Mach3.", "Emergency stop of the Mach3 board."),
+    ("La carte Mach3 s'est arrêtée ou a perdu des pas : refais le homing.", "The Mach3 board stopped or lost steps: home again."),
     ("Homing : second interrupteur introuvable (axe double).", "Homing: second switch not found (dual axis)."),
     ("Homing désactivé ($22=0).", "Homing disabled ($22=0)."),
     ("Horaire (FWD)", "Clockwise (FWD)"),

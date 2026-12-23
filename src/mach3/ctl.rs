@@ -154,7 +154,6 @@ enum Act {
         jog: bool,
     },
     /// Waits for the machine at rest.
-    Sync,
     Spindle(i32, f64),
     Coolant(bool, bool),
     Dwell(f64),
@@ -768,7 +767,7 @@ impl<B: Board> Ctl<B> {
                 return Ok(());
             }
             match act {
-                Act::Line { .. } | Act::Sync => {}
+                Act::Line { .. } => {}
                 Act::Spindle(d, s) => {
                     if d != 5 && !self.armed {
                         return self.arm();
@@ -891,7 +890,7 @@ impl<B: Board> Ctl<B> {
             1.0
         };
         let (pull, on) = (self.p.get(27), self.input(k as u32));
-        let mut go = |c: &mut Self, dist: f64, rate: f64| {
+        let go = |c: &mut Self, dist: f64, rate: f64| {
             let (from, mut to) = (c.pos, c.pos);
             to[k] += dist * to_home;
             let l = c.limits();
@@ -1131,10 +1130,13 @@ impl<B: Board> Ctl<B> {
                 pn.push(char::from(b"XYZA"[k as usize]));
             }
         }
+        if self.estop() {
+            pn.push('E');
+        }
         if !pn.is_empty() {
             s += &format!("|Pn:{pn}");
         }
-        if self.reports % 10 == 0 {
+        if self.reports.is_multiple_of(10) {
             s += &format!("|WCO:{}", self.axes_text(self.wco));
         }
         if self.reports % 10 == 5 {

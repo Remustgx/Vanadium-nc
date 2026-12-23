@@ -79,6 +79,7 @@ VANADIUM NC talks to many boards (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_ESP32, F
 | Arduino Uno / Nano · GRBL 1.1 | — | 🧪 for you to test, waiting for your feedback |
 | grblHAL (Teensy, STM32, ESP32…), 3 to 6 axes | — | 🧪 for you to test, waiting for your feedback |
 | Grbl_ESP32 · FluidNC | — | 🧪 for you to test, waiting for your feedback |
+| Mach3 USB board (RNR, `a720:f803`), **beta** | — | 🧪 simulator only so far, waiting for your feedback |
 
 Each "it works" report adds a row to this table.
 
@@ -88,7 +89,7 @@ Each "it works" report adds a row to this table.
 - Flashing ZERO RET button next to the logo while homing is needed, JOG page with OPERATOR / WORK / MACHINE positions, handwheel and GO TO corners.
 - Built-in **HELP** (top bar): the sheet of the G / M code under the cursor in EDIT and MEMORY, the help of each screen, alarms and errors (« ? HELP » in the history), search, drawn examples with COPY TO MDI. French and English.
 - VPS: probing cycles and toolpath templates (pockets, contours, facing, drilling) with sketch and 3D preview.
-- **New, experimental (not tried on a real machine)**: plasma table, lathe with threading, RapidChange tool changer on FluidNC.
+- **New, experimental (not tried on a real machine)**: plasma table, lathe with threading, RapidChange tool changer on FluidNC, Mach3 USB boards (RNR) without Mach3 (protocol documented by [GRBL2MACH](https://github.com/manuprendlair/GRBL2MACH)).
 - Tool table, M6, probing and machine warm-up macros, steps/mm and squaring calibration, editable shortcuts.
 - REPORT window: bugs and feature requests sent straight to GitHub with screenshots.
 

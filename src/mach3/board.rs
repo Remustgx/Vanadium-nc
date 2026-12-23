@@ -26,10 +26,21 @@ pub struct Usb(hidapi::HidDevice);
 
 impl Usb {
     pub fn open() -> Result<Self, String> {
-        hidapi::HidApi::new()
-            .and_then(|a| a.open(VID, PID))
+        let a = hidapi::HidApi::new().map_err(|e| e.to_string())?;
+        let d = a
+            .device_list()
+            .find(|d| d.vendor_id() == VID && d.product_id() == PID)
+            .ok_or_else(|| {
+                crate::t!(
+                    "Carte Mach3 USB (a720:f803) pas trouvée",
+                    "Mach3 USB board (a720:f803) not found"
+                )
+            })?;
+        // same text as a serial port: refused by Linux, `port_access` offers to allow it
+        let path = d.path().to_string_lossy().to_string();
+        d.open_device(&a)
             .map(Self)
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("Impossible d'ouvrir {path} : {e}"))
     }
 }
 

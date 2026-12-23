@@ -20,6 +20,7 @@ Appuie sur **HELP** sur n'importe quel écran : l'aide s'ouvre sur cet écran. D
 - [Plasma](type-plasma.md) : torche, perçage, hauteur (THC)
 - [Tour](type-tour.md) : X en diamètre, filetage
 - [Changeur d'outils](type-atc.md) : RapidChange sur FluidNC
+- [Carte Mach3 USB](type-mach3.md) : branchement, réglage des axes, profil de Mach3
 
 ## Sécurité et commandes
 

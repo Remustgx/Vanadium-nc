@@ -20,6 +20,7 @@ Press **HELP** on any screen: help opens on that screen. In **EDIT** and **MEMOR
 - [Plasma](type-plasma.md): torch, piercing, height (THC)
 - [Lathe](type-tour.md): X in diameter, threading
 - [Tool changer](type-atc.md): RapidChange on FluidNC
+- [Mach3 USB board](type-mach3.md): connection, axis settings, Mach3 profile
 
 ## Safety and commands
 

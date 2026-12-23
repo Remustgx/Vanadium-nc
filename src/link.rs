@@ -760,12 +760,6 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             } else {
                 crate::mach3::open(file).map(|t| (t, MACH3_PORT.to_string()))
             }
-            .map_err(|e| {
-                crate::t!(
-                    "Impossible d'ouvrir la carte Mach3 : {e}",
-                    "Cannot open the Mach3 board: {e}"
-                )
-            })
         }
         Target::Tcp(a) => TcpT::open(&a)
             .map(|t| (Box::new(t) as Box<dyn Transport>, format!("tcp://{a}")))

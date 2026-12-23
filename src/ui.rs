@@ -36,6 +36,8 @@ mod atc;
 mod help_win;
 mod lathe;
 mod listprog;
+#[cfg(not(target_arch = "wasm32"))]
+mod mach3_page;
 mod routine_run;
 mod run;
 mod vps_page;
@@ -1067,6 +1069,8 @@ enum BrowseFor {
     Params,
     /// Drawing for the VPS IMPORT template (.dxf, .svg) (#30)
     Drawing,
+    /// Mach3 profile (.xml)
+    Mach3,
 }
 
 /// In-app updates (GitHub releases).
@@ -1245,6 +1249,7 @@ impl Browser {
         let exts: &[&str] = match purpose {
             BrowseFor::Params => &params,
             BrowseFor::Drawing => &drawings,
+            BrowseFor::Mach3 => &[".xml"],
             _ => &gcode,
         };
         let mut entries: Vec<(String, bool)> = std::fs::read_dir(&dir)
@@ -2019,6 +2024,7 @@ enum UiAct {
     /// Warm-up proposal: skip it (noted); CYCLE START again starts the program.
     WarmupSkip,
     WriteGrbl,
+    Mach3File(PathBuf),
     RevertGrbl,
     ExportGrbl,
     /// Software parameters: export to a file, choose a file to import, apply the import.
@@ -2153,6 +2159,8 @@ pub struct App {
     upd: UpdateState,
     /// Serial port refused by Linux (window), and whether AUTORISER already worked.
     port_access: Option<PortAccess>,
+    /// What to check after the import of a Mach3 profile.
+    mach3_notes: Vec<String>,
     port_granted: bool,
     /// M6 macro: text being edited and saved version (None = default macro).
     /// Setting descriptions provided by a grblHAL board ($ES / $EG).
@@ -2456,6 +2464,7 @@ impl App {
             report: ReportForm::default(),
             upd: UpdateState::default(),
             port_access: None,
+            mach3_notes: Vec::new(),
             port_granted: false,
             hal_settings: BTreeMap::new(),
             hal_groups: BTreeMap::new(),
@@ -2927,6 +2936,9 @@ impl App {
         let mut v: Vec<String> = self.boards.iter().map(|(p, _)| p.clone()).collect();
         v.extend([TCP_PORT, SIM_PORT, SIM_HAL_PORT, MACH3_SIM].map(String::from));
         v.extend(link::SIM_FAMILY.iter().map(|(n, _)| n.to_string()));
+        if cfg!(target_arch = "wasm32") {
+            v.retain(|p| p != MACH3_SIM);
+        }
         self.ports = v;
         let is_board = |p: &str| self.boards.iter().any(|(b, _)| b == p);
         // a single board plugged in: chosen (not connected: CONNECT stays a manual step)
@@ -3157,7 +3169,11 @@ impl App {
     fn browse(&mut self, purpose: BrowseFor) {
         let last = PathBuf::from(&self.settings.last_dir);
         let d = match purpose {
-            BrowseFor::Import | BrowseFor::Export | BrowseFor::Params | BrowseFor::Drawing => last,
+            BrowseFor::Import
+            | BrowseFor::Export
+            | BrowseFor::Params
+            | BrowseFor::Drawing
+            | BrowseFor::Mach3 => last,
             BrowseFor::SaveAs => self
                 .edit
                 .path
@@ -5534,16 +5550,33 @@ impl App {
                         Err(e) => self.log(t!("[Export impossible : {e}]", "[Export failed: {e}]")),
                     }
                 }
+                UiAct::Mach3File(p) => {
+                    self.browser = None;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.mach3_import(&p);
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = p;
+                }
                 UiAct::WriteGrbl => {
+                    // steps per mm always written: it is what allows the first move
+                    let m3 = self.caps.variant.starts_with("Mach3");
                     let changes: Vec<(u32, f64)> = self
                         .grbl_edit
                         .iter()
-                        .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
+                        .filter(|(k, v)| {
+                            self.grbl.get(*k).map_or(m3, |g| (*g - **v).abs() > 1e-9)
+                                || (m3 && (100..103).contains(*k))
+                        })
                         .map(|(k, v)| (*k, *v))
                         .collect();
                     for (k, v) in &changes {
-                        self.send(Cmd::Line(format!("${k}={}", fmt_param(*v))));
+                        self.send(Cmd::Line(if m3 {
+                            format!("${k}={v}")
+                        } else {
+                            format!("${k}={}", fmt_param(*v))
+                        }));
                     }
+                    self.mach3_notes.clear();
                     self.send(Cmd::Hidden("$$".into()));
                     self.log(t!(
                         "[{} paramètre(s) machine écrit(s)]",
@@ -6334,6 +6367,10 @@ impl App {
         match self.mach_sub {
             MachSub::Parameters if self.caps.settings == crate::core::SettingsStyle::Yaml => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_yaml_params(ui, a));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            MachSub::Parameters if self.mach3() => {
+                ui.add_enabled_ui(!self.streaming, |ui| self.screen_mach3(ui, a));
             }
             MachSub::Parameters => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_params(ui, a));
@@ -13968,6 +14005,7 @@ impl App {
                     "IMPORT : fichier de paramètres (.vanadium)",
                     "IMPORT: parameter file (.vanadium)"
                 ),
+                BrowseFor::Mach3 => t!("Profil de Mach3 (.xml)", "Mach3 profile (.xml)"),
                 BrowseFor::Drawing => t!(
                     "VPS : dessin à importer (.dxf, .svg)",
                     "VPS: drawing to import (.dxf, .svg)"
@@ -14082,6 +14120,10 @@ impl App {
                                                 "Aucun dossier ni fichier .vanadium ici.",
                                                 "No folder or .vanadium file here."
                                             ),
+                                            BrowseFor::Mach3 => t!(
+                                                "Aucun dossier ni fichier .xml ici.",
+                                                "No folder or .xml file here."
+                                            ),
                                             BrowseFor::Drawing => t!(
                                                 "Aucun dossier ni fichier .dxf / .svg ici.",
                                                 "No folder or .dxf / .svg file here."
@@ -14116,6 +14158,9 @@ impl App {
                                                     }
                                                     BrowseFor::Params => {
                                                         a.ui.push(UiAct::ParamsFile(p))
+                                                    }
+                                                    BrowseFor::Mach3 => {
+                                                        a.ui.push(UiAct::Mach3File(p))
                                                     }
                                                     BrowseFor::Drawing => {
                                                         a.ui.push(UiAct::DrawingFile(p))
@@ -15128,6 +15173,43 @@ mod tests {
         assert!(app.op_pause.is_none());
         assert_eq!(app.restart_line, 7);
         let _ = ctx;
+    }
+
+    /// Mach3 USB board: settings shown, a Mach3 profile imported then written, a program
+    /// run from the interface to its end, reset, page drawn.
+    #[test]
+    fn carte_mach3_de_bout_en_bout() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.port = MACH3_SIM.into();
+        app.settings.machine = Some(config::MachineType::Mill);
+        app.connect(&ctx);
+        assert!(pump(&mut app, &ctx, 10, |a| a.grbl_ready
+            && a.grbl.contains_key(&613)));
+        assert!(app.mach3() && app.caps.warning.is_none(), "{:?}", app.caps);
+        assert_eq!((app.caps.rx_buffer, app.caps.axes), (1024, 3));
+        let f = std::env::temp_dir().join(format!("vnc-mach3-{}.xml", std::process::id()));
+        std::fs::write(&f, "<profile><Units>0</Units><Steps0>400.25</Steps0><Vel0>50.</Vel0><Acc0>300.</Acc0><Steps1>400.</Steps1><Vel1>50.</Vel1><Acc1>300.</Acc1></profile>").unwrap();
+        act(&mut app, &ctx, UiAct::Mach3File(f.clone()));
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(app.grbl_edit[&100], 400.25);
+        assert_ne!(app.grbl[&100], 400.25, "nothing written before WRITE");
+        act(&mut app, &ctx, UiAct::WriteGrbl);
+        assert!(pump(&mut app, &ctx, 5, |a| a.grbl[&100] == 400.25
+            && a.grbl[&110] == 3000.0));
+        app.send(Cmd::Line("$X".into()));
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+        app.load_text(
+            "m3.nc".into(),
+            None,
+            "G21 G90\nG10 L20 P1 X0 Y0 Z0\nG1 X12 F2400\nG2 X20 Y8 I0 J8\nG0 X3 Y4\nM30",
+        );
+        app.start_file(0, vec![], 0);
+        assert!(pump(&mut app, &ctx, 15, |a| !a.streaming
+            && a.st.state == "Idle"
+            && (a.st.wpos[0] - 3.0).abs() < 0.01
+            && (a.st.wpos[1] - 4.0).abs() < 0.01));
+        app.send(Cmd::Disconnect);
     }
 
     /// FluidNC editor: only the changed values are sent (after a confirmation),
@@ -18813,6 +18895,30 @@ pub mod shots {
                 );
                 s.img
                     .save(dir.join(format!("atc-{bad}.png")))
+                    .map_err(std::io::Error::other)?;
+            }
+            app.send(Cmd::Disconnect);
+        }
+        // Mach3 USB board: its settings page
+        {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            style_ctx(&ctx);
+            let mut app = sim_app_on(MACH3_SIM.into(), &ctx);
+            app.port = MACH3_SIM.into();
+            let mut raster = Raster::default();
+            for (name, w, h) in [("mach3", 1366.0, 768.0), ("mach3-haut", 1366.0, 1500.0)] {
+                let s = shot(
+                    &mut app,
+                    &ctx,
+                    &mut raster,
+                    w,
+                    h,
+                    Screen::Machine,
+                    MachSub::Parameters,
+                );
+                s.img
+                    .save(dir.join(format!("{name}.png")))
                     .map_err(std::io::Error::other)?;
             }
             app.send(Cmd::Disconnect);
