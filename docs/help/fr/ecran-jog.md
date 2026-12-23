@@ -22,6 +22,6 @@ Déplacer la machine à la main.
 
 ## Pendant un FEED HOLD
 
-Une fois la machine arrêtée, le jog est permis : VANADIUM retient le point d'arrêt. CYCLE START revient au point et reprend.
+Une fois la machine arrêtée, le jog est permis : VANADIUM retient le point d'arrêt. Si la broche ou l'arrosage doit repartir, il demande d'abord une confirmation, puis il faut refaire le jog. CYCLE START revient au point et reprend.
 
 Voir aussi : [Sécurité](securite.md), [Commandes $](commandes.md), [OFFSET](ecran-offset.md), [alarmes](alarmes.md).

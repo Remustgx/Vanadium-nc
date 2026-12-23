@@ -18,6 +18,8 @@ Le programme chargé, prêt à usiner. **CYCLE START** le lance seulement depuis
 
 Tape le numéro dans **Ligne N**, puis **RESTART…** : la fenêtre montre le préambule (Z sûr, outil, broche, approche) avant de confirmer.
 
+RESTART demande le homing. Il est refusé tant que la position d'un axe est inconnue : après un G53, un G28, un G30, un palpage ou un changement d'outil, jusqu'à ce que le programme redonne cet axe en G90. Le message donne la prochaine ligne possible quand il la trouve. Pour reprendre à un changement d'outil, choisis la ligne du M6 elle-même.
+
 ## Pendant l'usinage
 
 - **SINGLE BLOCK** : une ligne par CYCLE START. **OPTION STOP** : s'arrête sur M1. **BLOCK DELETE** : saute les lignes qui commencent par /.

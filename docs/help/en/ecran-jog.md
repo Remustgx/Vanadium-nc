@@ -22,6 +22,6 @@ Move the machine by hand.
 
 ## During a FEED HOLD
 
-Once the machine is stopped, jogging is allowed: VANADIUM keeps the stop point. CYCLE START goes back to it and resumes.
+Once the machine is stopped, jogging is allowed: VANADIUM keeps the stop point. If the spindle or coolant has to restart, it asks for a confirmation first, then jog again. CYCLE START goes back to it and resumes.
 
 See also: [Safety](securite.md), [$ commands](commandes.md), [OFFSET](ecran-offset.md), [alarms](alarmes.md).

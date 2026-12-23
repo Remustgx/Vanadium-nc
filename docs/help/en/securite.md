@@ -18,13 +18,13 @@
 ## Traps to know
 
 - **Keyboard**: with a confirmation window or the numeric keypad open, Space doesn't send FEED HOLD and Escape doesn't send RESET. The same while you type in a text field. Use the buttons on the screen, or the E-STOP.
-- **Jog after a FEED HOLD**: on the first jog, VANADIUM empties the board, then **restarts the spindle and coolant at once** if they were on. Keep your hands away from the tool. To stop it: **SPINDLE STOP (M5)** in MESSAGES.
-- **Safety door**: if the board reports an open door (Door), VANADIUM shows it, but CYCLE START doesn't resume the program afterwards. RESET, then RESTART.
+- **Jog after a FEED HOLD**: if the spindle or coolant is on in the program, a window asks for a confirmation on the first jog. **CONFIRM restarts them at once**: keep your hands away from the tool. CANCEL changes nothing. To stop the spindle afterwards: **SPINDLE STOP (M5)** in MESSAGES.
+- **Safety door**: if the board reports an open door (Door), VANADIUM shows it, and CYCLE START does nothing while it is open. Once it is closed, nothing restarts by itself: CYCLE START resumes.
 - **ZERO RET** starts without a confirmation: clear the area first.
 
 ## Homing and limits
 
-- **Homing ($H)**: without it, the machine position is unknown. VANADIUM then locks GO TO and the M100 to M199 macros that move the axes, but **not** CYCLE START, RESTART or M6. RESTART and the original M6 raise Z in machine coordinates (G53): do ZERO RET first.
+- **Homing ($H)**: without it, the machine position is unknown. VANADIUM then locks GO TO, RESTART, the original M6 and the M100 to M199 macros that move the axes, but **not** CYCLE START: a program with an M6 stops at the M6. If homing is disabled ($22=0), RESTART shows a warning and M6 asks for a confirmation.
 - **UNLOCK ($X)** removes the alarm, not its cause. The position may be wrong.
 - **Soft limits** ($20, with homing): the board refuses to go past the travel.
 - **Hard limits** ($21): the board stops when a switch is hit.
@@ -48,8 +48,9 @@ Check $20, $21 and $22 in [MACHINE › PARAMETERS](ecran-machine.md).
 ## What VANADIUM checks
 
 - Codes your board doesn't know: program blocked before the start.
-- X Y Z travel at CYCLE START, with the active work zero. It is a **warning**: you can start anyway. RESTART doesn't do this check again.
+- X Y Z travel at CYCLE START, with the zero of each work offset called (G54 to G59.3). It is a **warning**: you can start anyway. RESTART doesn't do this check again.
 - A line refused by the board: automatic FEED HOLD, then RESET required before going on.
+- A board that has not answered for 2 seconds: red message, jog and CYCLE START locked. Not during homing.
 - No program streaming over WiFi.
 
 ## What VANADIUM doesn't see
