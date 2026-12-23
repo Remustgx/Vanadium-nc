@@ -13970,6 +13970,32 @@ mod tests {
         assert!(app.confirm.is_none());
     }
 
+    /// Silent board: shown, no jog and no CYCLE START until it answers; RESET still goes.
+    #[test]
+    fn carte_muette_affichee() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.load_text("p.nc".into(), None, "G0 X1\nM30");
+        app.screen = Screen::Memory;
+        app.on_event(status_of("Idle"));
+        assert!(app.can_move());
+        let shown = |a: &App| a.notes().iter().any(|n| n.text.contains("NE RÉPOND PLUS"));
+        app.on_event(Event::Silent(true));
+        assert!(shown(&app) && !app.can_move());
+        act(&mut app, &ctx, UiAct::CycleStart);
+        assert!(!app.streaming && rx.try_iter().next().is_none());
+        act(&mut app, &ctx, UiAct::Reset);
+        assert!(rx.try_iter().any(|c| matches!(c, Cmd::SoftReset)));
+        assert!(shown(&app), "RESET does not hide it");
+        app.on_event(Event::Silent(false));
+        assert!(!shown(&app) && app.can_move());
+        app.on_event(Event::Silent(true));
+        app.on_event(Event::Disconnected);
+        assert!(!app.silent);
+    }
+
     /// #69: OK-only windows close with Enter or Escape.
     #[test]
     fn fenetre_ok_entree_ou_echap() {
@@ -14186,32 +14212,6 @@ mod tests {
         app.on_event(Event::Reset);
         app.on_event(status_of("Alarm"));
         assert!(!app.homed, "board restarted by itself");
-    }
-
-    /// Silent board: shown, no jog and no CYCLE START until it answers; RESET still goes.
-    #[test]
-    fn carte_muette_affichee() {
-        let ctx = egui::Context::default();
-        let mut app = test_app();
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.tx = Some(tx);
-        app.load_text("p.nc".into(), None, "G0 X1\nM30");
-        app.screen = Screen::Memory;
-        app.on_event(status_of("Idle"));
-        assert!(app.can_move());
-        let shown = |a: &App| a.notes().iter().any(|n| n.text.contains("NE RÉPOND PLUS"));
-        app.on_event(Event::Silent(true));
-        assert!(shown(&app) && !app.can_move());
-        act(&mut app, &ctx, UiAct::CycleStart);
-        assert!(!app.streaming && rx.try_iter().next().is_none());
-        act(&mut app, &ctx, UiAct::Reset);
-        assert!(rx.try_iter().any(|c| matches!(c, Cmd::SoftReset)));
-        assert!(shown(&app), "RESET does not hide it");
-        app.on_event(Event::Silent(false));
-        assert!(!shown(&app) && app.can_move());
-        app.on_event(Event::Silent(true));
-        app.on_event(Event::Disconnected);
-        assert!(!app.silent);
     }
 
     /// #56: no POWER UP window; a lamp next to the logo while homing is needed.
