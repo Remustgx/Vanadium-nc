@@ -483,10 +483,9 @@ pub fn plan_time(an: &mut Analysis, nlines: usize, k: &Kin) {
     an.with_accel = true;
 }
 
-/// Analysis of a program, without the controller kinematics (tests).
-#[cfg(test)]
+/// Analysis of a program, without the controller kinematics.
 pub fn analyze(lines: &[String], rapid: f64) -> Analysis {
-    analyze_serial(lines, rapid, 0)
+    analyze_comp(lines, rapid, 0, None)
 }
 
 /// `serial`: next serial number, for the `G47 P1` lines drawn (#26).
@@ -541,6 +540,11 @@ fn analyze_comp(
         }
         for l in srcs.iter().filter(|_| compensated.is_none()) {
             let l = l.as_str();
+            // lathe threading (#16): drawn as its passes
+            if let Some(Ok(t)) = cyc.threading(&words(l)) {
+                subs.extend(t.lines);
+                continue;
+            }
             let drilled = match cyc.line(&words(l), l, true) {
                 Ok(Some(v)) => Some(v),
                 _ => None,
@@ -592,7 +596,7 @@ fn analyze_comp(
                         'G' => {
                             let g = (v * 10.0).round() as i32;
                             match g {
-                                0 | 10 | 20 | 30 | 382 | 383 | 384 | 385 | 800 => motion = g,
+                                0 | 10 | 20 | 30 | 330 | 382 | 383 | 384 | 385 | 800 => motion = g,
                                 170 | 180 | 190 => plane = g / 10,
                                 200 => inch = true,
                                 210 => inch = false,
@@ -662,6 +666,14 @@ fn analyze_comp(
                             0 => {
                                 t += dist(pos, tgt) / rapid * 60.0;
                                 an.push(pos, tgt, true, i, 0.0);
+                            }
+                            330 => {
+                                // lead × spindle speed
+                                let f = ijk[2].unwrap_or(0.0) * u * cyc.s;
+                                if f > 0.0 {
+                                    t += dist(pos, tgt) / f * 60.0;
+                                }
+                                an.push(pos, tgt, false, i, f);
                             }
                             10 | 382 | 383 | 384 | 385 => {
                                 if feed > 0.0 {
@@ -817,6 +829,17 @@ pub fn scan_m6(lines: &[String], n: usize, m6: [bool; 6]) -> Scan {
         }
         let w = words(l);
         changed = w.contains(&('M', 6.0));
+        if crate::core::lathe::threading(&w) {
+            // its F is a lead, not a feed; a G76 comes back to its start
+            let g32 = w.iter().any(|(c, v)| *c == 'G' && (*v - 32.0).abs() < 1e-6);
+            for (k, a) in [(0, 'X'), (2, 'Z')] {
+                if let Some((_, v)) = w.iter().find(|(c, _)| g32 && *c == a) {
+                    sc.pos_mm[k] = v * if sc.inch { 25.4 } else { 1.0 };
+                    sc.lost[k] = false;
+                }
+            }
+            continue;
+        }
         if w.iter()
             .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470)
         {

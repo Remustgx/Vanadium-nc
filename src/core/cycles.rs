@@ -6,6 +6,8 @@
 //! on every "X20" line until G80 or another motion code.
 //! Positions kept in mm, work coordinates; generated lines in the current unit.
 
+use super::lathe;
+
 const MM: f64 = 25.4;
 /// Plunges one cycle line may generate (pecks × L).
 const MAX_PECKS: f64 = 10_000.0;
@@ -245,6 +247,33 @@ impl Modal {
                 }
             }
         }
+    }
+
+    /// Haas threading of a lathe (#16), developed from the position known here. None: not
+    /// one. A line that moves right after it must say how (the board is still in G33, or
+    /// a G76 of the program is not the G0 of its last move).
+    pub fn threading(&mut self, w: &[(char, f64)]) -> Option<Result<lathe::Thread, String>> {
+        let explicit = gs(w)
+            .iter()
+            .any(|c| matches!(c, 0 | 10 | 20 | 30 | 280 | 300 | 330 | 382..=385 | 530 | 800..=890));
+        let thread = lathe::threading(w);
+        let moves = w.iter().any(|(c, _)| matches!(c, 'X' | 'Y' | 'Z'));
+        if matches!(self.motion, 320 | 760) && moves && !explicit && (!thread || self.motion == 320)
+        {
+            return Some(Err(t!(
+                "écrire G0 ou G1 sur le mouvement qui suit un filetage (un G32 par filet)",
+                "write G0 or G1 on the move after a threading (one G32 per thread)"
+            )));
+        }
+        if !thread {
+            return None;
+        }
+        let r = lathe::develop(w, self);
+        if let Ok(t) = &r {
+            (self.pos[0], self.pos[2]) = (Some(t.end[0]), Some(t.end[1]));
+        }
+        self.motion = if gs(w).contains(&320) { 320 } else { 760 };
+        Some(r)
     }
 
     /// Tracks a line sent as is (position, modal motion).

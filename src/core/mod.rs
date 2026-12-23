@@ -5,6 +5,7 @@ pub mod axes;
 pub mod caps;
 pub mod comp;
 pub mod cycles;
+pub mod lathe;
 pub mod translate;
 pub mod transport;
 pub mod usermacro;

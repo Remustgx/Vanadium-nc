@@ -43,7 +43,7 @@ pub enum MachineType {
     #[default]
     Mill,
     Plasma,
-    /// Later (#16): not offered yet, treated like the mill.
+    /// X and Z, X shown in diameter (#16).
     Lathe,
 }
 
@@ -185,6 +185,8 @@ pub struct Settings {
     pub data_dir: String,
     /// Descriptions in English (buttons are always in English).
     pub english: bool,
+    /// Lathe: X shown in diameter.
+    pub lathe_dia: bool,
     /// Write the keyboard shortcut on buttons.
     pub show_keys: bool,
     /// Mode keys (EDIT, MEMORY...) in a column on the right instead of the left.
@@ -247,6 +249,7 @@ impl Default for Settings {
             prog_dir: default_prog_dir(),
             data_dir: String::new(),
             english: true,
+            lathe_dia: true,
             show_keys: true,
             nav_right: false,
             keys: KeyMap::default(),
@@ -324,6 +327,10 @@ fn p3(s: &str) -> Option<[f64; 3]> {
 }
 
 impl Settings {
+    pub fn lathe(&self) -> bool {
+        self.machine == Some(MachineType::Lathe)
+    }
+
     pub fn plasma(&self) -> bool {
         self.machine == Some(MachineType::Plasma)
     }
@@ -370,7 +377,8 @@ impl Settings {
         );
         let c = &self.cut;
         s += &format!(
-            "machine_type={}\ncut_kerf={}\ncut_feed={}\ncut_pierce_h={}\ncut_pierce_s={}\ncut_h={}\n",
+            "lathe_dia={}\nmachine_type={}\ncut_kerf={}\ncut_feed={}\ncut_pierce_h={}\ncut_pierce_s={}\ncut_h={}\n",
+            self.lathe_dia,
             self.machine.map_or("", MachineType::id),
             c.kerf,
             c.feed,
@@ -457,6 +465,7 @@ impl Settings {
                 .get("vps_helix_warn")
                 .map(|v| *v != "false")
                 .unwrap_or(true),
+            lathe_dia: m.get("lathe_dia").is_none_or(|v| *v != "false"),
             english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
             nav_right: m.get("nav_right").map(|v| *v == "true").unwrap_or(false),

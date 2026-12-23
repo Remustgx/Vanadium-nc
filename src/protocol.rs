@@ -40,6 +40,8 @@ pub struct Status {
     /// Torch height control in the board (grblHAL plasma plugin): arc voltage and its
     /// letters (A arc ok, T torch, E enabled, R following, V / H locked).
     pub thc: Option<(f64, String)>,
+    /// Spindle speed measured by an encoder (grblHAL).
+    pub rpm_real: Option<f64>,
 }
 
 impl Default for Status {
@@ -58,6 +60,7 @@ impl Default for Status {
             pins: String::new(),
             acc: String::new(),
             thc: None,
+            rpm_real: None,
         }
     }
 }
@@ -134,6 +137,7 @@ impl StatusParser {
         let mut acc: Option<String> = None;
         let mut saw_ov = false;
         let mut thc = None;
+        let mut rpm_real = None;
 
         for p in parts {
             let Some((k, v)) = p.split_once(':') else {
@@ -152,6 +156,7 @@ impl StatusParser {
                     let mut it = v.split(',');
                     feed = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
                     spindle = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    rpm_real = it.next().and_then(|s| s.parse().ok());
                 }
                 "F" => feed = v.parse().unwrap_or(0.0),
                 "Ov" => {
@@ -205,6 +210,7 @@ impl StatusParser {
             pins,
             acc,
             thc,
+            rpm_real,
         })
     }
 }

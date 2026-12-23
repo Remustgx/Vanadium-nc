@@ -36,6 +36,7 @@ impl HelpWin {
                 pan: Vec2::ZERO,
                 part: true,
                 flat: false,
+                side: false,
             },
         }
     }

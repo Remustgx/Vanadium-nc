@@ -244,6 +244,20 @@ Expérimental, essayé seulement avec les simulateurs. **Torche débranchée** p
 - [ ] grblHAL avec le module plasma : la tension d'arc et l'état du THC s'affichent dans la case TORCHE. *Arc voltage and THC state in the TORCH tile.*
 - [ ] GRBL 1.1 ou FluidNC avec un THC externe : après une coupe, noter si le Z affiché correspond encore à la hauteur réelle. *External THC: does the displayed Z still match after a cut?*
 
+## 27. Tour et filetage / *Lathe and threading*
+
+Expérimental, essayé seulement avec le simulateur. Le filetage demande grblHAL avec un encodeur de broche. **Premiers essais sans pièce, X loin du mandrin.** *Experimental, simulator only. Threading needs grblHAL with a spindle encoder. First tests without a part.*
+
+- [ ] Choisir TOUR dans MACHINE › SETTING : seuls X et Z restent, la vue est de côté. *Only X and Z, side view.*
+- [ ] X est affiché en diamètre (XØ) : un jog de 1 mm change le diamètre de 1 mm et déplace l'outil de 0,5 mm. À vérifier au comparateur. *A 1 mm step changes the diameter by 1 mm, the tool moves 0.5 mm.*
+- [ ] Flèches du clavier : droite = Z+, haut = X+ (s'éloigne de la pièce). *Arrow keys: right = Z+, up = X+ (away from the part).*
+- [ ] Zéro X : toucher une pièce de diamètre connu, page OFFSET, WORK X, SET, taper le diamètre. *Set X with a known diameter.*
+- [ ] `G0 X20` amène l'outil au diamètre 20, pas au rayon 20. *X20 is a diameter.*
+- [ ] X+ éloigne bien l'outil de la pièce (RESTART et GO TO comptent dessus). *X+ must move away from the part.*
+- [ ] Assistant de la page VPS : filet M12 x 1,75, une dizaine de passes, le pas mesuré à la jauge. *VPS assistant: M12 x 1.75, check the lead with a gauge.*
+- [ ] FEED HOLD pendant une passe : la machine s'arrête seulement à la fin de la passe. *FEED HOLD waits for the end of the pass.*
+- [ ] GRBL 1.1 en TOUR : un G76 est refusé avec la raison, un tournage simple passe. *GRBL 1.1: G76 refused with the reason, plain turning runs.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

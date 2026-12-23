@@ -1589,13 +1589,7 @@ pub(super) fn preview(
         );
         return;
     };
-    let (sy, cy) = g.yaw.sin_cos();
-    let (sp, cp) = g.pitch.sin_cos();
-    let proj = |v: [f32; 3]| -> (f32, f32) {
-        let x = cy * v[0] - sy * v[1];
-        let yy = sy * v[0] + cy * v[1];
-        (x, sp * yy + cp * v[2])
-    };
+    let proj = |v: [f32; 3]| g.proj(v);
     let mn = an.min.map(|v| v as f32);
     let mx = an.max.map(|v| v as f32);
     let mut fit: Vec<[f32; 3]> = super::box_corners(mn, mx).to_vec();
@@ -1656,7 +1650,7 @@ pub(super) fn preview(
     }
     let len = (mx[0] - mn[0]).max(mx[1] - mn[1]).max(1.0) * 0.12;
     let o = to_s([0.0; 3]);
-    for k in 0..if g.flat { 2 } else { 3 } {
+    for &k in g.shown_axes() {
         let mut e = [0.0f32; 3];
         e[k] = len;
         let pe = to_s(e);
