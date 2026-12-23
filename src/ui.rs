@@ -4122,6 +4122,10 @@ impl App {
                 self.caps = c;
                 self.identify_machine();
                 self.follow_lathe();
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.mach3() {
+                    self.mach3_first_setup();
+                }
                 self.send_opts();
                 self.grbl_ready = true;
                 self.units_pending = true; // screen unit = default mode of the machine
@@ -6464,7 +6468,6 @@ impl App {
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| self.port_picker(ui, a));
                         ui.add_space(8.0);
-                        ui.horizontal(|ui| {
                         if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
                             .on_hover_text(tr(
                                 "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
@@ -6473,17 +6476,6 @@ impl App {
                         {
                             self.splash_done = true;
                         }
-                        if !cfg!(target_arch = "wasm32")
-                            && tc::btn(ui, "MACH3 USB SETUP", vec2(200.0, 40.0), CARD_HI, true)
-                                .on_hover_text(t!("Moteurs, entrées, sorties et broche d'une carte Mach3 USB, même sans la carte", "Motors, inputs, outputs and spindle of a Mach3 USB board, even without the board"))
-                                .clicked()
-                        {
-                            self.splash_done = true;
-                            self.screen = Screen::Machine;
-                            self.mach_sub = MachSub::Parameters;
-                            self.mach3_open = true;
-                        }
-                        });
                     });
                     if let Some(e) = &self.conn_error {
                         ui.add_space(10.0);
@@ -15930,12 +15922,17 @@ mod tests {
             Ok(false),
             "not set up yet"
         );
+        app.mach3_first_setup();
+        assert!(app.screen == Screen::Machine && app.mach_sub == MachSub::Parameters);
+        app.screen = Screen::Memory;
         assert!(app.params_bundle().machine.is_none());
         app.mach3_edit.insert(100, 640.0);
         app.mach3_edit.insert(646, 40.0);
         act(&mut app, &ctx, UiAct::Mach3Save);
         assert_eq!(app.mach3_read.as_ref().unwrap().1, Ok(true));
         assert!(app.mach3_changed().is_empty(), "{:?}", app.mach3_changed());
+        app.mach3_first_setup();
+        assert!(app.screen == Screen::Memory, "set up: the page does not open");
         let f = app.mach3_export(&dir).unwrap();
         assert_eq!(f.extension().unwrap(), "vcnc");
 

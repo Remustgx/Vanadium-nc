@@ -44,6 +44,15 @@ impl App {
         }
     }
 
+    /// At the connection: the setup page opens when this machine was never set up. The
+    /// simulator never counts as set up: its saved file is enough.
+    pub(super) fn mach3_first_setup(&mut self) {
+        let ready = Profile::load(&self.mach3_file).is_ok_and(|p| p.ready);
+        if !(ready || self.port == MACH3_SIM && self.mach3_file.exists()) {
+            (self.screen, self.mach_sub) = (Screen::Machine, MachSub::Parameters);
+        }
+    }
+
     fn mach3_on(&self) -> bool {
         self.connected() && self.mach3()
     }

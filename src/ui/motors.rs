@@ -114,6 +114,15 @@ impl Motion {
     }
 }
 
+/// Steps, speed, acceleration (and jerk of grblHAL) of an axis given to another one.
+fn copy_axis(m: &mut Map, from: u32, to: u32) {
+    for n in [100, 110, 120, 800] {
+        if let (Some(v), true) = (m.get(&(n + from)).copied(), m.contains_key(&(n + to))) {
+            m.insert(n + to, v);
+        }
+    }
+}
+
 /// Round scale (1, 2 or 5 x 10^n) above `v`: it stays still while a value changes a little.
 fn scale(v: f64) -> f64 {
     let p = 10f64.powf(v.max(1e-6).log10().floor());
@@ -223,6 +232,19 @@ impl App {
                 ui.add_space(12.0);
                 ui.label(t!("Axe A (4e axe, en degrés)", "A axis (4th axis, degrees)"));
                 flag(ui, &base, &mut m, 645, 1);
+            }
+            // millimetres and degrees do not mix
+            let from = self.motor;
+            let to: Vec<u32> = all.iter().copied().filter(|k| *k != from && (*k < 3) == (from < 3)).collect();
+            if !to.is_empty() {
+                ui.add_space(16.0);
+                ui.label(t!("Copier {} vers", "Copy {} to", LETTERS[from as usize]));
+                for k in to {
+                    let tip = t!("Pas, vitesse et accélération. La course et les sens restent ceux de l'axe. Rien n'est enregistré avant ENREGISTRER.", "Steps, speed and acceleration. The travel and the directions stay those of the axis. Nothing is saved before SAVE.");
+                    if tc::btn(ui, &LETTERS[k as usize].to_string(), vec2(60.0, 44.0), CARD_HI, true).on_hover_text(tip).clicked() {
+                        copy_axis(&mut m, from, k);
+                    }
+                }
             }
         });
         let k = self.motor;
@@ -503,6 +525,16 @@ mod tests {
             assert!(m.tc >= 0.0 && m.speed(m.time() / 2.0).is_finite());
         }
         assert_eq!((scale(1000.0), scale(900.0), scale(3000.0)), (2000.0, 1000.0, 5000.0));
+    }
+
+    #[test]
+    fn copie_d_un_axe() {
+        let mut m: Map = [(100, 640.0), (110, 3000.0), (120, 90.0), (130, 400.0), (800, 5.0)].into();
+        m.extend([(102, 200.0), (112, 1000.0), (122, 50.0), (132, 80.0), (3, 1.0)]);
+        copy_axis(&mut m, 0, 2);
+        assert_eq!((m[&102], m[&112], m[&122]), (640.0, 3000.0, 90.0));
+        // travel and directions kept, no setting the board does not have
+        assert_eq!((m[&132], m[&3], m.contains_key(&802)), (80.0, 1.0, false));
     }
 
     #[test]
