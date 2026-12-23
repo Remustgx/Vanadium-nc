@@ -416,6 +416,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Place le palpeur à côté de la paroi, sous le dessus, à moins de la distance max. Palpage dans le sens choisi.", "Place the probe next to the wall, below the top, within the max distance. Probes in the chosen direction."),
     ("Plan", "Plane"),
     ("Poche circulaire", "Circular pocket"),
+    ("Bossage rectangle", "Rectangular boss"),
+    ("Bossage rond", "Round boss"),
+    ("Trous à positions libres", "Hole list"),
+    ("Chanfrein", "Chamfer"),
     ("Poche rectangulaire", "Rectangular pocket"),
     ("Point A : X", "Point A: X"),
     ("Point A : Y", "Point A: Y"),
@@ -632,6 +636,7 @@ mod tests {
             include_str!("ui.rs"),
             include_str!("ui/listprog.rs"),
             include_str!("ui/vps_page.rs"),
+            include_str!("ui/plan_page.rs"),
             include_str!("touch.rs"),
             include_str!("gcode.rs"),
             include_str!("vps.rs"),
@@ -641,6 +646,12 @@ mod tests {
             include_str!("protocol.rs"),
         ];
         let mut missing = Vec::new();
+        // names of the VPS templates: given to `tr` through a variable
+        for t in crate::vps::Template::defaults() {
+            if !map.contains_key(t.name()) {
+                missing.push(t.name().into());
+            }
+        }
         let mut n = 0;
         for src in sources {
             for part in src.split("tr(\"").skip(1) {
