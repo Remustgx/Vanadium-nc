@@ -15,6 +15,12 @@ Press **HELP** on any screen: help opens on that screen. In **EDIT** and **MEMOR
 - [LIST PROG](ecran-listprog.md): programs of the machine, USB copy
 - [MACHINE](ecran-machine.md): settings, history, macros, calibration, maintenance
 
+## Machine types (experimental)
+
+- [Plasma](type-plasma.md): torch, piercing, height (THC)
+- [Lathe](type-tour.md): X in diameter, threading
+- [Tool changer](type-atc.md): RapidChange on FluidNC
+
 ## Safety and commands
 
 - [Safety](securite.md): stopping, limits, first run, what VANADIUM doesn't protect from

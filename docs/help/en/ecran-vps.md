@@ -38,4 +38,4 @@ None of these three buttons moves the machine.
 - If homing is enabled on the board, the program starts and ends at the top of the machine (G53): do ZERO RET first. Without homing it stays at the safe Z: watch the clamps.
 - While a program runs, the page is locked.
 
-See also: [Safety](securite.md), [G38](g38.md), [OFFSET](ecran-offset.md), [EDIT](ecran-edit.md).
+See also: [plasma](type-plasma.md), [lathe](type-tour.md), [Safety](securite.md), [G38](g38.md), [OFFSET](ecran-offset.md), [EDIT](ecran-edit.md).

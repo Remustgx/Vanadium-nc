@@ -88,6 +88,7 @@ Each "it works" report adds a row to this table.
 - Flashing ZERO RET button next to the logo while homing is needed, JOG page with OPERATOR / WORK / MACHINE positions, handwheel and GO TO corners.
 - Built-in **HELP** (top bar): the sheet of the G / M code under the cursor in EDIT and MEMORY, the help of each screen, alarms and errors (« ? HELP » in the history), search, drawn examples with COPY TO MDI. French and English.
 - VPS: probing cycles and toolpath templates (pockets, contours, facing, drilling) with sketch and 3D preview.
+- **New, experimental (not tried on a real machine)**: plasma table, lathe with threading, RapidChange tool changer on FluidNC.
 - Tool table, M6, probing and machine warm-up macros, steps/mm and squaring calibration, editable shortcuts.
 - REPORT window: bugs and feature requests sent straight to GitHub with screenshots.
 

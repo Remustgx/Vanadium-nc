@@ -15,6 +15,12 @@ Appuie sur **HELP** sur n'importe quel écran : l'aide s'ouvre sur cet écran. D
 - [LIST PROG](ecran-listprog.md) : programmes de la machine, copie USB
 - [MACHINE](ecran-machine.md) : réglages, historique, macros, calibration, entretien
 
+## Types de machine (expérimental)
+
+- [Plasma](type-plasma.md) : torche, perçage, hauteur (THC)
+- [Tour](type-tour.md) : X en diamètre, filetage
+- [Changeur d'outils](type-atc.md) : RapidChange sur FluidNC
+
 ## Sécurité et commandes
 
 - [Sécurité](securite.md) : arrêter, limites, premier essai, ce que VANADIUM ne protège pas
