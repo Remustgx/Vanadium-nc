@@ -3603,6 +3603,9 @@ impl App {
             };
             add(level, K::OpPause, text);
         }
+        if let Some(m) = self.door_text() {
+            add(L::Warn, K::PauseAsked, m);
+        }
         if self.hold_jog_ready() && !self.hold_refused {
             add(
                 L::Warn,
@@ -5839,7 +5842,7 @@ impl App {
     }
 
     fn tab_badge(&self, s: Screen) -> Option<Color32> {
-        let run_col = if self.paused || self.st.state == "Hold" {
+        let run_col = if self.paused || matches!(self.st.state.as_str(), "Hold" | "Door") {
             tc::LAMP
         } else {
             theme::ETAT_RUN
@@ -5936,7 +5939,7 @@ impl App {
             ui.horizontal(|ui| {
                 let bh = 78.0;
                 // Program blocked: CYCLE START can only resume / continue, not start MEMORY
-                let starts_mem = !self.streaming && !self.paused && self.routine.is_none() && self.screen != Screen::Mdi && self.st.state != "Hold";
+                let starts_mem = !self.streaming && !self.paused && self.routine.is_none() && self.screen != Screen::Mdi && !matches!(self.st.state.as_str(), "Hold" | "Door");
                 let why = self.blocked().or_else(|| self.stream_block()).or_else(|| self.goal_block()).filter(|_| starts_mem);
                 let blocked = why.is_some();
                 let r = tc::big(ui, "▶ CYCLE\nSTART", vec2(140.0, bh), GREEN, c && why.is_none());
@@ -7714,7 +7717,7 @@ impl App {
             }
         } else if self.paused {
             ("SINGLE BLOCK", tc::LAMP)
-        } else if self.st.state == "Hold" {
+        } else if matches!(self.st.state.as_str(), "Hold" | "Door") {
             (tr("EN PAUSE"), tc::LAMP)
         } else if self.routine.is_some() {
             (tr("CHANGEMENT D'OUTIL"), tc::LAMP)
@@ -14864,6 +14867,49 @@ mod tests {
         assert!(rx
             .try_iter()
             .any(|c| matches!(c, Cmd::Realtime(b) if b == rt::CYCLE_START)));
+    }
+
+    /// #77: safety door: CYCLE START resumes only once it is closed, never after an error,
+    /// and before a tool change prompt or a single block goes on.
+    #[test]
+    fn porte_cycle_start() {
+        let (mut app, rx) = dry_app("G21 G90\nG0 X5\nM30");
+        app.streaming = true;
+        app.on_event(status_of("Run"));
+        assert_eq!(app.door_text(), None);
+        let press = |app: &mut App, sub: &str| {
+            app.on_event(Event::Status(Status {
+                state: "Door".into(),
+                sub: sub.into(),
+                ..Default::default()
+            }));
+            assert!(rx.try_iter().next().is_none(), "nothing sent by itself");
+            app.cycle_start();
+            let sent: Vec<Cmd> = rx.try_iter().collect();
+            let resumed = sent
+                .iter()
+                .any(|c| matches!(c, Cmd::Realtime(b) if *b == rt::CYCLE_START));
+            assert_eq!(sent.len(), resumed as usize, "nothing else sent");
+            resumed
+        };
+        for sub in ["1", "2", "3", "4"] {
+            assert!(!press(&mut app, sub), "Door:{sub}");
+        }
+        assert!(press(&mut app, "0"), "closed");
+        app.screen = Screen::Jog;
+        assert!(press(&mut app, "0"), "from any page, like a hold");
+        app.paused = true;
+        assert!(press(&mut app, "0") && app.paused, "single block waits");
+        app.paused = false;
+        app.start_routine("M6".into(), vec![], false);
+        app.routine.as_mut().unwrap().wait = Wait::Prompt("T2".into());
+        assert!(press(&mut app, "0"));
+        assert!(
+            matches!(app.routine.as_ref().unwrap().wait, Wait::Prompt(_)),
+            "the prompt waits for the next CYCLE START"
+        );
+        app.held_stop = true;
+        assert!(!press(&mut app, "0"), "stopped on an error: RESET first");
     }
 
     /// Audit 2026-12-03: a G10 / G92 / G38 inside a called macro refuses the DRY RUN
