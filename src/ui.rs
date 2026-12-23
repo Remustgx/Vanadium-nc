@@ -30,6 +30,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 use web_time::Instant;
 
+mod atc;
 mod help_win;
 mod lathe;
 mod listprog;
@@ -362,6 +363,7 @@ fn routine_step_label(s: &Step) -> String {
         ),
         Step::Prompt(m) => format!("▶ CYCLE START : {m}"),
         Step::Compute(_) => t!("(calcul)", "(compute)"),
+        Step::Atc(t) => format!("T{t}M6"),
         Step::SetTool(t) => format!("T{t}"),
         Step::ResumeFile => t!("(reprise du programme)", "(resume program)"),
         Step::Msg(m) => format!("({m})"),
@@ -1614,6 +1616,12 @@ enum ConfirmAct {
         from_file: bool,
         inch: Option<bool>,
     },
+    /// First change of the session by the automatic changer (#15).
+    AtcFirst {
+        tool: u32,
+        from_file: bool,
+        inch: Option<bool>,
+    },
     /// RESET of the wear of a tool (new cutter).
     ResetWear(u32),
     /// FluidNC: these $/path=value lines, then the config is read again.
@@ -1853,6 +1861,9 @@ enum Counter {
 }
 
 enum UiAct {
+    /// Changer: tool really in the spindle; pocket full or empty.
+    AtcTell(u32),
+    AtcPocket(u32),
     Connect,
     Disconnect,
     CycleStart,
@@ -2190,6 +2201,10 @@ pub struct App {
     /// Operator pause (end of block) and pause asked but not reached yet.
     op_pause: Option<OpPause>,
     thread: lathe::ThreadForm,
+    /// Automatic changer (#15): M6 running, area checked once by the operator, ATC page.
+    atc_run: Option<atc::AtcRun>,
+    atc_seen: bool,
+    atc_page: bool,
     pause_asked: bool,
     /// FEED HOLD + JOG: reset sent to empty the controller buffer, its end of program
     /// and its restart are not a stop of the program.
@@ -2464,6 +2479,9 @@ impl App {
             wheel_live: None,
             op_pause: None,
             thread: Default::default(),
+            atc_run: None,
+            atc_seen: false,
+            atc_page: false,
             pause_asked: false,
             hold_reset: false,
             hold_ov: [100; 3],
@@ -2795,7 +2813,8 @@ impl App {
 
     /// Length applied with G43.1: H + length wear (#32).
     fn tool_h(&self, t: u32) -> Option<f64> {
-        self.tools.iter().find(|x| x.num == t).map(|x| x.length())
+        self.atc_h(t)
+            .unwrap_or_else(|| self.tools.iter().find(|x| x.num == t).map(|x| x.length()))
     }
 
     /// TOOL table diameters (Ø + Ø wear) and the tool in the spindle, for G41 / G42 (#32).
@@ -3242,6 +3261,10 @@ impl App {
             Some(p) => (t.check(&p.clean), t.warnings(&p.clean)),
             None => (vec![], vec![]),
         };
+        if let Some(p) = &self.prog {
+            let w = self.atc_warnings(&p.clean);
+            self.warnings.extend(w);
+        }
         self.caps_gen += 1;
     }
 
@@ -3719,6 +3742,9 @@ impl App {
         if let Some(f) = &self.fault {
             add(L::Error, K::Fault, t!("ALARME : {f}", "ALARM: {f}"));
         }
+        if let Some((bad, m)) = self.atc_note() {
+            add(if bad { L::Error } else { L::Warn }, K::Fault, m);
+        }
         if let Some(n) = self.alarm {
             add(
                 L::Error,
@@ -3940,6 +3966,7 @@ impl App {
                 self.recheck_mem();
             }
             Event::Rx(l) => {
+                self.atc_rx(&l);
                 if let Some(f) = l.strip_prefix("$Config/Filename=") {
                     self.yaml_file = f.trim().to_string();
                 }
@@ -4059,7 +4086,12 @@ impl App {
                     self.rot_offsets.insert(k.clone(), r);
                     self.offsets.insert(k, v);
                 }
-                Msg::Tlo(v) => self.tlo = v,
+                Msg::Tlo(v) => {
+                    self.tlo = v;
+                    if let Some(r) = &mut self.atc_run {
+                        r.h = Some(v);
+                    }
+                }
                 Msg::Prb(p, ok) => self.last_prb = Some((p, ok)),
                 Msg::Text(t) => {
                     if let Some(m) = t.strip_prefix("MSG:") {
@@ -4227,6 +4259,7 @@ impl App {
                     });
                 }
                 self.hist("ALARME", n, protocol::alarm_text(n).to_string());
+                self.atc_fail(&format!("ALARM:{n}"));
                 if self.routine.take().is_some() {
                     self.log(tr("[Routine annulée par l'alarme]"));
                 }
@@ -4247,6 +4280,7 @@ impl App {
                 if line.is_none() && self.routine.take().is_some() {
                     self.send(Cmd::Realtime(rt::FEED_HOLD));
                     self.held_stop = true;
+                    self.atc_fail(&format!("error:{code}"));
                     let m = t!(
                         "Routine arrêtée (FEED HOLD) : error:{code}. RESET vide la carte.",
                         "Routine stopped (FEED HOLD): error:{code}. RESET clears the controller."
@@ -4263,6 +4297,7 @@ impl App {
                 self.hold_after_reset();
             }
             Event::Reset => {
+                self.atc_fail("RESET");
                 // restart not asked by us (power cut, board reset): position unknown
                 if !std::mem::take(&mut self.reset_sent) {
                     self.alarm_kept = false;
@@ -4296,6 +4331,7 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                self.atc_fail(&t!("connexion perdue", "connection lost"));
                 self.silent = false;
                 self.held_stop = false;
                 self.op_pause = None;
@@ -4561,6 +4597,7 @@ impl App {
                     self.report_note = None;
                     self.fw_msgs.clear();
                     self.maint_hidden = true;
+                    self.atc_fail("RESET");
                     self.routine = None;
                     self.paused = false;
                     // RESET during a pause or its return: stop and cancel, no resume
@@ -4983,12 +5020,17 @@ impl App {
                 UiAct::Confirm(false)
                     if matches!(
                         self.confirm.as_ref().map(|c| &c.action),
-                        Some(ConfirmAct::ToolChangeNoHome { .. })
+                        Some(ConfirmAct::ToolChangeNoHome { .. } | ConfirmAct::AtcFirst { .. })
                     ) =>
                 {
-                    if let Some(ConfirmAct::ToolChangeNoHome {
-                        tool, from_file, ..
-                    }) = self.confirm.take().map(|c| c.action)
+                    if let Some(
+                        ConfirmAct::ToolChangeNoHome {
+                            tool, from_file, ..
+                        }
+                        | ConfirmAct::AtcFirst {
+                            tool, from_file, ..
+                        },
+                    ) = self.confirm.take().map(|c| c.action)
                     {
                         let w = t!("annulé par l'opérateur", "cancelled by the operator");
                         self.tool_change_refused(tool, from_file, &w);
@@ -5104,6 +5146,14 @@ impl App {
                                         ),
                                     );
                                     self.on_m6_table(tool, line);
+                                }
+                                ConfirmAct::AtcFirst {
+                                    tool,
+                                    from_file,
+                                    inch,
+                                } => {
+                                    self.atc_seen = true;
+                                    self.tool_change(tool, from_file, inch);
                                 }
                                 ConfirmAct::ToolChangeNoHome {
                                     tool,
@@ -5250,6 +5300,8 @@ impl App {
                         self.send_mm(l);
                     }
                 }
+                UiAct::AtcTell(t) => self.atc_tell(t),
+                UiAct::AtcPocket(n) => self.atc_pocket(n),
                 UiAct::ToolChange(t) => self.tool_change(t, false, None),
                 UiAct::NextTool => {
                     let mut nums: Vec<u32> = self.tools.iter().map(|t| t.num).collect();
@@ -5499,6 +5551,13 @@ impl App {
             if jog && !self.jog_gate() {
                 continue;
             }
+            if self.atc_blocks(&c) {
+                self.show_refusal(t!(
+                    "Changement d'outil en cours : FEED HOLD et corrections bloqués. Danger : RESET ou arrêt d'urgence.",
+                    "Tool change running: FEED HOLD and overrides blocked. Danger: RESET or E-stop."
+                ));
+                continue;
+            }
             if let Cmd::Line(l) = &c {
                 self.note_homing(l);
             }
@@ -5630,6 +5689,7 @@ impl App {
         }
         self.poll_events();
         self.tick_routine();
+        self.atc_tick();
 
         self.wheel_guard(ctx);
         self.follow_units();
@@ -9426,6 +9486,17 @@ impl App {
         if self.settings.plasma() {
             self.screen_cut(ui);
             return;
+        }
+        if self.settings.atc_pockets > 0 || self.caps.firmware == crate::core::Firmware::FluidNc {
+            ui.horizontal(|ui| {
+                let sz = vec2(150.0, 44.0);
+                tc::choice(ui, &mut self.atc_page, false, &t!("TABLE", "TABLE"), sz);
+                tc::choice(ui, &mut self.atc_page, true, "ATC", sz);
+            });
+            if self.atc_page {
+                self.screen_atc(ui, a);
+                return;
+            }
         }
         let inch = self.settings.inch;
         let free = self.can_move();
@@ -13328,6 +13399,9 @@ impl App {
             // the tool really in the spindle: an old one would skip the next M6 to it
             // (« already in the spindle ») and cut with the length of the other tool
             s.current_tool = old.current_tool;
+            s.atc_h = old.atc_h;
+            s.atc_empty.clone_from(&old.atc_empty);
+            s.atc_unknown = old.atc_unknown;
             // serial numbers (G47 P1) never go back: an old export would engrave twice
             s.serial = s.serial.max(old.serial);
             if !Path::new(&s.prog_dir).is_dir() {
@@ -14224,7 +14298,7 @@ mod tests {
     }
 
     /// Runs the app against the simulator until `done` (or `secs`).
-    fn pump(
+    pub(super) fn pump(
         app: &mut App,
         ctx: &egui::Context,
         secs: u64,
@@ -14244,7 +14318,7 @@ mod tests {
         false
     }
 
-    fn act(app: &mut App, ctx: &egui::Context, u: UiAct) {
+    pub(super) fn act(app: &mut App, ctx: &egui::Context, u: UiAct) {
         app.apply(
             Acts {
                 ui: vec![u],
@@ -15721,7 +15795,7 @@ mod tests {
     }
 
     /// Message of a refusal in the top zone, on the page shown ("" = none).
-    fn refusal(app: &App) -> String {
+    pub(super) fn refusal(app: &App) -> String {
         app.notes()
             .into_iter()
             .find(|n| n.kind == NoteKind::StartRefused)
@@ -18219,12 +18293,12 @@ pub mod shots {
         app.screen = screen;
         app.mach_sub = sub;
         app.mem_view = MemView::Graphics;
-        app.whats_new = None;
         let mut total = Duration::ZERO;
         let mut out = None;
         const N: u32 = 6;
         for i in 0..N {
             app.poll_events();
+            app.whats_new = None;
             let t0 = Instant::now();
             let o = ctx.run(
                 input(w / ctx.zoom_factor(), h / ctx.zoom_factor(), i as f64 * 0.1),
@@ -18314,6 +18388,42 @@ pub mod shots {
                 let s = shot(&mut app, &ctx, &mut raster, 1366.0, 768.0, screen, sub);
                 s.img
                     .save(dir.join(format!("plasma-{sim}-{name}.png")))
+                    .map_err(std::io::Error::other)?;
+            }
+            app.send(Cmd::Disconnect);
+        }
+        // automatic changer (#15): normal, then after an interrupted change
+        {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            style_ctx(&ctx);
+            let port = link::SIM_FAMILY
+                .iter()
+                .find(|(_, k)| *k == crate::sim::SimKind::Fluid)
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default();
+            let mut app = sim_app_on(port, &ctx);
+            app.settings.atc_pockets = 6;
+            app.settings.atc_board_h = Some(true);
+            app.settings.atc_empty = vec![4];
+            app.settings.current_tool = 2;
+            app.homed = true;
+            app.atc_page = true;
+            let mut raster = Raster::default();
+            for bad in [false, true] {
+                app.settings.atc_unknown = bad;
+                let sub = MachSub::Current;
+                let s = shot(
+                    &mut app,
+                    &ctx,
+                    &mut raster,
+                    1366.0,
+                    768.0,
+                    Screen::Tool,
+                    sub,
+                );
+                s.img
+                    .save(dir.join(format!("atc-{bad}.png")))
                     .map_err(std::io::Error::other)?;
             }
             app.send(Cmd::Disconnect);

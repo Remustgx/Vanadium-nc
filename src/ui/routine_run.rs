@@ -35,6 +35,39 @@ impl App {
 
     /// Tool change, unless its macro moves in machine coordinates without homing.
     pub(super) fn tool_change(&mut self, t: u32, from_file: bool, inch: Option<bool>) {
+        match self.atc_route(t).filter(|_| self.connected()) {
+            None => {}
+            Some(Err(w)) => {
+                self.tool_change_refused(t, from_file, &w);
+                return;
+            }
+            // nothing to do: no M6 to the tool already there
+            Some(Ok(())) if t == self.settings.current_tool => {
+                if from_file {
+                    self.send(Cmd::ResumeFile);
+                }
+                return;
+            }
+            Some(Ok(())) if !self.atc_seen => {
+                self.confirm = Some(Confirm {
+                    title: t!("Premier changement automatique T{t}", "First automatic change T{t}"),
+                    text: t!(
+                        "La machine va aller seule au magasin.\n\nVérifier : zone du changeur libre, couvercle dégagé, T{t} dans la pochette {t}, pochette de l'outil en broche vide.\n\nOK : changer l'outil.\nAnnuler : ne rien bouger (un programme en cours est arrêté).",
+                        "The machine is going to the magazine by itself.\n\nCheck: changer area free, cover clear, T{t} in pocket {t}, pocket of the tool in the spindle empty.\n\nOK: change the tool.\nCancel: nothing moves (a running program is stopped)."
+                    ),
+                    action: ConfirmAct::AtcFirst {
+                        tool: t,
+                        from_file,
+                        inch,
+                    },
+                });
+                return;
+            }
+            Some(Ok(())) => {
+                self.atc_change(t, from_file, inch);
+                return;
+            }
+        }
         if self.connected() && routines::uses_machine_pos(&self.macro_text("m6")) {
             match self.home_rule() {
                 HomeSet::Ok => {}
@@ -154,7 +187,7 @@ impl App {
     /// M6 to a tool that is not in the TOOL table: no length is known (G49), the
     /// program is already stopped at the M6, the operator chooses.
     pub(super) fn on_m6_table(&mut self, tool: u32, line: usize) {
-        if tool == 0 || self.tool_h(tool).is_some() {
+        if tool == 0 || self.tool_h(tool).is_some() || self.atc_measures(tool) {
             self.on_m6_go(tool, line);
             return;
         }
@@ -240,6 +273,7 @@ impl App {
                     self.send(Cmd::Sync(id));
                     r.wait = Wait::Probe(id, key);
                 }
+                Step::Atc(t) => self.atc_go(t),
                 Step::Prompt(m) => r.wait = Wait::Prompt(m),
                 Step::Compute(f) => match f(&r.vals) {
                     Ok(st) => {
@@ -255,6 +289,7 @@ impl App {
                 },
                 Step::SetTool(t) => {
                     self.settings.current_tool = t;
+                    self.atc_done();
                     if t != 0 {
                         self.shop.tools.entry(t).or_default().uses += 1;
                         self.shop_dirty = true;

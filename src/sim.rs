@@ -35,6 +35,8 @@ enum Blk {
     },
     Dwell(f64),
     Home(f64),
+    /// Tool change macro of FluidNC (RapidChange, #15); the change to T8 always fails.
+    Atc(f64),
     Pause,
 }
 
@@ -135,8 +137,9 @@ axes:
     acceleration_mm_per_sec2: 100.000
     max_travel_mm: 100.000
 
-spindle:
+10V:
   speed_map: 0=0% 24000=100%
+  m6_macro: $LocalFS/Run=toolchange.nc
 ";
 
 /// Like GRBL: every axis counts in the length of a move (degrees as mm).
@@ -906,6 +909,7 @@ impl Sim {
         let mut axis: [Option<f64>; 6] = [None; 6];
         let mut ijk: [Option<f64>; 3] = [None; 3];
         let mut rw: Option<f64> = None;
+        let mut m6 = false;
         let (mut non, mut g53, mut lw, mut pw, mut fw, mut motion, mut m0) =
             (None, false, None, None, None, None, false);
         for (c, v) in ws {
@@ -944,6 +948,9 @@ impl Sim {
                         self.flood = false;
                         self.mist = false;
                     }
+                    6 if self.kind == Some(SimKind::Fluid) => m6 = true,
+                    // M61 Q: only says which tool is there
+                    61 if self.kind == Some(SimKind::Fluid) => return Ok(true),
                     6 if self.hal => {} // native M6 (the tool is already selected by T)
                     _ => return Err(20), // M6 doesn't exist in GRBL: the sender intercepts it
                 },
@@ -1118,6 +1125,11 @@ impl Sim {
         } else if let Some(m) = motion {
             self.motion = m;
         }
+        if m6 {
+            self.q.push_back(Blk::Atc(3.0));
+            self.blocked = true;
+            return Ok(false);
+        }
         if m0 {
             self.q.push_back(Blk::Pause);
         }
@@ -1220,6 +1232,28 @@ impl Sim {
                         }
                         dt = 0.0;
                     }
+                }
+                Blk::Atc(left) => {
+                    if left > dt {
+                        if let Some(Blk::Atc(l)) = self.q.front_mut() {
+                            *l -= dt;
+                        }
+                        dt = 0.0;
+                        continue;
+                    }
+                    dt -= left;
+                    self.q.pop_front();
+                    self.blocked = false;
+                    if self.tool == 8 {
+                        self.alarm = true;
+                        self.say("[MSG:ERR: ATC: no tool detected]");
+                        self.say("ALARM:3");
+                        // FluidNC drops the macro and answers the M6
+                        self.say("error:9");
+                        return;
+                    }
+                    self.tlo = -f64::from(self.tool);
+                    self.say("ok");
                 }
                 Blk::Pause => {
                     self.q.pop_front();

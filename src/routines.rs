@@ -24,6 +24,8 @@ pub enum Step {
     /// Computation from the measurements; adds new steps.
     Compute(ComputeFn),
     SetTool(u32),
+    /// M6 run by the board (automatic changer, #15).
+    Atc(u32),
     ResumeFile,
     Msg(String),
 }
@@ -552,6 +554,7 @@ pub fn step_text(s: &Step) -> String {
             "(compute from the measurements)"
         ),
         Step::SetTool(t) => t!("(outil actif : T{t})", "(active tool: T{t})"),
+        Step::Atc(t) => format!("T{t}M6"),
         Step::ResumeFile => t!("(reprise du programme)", "(resume program)"),
         Step::Msg(m) => format!("MSG {m}"),
     }

@@ -258,6 +258,18 @@ Expérimental, essayé seulement avec le simulateur. Le filetage demande grblHAL
 - [ ] FEED HOLD pendant une passe : la machine s'arrête seulement à la fin de la passe. *FEED HOLD waits for the end of the pass.*
 - [ ] GRBL 1.1 en TOUR : un G76 est refusé avec la raison, un tournage simple passe. *GRBL 1.1: G76 refused with the reason, plain turning runs.*
 
+## 28. Changeur d'outils / *Tool changer*
+
+Expérimental, essayé seulement avec le simulateur. Il faut FluidNC et sa macro `m6_macro` (RapidChange), avec une broche qui tourne dans les deux sens. **Ordre des essais : simulateur, puis machine sans outil, puis un seul outil. Main sur l'arrêt d'urgence.** *Experimental, simulator only. FluidNC with its RapidChange `m6_macro`. Try without a tool first, hand on the E-stop.*
+
+- [ ] TOOL › ATC : la macro de la carte est reconnue, mettre le nombre de pochettes et choisir qui donne la longueur. *The macro is found; set the pockets and the length source.*
+- [ ] CHARGER T1 broche vide : question de sécurité la première fois, puis message CHANGEMENT EN COURS. *Safety question the first time, then the message.*
+- [ ] Après le changement : outil en broche juste, longueur juste (toucher le Z0 avec deux outils différents). *Right tool, right length: touch Z0 with two tools.*
+- [ ] Pendant le changement : FEED HOLD et corrections refusés, RESET arrête tout. *FEED HOLD and overrides refused, RESET stops everything.*
+- [ ] Après un RESET pendant le changement : OUTIL EN BROCHE INCONNU, aucun programme ne part avant d'indiquer l'outil. *No program starts before the tool is told.*
+- [ ] Éteindre et rallumer la carte avec un outil en broche, puis changer : l'outil est bien rangé dans sa pochette. *Power cycle with a tool in the spindle: it is put back in its pocket.*
+- [ ] Capteur qui ne voit pas l'outil : programme arrêté, pas de reprise automatique. *Sensor failure: program stopped, never resumed by itself.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*
