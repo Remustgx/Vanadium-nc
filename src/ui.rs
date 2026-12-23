@@ -6214,14 +6214,6 @@ impl App {
             .show(ctx, |ui| {
                 let r = ui.max_rect();
                 let wide = r.width() >= 1100.0;
-                // the V of the logo, machined out of the background
-                let k = (r.height() * 0.9 / 190.0).min(r.width() * 0.52 / 250.0);
-                let x = if wide { 0.25 } else { 0.5 };
-                let at = pos2(
-                    r.left() + r.width() * x - 125.0 * k,
-                    r.top() + r.height() * 0.07,
-                );
-                metal::logo_v(ui.painter(), at, k, if wide { 0.42 } else { 0.12 });
                 // the four colors of vanadium, the ones of the machine states
                 let states = [
                     theme::ETAT_MANUEL,
@@ -6235,22 +6227,25 @@ impl App {
                     ui.painter()
                         .rect_filled(Rect::from_min_size(at, vec2(w, 6.0)), 0.0, c);
                 }
+                // the logo beside the connection, or above it on a narrow window
+                let lw = if wide { 360.0 } else { 260.0 };
+                let logo = vec2(lw, lw * 660.0 / 1020.0);
                 let cw = 600.0_f32.min(r.width() - 32.0);
-                let cx = if wide { 0.76 } else { 0.5 };
-                let col = Rect::from_min_size(
-                    pos2(
-                        (r.left() + r.width() * cx - cw / 2.0).min(r.right() - cw - 16.0),
-                        r.top() + ((r.height() - 430.0) / 2.0).max(8.0),
-                    ),
-                    vec2(cw, r.height() - 16.0),
-                );
+                let c = r.center();
+                let (at, top) = if wide {
+                    let x = c.x - (lw + 70.0 + cw) / 2.0;
+                    (pos2(x, c.y - logo.y / 2.0), pos2(x + lw + 70.0, c.y - 150.0))
+                } else {
+                    let y = (c.y - 240.0).max(r.top() + 8.0);
+                    (
+                        pos2(c.x - lw / 2.0, y),
+                        pos2(c.x - cw / 2.0, y + logo.y + 8.0),
+                    )
+                };
+                egui::Image::new(egui::include_image!("../assets/vanadium-logo-sombre.png"))
+                    .paint_at(ui, Rect::from_min_size(at, logo));
+                let col = Rect::from_min_max(top, pos2(top.x + cw, r.bottom() - 8.0));
                 ui.allocate_new_ui(UiBuilder::new().max_rect(col), |ui| {
-                    ui.add(
-                        egui::Image::new(egui::include_image!(
-                            "../assets/vanadium-bandeau-sombre.png"
-                        ))
-                        .fit_to_exact_size(vec2(cw, cw * 200.0 / 1040.0)),
-                    );
                     ui.horizontal(|ui| {
                         let ver = format!("Version {}", env!("CARGO_PKG_VERSION"));
                         ui.label(RichText::new(ver).size(17.0).color(theme::TEXTE_DOUX));
@@ -19359,7 +19354,7 @@ pub mod shots {
         let mut raster = Raster::default();
         let mut report = String::new();
         let mut take = |app: &mut App, name: &str, screen, sub, view| -> std::io::Result<()> {
-            for (w, h) in [(1366.0, 700.0), (1920.0, 1080.0)] {
+            for (w, h) in [(1024.0, 600.0), (1366.0, 700.0), (1920.0, 1080.0)] {
                 let s = shot_view(app, &ctx, &mut raster, w, h, screen, sub, view);
                 s.img
                     .save(dir.join(format!("{name}_{}x{}.png", w as u32, h as u32)))

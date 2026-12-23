@@ -215,53 +215,6 @@ pub fn state_line(p: &Painter, y: f32, x0: f32, x1: f32, v_at: f32, col: Color32
     ));
 }
 
-/// The V of the logo (assets/vanadium-logo-sombre.svg) at any size, `k` = its strength over
-/// the background. `at`: top left corner; it is 250 x 190 units of `scale` points.
-pub fn logo_v(p: &Painter, at: Pos2, scale: f32, k: f32) {
-    #[allow(clippy::type_complexity)] // facet, color
-    const LEFT: [(&[(f32, f32)], [u8; 3]); 5] = [
-        (
-            &[(44., 10.), (50., 0.), (125., 140.), (125., 158.)],
-            [0xE6, 0xE9, 0xEC],
-        ),
-        (
-            &[(0., 0.), (44., 10.), (66.7, 51.4), (31.4, 53.2)],
-            [0xC9, 0xCD, 0xD1],
-        ),
-        (
-            &[(31.4, 53.2), (66.7, 51.4), (102.3, 116.6), (80.6, 136.8)],
-            [0x6F, 0x93, 0xA8],
-        ),
-        (
-            &[(80.6, 136.8), (102.3, 116.6), (125., 158.), (112., 190.)],
-            [0x3A, 0x4A, 0x57],
-        ),
-        (
-            &[(125., 158.), (125., 190.), (112., 190.)],
-            [0x3A, 0x4A, 0x57],
-        ),
-    ];
-    for right in [false, true] {
-        for (pts, c) in LEFT {
-            let mix = |i: usize| {
-                let bg = theme::FOND.to_array()[i] as f32;
-                (bg + (c[i] as f32 - bg) * k) as u8
-            };
-            let col = Color32::from_rgb(mix(0), mix(1), mix(2));
-            let pts: Vec<Pos2> = pts
-                .iter()
-                .map(|(x, y)| at + vec2(if right { 250. - x } else { *x }, *y) * scale)
-                .collect();
-            p.add(gradient(
-                &pts,
-                Rect::from_min_size(at, vec2(250., 190.) * scale),
-                shade(col, 0.05),
-                shade(col, -0.25),
-            ));
-        }
-    }
-}
-
 /// Icon of a mode key, 20 x 20 around `c`.
 pub fn icon(p: &Painter, name: &str, c: Pos2, col: Color32) {
     let s = Stroke::new(1.8_f32, col);
