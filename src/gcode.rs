@@ -661,6 +661,31 @@ pub struct Scan {
     pub pos_mm: [f64; 3],
     /// A, B, C (work, degrees: never scaled by G20); None = not set before line n.
     pub rot: [Option<f64>; 3],
+    /// X Y Z A B C moved in machine coordinates (G53, G28, G30): the work position is
+    /// unknown until the program gives it again in G90.
+    pub lost: [bool; 6],
+}
+
+impl Scan {
+    /// Letters of the axes whose position is unknown ("" = all known).
+    pub fn lost_axes(&self) -> String {
+        "XYZABC"
+            .chars()
+            .zip(self.lost)
+            .filter_map(|(c, l)| l.then_some(c))
+            .collect()
+    }
+}
+
+/// First line after `n` where a restart knows every axis again.
+pub fn next_known(lines: &[String], n: usize) -> Option<usize> {
+    let lost = scan_to(lines, n).lost_axes();
+    // shortcut: 20 candidate lines at most (each one scans the program again), a
+    // resumable scan if programs need more
+    (n + 1..lines.len())
+        .filter(|&m| words(&lines[m - 1]).iter().any(|(c, _)| lost.contains(*c)))
+        .take(20)
+        .find(|&m| scan_to(lines, m).lost_axes().is_empty())
 }
 
 /// Modal state rebuilt from lines 0..n (line n excluded).
@@ -678,6 +703,7 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         tool: 0,
         pos_mm: [0.0; 3],
         rot: [None; 3],
+        lost: [false; 6],
     };
     // drilling cycle (G73, G81-G89): its Z is the hole depth, the tool ends at the
     // retract plane R (G99) or back at the initial Z (G98), never at the bottom
@@ -713,7 +739,10 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
             ));
             sc.pos_mm[0] = ex * u;
             sc.pos_mm[1] = ey * u;
+            sc.lost[0] &= end.is_none() && get('X').is_none();
+            sc.lost[1] &= end.is_none() && get('Y').is_none();
             if let Some(r) = get('R') {
+                sc.lost[2] = false;
                 sc.pos_mm[2] = r * u;
             }
             continue;
@@ -721,11 +750,14 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         let mut axis: [Option<f64>; 3] = [None; 3];
         let mut rot: [Option<f64>; 3] = [None; 3];
         let mut skip_pos = false;
+        let (mut g53, mut go_home) = (false, false);
         let (mut cyc_g, mut r_w) = (false, None);
         for (c, v) in words(l) {
             match c {
                 'G' => {
                     let g = (v * 10.0).round() as i32;
+                    g53 |= g == 530;
+                    go_home |= g == 280 || g == 300;
                     match g {
                         170 | 180 | 190 => sc.plane = g / 10,
                         200 => sc.inch = true,
@@ -779,6 +811,17 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
                 _ => {}
             }
         }
+        if g53 || go_home {
+            // G28 / G30 without an axis move them all
+            let all = go_home && axis.iter().chain(&rot).all(Option::is_none);
+            for k in 0..3 {
+                sc.lost[k] |= all || axis[k].is_some();
+                if rot[k].is_some() || (all && sc.rot[k].is_some()) {
+                    sc.lost[k + 3] = true;
+                    sc.rot[k] = None;
+                }
+            }
+        }
         if skip_pos {
             continue;
         }
@@ -790,8 +833,13 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
             }
             for k in 0..2 {
                 if let Some(v) = axis[k] {
+                    sc.lost[k] &= !sc.abs;
                     sc.pos_mm[k] = if sc.abs { v * u } else { sc.pos_mm[k] + v * u };
                 }
+            }
+            // G99 ends at R; G98 goes back to the initial Z, as unknown as before
+            if g99 && sc.abs && r_w.is_some() {
+                sc.lost[2] = false;
             }
             let r = cyc_r.unwrap_or(cyc_init);
             sc.pos_mm[2] = if g99 { r } else { cyc_init.max(r) };
@@ -799,9 +847,14 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         }
         for k in 0..3 {
             if let Some(v) = axis[k] {
+                sc.lost[k] &= !sc.abs;
                 sc.pos_mm[k] = if sc.abs { v * u } else { sc.pos_mm[k] + v * u };
             }
             if let Some(v) = rot[k] {
+                if sc.lost[k + 3] && !sc.abs {
+                    continue;
+                }
+                sc.lost[k + 3] = false;
                 sc.rot[k] = Some(if sc.abs {
                     v
                 } else {
@@ -1329,6 +1382,39 @@ mod tests {
     }
 
     /// Restart after a G47: above its start, at R (never at the engraving depth).
+    #[test]
+    fn reprise_apres_deplacement_machine() {
+        let lost = |p: &str| {
+            let p: Vec<String> = p.lines().map(clean_line).collect();
+            scan_to(&p, p.len()).lost_axes()
+        };
+        for (p, want) in [
+            ("G90 G0 X1 Y1 Z5\nG1 Z-5 F100", ""),
+            ("G1 Z-5 F100\nG53 G0 Z0", "Z"),
+            ("G53 G0 X0 Y0", "XY"),
+            ("G53 G0 Z0\nG0 X100 Y80", "Z"),
+            ("G53 G0 Z0\nG0 X100 Y80\nG0 Z5", ""),
+            ("G53 G0 Z0\nG91 G0 Z5", "Z"),
+            ("G91 G28 Z0\nG90", "Z"),
+            ("G28", "XYZ"),
+            ("G30\nG90 G0 X0 Y0", "Z"),
+            ("G28.1\nG30.1", ""),
+            ("G90 G0 A10\nG53 G0 A0", "A"),
+            ("G53 G0 A0\nG91 G0 A5", "A"),
+            ("G53 G0 A0\nG90 G0 A5", ""),
+            ("G53 G0 Z0\nG99 G81 X1 Y1 Z-5 R2 F100", ""),
+            ("G53 G0 Z0\nG98 G81 X1 Y1 Z-5 R2 F100", "Z"),
+        ] {
+            assert_eq!(lost(p), want, "{p}");
+        }
+        let p: Vec<String> = "G1 Z-5 F100\nG53 G0 Z0\nG0 X100 Y80\nG0 Z5\nG1 X0\nM30"
+            .lines()
+            .map(clean_line)
+            .collect();
+        assert_eq!(next_known(&p, 2), Some(4), "after G0 Z5");
+        assert_eq!(next_known(&p[..3], 2), None);
+    }
+
     #[test]
     fn reprise_apres_g47() {
         let p = lines(&["G21G90F500", "G47P0(AB)X10Y5J5R2Z-0.2F300", "G0X50"]);

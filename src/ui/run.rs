@@ -445,7 +445,14 @@ impl App {
         }
         let next = p.next;
         if let Some(cut) = &p.hold {
-            self.hold_cycle_start(p.unreliable.clone(), cut.line, cut.stop_w, cut.rest.clone());
+            let at_z = p.at.unwrap_or(self.st.mpos)[2];
+            self.hold_cycle_start(
+                p.unreliable.clone(),
+                cut.line,
+                cut.stop_w,
+                at_z,
+                cut.rest.clone(),
+            );
             return;
         }
         let why = p
@@ -509,6 +516,7 @@ impl App {
             "\nZ monte d'abord, XY ne passe jamais sous le Z de pause.",
             "\nZ goes up first, XY never goes below the pause Z."
         );
+        text += &self.return_warning(at[2]);
         self.confirm = Some(Confirm {
             title: tr("Retour de pause").into(),
             text,
@@ -524,6 +532,7 @@ impl App {
         unreliable: Option<String>,
         line: usize,
         stop_w: [f64; 3],
+        at_z: f64,
         rest: String,
     ) {
         let Some(p) = &self.prog else { return };
@@ -546,9 +555,14 @@ impl App {
         let abs = sc.abs;
         sc.abs = true;
         sc.pos_mm = stop_w;
+        // without homing, the safe Z of the settings may be under the tool
+        let safe_z = match self.home_rule() {
+            HomeSet::Ok => self.settings.safe_z,
+            _ => self.return_z(at_z),
+        };
         let mut pre = gcode::restart_preamble(
             &sc,
-            self.settings.safe_z,
+            safe_z,
             self.tool_h(sc.tool),
             self.settings.restart_clear,
         );
@@ -572,6 +586,7 @@ impl App {
             "\nZ monte d'abord (Z sûr), puis XY, puis descente au point d'arrêt.",
             "\nZ goes up first (safe Z), then XY, then down to the stop point."
         );
+        text += &self.return_warning(at_z);
         let tool = sc.tool;
         self.confirm = Some(Confirm {
             title: tr("Retour de pause").into(),
@@ -627,6 +642,29 @@ impl App {
         super::home_rule(self.homed, self.grbl.get(&22).copied())
     }
 
+    /// Machine Z of the way back to a pause point at `at_z`.
+    fn return_z(&self, at_z: f64) -> f64 {
+        super::return_z(
+            at_z,
+            self.st.mpos[2],
+            self.settings.pause_clear,
+            self.settings.env_max[2],
+        )
+    }
+
+    /// Return from a pause without homing: the real height above the pause point ("" = homed).
+    fn return_warning(&self, at_z: f64) -> String {
+        let (HomeSet::Warn(w) | HomeSet::Blocked(w)) = self.home_rule() else {
+            return String::new();
+        };
+        let up = fmt_len(self.return_z(at_z) - at_z, self.settings.inch);
+        let u = ulabel(self.settings.inch);
+        t!(
+            "\n⚠ {w}.\nXY revient à {up} {u} au-dessus du point d'arrêt. Si c'est trop bas : CANCEL, monter Z au jog, puis CYCLE START.",
+            "\n⚠ {w}.\nXY comes back {up} {u} above the stop point. If that is too low: CANCEL, jog Z up, then CYCLE START."
+        )
+    }
+
     /// The RESTART preamble goes to the safe Z in machine coordinates: refused (and said)
     /// without homing.
     pub(super) fn restart_refused(&mut self) -> bool {
@@ -650,6 +688,25 @@ impl App {
         }
         let n = self.restart_line.min(p.clean.len() - 1);
         let mut sc = gcode::scan_to(&p.clean, n);
+        let lost = sc.lost_axes();
+        if !lost.is_empty() {
+            let mut m = t!(
+                "RESTART refusé à la ligne {} : position {lost} inconnue après un G53, G28 ou G30.",
+                "RESTART refused at line {}: {lost} position unknown after a G53, G28 or G30.",
+                n + 1
+            );
+            if let Some(k) = gcode::next_known(&p.clean, n) {
+                m += &t!(
+                    " Première ligne possible ensuite : ligne {}.",
+                    " Next possible line: line {}.",
+                    k + 1
+                );
+            }
+            self.log(format!("[{m}]"));
+            self.hist("RESTART", 0, m.clone());
+            self.start_note = Some((m, Instant::now()));
+            return;
+        }
         // inside G41 / G42 (#32): approach the compensated path, not the programmed point
         if gcode::comp_active_at(&p.clean, n) {
             if self.caps.cutter_comp {

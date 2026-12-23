@@ -1639,6 +1639,13 @@ struct PauseReturn {
     z_max: f64,
 }
 
+/// Machine Z of the way back to a pause point: above it by `clear`, limited to the top of
+/// the travel, never under the tool or the pause point. Holds without homing (positions
+/// compared with each other), but the limit can then remove the clearance.
+fn return_z(at: f64, cur: f64, clear: f64, z_max: f64) -> f64 {
+    cur.max(at + clear).min(z_max.max(at).max(cur))
+}
+
 /// Return from an operator pause (machine mm), in this order:
 /// 1. Z up to the safe height (highest of the current Z and pause Z + clearance),
 /// 2. rapid XY to the pause point, never below the pause Z,
@@ -1655,7 +1662,7 @@ fn pause_return_lines(
     let has = |w: &str| gc.iter().any(|x| x == w);
     let mut v = vec!["G94G21".to_string()];
     let zc = at[2] + r.clear;
-    let zs = cur[2].max(zc).min(r.z_max.max(at[2]).max(cur[2]));
+    let zs = return_z(at[2], cur[2], r.clear, r.z_max);
     v.push(format!("G53G0Z{zs:.3}"));
     v.push(format!("G53G0X{:.3}Y{:.3}", at[0], at[1]));
     let s = gc
@@ -14655,6 +14662,54 @@ mod tests {
         assert!(c.text.contains("$22=0"), "{}", c.text);
         act(&mut app, &ctx, UiAct::Confirm(true));
         assert!(app.streaming, "$22=0: runs once confirmed");
+        app.send(Cmd::Disconnect);
+    }
+
+    /// RESTART after a G53 / G28: refused while an axis is unknown, the message names the
+    /// next line that works.
+    #[test]
+    fn restart_apres_g53() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(
+            &ctx,
+            "G21 G90\nG1 Z-5 F100\nG53 G0 Z0\nG0 X100 Y80\nG0 Z5\nG1 X0\nM30",
+        );
+        app.homed = true;
+        app.restart_line = 3;
+        app.prepare_restart();
+        assert!(app.confirm.is_none(), "refused");
+        let m = app.start_note.take().expect("the reason is shown").0;
+        assert!(m.contains("Z") && m.contains("ligne 6"), "{m}");
+        app.restart_line = 5;
+        app.prepare_restart();
+        assert!(app.confirm.is_some(), "Z given again: allowed");
+        app.send(Cmd::Disconnect);
+    }
+
+    /// Return after FEED HOLD + JOG without homing: the safe Z of the settings means
+    /// nothing, the first move never goes under the tool.
+    #[test]
+    fn retour_feed_hold_sans_homing() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21 G90\nG1 X50 F100\nM30");
+        app.settings.safe_z = -2.0;
+        app.settings.pause_clear = 5.0;
+        app.settings.env_max[2] = 0.0;
+        app.st.mpos = [0.0, 0.0, 30.0]; // powered up low: Z is positive
+        let first = |app: &mut App, homed: bool, at: f64| {
+            app.homed = homed;
+            app.grbl.insert(22, 1.0);
+            app.hold_cycle_start(None, 1, [10.0, 0.0, -1.0], at, "G1X50F100".into());
+            let c = app.confirm.take().expect("window");
+            let ConfirmAct::HoldReturn { pre, .. } = c.action else {
+                panic!("return")
+            };
+            (pre[1].clone(), c.text.contains('⚠'))
+        };
+        assert_eq!(first(&mut app, true, 20.0), ("G53G0Z-2.000".into(), false));
+        assert_eq!(first(&mut app, false, 20.0), ("G53G0Z30.000".into(), true));
+        app.st.mpos[2] = -40.0; // zero at the top: the whole clearance
+        assert_eq!(first(&mut app, false, -40.0).0, "G53G0Z-35.000");
         app.send(Cmd::Disconnect);
     }
 
