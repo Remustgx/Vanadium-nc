@@ -407,6 +407,31 @@ fn sans_puis_avec_capteurs() {
     assert!(all(&mut c, "G53G0X15\n").contains("ALARM:2"));
 }
 
+/// Profile of a small mill as Mach3 leaves it: no switch, travels never set. It runs
+/// without homing.
+#[test]
+fn profil_mach3_sans_capteur() {
+    let mut x = String::from("<profile><Units>0</Units><PulseRates>100</PulseRates>");
+    for (k, v, a) in [(0, "50.", 500), (1, "50.", 500), (2, "16.67", 100)] {
+        x += &format!("<Steps{k}>1600.</Steps{k}><Vel{k}>{v}</Vel{k}><Acc{k}>{a}.</Acc{k}>");
+        x += &format!("<Motor{k}DirNeg>1</Motor{k}DirNeg>");
+        x += &format!("<M{k}Max>100.</M{k}Max><M{k}Min>-100.</M{k}Min>");
+    }
+    x += "<Input25Active>1</Input25Active><Input25Port>3</Input25Port><Input25Pin>1</Input25Pin>";
+    x += "</profile>";
+    let (p, notes) = Profile::from_mach3(&x).unwrap();
+    assert_eq!(
+        (p.get(100), p.get(110), p.get(120)),
+        (1600.0, 3000.0, 500.0)
+    );
+    assert_eq!((p.get(3), p.get(613)), (7.0, 1.0));
+    assert!(notes.len() == 1 && notes[0].contains("-100"), "{notes:?}");
+    let mut c = new(p);
+    assert_eq!(state(&mut c), "Idle");
+    all(&mut c, "G21G90\nG0X20Y10\nG1X0F1500\nG2X10Y0I10F1200\n");
+    assert!(near(mm(&c), [10.0, 0.0, 0.0]), "{:?}", mm(&c));
+}
+
 /// Saved in simulation: the values are kept, a real board still waits for a check.
 #[test]
 fn simulation_n_autorise_pas_la_vraie_carte() {

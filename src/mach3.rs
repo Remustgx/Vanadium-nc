@@ -342,11 +342,18 @@ impl Profile {
                 "spindle speeds on several outputs: not handled"
             ));
         }
-        let home = (0..3).any(|k| num(&format!("M{k}RefHome")).unwrap_or(0.0) != 0.0);
-        if home || (0..3).any(|k| num(&format!("M{k}Max")).unwrap_or(0.0) != 0.0) {
+        let lim = |k: usize, w: &str| num(&format!("M{k}{w}")).unwrap_or(0.0);
+        if (0..3).any(|k| p.homes(k) && (lim(k, "RefHome") != 0.0 || lim(k, "Max") != 0.0)) {
             notes.push(crate::t!(
                 "le zéro machine de Mach3 n'est pas aux capteurs : ici il l'est, vérifie les courses",
                 "the machine zero of Mach3 is not at the switches: here it is, check the travels"
+            ));
+        }
+        // what Mach3 puts in a new profile: nobody measured it
+        if (0..3).all(|k| lim(k, "Max") == 100.0 && lim(k, "Min") == -100.0) {
+            notes.push(crate::t!(
+                "courses jamais réglées dans Mach3 (-100 à 100 partout) : mesure la vraie course de chaque axe",
+                "travels never set in Mach3 (-100 to 100 everywhere): measure the real travel of each axis"
             ));
         }
         p.ready = notes.iter().all(|n| !n.contains("Steps"));
