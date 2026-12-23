@@ -1674,6 +1674,7 @@ pub(super) fn preview(
         FontId::proportional(11.5),
         DIM,
     );
+    g.home_button(ui, rect);
 }
 
 // ---------------------------------------------------------------------------

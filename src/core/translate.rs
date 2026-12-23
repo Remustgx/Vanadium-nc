@@ -772,7 +772,8 @@ impl Translator {
         }
         let g47 = has(&w, 'G', 470);
         let in_cycle = !g47 && (self.m.cycle_active() || drill(&w));
-        let emulate = !self.caps.drill_cycles;
+        // lathe: never native, the board would drill along Y in G18; the emulation refuses it
+        let emulate = !self.caps.drill_cycles || self.caps.turning;
         if let Some(p) = self.check_line(source, &cl, in_cycle).into_iter().next() {
             if !g47 {
                 let _ = self.m.line(&w, &cl, emulate); // the state still follows

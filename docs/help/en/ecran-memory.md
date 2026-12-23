@@ -11,7 +11,7 @@ The loaded program, ready to cut. **CYCLE START** runs it only from MEMORY (or M
 ## Views
 
 - **PROGRAM**: the text, the running line follows. The search field finds a code (T6 doesn't find T60).
-- **GRAPHICS**: the toolpath in 3D. TOP / FRONT / SIDE / ISO, − / +, PART (frame the part), FOLLOW (follow the tool).
+- **GRAPHICS**: the toolpath in 3D. TOP / FRONT / SIDE / ISO, − / +, PART (frame the part), **RESET ISO** in the corner (ISO view, whole toolpath framed), FOLLOW (follow the tool).
 - **PROGRAM CHECK**: real feed, speed, distance to go.
 
 ## Restart in the middle

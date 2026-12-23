@@ -840,7 +840,11 @@ mod tests {
             for info in ["[NEWOPT:LATHE,SS]", "[VER:1.1h.20190825:]"] {
                 let mut caps = crate::core::Capabilities::from_lines([info]);
                 caps.turning = true;
-                assert_eq!(Translator::new(caps).check(&l), vec![], "{f:?} {info}");
+                let t = Translator::new(caps);
+                assert_eq!(t.check(&l), vec![], "{f:?} {info}");
+                // the cycles would drill along Y in G18: refused, as the help says
+                let g83 = lathe::to_radius(&["G0X0Z2", "G83X0Z-20R2Q3F60", "G80", "M30"]);
+                assert!(!t.check(&g83).is_empty(), "{info}: G83 accepted");
             }
             let (mut done, mut n) = (0.0f64, 0);
             for s in &gcode::analyze(&l, 1000.0).segs {

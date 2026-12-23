@@ -954,6 +954,42 @@ struct Gfx {
 }
 
 impl Gfx {
+    /// ISO view, the whole toolpath framed (a flat view keeps its angle).
+    fn home(&mut self) {
+        if !self.flat {
+            (self.yaw, self.pitch) = ((-35f32).to_radians(), 35f32.to_radians());
+        }
+        (self.zoom, self.pan, self.part) = (1.0, Vec2::ZERO, true);
+    }
+
+    /// RESET ISO in the corner of a view: called once it is drawn, takes no room in the page.
+    fn home_button(&mut self, ui: &mut egui::Ui, view: Rect) {
+        let size = vec2(108.0, 40.0);
+        let at = Rect::from_min_size(view.right_top() + vec2(-size.x - 8.0, 8.0), size);
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(at));
+        let (label, tip) = if self.flat {
+            (
+                "ZOOM ALL",
+                t!("Voir tout le parcours", "Show the whole toolpath"),
+            )
+        } else {
+            (
+                "RESET ISO",
+                t!(
+                    "Remet la vue ISO et cadre tout le parcours",
+                    "Back to the ISO view, the whole toolpath framed"
+                ),
+            )
+        };
+        if tc::btn(&mut ui, label, size, CARD_HI, true)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            self.home();
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Called every frame; leaving the plasma type gives the ISO view back.
     fn lock_top(&mut self, on: bool) {
         if on {
@@ -8711,12 +8747,16 @@ impl App {
 
     // ---- Toolpath (GRAPHICS and MEM preview) ----------------------------------------------
 
+    fn gfx_of(&mut self, view: GView) -> &mut Gfx {
+        match view {
+            GView::Full => &mut self.gfx,
+            GView::Check => &mut self.mem_gfx,
+            GView::Mdi => &mut self.mdi_gfx,
+        }
+    }
+
     fn path_view(&mut self, ui: &mut egui::Ui, size: Vec2, view: GView) {
-        let mut g = match view {
-            GView::Full => self.gfx,
-            GView::Check => self.mem_gfx,
-            GView::Mdi => self.mdi_gfx,
-        };
+        let mut g = *self.gfx_of(view);
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
         painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
@@ -8746,11 +8786,7 @@ impl App {
             g.zoom = 1.0;
             g.pan = Vec2::ZERO;
         }
-        match view {
-            GView::Full => self.gfx = g,
-            GView::Check => self.mem_gfx = g,
-            GView::Mdi => self.mdi_gfx = g,
-        }
+        *self.gfx_of(view) = g;
         let mdi = view == GView::Mdi;
         let (an, name) = if mdi {
             (self.mdi_an.as_ref().map(|x| &x.1), "MDI".to_string())
@@ -9025,6 +9061,7 @@ impl App {
                 AMBER,
             );
         }
+        self.gfx_of(view).home_button(ui, rect);
     }
 
     // ---- Screens ---------------------------------------------------------------------------
@@ -16606,6 +16643,61 @@ mod tests {
         app.set_machine(config::MachineType::Mill, false);
         assert_eq!(app.prog.as_ref().unwrap().clean[0], "G0X20Z2");
         assert!(!app.caps.turning);
+    }
+
+    /// RESET ISO wins over the view under it, and a drag of the view still turns it.
+    #[test]
+    fn bouton_reset_iso() {
+        for flat in [false, true] {
+            let ctx = egui::Context::default();
+            let mut g = Gfx {
+                yaw: 1.0,
+                pitch: 0.2,
+                zoom: 7.0,
+                pan: vec2(90.0, -40.0),
+                part: false,
+                flat,
+                side: false,
+            };
+            let mut t = 0.0;
+            let mut frame = |g: &mut Gfx, events: Vec<egui::Event>| {
+                let mut at = Rect::NOTHING;
+                t += 0.05;
+                let input = egui::RawInput {
+                    events,
+                    ..crate::capture::input(800.0, 600.0, t)
+                };
+                let _ = ctx.run(input, |c| {
+                    egui::CentralPanel::default().show(c, |ui| {
+                        let (resp, _) =
+                            ui.allocate_painter(vec2(600.0, 400.0), Sense::click_and_drag());
+                        if resp.dragged() {
+                            g.drag(resp.drag_delta());
+                        }
+                        let below = ui.cursor();
+                        g.home_button(ui, resp.rect);
+                        assert_eq!(ui.cursor(), below, "takes no room in the page");
+                        at = resp.rect;
+                    });
+                });
+                at
+            };
+            let view = frame(&mut g, vec![]);
+            let pos = view.right_top() + vec2(-60.0, 28.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&mut g, vec![egui::Event::PointerMoved(pos)]);
+            frame(&mut g, vec![press(true)]);
+            frame(&mut g, vec![press(false)]);
+            assert_eq!((g.zoom, g.pan, g.part), (1.0, Vec2::ZERO, true));
+            let iso = ((-35f32).to_radians(), 35f32.to_radians());
+            let want = if flat { (1.0, 0.2) } else { iso };
+            assert_eq!((g.yaw, g.pitch), want, "flat {flat}");
+        }
     }
 
     /// #40, on both simulators: the type is asked at the connection (Escape = LATER, no
