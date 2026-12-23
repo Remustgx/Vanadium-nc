@@ -295,14 +295,14 @@ impl App {
             ui.label(RichText::new(format!("• {n}")).color(AMBER));
         }
         ui.horizontal(|ui| {
-            if tc::btn(ui, "MOTORS + S-CURVE", vec2(190.0, 42.0), CARD_HI, true).clicked() {
-                self.mach_sub = MachSub::Motors;
-            }
-            for (n, t) in ["INPUTS", "OUTPUTS + SPINDLE", "HOMING + LIMITS"].iter().enumerate() {
+            for (n, t) in ["MOTORS + S-CURVE", "INPUTS", "OUTPUTS + SPINDLE", "HOMING + LIMITS"].iter().enumerate() {
                 tc::choice(ui, &mut self.mach3_tab, n, t, vec2(190.0, 42.0));
             }
         });
         let tab = self.mach3_tab;
+        if tab == 0 {
+            return self.motors_tab(ui);
+        }
         let pins = self.st.pins.clone();
         let base = &self.mach3_base;
         let m = &mut self.mach3_edit;
@@ -318,7 +318,7 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
-                if tab == 0 {
+                if tab == 1 {
                 tc::section(ui, &t!("ENTRÉES", "INPUTS"));
                 ui.label(
                     RichText::new(if !on {
@@ -364,7 +364,7 @@ impl App {
                     }
                 });
                 }
-                if tab == 1 {
+                if tab == 2 {
                 tc::section(ui, &t!("SORTIES ET BROCHE", "OUTPUTS AND SPINDLE"));
                 grid("m3out", 2).show(ui, |ui| {
                     for (i, t) in [
@@ -412,7 +412,7 @@ impl App {
                     .color(DIM),
                 );
                 }
-                if tab == 2 {
+                if tab == 3 {
                 tc::section(ui, &t!("HOMING ET LIMITES", "HOMING AND LIMITS"));
                 let no: Vec<&str> = (0..3)
                     .filter(|k| m.get(&(IN_PIN + k)).is_none_or(|v| *v == 0.0))

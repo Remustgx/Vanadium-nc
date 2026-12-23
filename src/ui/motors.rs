@@ -1,4 +1,4 @@
-//! MACHINE > MOTORS: steps per mm, speed, acceleration and S-curve of each axis, with the
+//! MACHINE > PARAMETERS, motors: steps per mm, speed, acceleration and S-curve of each axis, with the
 //! speed curve they give. GRBL, grblHAL and the Mach3 USB board share the numbers: $100
 //! steps, $110 speed, $120 acceleration, $130 travel, $2 / $3 / $23 directions.
 
@@ -161,57 +161,15 @@ impl App {
             .then_some(30_000.0)
     }
 
-    pub(super) fn screen_motors(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+    /// Motors tab of the parameters, GRBL or Mach3; the page around it saves.
+    pub(super) fn motors_tab(&mut self, ui: &mut egui::Ui) {
         let mach3 = self.mach3_page();
-        #[cfg(not(target_arch = "wasm32"))]
-        if mach3 {
-            self.mach3_sync();
-        }
-        if !mach3 && self.caps.settings == crate::core::SettingsStyle::Yaml {
-            ui.label(t!(
-                "FluidNC : les moteurs se règlent dans PARAMETERS (fichier config.yaml).",
-                "FluidNC: the motors are set in PARAMETERS (config.yaml file)."
-            ));
-            return;
-        }
-        let free = !self.connected() || matches!(self.st.state.as_str(), "Idle" | "Alarm");
-        let changed = match self.unsaved() {
-            (n, _) if mach3 => n,
-            (_, n) => n,
-        };
-        ui.horizontal(|ui| {
-            tc::section(ui, &t!("MOTEURS", "MOTORS"));
-            let txt = t!("ENREGISTRER ({changed})", "SAVE ({changed})");
-            let col = if changed > 0 { GREEN } else { GRAY };
-            if tc::btn(ui, &txt, vec2(180.0, 42.0), col, free && (mach3 || changed > 0)).clicked() {
-                a.ui.push(if mach3 { UiAct::Mach3Save } else { UiAct::WriteGrbl });
-            }
-            if tc::btn(ui, "CANCEL", vec2(110.0, 42.0), CARD_HI, changed > 0).clicked() {
-                if mach3 {
-                    self.mach3_edit = self.mach3_base.clone();
-                } else {
-                    a.ui.push(UiAct::RevertGrbl);
-                }
-            }
-            if !cfg!(target_arch = "wasm32") && !self.connected() && !self.mach3() {
-                ui.separator();
-                tc::choice(ui, &mut self.mach3_open, false, "GRBL", vec2(100.0, 42.0));
-                tc::choice(ui, &mut self.mach3_open, true, "MACH3 USB", vec2(130.0, 42.0));
-            }
-        });
-        for n in &self.mach3_notes {
-            ui.label(RichText::new(format!("• {n}")).color(AMBER));
-        }
         let (base, mut m) = if mach3 {
             (self.mach3_base.clone(), self.mach3_edit.clone())
         } else {
             (self.grbl.clone(), self.grbl_edit.clone())
         };
         if !m.contains_key(&100) {
-            ui.label(t!(
-                "Connecte la machine pour lire ses moteurs.",
-                "Connect the machine to read its motors."
-            ));
             return;
         }
         let rate = self.step_rate(&m);
@@ -223,30 +181,6 @@ impl App {
         if !all.contains(&self.motor) {
             self.motor = 0;
         }
-        ui.horizontal(|ui| {
-            for k in &all {
-                let l = LETTERS[*k as usize].to_string();
-                tc::choice(ui, &mut self.motor, *k, &l, vec2(80.0, 44.0));
-            }
-            if mach3 {
-                ui.add_space(12.0);
-                ui.label(t!("Axe A (4e axe, en degrés)", "A axis (4th axis, degrees)"));
-                flag(ui, &base, &mut m, 645, 1);
-            }
-            // millimetres and degrees do not mix
-            let from = self.motor;
-            let to: Vec<u32> = all.iter().copied().filter(|k| *k != from && (*k < 3) == (from < 3)).collect();
-            if !to.is_empty() {
-                ui.add_space(16.0);
-                ui.label(t!("Copier {} vers", "Copy {} to", LETTERS[from as usize]));
-                for k in to {
-                    let tip = t!("Pas, vitesse et accélération. La course et les sens restent ceux de l'axe. Rien n'est enregistré avant ENREGISTRER.", "Steps, speed and acceleration. The travel and the directions stay those of the axis. Nothing is saved before SAVE.");
-                    if tc::btn(ui, &LETTERS[k as usize].to_string(), vec2(60.0, 44.0), CARD_HI, true).on_hover_text(tip).clicked() {
-                        copy_axis(&mut m, from, k);
-                    }
-                }
-            }
-        });
         let k = self.motor;
         let l = LETTERS[k as usize];
         let u = if k < 3 { "mm" } else { "°" };
@@ -258,6 +192,25 @@ impl App {
             egui::Grid::new(id).striped(true).num_columns(2).spacing([14.0, 6.0])
         };
         ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
+            ui.horizontal(|ui| {
+                for k in &all {
+                    let l = LETTERS[*k as usize].to_string();
+                    tc::choice(ui, &mut self.motor, *k, &l, vec2(52.0, 42.0));
+                }
+                // millimetres and degrees do not mix
+                let from = self.motor;
+                let to: Vec<u32> = all.iter().copied().filter(|k| *k != from && (*k < 3) == (from < 3)).collect();
+                if !to.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(t!("copier {} vers", "copy {} to", LETTERS[from as usize]));
+                    for k in to {
+                        let tip = t!("Pas, vitesse et accélération. La course et les sens restent ceux de l'axe. Rien n'est enregistré avant ENREGISTRER.", "Steps, speed and acceleration. The travel and the directions stay those of the axis. Nothing is saved before SAVE.");
+                        if tc::btn(ui, &LETTERS[k as usize].to_string(), vec2(42.0, 42.0), CARD_HI, true).on_hover_text(tip).clicked() {
+                            copy_axis(&mut m, from, k);
+                        }
+                    }
+                }
+            });
             egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                 grid("motor").show(ui, |ui| {
                     let t = t!("Pas par {u}", "Steps per {u}");
@@ -318,6 +271,11 @@ impl App {
                             ui.end_row();
                         }
                     }
+                    if mach3 {
+                        ui.label(t!("Axe A (4e axe, en degrés)", "A axis (4th axis, degrees)"));
+                        flag(ui, &base, &mut m, 645, 1);
+                        ui.end_row();
+                    }
                     for (n, t, un, dec) in [
                         (11, t!("Écart permis dans les coins", "Deviation allowed in corners"), "mm", 4),
                         (12, t!("Écart permis dans les arcs", "Deviation allowed in arcs"), "mm", 4),
@@ -370,11 +328,6 @@ impl App {
             "C'est la limite de la carte, pas du moteur : il peut décrocher bien avant. Monte la vitesse et l'accélération par petits pas.",
             "This is the limit of the board, not of the motor: it can lose steps well before. Raise the speed and the acceleration little by little."
         )).color(DIM));
-        ui.horizontal(|ui| {
-            ui.label(t!("Déplacement d'essai", "Test move"));
-            let s = NumSpec::new(t!("Déplacement d'essai", "Test move"), 1).suffix(u);
-            tc::num_field(ui, &mut self.motor_dist, &s.range(0.1, 100_000.0).width(130.0));
-        });
         let v = cap.map_or(set, |c| set.min(c));
         // `!(x > 0)` also refuses NaN
         if !(v > 0.0 && acc > 0.0 && spm > 0.0) {
@@ -388,16 +341,19 @@ impl App {
         let mv = Motion::new(self.motor_dist, v / 60.0, acc, ts);
         let trap = Motion::new(self.motor_dist, v / 60.0, acc, 0.0);
         let reach = mv.ta + mv.ts;
-        ui.label(
-            RichText::new(if mv.v * 60.0 < v - 0.5 {
+        ui.horizontal(|ui| {
+            ui.label(t!("Déplacement d'essai", "Test move"));
+            let s = NumSpec::new(t!("Déplacement d'essai", "Test move"), 1).suffix(u);
+            tc::num_field(ui, &mut self.motor_dist, &s.range(0.1, 100_000.0).width(130.0));
+            let res = if mv.v * 60.0 < v - 0.5 {
                 t!("Trop court pour atteindre {v:.0} {u}/min : maximum {:.0}. Durée {:.2} s.",
                    "Too short to reach {v:.0} {u}/min: {:.0} at most. Time {:.2} s.", mv.v * 60.0, mv.time())
             } else {
                 t!("{v:.0} {u}/min atteint en {reach:.2} s et {:.1} {u}. Durée {:.2} s.",
                    "{v:.0} {u}/min reached in {reach:.2} s and {:.1} {u}. Time {:.2} s.", mv.v * reach / 2.0, mv.time())
-            })
-            .size(16.0),
-        );
+            };
+            ui.label(RichText::new(res).size(16.0));
+        });
         if ts > 0.0 {
             let part = ts / mv.ta * 100.0;
             ui.label(

@@ -589,7 +589,6 @@ const MAIN_SCREENS: [(Screen, &str); 9] = [
 #[derive(Clone, Copy, PartialEq)]
 enum MachSub {
     Parameters,
-    Motors,
     Setting,
     Alarms,
     Current,
@@ -598,9 +597,8 @@ enum MachSub {
     Maintenance,
 }
 
-const MACH_SUBS: [(MachSub, &str); 8] = [
+const MACH_SUBS: [(MachSub, &str); 7] = [
     (MachSub::Parameters, "PARAMETERS"),
-    (MachSub::Motors, "MOTORS"),
     (MachSub::Setting, "SETTING"),
     (MachSub::Alarms, "ALARMS"),
     (MachSub::Current, "CURRENT COMMANDS"),
@@ -2189,7 +2187,9 @@ pub struct App {
     /// Mach3 page asked for without choosing the board as port, and its tab.
     mach3_open: bool,
     mach3_tab: usize,
-    /// MOTORS page: axis shown, length of the test move.
+    /// GRBL parameters: the motors instead of the $$ list.
+    grbl_motors: bool,
+    /// Motors: axis shown, length of the test move.
     motor: u32,
     motor_dist: f64,
     /// Progressive ramp put back when S-CURVE is chosen again (ms).
@@ -2513,6 +2513,7 @@ impl App {
             mach3_notes: Vec::new(),
             mach3_open: false,
             mach3_tab: 0,
+            grbl_motors: false,
             motor: 0,
             motor_dist: 100.0,
             motor_ramp: 150.0,
@@ -6650,7 +6651,7 @@ impl App {
                     "",
                     self.mach_sub == sub,
                     badge,
-                    vec2(160.0, 40.0),
+                    vec2(172.0, 40.0),
                 )
                 .clicked()
                 {
@@ -6660,9 +6661,6 @@ impl App {
         });
         ui.add_space(4.0);
         match self.mach_sub {
-            MachSub::Motors => {
-                ui.add_enabled_ui(!self.streaming, |ui| self.screen_motors(ui, a));
-            }
             MachSub::Parameters if self.caps.settings == crate::core::SettingsStyle::Yaml => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_yaml_params(ui, a));
             }
@@ -12355,6 +12353,11 @@ impl App {
             {
                 self.mach3_open = true;
             }
+            if !self.grbl.is_empty() {
+                tc::choice(ui, &mut self.grbl_motors, false, "GRBL $$", vec2(100.0, 42.0));
+                tc::choice(ui, &mut self.grbl_motors, true, "MOTORS", vec2(110.0, 42.0));
+                ui.separator();
+            }
             if tc::btn(ui, "READ", vec2(100.0, 42.0), CARD_HI, self.tx.is_some()).clicked() {
                 a.cmds.push(Cmd::Hidden("$$".into()));
             }
@@ -12397,6 +12400,9 @@ impl App {
             return;
         }
         ui.separator();
+        if self.grbl_motors {
+            return self.motors_tab(ui);
+        }
         self.switches_card(ui);
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
@@ -19634,7 +19640,6 @@ pub mod shots {
         take(&mut app, "listprog", Screen::ListProg, MachSub::Setting, Graphics)?;
         for (name, sub) in [
             ("mach-param", MachSub::Parameters),
-            ("mach-moteurs", MachSub::Motors),
             ("mach-setting", MachSub::Setting),
             ("mach-alarmes", MachSub::Alarms),
             ("mach-current", MachSub::Current),
@@ -19654,6 +19659,9 @@ pub mod shots {
             take(&mut app, &format!("{name}-vps"), Screen::Vps, MachSub::Setting, Graphics)?;
         }
         app.settings.machine = Some(config::MachineType::Mill);
+        app.grbl_motors = true;
+        take(&mut app, "mach-moteurs", Screen::Machine, MachSub::Parameters, Graphics)?;
+        app.grbl_motors = false;
         let mut start = App::build(config::Settings::default(), vec![]);
         start.dry = true;
         take(&mut start, "accueil", Screen::Memory, MachSub::Setting, Graphics)?;
@@ -19842,7 +19850,7 @@ pub mod shots {
                     app.mach3_edit.insert(646, 300.0);
                     app.mach3_edit.insert(120, 200.0);
                     app.mach3_edit.insert(110, 6000.0);
-                    let sub = if tab == 3 { MachSub::Motors } else { MachSub::Parameters };
+
                     let s = shot(
                         &mut app,
                         &ctx,
@@ -19850,7 +19858,7 @@ pub mod shots {
                         w,
                         h,
                         Screen::Machine,
-                        sub,
+                        MachSub::Parameters,
                     );
                     s.img
                         .save(dir.join(format!("{name}-{tab}.png")))
