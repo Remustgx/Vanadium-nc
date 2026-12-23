@@ -231,7 +231,7 @@ impl App {
         let get = |m: &Map, n: u32| m.get(&n).copied().unwrap_or(0.0);
         let cap = rate.map(|r| (r * 60.0 / get(&m, 100 + k).max(1e-6)).floor());
         let page = ui.available_rect_before_wrap();
-        let (left, right) = page.split_left_right_at_x(page.left() + 440.0);
+        let (left, right) = page.split_left_right_at_x(page.left() + 480.0);
         let grid = |id: &str| {
             egui::Grid::new(id).striped(true).num_columns(2).spacing([14.0, 6.0])
         };
@@ -251,10 +251,33 @@ impl App {
                     ui.label(&t);
                     num(ui, &base, &mut m, 120 + k, &format!("{l} : {t}"), &format!("{u}/s²"), 1);
                     ui.end_row();
-                    if m.contains_key(&646) {
-                        let t = t!("S-curve, tous les axes (0 = sans)", "S-curve, every axis (0 = off)");
+                    if let Some(on) = m.get(&646).map(|v| *v > 0.0) {
+                        ui.label(t!("Courbe, tous les axes", "Curve, every axis"));
+                        ui.horizontal(|ui| {
+                            let mut s = on;
+                            tc::choice(ui, &mut s, false, "TRAPEZOID", vec2(105.0, 40.0));
+                            tc::choice(ui, &mut s, true, "S-CURVE", vec2(95.0, 40.0));
+                            if s != on {
+                                // the ramp typed last comes back
+                                let v = m.insert(646, if s { self.motor_ramp } else { 0.0 });
+                                self.motor_ramp = v.filter(|v| *v > 0.0).unwrap_or(self.motor_ramp);
+                            }
+                        });
+                        ui.end_row();
+                        if on {
+                            let t = t!("Rampe progressive", "Progressive ramp");
+                            ui.label(&t);
+                            num_max(ui, &base, &mut m, 646, &t, "ms", 0, 500.0);
+                            ui.end_row();
+                        }
+                    } else if !m.contains_key(&(800 + k)) {
+                        ui.label(t!("Courbe", "Curve"));
+                        ui.label(RichText::new(t!("trapèze seulement", "trapezoid only")).color(DIM));
+                        ui.end_row();
+                    } else {
+                        let t = t!("S-curve : jerk", "S-curve: jerk");
                         ui.label(&t);
-                        num_max(ui, &base, &mut m, 646, &t, "ms", 0, 200.0);
+                        num(ui, &base, &mut m, 800 + k, &format!("{l} : {t}"), &format!("{u}/s³"), 0);
                         ui.end_row();
                     }
                     let t = t!("Course", "Travel");
@@ -335,7 +358,13 @@ impl App {
         if !(v > 0.0 && acc > 0.0 && spm > 0.0) {
             return;
         }
-        let mv = Motion::new(self.motor_dist, v / 60.0, acc, get(646) / 1000.0);
+        // grblHAL gives the jerk: the time the acceleration takes to come
+        let ts = match get(800 + k) {
+            j if j > 0.0 => acc / j,
+            _ => get(646) / 1000.0,
+        };
+        let mv = Motion::new(self.motor_dist, v / 60.0, acc, ts);
+        let trap = Motion::new(self.motor_dist, v / 60.0, acc, 0.0);
         let reach = mv.ta + mv.ts;
         ui.label(
             RichText::new(if mv.v * 60.0 < v - 0.5 {
@@ -347,57 +376,105 @@ impl App {
             })
             .size(16.0),
         );
+        if ts > 0.0 {
+            let part = ts / mv.ta * 100.0;
+            ui.label(
+                RichText::new(t!(
+                    "La rampe progressive arrondit {part:.0} % de la montée. S complet : {:.0} ms. FEED HOLD à pleine vitesse : arrêt en {:.1} {u} (trapèze : {:.1}).",
+                    "The progressive ramp rounds {part:.0} % of the climb. Full S: {:.0} ms. FEED HOLD at full speed: stops in {:.1} {u} (trapezoid: {:.1}).",
+                    mv.ta * 1000.0,
+                    mv.v * (mv.ta + ts) / 2.0,
+                    mv.v * mv.ta / 2.0
+                ))
+                .color(DIM),
+            );
+        }
         let r = ui.available_rect_before_wrap();
         if r.height() < 120.0 {
             return;
         }
         let p = ui.painter().with_clip_rect(r);
         p.add(tc::view_plate(r));
-        let (top, bot) = r.shrink2(vec2(16.0, 10.0)).split_top_bottom_at_fraction(0.56);
-        let t_max = scale(mv.time());
-        let font = FontId::monospace(13.0);
+        let (top, bot) = r.shrink2(vec2(14.0, 8.0)).split_top_bottom_at_fraction(0.55);
+        let w = bot.width() / 3.0;
+        let cell = |i: usize| {
+            Rect::from_min_size(bot.min + vec2(w * i as f32, 4.0), vec2(w - 8.0, bot.height() - 4.0))
+        };
         let blue = theme::ETAT_IDLE;
-        let strong = metal::strong(ui.ctx(), 14.0);
-        let v_top = scale(set.max(1.0));
-        let a_top = scale(acc);
-        for (r, name, high, low, col, y) in [
-            (top, t!("VITESSE ({u}/min)", "SPEED ({u}/min)"), v_top, 0.0, blue,
-             Box::new(|t: f64| mv.speed(t) * 60.0) as Box<dyn Fn(f64) -> f64>),
-            (bot, t!("ACCÉLÉRATION ({u}/s²)", "ACCELERATION ({u}/s²)"), a_top, -a_top, AMBER,
-             Box::new(|t: f64| mv.acc(t))),
-        ] {
-            p.text(r.left_top(), Align2::LEFT_TOP, name, strong.clone(), DIM);
-            let g = Rect::from_min_max(r.min + vec2(70.0, 22.0), r.max - vec2(10.0, 18.0));
-            let at = |t: f64, y: f64| {
-                pos2(
-                    g.left() + (t / t_max) as f32 * g.width(),
-                    g.bottom() - ((y - low) / (high - low)) as f32 * g.height(),
-                )
-            };
-            let thin = Stroke::new(1.0_f32, LINE);
-            for i in 0..=4 {
-                let f = i as f64 / 4.0;
-                let (y, t) = (low + (high - low) * f, t_max * f);
-                p.line_segment([at(0.0, y), at(t_max, y)], thin);
-                p.line_segment([at(t, low), at(t, high)], thin);
-                if i % 2 == 0 {
-                    p.text(at(0.0, y) - vec2(6.0, 0.0), Align2::RIGHT_CENTER, format!("{y:.0}"), font.clone(), DIM);
-                }
-                p.text(at(t, low) + vec2(0.0, 3.0), Align2::CENTER_TOP, format!("{t:.2} s"), font.clone(), DIM);
-            }
-            // limit of the board, when it is in the picture
-            if let Some(c) = cap.filter(|c| low == 0.0 && *c <= high) {
-                p.line_segment([at(0.0, c), at(t_max, c)], Stroke::new(2.0_f32, theme::ETAT_ALARME));
-                p.text(at(t_max, c) - vec2(4.0, 3.0), Align2::RIGHT_BOTTOM, t!("maximum de la carte", "limit of the board"), font.clone(), theme::ETAT_ALARME);
-            }
-            const N: usize = 240;
-            let pts = (0..=N).map(|i| {
-                let t = mv.time() * i as f64 / N as f64;
-                at(t, y(t))
-            });
-            p.add(egui::Shape::line(pts.collect(), Stroke::new(2.5_f32, col)));
+        let speed = |t: f64| mv.speed(t) * 60.0;
+        // middle of the S-curve on the corners of the trapezoid
+        let flat = |t: f64| trap.speed(t - ts / 2.0) * 60.0;
+        let accel = |t: f64| mv.acc(t);
+        // close-up on a corner: twice the ramp, else a piece of the climb
+        let near = if ts > 0.0 { ts.min(mv.ta) } else { mv.ta / 5.0 };
+        let (t0, t1) = (ts / 2.0, mv.ta + ts / 2.0);
+        let vm = mv.v * 60.0;
+        let step = acc * near * 60.0;
+        let ref_ = (ts > 0.0).then_some(&flat as &dyn Fn(f64) -> f64);
+        let title = |fr: &str, en: &str| if crate::i18n::en() { en.to_string() } else { fr.to_string() };
+        plot(ui, &p, top, &title("VITESSE", "SPEED"), (0.0, mv.time()), (0.0, scale(v.max(1.0))), blue, &speed, ref_, cap);
+        plot(ui, &p, cell(0), &title("DÉPART (loupe)", "START (close-up)"), (0.0, t0 + near), (0.0, step.min(vm)), blue, &speed, ref_, None);
+        plot(ui, &p, cell(1), &title("ACCÉLÉRATION", "ACCELERATION"), (0.0, mv.time()), (-scale(acc), scale(acc)), AMBER, &accel, None, None);
+        plot(ui, &p, cell(2), &title("VITESSE MAX (loupe)", "TOP SPEED (close-up)"), (t1 - near, t1 + near), ((vm - step).max(0.0), vm + step * 0.15), blue, &speed, ref_, None);
+    }
+}
+
+/// One curve `y(t)`, with the trapezoid in grey behind it and the limit of the board.
+#[allow(clippy::too_many_arguments)]
+fn plot(
+    ui: &egui::Ui,
+    p: &egui::Painter,
+    r: Rect,
+    name: &str,
+    (t0, t1): (f64, f64),
+    (low, high): (f64, f64),
+    col: Color32,
+    y: &dyn Fn(f64) -> f64,
+    trapezoid: Option<&dyn Fn(f64) -> f64>,
+    cap: Option<f64>,
+) {
+    let font = FontId::monospace(12.0);
+    let strong = metal::strong(ui.ctx(), 14.0);
+    let name = p.text(r.left_top(), Align2::LEFT_TOP, name, strong.clone(), DIM);
+    let g = Rect::from_min_max(r.min + vec2(48.0, 24.0), r.max - vec2(22.0, 18.0));
+    let at = |t: f64, y: f64| {
+        pos2(
+            g.left() + ((t - t0) / (t1 - t0)) as f32 * g.width(),
+            g.bottom() - ((y - low) / (high - low)) as f32 * g.height(),
+        )
+    };
+    let thin = Stroke::new(1.0_f32, LINE);
+    for i in 0..=4 {
+        let f = i as f64 / 4.0;
+        let (y, t) = (low + (high - low) * f, t0 + (t1 - t0) * f);
+        p.line_segment([at(t0, y), at(t1, y)], thin);
+        p.line_segment([at(t, low), at(t, high)], thin);
+        if i % 2 == 0 {
+            p.text(at(t0, y) - vec2(5.0, 0.0), Align2::RIGHT_CENTER, format!("{y:.0}"), font.clone(), DIM);
+            p.text(at(t, low) + vec2(0.0, 3.0), Align2::CENTER_TOP, format!("{t:.2}s"), font.clone(), DIM);
         }
     }
+    const N: usize = 240;
+    let line = |y: &dyn Fn(f64) -> f64| -> Vec<egui::Pos2> {
+        (0..=N)
+            .map(|i| {
+                let t = t0 + (t1 - t0) * i as f64 / N as f64;
+                at(t, y(t).clamp(low, high))
+            })
+            .collect()
+    };
+    if let Some(f) = trapezoid {
+        p.add(egui::Shape::line(line(f), Stroke::new(1.5_f32, DIM)));
+        if name.right() + 200.0 < r.right() {
+            p.text(name.right_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, t!("gris : trapèze", "grey: trapezoid"), strong, DIM);
+        }
+    }
+    if let Some(c) = cap.filter(|c| *c <= high) {
+        let red = theme::ETAT_ALARME;
+        p.line_segment([at(t0, c), at(t1, c)], Stroke::new(2.0_f32, red));
+        p.text(at(t1, c) - vec2(4.0, 3.0), Align2::RIGHT_BOTTOM, t!("maximum de la carte", "limit of the board"), font, red);
+    }
+    p.add(egui::Shape::line(line(y), Stroke::new(2.5_f32, col)));
 }
 
 #[cfg(test)]

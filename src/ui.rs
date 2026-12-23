@@ -2192,6 +2192,8 @@ pub struct App {
     /// MOTORS page: axis shown, length of the test move.
     motor: u32,
     motor_dist: f64,
+    /// Progressive ramp put back when S-CURVE is chosen again (ms).
+    motor_ramp: f64,
     /// Full screen of the last time put back.
     window_ready: bool,
     /// Closing asked: waits for the board to take its settings.
@@ -2513,6 +2515,7 @@ impl App {
             mach3_tab: 0,
             motor: 0,
             motor_dist: 100.0,
+            motor_ramp: 150.0,
             window_ready: false,
             closing: None,
             close_warned: false,
@@ -19839,7 +19842,8 @@ pub mod shots {
                 }
                 for tab in 0..4 {
                     app.mach3_tab = tab;
-                    app.mach3_edit.insert(646, 80.0);
+                    app.mach3_edit.insert(646, 300.0);
+                    app.mach3_edit.insert(120, 200.0);
                     app.mach3_edit.insert(110, 6000.0);
                     let sub = if tab == 3 { MachSub::Motors } else { MachSub::Parameters };
                     let s = shot(

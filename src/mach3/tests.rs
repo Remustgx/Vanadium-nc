@@ -85,7 +85,7 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 /// Homing: alarm before, 0 minus the pull-off after, the same place every time.
 #[test]
 fn homing_repetable() {
-    for ms in [0.0, 60.0] {
+    for ms in [0.0, 60.0, 500.0] {
         homing_repetable_(ms);
     }
 }
@@ -157,7 +157,7 @@ fn programme_complet() {
 
 #[test]
 fn palpage_touche_ou_alarme() {
-    for ms in [0.0, 60.0] {
+    for ms in [0.0, 60.0, 500.0] {
         palpage_touche_ou_alarme_(ms);
     }
 }
@@ -190,7 +190,7 @@ fn palpage_touche_ou_alarme_(ms: f64) {
 
 #[test]
 fn hold_reprise_et_reset() {
-    for ms in [0.0, 60.0] {
+    for ms in [0.0, 60.0, 500.0] {
         hold_reprise_et_reset_(ms);
     }
 }
@@ -221,7 +221,7 @@ fn hold_reprise_et_reset_(ms: f64) {
 
 #[test]
 fn jog_annule() {
-    for ms in [0.0, 60.0] {
+    for ms in [0.0, 60.0, 500.0] {
         jog_annule_(ms);
     }
 }

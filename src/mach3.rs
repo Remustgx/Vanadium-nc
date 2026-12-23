@@ -75,7 +75,7 @@ fn def(n: u32) -> Option<(f64, f64, f64, bool)> {
         PULSE_KHZ => (100.0, 1.0, 100.0, true),
         SPEED_OUT => (1.0, 0.0, 1.0, true),
         USE_A => (0.0, 0.0, 1.0, true),
-        SMOOTH => (0.0, 0.0, 200.0, true),
+        SMOOTH => (0.0, 0.0, 500.0, true),
         _ => return None,
     })
 }
