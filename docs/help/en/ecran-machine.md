@@ -11,6 +11,10 @@ The settings **of the board** ($$). **READ** reads them again, **WRITE (n)** sen
 
 On **FluidNC**, the page shows the YAML configuration: **READ ($CD)**, **TREE** or **EDITOR**. A changed value applies right away, but is only kept after **SAVE TO BOARD**.
 
+### With or without end switches
+
+At the top of PARAMETERS, **WITHOUT** sets $20, $21 and $22 to 0: no homing asked, but nothing stops an axis at the end of its travel. **WITH** turns homing on ($22). Nothing changes before WRITE. On FluidNC, VANADIUM reads the configuration: one axis with a homing cycle is enough. Mach3 board: see [Mach3 USB board](type-mach3.md).
+
 ## SETTING
 
 The settings **of the software**, saved on the computer:

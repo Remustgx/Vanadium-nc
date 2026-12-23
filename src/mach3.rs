@@ -35,6 +35,8 @@ pub const IN_ESTOP: u32 = 13;
 pub const OUT_PIN: u32 = 640;
 pub const PULSE_KHZ: u32 = 644;
 pub const USE_A: u32 = 645;
+/// S-curve: time the acceleration takes to come (ms), 0 = off.
+pub const SMOOTH: u32 = 646;
 
 /// The machine: everything Mach3 keeps in its .xml profile, in mm (degrees for A).
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +72,7 @@ fn def(n: u32) -> Option<(f64, f64, f64, bool)> {
         640..=643 => (0.0, 0.0, 4.0, true),
         PULSE_KHZ => (100.0, 1.0, 100.0, true),
         USE_A => (0.0, 0.0, 1.0, true),
+        SMOOTH => (0.0, 0.0, 200.0, true),
         _ => return None,
     })
 }
@@ -126,8 +129,23 @@ impl Profile {
         pin > 0 && (raw >> (pin - 1) & 1 == 1) != self.on(IN_LOW + i)
     }
 
+    /// Axis `k` finds its machine zero with a switch. None on the whole machine: no homing.
+    pub fn homes(&self, k: usize) -> bool {
+        k < 3 && self.on(22) && self.on(IN_PIN + k as u32)
+    }
+
+    /// The settings without what belongs to one job: the work offsets.
+    pub fn to_export(&self) -> String {
+        let p = Self {
+            pos: BTreeMap::new(),
+            build: String::new(),
+            ..self.clone()
+        };
+        p.to_text()
+    }
+
     pub fn to_text(&self) -> String {
-        let mut s = String::from("vanadium-mach3=1\n");
+        let mut s = String::from("# VANADIUM NC - machine\nvanadium-mach3=1\n");
         s += &format!("ready={}\nbuild={}\n", self.ready, self.build);
         for (n, v) in &self.v {
             s += &format!("{n}={v}\n");
@@ -141,8 +159,15 @@ impl Profile {
     /// A value that cannot be read or is out of range makes the whole file refused: a
     /// machine must not run on half of its settings.
     pub fn from_text(t: &str) -> Result<Self, String> {
+        if !t.contains("vanadium-mach3=") {
+            return Err(crate::t!(
+                "ce n'est pas un fichier de machine VANADIUM (.vcnc)",
+                "this is not a VANADIUM machine file (.vcnc)"
+            ));
+        }
         let mut p = Self::default();
-        for l in t.lines().filter(|l| !l.trim().is_empty()) {
+        let skip = |l: &str| l.is_empty() || l.starts_with('#');
+        for l in t.lines().map(str::trim).filter(|l| !skip(l)) {
             let bad = || crate::t!("ligne illisible : {l}", "unreadable line: {l}");
             let (k, v) = l.split_once('=').ok_or_else(bad)?;
             if let Ok(n) = k.parse::<u32>() {
@@ -317,11 +342,18 @@ impl Profile {
                 "spindle speeds on several outputs: not handled"
             ));
         }
-        let home = (0..3).any(|k| num(&format!("M{k}RefHome")).unwrap_or(0.0) != 0.0);
-        if home || (0..3).any(|k| num(&format!("M{k}Max")).unwrap_or(0.0) != 0.0) {
+        let lim = |k: usize, w: &str| num(&format!("M{k}{w}")).unwrap_or(0.0);
+        if (0..3).any(|k| p.homes(k) && (lim(k, "RefHome") != 0.0 || lim(k, "Max") != 0.0)) {
             notes.push(crate::t!(
                 "le zéro machine de Mach3 n'est pas aux capteurs : ici il l'est, vérifie les courses",
                 "the machine zero of Mach3 is not at the switches: here it is, check the travels"
+            ));
+        }
+        // what Mach3 puts in a new profile: nobody measured it
+        if (0..3).all(|k| lim(k, "Max") == 100.0 && lim(k, "Min") == -100.0) {
+            notes.push(crate::t!(
+                "courses jamais réglées dans Mach3 (-100 à 100 partout) : mesure la vraie course de chaque axe",
+                "travels never set in Mach3 (-100 to 100 everywhere): measure the real travel of each axis"
             ));
         }
         p.ready = notes.iter().all(|n| !n.contains("Steps"));
@@ -496,8 +528,11 @@ mod tests {
         assert_eq!(p.set(100, 0.0), Err(4));
         assert_eq!(p.set(600, 1.5), Err(4));
         assert_eq!(p.set(99, 1.0), Err(3));
-        assert!(Profile::from_text("100=abc").is_err());
-        assert!(Profile::from_text("100=-3").is_err());
+        assert!(Profile::from_text("vanadium-mach3=1\n100=abc").is_err());
+        assert!(Profile::from_text("vanadium-mach3=1\n100=-3").is_err());
+        assert!(Profile::from_text("G0 X0\nM30\n").is_err());
+        let e = Profile::from_text(&p.to_export()).unwrap();
+        assert!(e.pos.is_empty() && e.all().eq(p.all()));
     }
 
     #[test]

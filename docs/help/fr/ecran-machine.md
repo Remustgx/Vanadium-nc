@@ -11,6 +11,10 @@ Les réglages **de la carte** ($$). **READ** les relit, **ÉCRIRE (n)** envoie l
 
 Sur **FluidNC**, la page montre la configuration YAML : **READ ($CD)**, **ARBRE** ou **ÉDITEUR**. Une valeur changée s'applique tout de suite, mais n'est gardée qu'après **SAVE TO BOARD**.
 
+### Avec ou sans capteurs de fin de course
+
+En haut de PARAMETERS, **SANS** règle $20, $21 et $22 à 0 : aucun homing demandé, mais rien n'arrête un axe au bout de sa course. **AVEC** active le homing ($22). Rien ne change avant ÉCRIRE. Sur FluidNC, VANADIUM lit la configuration : un axe avec un cycle de homing suffit. Carte Mach3 : voir [Carte Mach3 USB](type-mach3.md).
+
 ## SETTING
 
 Les réglages **du logiciel**, enregistrés sur l'ordinateur :

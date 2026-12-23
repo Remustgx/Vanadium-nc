@@ -37,6 +37,10 @@ impl Default for ProbeParams {
     }
 }
 
+/// Settings of a machine VANADIUM drives itself (Mach3 USB board), in the settings folder.
+/// Its exports have the same extension (`.vnc` is taken: remote desktops, GibbsCAM).
+pub const MACHINE_FILE: &str = "machine.vcnc";
+
 /// Kind of machine (#40): it chooses the interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum MachineType {

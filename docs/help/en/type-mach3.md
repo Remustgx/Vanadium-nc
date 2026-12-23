@@ -8,12 +8,30 @@ For the USB boards sold with Mach3 and the `RnRMotion.dll` plugin (USB `a720:f80
 ## First connection
 
 1. Plug the board in, choose the port **MACH3 USB (RNR)**, then CONNECT. On Linux, ALLOW the first time. Without a board: **SIMULATION Mach3 USB**.
-2. Open MACHINE › PARAMETERS. **IMPORT MACH3** reads the `.xml` profile of the Mach3 folder (often `C:\Mach3\Mach3Mill.xml`). Without a profile, fill the page in by hand.
-3. Check every value, then **WRITE**. Before that, no move is accepted.
+2. Open MACHINE › PARAMETERS. **IMPORT MACH3** converts the `.xml` profile of the Mach3 folder (often `C:\Mach3\Mach3Mill.xml`): axes, speeds, accelerations, travels, inputs, outputs, spindle. Without a profile, fill the page in by hand. The page works without the board too. Settings saved in simulation still have to be checked and SAVED with the real board.
+3. Check every value (those that change have a yellow frame), then **SAVE**. Before that, no move is accepted.
 4. Motors off, press each switch and the emergency stop: the INPUTS line must show them.
 5. Motors on, jog 1 mm on each axis: direction and distance must be right. Only then, ZERO RET.
 
-The settings are in the file `mach3.txt` of the VANADIUM settings folder: keep a copy.
+## With or without end switches
+
+- **Without switches**: leave “—” in the Homing column. No homing is asked and the machine is not locked at the connection. ⚠ Nothing stops an axis at the end of its travel, and the machine position starts from zero again at each power-up: set the work zero again.
+- **When you fit the switches**: choose their input (IN…) and the homing direction, SAVE, then ZERO RET. You can fit one axis at a time.
+- “Refuse programs beyond the travel” only acts on the axes with a switch, after homing.
+
+## Backup, another computer
+
+- **EXPORT** copies the machine to a `.vcnc` file, to keep on a USB key. **IMPORT** takes it back.
+- MACHINE › SETTING › **EXPORT** (`.vanadium` file) holds the machine too, with everything else: tools, macros, preferences.
+- The work offsets are not in the `.vcnc` file.
+
+## S-curve (gradual acceleration)
+
+In HOMING AND LIMITS, **S-curve** is the time the acceleration takes to come, in ms. At 0 it comes at once, as on GRBL. With 20 to 50 ms the machine starts and brakes gently: fewer shocks and vibrations.
+
+- The path and the speed in corners do not change. The program takes a little longer.
+- ⚠ FEED HOLD stops a little further. The emergency stop and RESET are not smoothed.
+- Set speeds and accelerations at 0 ms first, then go up by 10 ms.
 
 ## Safety
 

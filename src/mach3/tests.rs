@@ -85,7 +85,14 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 /// Homing: alarm before, 0 minus the pull-off after, the same place every time.
 #[test]
 fn homing_repetable() {
+    for ms in [0.0, 60.0] {
+        homing_repetable_(ms);
+    }
+}
+
+fn homing_repetable_(ms: f64) {
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     assert_eq!(state(&mut c), "Alarm");
     assert!(all(&mut c, "G0X1\n").contains("error:9"));
     assert!(all(&mut c, "$H\n").trim() == "ok");
@@ -143,7 +150,14 @@ fn programme_complet() {
 
 #[test]
 fn palpage_touche_ou_alarme() {
+    for ms in [0.0, 60.0] {
+        palpage_touche_ou_alarme_(ms);
+    }
+}
+
+fn palpage_touche_ou_alarme_(ms: f64) {
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     all(&mut c, "$X\n");
     let t = all(&mut c, "G21G91G38.2Z-15F600\nG90\n");
     let z: f64 = t
@@ -160,6 +174,7 @@ fn palpage_touche_ou_alarme() {
     // already touching: refused at once
     assert!(all(&mut c, "G91G38.2Z-1F600\n").contains("ALARM:4"));
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     all(&mut c, "$X\n");
     let t = all(&mut c, "G91G38.3Z-3F900\n");
     assert!(t.contains(":0]") && t.contains("ok"), "{t}");
@@ -168,7 +183,14 @@ fn palpage_touche_ou_alarme() {
 
 #[test]
 fn hold_reprise_et_reset() {
+    for ms in [0.0, 60.0] {
+        hold_reprise_et_reset_(ms);
+    }
+}
+
+fn hold_reprise_et_reset_(ms: f64) {
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     all(&mut c, "$X\nG21G90\n");
     put(&mut c, "G1X60F3000\n");
     until(&mut c, |c| c.st.live[0] > 2000);
@@ -192,7 +214,14 @@ fn hold_reprise_et_reset() {
 
 #[test]
 fn jog_annule() {
+    for ms in [0.0, 60.0] {
+        jog_annule_(ms);
+    }
+}
+
+fn jog_annule_(ms: f64) {
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     all(&mut c, "$X\n");
     put(&mut c, "$J=G91G21X200F3000\n");
     until(&mut c, |c| c.st.live[0] > 1000);
@@ -329,7 +358,7 @@ fn slices(c: &mut Ctl<Fake>, g: &str) -> Vec<[i32; AXES]> {
     let (l, spm) = (c.limits(), c.p.axes(100));
     let (mut out, mut at) = (Vec::new(), [0i32; AXES]);
     let mut run = |c: &mut Ctl<Fake>, left: usize| {
-        while c.plan.len() > left {
+        while c.plan.len() > left || (left == 0 && c.plan.moving()) {
             let to = c.plan.advance(SLICE);
             let s: [i32; AXES] = std::array::from_fn(|k| (to[k] * spm[k]).round() as i32);
             out.push(std::array::from_fn(|k| s[k] - at[k]));
@@ -350,10 +379,79 @@ fn slices(c: &mut Ctl<Fake>, g: &str) -> Vec<[i32; AXES]> {
     out
 }
 
-/// Same program as GRBL2MACH (grblHAL): 21.840 s there, paths 0.008 mm apart at most
-/// (measured 2026-12-23), same end.
+/// Machine without switches: no homing asked, no lock, no travel limit; the switches added
+/// later bring them.
 #[test]
-fn comme_grbl2mach() {
+fn sans_puis_avec_capteurs() {
+    let mut p = prof();
+    for n in [600, 601, 602] {
+        p.set(n, 0.0).unwrap();
+    }
+    p.set(20, 1.0).unwrap();
+    let mut c = new(p);
+    assert_eq!(state(&mut c), "Idle");
+    let t = all(&mut c, "$$\n");
+    assert!(t.contains("$22=0"), "{t}");
+    assert!(all(&mut c, "$H\n").contains("error:5"));
+    all(&mut c, "G21G90\nG0X12Y3\n");
+    assert!(near(mm(&c), [12.0, 3.0, 0.0]), "{:?}", mm(&c));
+    all(&mut c, "G0X0Y0\n");
+    // Z alone first, then X and Y
+    all(&mut c, "$602=3\n");
+    assert!(all(&mut c, "$$\n").contains("$22=1"));
+    all(&mut c, "$H\n");
+    let t = all(&mut c, "G53G0X15\n");
+    assert!(!t.contains("ALARM"), "X has no zero, no limit: {t}");
+    assert!(all(&mut c, "G53G0Z5\n").contains("ALARM:2"));
+    all(&mut c, "$X\n$600=3\n$601=3\nG53G0X0\n$H\n");
+    assert!(all(&mut c, "G53G0X15\n").contains("ALARM:2"));
+}
+
+/// Profile of a small mill as Mach3 leaves it: no switch, travels never set. It runs
+/// without homing.
+#[test]
+fn profil_mach3_sans_capteur() {
+    let mut x = String::from("<profile><Units>0</Units><PulseRates>100</PulseRates>");
+    for (k, v, a) in [(0, "50.", 500), (1, "50.", 500), (2, "16.67", 100)] {
+        x += &format!("<Steps{k}>1600.</Steps{k}><Vel{k}>{v}</Vel{k}><Acc{k}>{a}.</Acc{k}>");
+        x += &format!("<Motor{k}DirNeg>1</Motor{k}DirNeg>");
+        x += &format!("<M{k}Max>100.</M{k}Max><M{k}Min>-100.</M{k}Min>");
+    }
+    x += "<Input25Active>1</Input25Active><Input25Port>3</Input25Port><Input25Pin>1</Input25Pin>";
+    x += "</profile>";
+    let (p, notes) = Profile::from_mach3(&x).unwrap();
+    assert_eq!(
+        (p.get(100), p.get(110), p.get(120)),
+        (1600.0, 3000.0, 500.0)
+    );
+    assert_eq!((p.get(3), p.get(613)), (7.0, 1.0));
+    assert!(notes.len() == 1 && notes[0].contains("-100"), "{notes:?}");
+    let mut c = new(p);
+    assert_eq!(state(&mut c), "Idle");
+    all(&mut c, "G21G90\nG0X20Y10\nG1X0F1500\nG2X10Y0I10F1200\n");
+    assert!(near(mm(&c), [10.0, 0.0, 0.0]), "{:?}", mm(&c));
+}
+
+/// Saved in simulation: the values are kept, a real board still waits for a check.
+#[test]
+fn simulation_n_autorise_pas_la_vraie_carte() {
+    let f = std::env::temp_dir().join(format!("vnc-sim-{}.vcnc", std::process::id()));
+    let mut c = new(prof());
+    (c.sim, c.file) = (true, Some(f.clone()));
+    all(&mut c, "$100=640\n");
+    let p = Profile::load(&f).unwrap();
+    assert!(p.get(100) == 640.0 && !p.ready);
+    c.sim = false;
+    all(&mut c, "$100=641\n");
+    c.sim = true;
+    all(&mut c, "$100=642\n");
+    let p = Profile::load(&f).unwrap();
+    std::fs::remove_file(&f).unwrap();
+    assert!(p.get(100) == 642.0 && p.ready);
+}
+
+/// Program of `comme_grbl2mach`, with the S-curve time in ms: slices.
+fn reference(ms: f64) -> Vec<[i32; AXES]> {
     let mut p = Profile::default();
     for (n, v) in [
         (102, 400.0),
@@ -363,6 +461,7 @@ fn comme_grbl2mach() {
         (120, 500.0),
         (121, 500.0),
         (122, 300.0),
+        (SMOOTH, ms),
     ] {
         p.set(n, v).unwrap();
     }
@@ -380,9 +479,30 @@ fn comme_grbl2mach() {
         );
     }
     g += "G0X0Y0Z0\nG2X20Y20I10J10F2400\nG3X0Y0R-15F1200\nG1X0.05F3000\nX0.1Y0.03\nX3Y3\nG0Z5\nX-30Y12\n";
-    let s = slices(&mut c, &g);
+    slices(&mut c, &g)
+}
+
+/// Same program as GRBL2MACH (grblHAL): 21.840 s there, paths 0.008 mm apart at most
+/// (measured 2026-12-23), same end.
+#[test]
+fn comme_grbl2mach() {
+    let s = reference(0.0);
     let t = s.len() as f64 * SLICE;
     assert!((t - 21.84).abs() < 0.03, "{t} s");
     let end: [i32; AXES] = std::array::from_fn(|k| s.iter().map(|d| d[k]).sum());
     assert_eq!(end, [-6000, 2400, 2000, 0]);
+}
+
+/// S-curve: same end, a bit longer.
+#[test]
+fn s_curve_programme() {
+    let t0 = reference(0.0).len() as f64 * SLICE;
+    for ms in [20.0, 50.0, 100.0] {
+        let s = reference(ms);
+        let end: [i32; AXES] = std::array::from_fn(|k| s.iter().map(|d| d[k]).sum());
+        assert_eq!(end, [-6000, 2400, 2000, 0]);
+        let t = s.len() as f64 * SLICE;
+        println!("{ms} ms : {t:.2} s ({t0:.2} s)");
+        assert!(t > t0 && t < t0 * 1.35, "{t} {t0}");
+    }
 }

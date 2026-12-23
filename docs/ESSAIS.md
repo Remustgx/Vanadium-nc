@@ -285,14 +285,17 @@ Bêta, essayé seulement avec le simulateur. Fiche d'aide : « Carte Mach3 USB (
 - [ ] Carte branchée, Mach3 fermé : le port MACH3 USB (RNR) apparaît (noter Windows, Mac ou Linux). *The port shows up (tell which system).*
 - [ ] Linux : AUTORISER, puis la connexion marche sans redémarrer. *Linux: ALLOW, then it connects.*
 - [ ] IMPORT MACH3 : les valeurs sont celles de Mach3 (pas/mm, vitesses, accélérations, entrées). *Imported values match Mach3.*
-- [ ] Avant ÉCRIRE, un jog est refusé. *Before WRITE, a jog is refused.*
+- [ ] Avant ENREGISTRER, un jog est refusé. *Before SAVE, a jog is refused.*
+- [ ] EXPORT de la machine (`.vcnc`), IMPORT sur un autre ordinateur : mêmes valeurs. *Export the machine, import it on another computer: same values.*
 - [ ] Moteurs coupés : chaque capteur, le palpeur et l'arrêt d'urgence s'affichent dans ENTRÉES. *Each input shows up.*
 - [ ] Jog de 1 mm, puis 100 mm par axe : bon sens, bonne distance (à mesurer). *Right direction and distance.*
+- [ ] Machine sans capteur : pas de homing demandé, le programme part après le zéro pièce. Capteurs ajoutés ensuite : ZERO RET est demandé. *No switches: no homing asked. Switches added: homing asked.*
 - [ ] ZERO RET deux fois : même position au comparateur. *Homing twice: same position.*
 - [ ] Capteur de limite touché à la main pendant un jog lent : noter ce qui se passe. *Limit switch pressed during a slow jog: tell what happens.*
 - [ ] Arrêt d'urgence pendant un mouvement : arrêt immédiat, ALARM 90, homing redemandé. *Emergency stop: stops at once, ALARM 90.*
 - [ ] Câble USB débranché pendant un mouvement lent : la machine s'arrête, la broche aussi ? *USB unplugged: does it stop, spindle too?*
 - [ ] Programme à vide de 10 minutes, retour à X0 Y0 : même position qu'au départ. *10 minutes in the air, back to zero: same position.*
+- [ ] S-curve à 0, 20 puis 50 ms, même programme à vide : moins de chocs ou de vibrations ? Même position à la fin ? *S-curve at 0, 20, 50 ms: fewer shocks, same end position?*
 - [ ] Broche : vitesse à 100 % et 50 %, arrosage, brouillard sur les bonnes sorties. *Spindle, flood and mist outputs.*
 
 ---

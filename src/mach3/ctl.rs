@@ -72,7 +72,7 @@ pub fn open_sim(file: Option<PathBuf>) -> Result<Box<dyn Transport>, String> {
         Some(f) => Profile::load(f).map_err(|e| format!("{} : {e}", f.display()))?,
         None => Profile::default(),
     };
-    if !p.ready {
+    if p == Profile::default() {
         for n in [600, 601, 602] {
             let _ = p.set(n, 3.0);
         }
@@ -266,7 +266,7 @@ impl<B: Board> Ctl<B> {
         Self {
             b,
             // like GRBL: home first when the machine can
-            alarm: p.on(22) && (0..3).any(|k| p.on(IN_PIN + k)),
+            alarm: (0..3).any(|k| p.homes(k)),
             p,
             file,
             sim: false,
@@ -724,6 +724,7 @@ impl<B: Board> Ctl<B> {
             vmax: std::array::from_fn(|k| (rate[k] / 60.0).min(khz / spm[k])),
             acc: self.p.axes(120),
             dev: self.p.get(11),
+            smooth: self.p.get(SMOOTH) / 1000.0,
         }
     }
 
@@ -945,8 +946,8 @@ impl<B: Board> Ctl<B> {
         }
         if !self.p.ready && !self.sim {
             self.say(&crate::t!(
-                "[MSG:Axes pas réglés : SETTING, MACH3]",
-                "[MSG:Axes not set: SETTING, MACH3]"
+                "[MSG:Axes pas réglés : MACHINE, PARAMETERS]",
+                "[MSG:Axes not set: MACHINE, PARAMETERS]"
             ));
         }
     }
@@ -1062,7 +1063,9 @@ impl<B: Board> Ctl<B> {
             if !p.ready {
                 return;
             }
-            p.pos = Profile::load(&f).map(|q| q.pos).unwrap_or_default();
+            // and a real board asks to check and save before it moves
+            let real = Profile::load(&f).unwrap_or_default();
+            (p.pos, p.ready) = (real.pos, real.ready);
         }
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -1116,7 +1119,7 @@ impl<B: Board> Ctl<B> {
         let mut s = format!(
             "<{state}|MPos:{}|FS:{:.0},{spin:.0}",
             self.axes_text(self.mm(self.st.live)),
-            self.plan.v * 60.0,
+            self.plan.speed() * 60.0,
         );
         let mut pn = String::new();
         if self.input(IN_PROBE) {
@@ -1189,8 +1192,8 @@ impl<B: Board> Ctl<B> {
     fn may_move(&mut self) -> Result<(), u32> {
         if !self.p.ready && !self.sim {
             self.say(&crate::t!(
-                "[MSG:Axes pas réglés : SETTING, MACH3]",
-                "[MSG:Axes not set: SETTING, MACH3]"
+                "[MSG:Axes pas réglés : MACHINE, PARAMETERS]",
+                "[MSG:Axes not set: MACHINE, PARAMETERS]"
             ));
             return Err(9);
         }
@@ -1217,11 +1220,8 @@ impl<B: Board> Ctl<B> {
         match l {
             "$H" => {
                 self.may_move()?;
-                let ax: Vec<usize> = [2, 0, 1]
-                    .into_iter()
-                    .filter(|k| self.p.on(IN_PIN + *k as u32))
-                    .collect();
-                if !self.p.on(22) || ax.is_empty() {
+                let ax: Vec<usize> = [2, 0, 1].into_iter().filter(|k| self.p.homes(*k)).collect();
+                if ax.is_empty() {
                     return Err(5);
                 }
                 Ok(vec![Act::Home(ax, 0)])
@@ -1304,7 +1304,10 @@ impl<B: Board> Ctl<B> {
                 self.say("$10=1");
                 self.say("$13=0");
                 self.say("$32=0");
+                let homes = (0..3).any(|k| self.p.homes(k));
                 for (n, v) in v {
+                    // without a switch there is no homing: the sender must not ask for it
+                    let v = if n == 22 { homes as u32 as f64 } else { v };
                     self.say(&format!("${n}={v}"));
                 }
                 Ok(vec![])
@@ -1713,8 +1716,8 @@ impl<B: Board> Ctl<B> {
             382 | 383 => {
                 if !self.p.on(IN_PIN + IN_PROBE) {
                     self.say(&crate::t!(
-                        "[MSG:Entrée du palpeur pas réglée : SETTING, MACH3]",
-                        "[MSG:Probe input not set: SETTING, MACH3]"
+                        "[MSG:Entrée du palpeur pas réglée : MACHINE, PARAMETERS]",
+                        "[MSG:Probe input not set: MACHINE, PARAMETERS]"
                     ));
                     return Err(20);
                 }
@@ -1740,7 +1743,9 @@ impl<B: Board> Ctl<B> {
     fn outside(&self, to: P) -> bool {
         self.p.on(20)
             && self.homed
-            && (0..3).any(|k| to[k] > 1e-3 || to[k] < -self.p.get(130 + k as u32) - 1e-3)
+            && (0..3)
+                .filter(|k| self.p.homes(*k))
+                .any(|k| to[k] > 1e-3 || to[k] < -self.p.get(130 + k as u32) - 1e-3)
     }
 
     /// Off the travel: the moves before are finished, then the soft limit alarm.
