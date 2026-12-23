@@ -661,12 +661,21 @@ pub struct Scan {
     pub pos_mm: [f64; 3],
     /// A, B, C (work, degrees: never scaled by G20); None = not set before line n.
     pub rot: [Option<f64>; 3],
-    /// X Y Z A B C moved in machine coordinates (G53, G28, G30): the work position is
-    /// unknown until the program gives it again in G90.
+    /// X Y Z A B C moved to a place the program does not give (G53, G28, G30, probing,
+    /// M6 macro): the work position is unknown until the program gives it again in G90.
     pub lost: [bool; 6],
 }
 
 impl Scan {
+    fn lose(&mut self, axes: [bool; 6]) {
+        for (k, _) in axes.iter().enumerate().filter(|(_, m)| **m) {
+            self.lost[k] = true;
+            if k >= 3 {
+                self.rot[k - 3] = None;
+            }
+        }
+    }
+
     /// Letters of the axes whose position is unknown ("" = all known).
     pub fn lost_axes(&self) -> String {
         "XYZABC"
@@ -678,18 +687,42 @@ impl Scan {
 }
 
 /// First line after `n` where a restart knows every axis again.
-pub fn next_known(lines: &[String], n: usize) -> Option<usize> {
-    let lost = scan_to(lines, n).lost_axes();
+pub fn next_known(lines: &[String], n: usize, m6: [bool; 6]) -> Option<usize> {
+    let lost = scan_m6(lines, n, m6).lost_axes();
     // shortcut: 20 candidate lines at most (each one scans the program again), a
     // resumable scan if programs need more
     (n + 1..lines.len())
         .filter(|&m| words(&lines[m - 1]).iter().any(|(c, _)| lost.contains(*c)))
         .take(20)
-        .find(|&m| scan_to(lines, m).lost_axes().is_empty())
+        .find(|&m| scan_m6(lines, m, m6).lost_axes().is_empty())
+}
+
+/// The calls M100 to M199 replaced by the lines of the macro.
+fn with_macros(lines: &[String]) -> std::borrow::Cow<'_, [String]> {
+    use crate::core::usermacro as um;
+    let macros = um::global();
+    let body = |l: &String| {
+        um::number_of(&words(l))
+            .and_then(|n| macros.get(&n))
+            .map(|m| um::lines(&m.body))
+    };
+    if macros.is_empty() || !lines.iter().any(|l| body(l).is_some()) {
+        return lines.into();
+    }
+    lines
+        .iter()
+        .flat_map(|l| body(l).unwrap_or_else(|| vec![l.clone()]))
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// Modal state rebuilt from lines 0..n (line n excluded).
 pub fn scan_to(lines: &[String], n: usize) -> Scan {
+    scan_m6(lines, n, [false; 6])
+}
+
+/// Same, with the axes (X Y Z A B C) moved by the M6 macro.
+pub fn scan_m6(lines: &[String], n: usize, m6: [bool; 6]) -> Scan {
     let mut sc = Scan {
         inch: false,
         abs: true,
@@ -708,12 +741,18 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
     // drilling cycle (G73, G81-G89): its Z is the hole depth, the tool ends at the
     // retract plane R (G99) or back at the initial Z (G98), never at the bottom
     let (mut cyc_on, mut cyc_init, mut cyc_r, mut g99) = (false, 0.0, None::<f64>, false);
-    for l in lines.iter().take(n) {
+    // the M6 macro runs after the rest of its line
+    let mut changed = false;
+    for l in with_macros(&lines[..n.min(lines.len())]).iter() {
+        if std::mem::take(&mut changed) {
+            sc.lose(m6);
+        }
         let l = l.trim_start_matches('/');
         if l.is_empty() || l.starts_with('$') {
             continue;
         }
         let w = words(l);
+        changed = w.contains(&('M', 6.0));
         if w.iter()
             .any(|(c, v)| *c == 'G' && (v * 10.0).round() as i32 == 470)
         {
@@ -750,13 +789,14 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         let mut axis: [Option<f64>; 3] = [None; 3];
         let mut rot: [Option<f64>; 3] = [None; 3];
         let mut skip_pos = false;
+        // g53: also a probing move, it stops at the contact
         let (mut g53, mut go_home) = (false, false);
         let (mut cyc_g, mut r_w) = (false, None);
         for (c, v) in words(l) {
             match c {
                 'G' => {
                     let g = (v * 10.0).round() as i32;
-                    g53 |= g == 530;
+                    g53 |= g == 530 || (382..=385).contains(&g);
                     go_home |= g == 280 || g == 300;
                     match g {
                         170 | 180 | 190 => sc.plane = g / 10,
@@ -814,13 +854,12 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
         if g53 || go_home {
             // G28 / G30 without an axis move them all
             let all = go_home && axis.iter().chain(&rot).all(Option::is_none);
+            let mut moved = [false; 6];
             for k in 0..3 {
-                sc.lost[k] |= all || axis[k].is_some();
-                if rot[k].is_some() || (all && sc.rot[k].is_some()) {
-                    sc.lost[k + 3] = true;
-                    sc.rot[k] = None;
-                }
+                moved[k] = all || axis[k].is_some();
+                moved[k + 3] = rot[k].is_some() || (all && sc.rot[k].is_some());
             }
+            sc.lose(moved);
         }
         if skip_pos {
             continue;
@@ -862,6 +901,9 @@ pub fn scan_to(lines: &[String], n: usize) -> Scan {
                 });
             }
         }
+    }
+    if changed {
+        sc.lose(m6);
     }
     sc
 }
@@ -1404,6 +1446,9 @@ mod tests {
             ("G53 G0 A0\nG90 G0 A5", ""),
             ("G53 G0 Z0\nG99 G81 X1 Y1 Z-5 R2 F100", ""),
             ("G53 G0 Z0\nG98 G81 X1 Y1 Z-5 R2 F100", "Z"),
+            ("G38.2 Z-10 F50", "Z"),
+            ("G38.2 Z-10 F50\nG10 L20 P1 Z0\nG0 Z5", ""),
+            ("G0 X1 Y1 Z5\nT2 M6", ""),
         ] {
             assert_eq!(lost(p), want, "{p}");
         }
@@ -1411,8 +1456,29 @@ mod tests {
             .lines()
             .map(clean_line)
             .collect();
-        assert_eq!(next_known(&p, 2), Some(4), "after G0 Z5");
-        assert_eq!(next_known(&p[..3], 2), None);
+        assert_eq!(next_known(&p, 2, [false; 6]), Some(4), "after G0 Z5");
+        assert_eq!(next_known(&p[..3], 2, [false; 6]), None);
+        // M6 macro moving X Y Z: known at the M6 itself, then once each axis is given
+        let p: Vec<String> = "G0 X1 Y1 Z5\nT2 M6\nS1000 M3\nG0 X5 Y5\nG0 Z5\nG1 Z-1 F100"
+            .lines()
+            .map(clean_line)
+            .collect();
+        let m6 = [true, true, true, false, false, false];
+        let lost: Vec<String> = (1..6).map(|n| scan_m6(&p, n, m6).lost_axes()).collect();
+        assert_eq!(lost, ["", "XYZ", "XYZ", "Z", ""]);
+        assert_eq!(next_known(&p, 2, m6), Some(5));
+        // custom macro: its moves and its modes count (its number is used by this test only)
+        crate::core::usermacro::insert_global(crate::core::usermacro::UserMacro {
+            num: 177,
+            title: String::new(),
+            body: "G0 X50 (loin)\nG53 G0 Z0\nG91".into(),
+        });
+        let p = ["G90G0X1Y1Z5".to_string(), "M177".into()];
+        let sc = scan_to(&p, 2);
+        assert_eq!(
+            (sc.lost_axes().as_str(), sc.pos_mm[0], sc.abs),
+            ("Z", 50.0, false)
+        );
     }
 
     #[test]

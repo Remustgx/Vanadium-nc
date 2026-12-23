@@ -4729,7 +4729,7 @@ impl App {
                             continue;
                         };
                         let worn = matches!(action, ConfirmAct::WornTool { .. });
-                        self.send(Cmd::AbortFile);
+                        self.abort_at_m6();
                         let m = if worn {
                             t!(
                                 "Programme arrêté : outil T{tool} usé",
@@ -14776,7 +14776,7 @@ mod tests {
             )
         };
         let start = |s22: f64| {
-            let mut app = sim_app(&ctx, "G21\nT7 M6\nG0 X1\nM30");
+            let mut app = sim_app(&ctx, "G21\nS1000 M3\nM8\nT7 M6\nG0 X1\nM30");
             app.tools.push(config::Tool {
                 num: 7,
                 desc: "fraise".into(),
@@ -14797,6 +14797,11 @@ mod tests {
         assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "stopped");
         assert!(app.routine.is_none() && app.confirm.is_none());
         assert!(app.start_note.is_some(), "the reason is shown");
+        assert!(
+            pump(&mut app, &ctx, 5, |a| a.st.spindle == 0.0
+                && !a.st.acc.contains('F')),
+            "spindle and coolant stopped"
+        );
         act(&mut app, &ctx, UiAct::ToolChange(7));
         assert!(app.routine.is_none(), "button refused too");
         app.macros

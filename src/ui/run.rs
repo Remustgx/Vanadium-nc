@@ -705,15 +705,16 @@ impl App {
             return;
         }
         let n = self.restart_line.min(p.clean.len() - 1);
-        let mut sc = gcode::scan_to(&p.clean, n);
+        let m6 = routines::axes_moved(&self.macro_text("m6"));
+        let mut sc = gcode::scan_m6(&p.clean, n, m6);
         let lost = sc.lost_axes();
         if !lost.is_empty() {
             let mut m = t!(
-                "RESTART refusé à la ligne {} : position {lost} inconnue après un G53, G28 ou G30.",
-                "RESTART refused at line {}: {lost} position unknown after a G53, G28 or G30.",
+                "RESTART refusé à la ligne {} : position {lost} inconnue (G53, G28, G30, palpage ou changement d'outil avant).",
+                "RESTART refused at line {}: {lost} position unknown (G53, G28, G30, probing or tool change before).",
                 n + 1
             );
-            if let Some(k) = gcode::next_known(&p.clean, n) {
+            if let Some(k) = gcode::next_known(&p.clean, n, m6) {
                 m += &t!(
                     " Première ligne possible ensuite : ligne {}.",
                     " Next possible line: line {}.",

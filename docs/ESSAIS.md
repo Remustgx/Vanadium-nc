@@ -215,6 +215,8 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] En l'air, sans homing (UNLOCK au lieu de ZERO RET, `$22=1`) : RESTART est refusé ; un programme avec `T2 M6` s'arrête au M6 et Z ne bouge pas ; NEXT TOOL est refusé. Après ZERO RET, les trois marchent. *RESTART and M6 refused without homing.*
 - [ ] En l'air, avec `$22=0` : RESTART affiche un avertissement, M6 demande une confirmation avant de bouger. Annuler arrête le programme. *Homing disabled: asked first.*
 - [ ] Programme `G1 Z-5 F100`, `G53 G0 Z0`, `G0 X100 Y80`, `G0 Z5`, `G1 X0 F100` : RESTART est refusé sur la ligne `G0 X100 Y80` et le message donne la ligne `G1 X0`, où il marche. *RESTART refused while an axis is unknown after G53.*
+- [ ] Programme `G0 X1 Y1 Z5`, `T2 M6`, `S1000 M3`, `G0 X5 Y5`, `G0 Z5` : RESTART marche sur la ligne `T2 M6`, il est refusé sur les lignes d'après jusqu'à celle qui suit `G0 Z5`. *RESTART after a tool change: at the M6, or once X Y Z are given.*
+- [ ] En l'air, sans homing, programme avec la broche en marche avant `T2 M6` : le programme s'arrête au M6 et la broche aussi. *M6 refused: spindle stopped too.*
 - [ ] En l'air, sans homing, FEED HOLD + jog puis CYCLE START : la fenêtre donne la hauteur du retour, et Z ne descend jamais avant le retour en XY. *Return without homing never goes down first.*
 - [ ] IMPORT d'un fichier `.vanadium` ancien : l'outil en broche et le numéro de série G47 ne reculent pas. *Import keeps the spindle tool and the serial.*
 - [ ] Copie de tools.txt, puis y écrire n'importe quoi et relancer : message « Table d'outils illisible », l'ancienne est dans tools-illisible.txt. Remettre la copie. *Unreadable tool table kept aside.*
