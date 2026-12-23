@@ -55,7 +55,7 @@ Dual axis (two motors): one of the two switches did not answer.
 |---|---|---|
 | error:1 | Word without a letter | Fix the line in EDIT |
 | error:2 | Missing or bad number | E.g. "X" alone, "X1.2.3" |
-| error:3 | Unknown $ command | See MDI › GRBL COMMANDS |
+| error:3 | Unknown $ command | See [$ commands](commandes.md) |
 | error:8 | $ command while moving | Wait for Idle |
 | error:9 | G-code locked by an alarm | RESET then $H (or $X) |
 | error:15 | Jog past the travel | Jog a shorter distance |
@@ -64,4 +64,4 @@ Dual axis (two motors): one of the two switches did not answer.
 | error:24 | Two motion codes in one block | Split into two lines |
 | error:33 | Impossible arc | End point not on the circle: see [G2 / G3](g02.md) |
 
-See also: [JOG](ecran-jog.md).
+See also: [Safety](securite.md), [JOG](ecran-jog.md).

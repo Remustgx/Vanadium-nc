@@ -24,4 +24,4 @@ Move the machine by hand.
 
 Once the machine is stopped, jogging is allowed: VANADIUM keeps the stop point. CYCLE START goes back to it and resumes.
 
-See also: [OFFSET](ecran-offset.md), [alarms](alarmes.md).
+See also: [Safety](securite.md), [$ commands](commandes.md), [OFFSET](ecran-offset.md), [alarms](alarmes.md).

@@ -5,7 +5,7 @@ A few lines typed by hand, run with **CYCLE START**.
 
 - Write one or more lines, then CYCLE START. **CLEAR** erases.
 - **HISTORY**: the lines already sent, one touch to take them again.
-- **GRBL COMMANDS**: $H, $X, $#, $G… with their explanation.
+- **GRBL COMMANDS**: $$, $#, $G, $I, $C buttons, and G28 which **moves the machine**. See [$ commands](commandes.md).
 - The **COPY TO MDI** button of a help sheet puts its example here: try it first in simulation or DRY RUN.
 
 ## Example

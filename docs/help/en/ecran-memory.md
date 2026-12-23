@@ -24,4 +24,4 @@ Type the number in **Line N**, then **RESTART…**: the window shows the preambl
 - **FEED HOLD**: stops at once. Once stopped, a jog is allowed; CYCLE START goes back to the stop point (Z first) and resumes.
 - **DRY RUN**: air cut, Z shifted up.
 
-See also: [EDIT](ecran-edit.md), [alarms](alarmes.md).
+See also: [Safety](securite.md), [EDIT](ecran-edit.md), [alarms](alarmes.md).

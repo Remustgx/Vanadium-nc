@@ -11,6 +11,14 @@ Press **HELP** on any screen: help opens on that screen. In **EDIT** and **MEMOR
 - [JOG](ecran-jog.md): move the machine, handwheel, ZERO RET
 - [OFFSET](ecran-offset.md): work offsets G54 to G59
 - [TOOL](ecran-tool.md): tool table, lengths, wear
+- [VPS](ecran-vps.md): probing and toolpaths without writing G-code
+- [LIST PROG](ecran-listprog.md): programs of the machine, USB copy
+- [MACHINE](ecran-machine.md): settings, history, macros, calibration, maintenance
+
+## Safety and commands
+
+- [Safety](securite.md): stopping, limits, first run, what VANADIUM doesn't protect from
+- [$ commands and overrides](commandes.md): $H, $X, $$, FEED HOLD, FEED %, RAPIDS %
 
 ## G codes
 
@@ -102,7 +110,8 @@ The codes GRBL, grblHAL or FluidNC run, and those VANADIUM **emulates** (transla
 ## When something goes wrong
 
 - [Alarms and errors](alarmes.md): ALARM:1, error:33… what they mean and what to do
-- **FEED HOLD** stops at once. Once stopped, you may jog; CYCLE START goes back to the stop point and resumes.
+- Danger: the machine's **E-STOP** button first. See [Safety](securite.md).
+- **FEED HOLD** stops the axes. Once stopped, you may jog; CYCLE START goes back to the stop point and resumes.
 - **RESET** stops everything and cancels the program.
 
 ---

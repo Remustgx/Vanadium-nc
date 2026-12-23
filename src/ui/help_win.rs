@@ -482,9 +482,17 @@ mod tests {
         app.screen = Screen::Jog;
         app.help_here();
         assert!(app.help.open && app.help.id == "ecran-jog");
-        app.screen = Screen::Vps;
-        app.help_here();
-        assert_eq!(app.help.id, help::HOME, "no sheet: the index");
+        // every screen has its own sheet, never the index
+        let mut ids = std::collections::HashSet::new();
+        for (s, name) in MAIN_SCREENS {
+            let id = help::screen_sheet(name);
+            assert!(id != help::HOME && ids.insert(id), "{name}: {id}");
+            if !matches!(s, Screen::Edit | Screen::Memory) {
+                app.screen = s;
+                app.help_here();
+                assert_eq!(app.help.id, id, "{name}");
+            }
+        }
         app.edit.set_doc(
             "t.nc".into(),
             None,

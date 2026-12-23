@@ -62,6 +62,11 @@ pub const SHEETS: &[(&str, &str, &str)] = sheets!(
     "ecran-jog",
     "ecran-offset",
     "ecran-tool",
+    "ecran-vps",
+    "ecran-listprog",
+    "ecran-machine",
+    "commandes",
+    "securite",
     "alarmes",
 );
 
@@ -153,9 +158,10 @@ pub fn line_codes(line: &str) -> Vec<(String, &'static str)> {
     v
 }
 
-/// Sheet of a screen ("ecran-memory"), the index when there is none.
+/// Sheet of a screen ("MEMORY" → "ecran-memory", "LIST PROG" → "ecran-listprog"),
+/// the index when there is none.
 pub fn screen_sheet(name: &str) -> &'static str {
-    let id = format!("ecran-{}", name.to_lowercase());
+    let id = format!("ecran-{}", name.to_lowercase().replace(' ', ""));
     SHEETS.iter().find(|s| s.0 == id).map_or(HOME, |s| s.0)
 }
 
@@ -555,7 +561,19 @@ mod tests {
         );
         assert_eq!(line_codes("G0 X1 (G1 dans un commentaire)").len(), 1);
         assert_eq!(screen_sheet("MEMORY"), "ecran-memory");
-        assert_eq!(screen_sheet("VPS"), HOME);
+        assert_eq!(screen_sheet("LIST PROG"), "ecran-listprog");
+        assert_eq!(screen_sheet(""), HOME);
+        // lot 3: safety and $ commands
+        for q in ["sécurité", "urgence", "e-stop"] {
+            assert_eq!(search(q, false).first(), Some(&"securite"), "{q}");
+        }
+        for q in ["$H", "déblocage"] {
+            assert_eq!(search(q, false).first(), Some(&"commandes"), "{q}");
+        }
+        assert_eq!(search("safety", true).first(), Some(&"securite"));
+        for q in ["arrêt", "homing"] {
+            assert!(search(q, false).contains(&"securite"), "{q}");
+        }
     }
 
     #[test]
