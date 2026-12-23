@@ -2314,16 +2314,6 @@ mod tests {
         assert!(matches!(s.waiting, Some(Pause::Operator { next: 1 })));
     }
 
-    /// DRY RUN: the strokes are raised (Z absolute, G90 at the start of the development).
-    #[test]
-    fn g47_dry_run() {
-        let mut s = stream(&["G91", G47], 0, FEATURES);
-        s.z_shift = 10.0;
-        let v = drain(&mut s, false);
-        assert!(v.iter().any(|(_, l)| l == "G1Z9.5F300"), "{v:?}");
-        assert!(v.iter().any(|(_, l)| l == "G90G0Z15"), "{v:?}");
-    }
-
     /// RAPIDS 5 %: the Z of G43.1 (tool length, sent by RESTART) is not a rapid to slow down.
     #[test]
     fn rapides_5_pourcent_longueur_outil() {
@@ -2333,6 +2323,16 @@ mod tests {
         let v: Vec<String> = drain(&mut s, false).into_iter().map(|(_, l)| l).collect();
         assert!(v.contains(&"G43.1Z12.5".into()), "{v:?}");
         assert!(v.contains(&"G1X1F150".into()), "{v:?}");
+    }
+
+    /// DRY RUN: the strokes are raised (Z absolute, G90 at the start of the development).
+    #[test]
+    fn g47_dry_run() {
+        let mut s = stream(&["G91", G47], 0, FEATURES);
+        s.z_shift = 10.0;
+        let v = drain(&mut s, false);
+        assert!(v.iter().any(|(_, l)| l == "G1Z9.5F300"), "{v:?}");
+        assert!(v.iter().any(|(_, l)| l == "G90G0Z15"), "{v:?}");
     }
 
     /// M6: native (controller tool change, sent as is) or emulated (pause and
