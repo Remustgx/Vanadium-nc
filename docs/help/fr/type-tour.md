@@ -7,6 +7,8 @@ Le type **TOUR** se choisit à la première connexion, ou dans MACHINE › SETTI
 
 ## X en diamètre
 
+![X20 veut dire diamètre 20](../img/fr-tour.png)
+
 - Un programme est lu **en diamètre** : `G0 X20` va au diamètre 20. Après `G8`, il est lu en rayon.
 - VANADIUM convertit au chargement : la carte reste toujours en rayon.
 - Les positions et les pas de jog sont en diamètre (XØ). SETTING permet de les afficher en rayon (XR).

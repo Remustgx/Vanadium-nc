@@ -1,23 +1,33 @@
-<!-- words: tool table length H diameter wear teeth life measure -->
+<!-- words: tool table length H diameter wear teeth life measure reference -->
 # TOOL screen
 
-The tool table.
+The tool table: how big each tool is.
 
-| Column | What it is |
-|---|---|
-| T | Number (the one of the program: T3 M6) |
-| H | Tool length, applied at the change (G43.1) |
-| Ø | Diameter (simulation, VPS, G41 / G42 compensation) |
-| Ø wear | Added to the diameter for G41 / G42 |
-| Length wear | Added to H |
-| Teeth | Number of teeth of the tool |
-| Tool life | Limit in cutting minutes or in uses; warning when close |
+![The TOOL screen](../img/en-tool.png)
 
-## Buttons
+1. The **number**: the one of the program. T3 in the program = line 3.
+2. The **diameter** and its **wear**: for the drawing, VPS and G41 / G42.
+3. The **length H** compared with the reference tool, and its wear.
+4. **MEASURE**: measure the length.
+5. **LOAD M6**: fit this tool, with a guided change.
+6. The tool **in the spindle**.
+7. **+ ADD TOOL**: new line.
+8. The **tool life**: a limit in minutes or in uses. **RESET**: new tool.
+9. **RESET REFERENCE**: start all the measures again.
 
-- **+ ADD TOOL**: new line.
-- **MEASURE**: bring the tool tip onto a reference surface (jog), then MEASURE. The first tool measured sets the reference (H = 0); the next ones get their H relative to it. **RESET REFERENCE** starts again.
-- **LOAD M6**: load this tool (guided change).
-- **RESET** (tool life): new tool.
+## Measuring the tools
 
-See also: [plasma](type-plasma.md), [changer](type-atc.md), [M6](m06.md), [OFFSET](ecran-offset.md).
+![H is the difference with the reference tool](../img/en-longueur.png)
+
+**Always use the same surface**: a gauge block, or the table with a paper.
+
+1. Fit the first tool. Bring it down in JOG until it touches, then **MEASURE** on its line. It becomes the reference: H = 0.
+2. Go up, fit the next tool with **LOAD M6**, touch the **same** surface, **MEASURE**.
+3. Go on with the others.
+4. Then set the Z0 of the part with **one** measured tool: see [OFFSET](ecran-offset.md#setting-the-work-zero).
+
+⚠ If a tool slips in the collet, measure it again. Otherwise it cuts too deep or not enough.
+
+Only one tool in your program? No need to measure: just set Z0 with it.
+
+See also: [G43](g43.md), [M6](m06.md), [plasma](type-plasma.md), [changer](type-atc.md).

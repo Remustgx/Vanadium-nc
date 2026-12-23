@@ -45,9 +45,25 @@ Au homing, l'axe n'a pas pu se dégager de l'interrupteur. Augmenter le recul $2
 
 Au homing, l'interrupteur n'a pas été trouvé dans la course de recherche. Vérifier le câblage et la course ($130 à $132).
 
-## ALARM:10 — Second interrupteur introuvable
+## ALARM:10 et plus — selon la carte
 
-Axe double (deux moteurs) : un des deux interrupteurs n'a pas répondu.
+À partir de 10, chaque carte a sa propre liste. Le type de carte est écrit dans MACHINE › [DIAGNOSTIC](diagnostic.md).
+
+| Code | GRBL 1.1 | grblHAL | FluidNC |
+|---|---|---|---|
+| 10 | second interrupteur introuvable (axe double) | arrêt d'urgence actif | commande de broche en échec |
+| 11 | — | homing obligatoire | une entrée déjà active au démarrage |
+| 12 | — | un fin de course est appuyé | fin de course ambigu |
+| 13 | — | contact du palpeur pendant un mouvement | arrêt immédiat |
+| 14 | — | broche pas à sa vitesse à temps | homing pas fait |
+| 15 | — | second interrupteur introuvable | la carte démarre |
+| 16 | — | autotest échoué | module d'entrées redémarré |
+| 17 | — | défaut d'un moteur | erreur dans le G-code |
+| 18 | — | homing mal configuré | fin de course pendant un palpage |
+| 19 | — | variateur sans réponse (Modbus) | — |
+| 20 à 22 | — | matériel, mémoire, tampon plein | — |
+
+Dans tous ces cas, considère la position comme **perdue** : règle la cause, puis RESET et ZERO RET.
 
 ## ALARM:90 et ALARM:91 — Carte Mach3 USB
 

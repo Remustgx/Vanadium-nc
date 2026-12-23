@@ -3,6 +3,25 @@
 
 Appuie sur **HELP** sur n'importe quel écran : l'aide s'ouvre sur cet écran. Dans **EDIT** et **MEMORY**, HELP ouvre la fiche du code de la ligne du curseur (G83, M6…). Cherche un code ou un mot dans le champ en haut : « 83 », « G83 » ou « débourrage » trouvent G83.
 
+## Commencer
+
+- [Ta première pièce, pas à pas](demarrage.md)
+- [Lire l'écran](interface.md) : les couleurs, les boutons
+
+## Je veux…
+
+| Je veux… | Fiche |
+|---|---|
+| Dire où est la pièce | [Faire le zéro pièce](ecran-offset.md#faire-le-zéro-pièce) |
+| Mesurer mes outils | [Mesurer les outils](ecran-tool.md#mesurer-les-outils) |
+| Essayer sans couper | [DRY RUN](ecran-memory.md#dry-run--essayer-en-lair) |
+| Reprendre après un arrêt | [Reprendre au milieu](ecran-memory.md#reprendre-au-milieu) |
+| Sortir d'une alarme | [Alarmes et erreurs](alarmes.md#sortir-dune-alarme) |
+| Régler mes moteurs | [MOTORS](moteurs.md#trouver-la-bonne-vitesse) |
+| Savoir pourquoi un capteur ne répond pas | [DIAGNOSTIC](diagnostic.md#vérifier-un-capteur) |
+
+**Imprimer l'aide :** le bouton **PDF**, en haut de cette fenêtre, met toutes les fiches dans un seul fichier.
+
 ## Écrans
 
 - [MEMORY](ecran-memory.md) : lancer, suivre et reprendre un programme
@@ -12,8 +31,16 @@ Appuie sur **HELP** sur n'importe quel écran : l'aide s'ouvre sur cet écran. D
 - [OFFSET](ecran-offset.md) : zéros pièce G54 à G59
 - [TOOL](ecran-tool.md) : table d'outils, longueurs, usure
 - [VPS](ecran-vps.md) : palpage et parcours sans écrire de G-code
+- [VPS : les 10 gabarits](vps-parcours.md) : poche, contour, trous, gravure, dessin DXF/SVG, cote par cote
 - [LIST PROG](ecran-listprog.md) : programmes de la machine, copie USB
 - [MACHINE](ecran-machine.md) : réglages, historique, macros, calibration, entretien
+
+## Régler la machine
+
+- [SETTING](reglages.md) : les réglages du logiciel, un par un
+- [Paramètres $](parametres.md) : les réglages de la carte, et « j'ai ce problème »
+- [MOTORS](moteurs.md) : pas par mm, vitesse, accélération, S-curve
+- [DIAGNOSTIC](diagnostic.md) : tester les entrées et les sorties
 
 ## Types de machine (expérimental)
 
@@ -26,6 +53,13 @@ Appuie sur **HELP** sur n'importe quel écran : l'aide s'ouvre sur cet écran. D
 
 - [Sécurité](securite.md) : arrêter, limites, premier essai, ce que VANADIUM ne protège pas
 - [Commandes $ et corrections](commandes.md) : $H, $X, $$, FEED HOLD, AVANCE %, RAPIDES %
+
+## Quand ça va mal
+
+- [Alarmes et erreurs](alarmes.md) : ALARM:1, error:33… ce que ça veut dire et quoi faire
+- Danger : le bouton **E-STOP** de la machine d'abord. Voir [Sécurité](securite.md).
+- **FEED HOLD** arrête les axes. Une fois arrêté, tu peux jogger ; CYCLE START revient au point d'arrêt et reprend.
+- **RESET** arrête tout et annule le programme.
 
 ## Codes G
 
@@ -113,13 +147,6 @@ Les codes que GRBL, grblHAL ou FluidNC exécutent, et ceux que VANADIUM **émule
 | [M70 … M73](m70.md) | Sauver / rétablir l'état modal |
 | [M98 / M99](m98.md) | Sous-programmes |
 | [M100 … M199](m100.md) | Macros VANADIUM |
-
-## Quand ça va mal
-
-- [Alarmes et erreurs](alarmes.md) : ALARM:1, error:33… ce que ça veut dire et quoi faire
-- Danger : le bouton **E-STOP** de la machine d'abord. Voir [Sécurité](securite.md).
-- **FEED HOLD** arrête les axes. Une fois arrêté, tu peux jogger ; CYCLE START revient au point d'arrêt et reprend.
-- **RESET** arrête tout et annule le programme.
 
 ---
 *GRBL ne connaît pas tous les codes d'une Haas : VANADIUM en émule une partie (cycles de perçage, M6, compensation…). Chaque fiche dit ce qui se passe vraiment sur ta carte.*

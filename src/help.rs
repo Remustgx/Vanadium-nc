@@ -10,9 +10,83 @@ macro_rules! sheets {
     };
 }
 
+macro_rules! images {
+    ($($id:literal),* $(,)?) => {
+        &[$((concat!("fr-", $id), include_bytes!(concat!("../docs/help/img/fr-", $id, ".png"))), (concat!("en-", $id), include_bytes!(concat!("../docs/help/img/en-", $id, ".png")))),*]
+    };
+}
+
+/// Images of the sheets (docs/help/images.py): file name without .png, PNG.
+const IMAGES: &[(&str, &[u8])] = images!(
+    "absolu",
+    "arc",
+    "arrets",
+    "calib",
+    "calibration",
+    "compensation",
+    "couleurs",
+    "diagnostic",
+    "dryrun",
+    "edit",
+    "etapes",
+    "homing",
+    "inputs",
+    "jog",
+    "listprog",
+    "longueur",
+    "mdi",
+    "memory",
+    "motors",
+    "offset",
+    "outputs",
+    "palpage",
+    "params",
+    "percage",
+    "plans",
+    "plasma",
+    "probe",
+    "rampes",
+    "retour",
+    "setting",
+    "start",
+    "tool",
+    "tour",
+    "vps",
+    "attaches",
+    "cotes",
+    "cotes-outil",
+    "palpage-cotes",
+    "vps-boltcircle",
+    "vps-circcontour",
+    "vps-circpocket",
+    "vps-drillgrid",
+    "vps-engrave",
+    "vps-facing",
+    "vps-import",
+    "vps-params",
+    "vps-rectcontour",
+    "vps-rectpocket",
+    "vps-slot",
+    "vps-trous",
+    "zeropiece",
+    "zeros"
+);
+
+pub fn image(name: &str) -> Option<&'static [u8]> {
+    IMAGES.iter().find(|i| i.0 == name).map(|i| i.1)
+}
+
+/// Width and height of a PNG (its first chunk).
+pub fn png_size(b: &[u8]) -> (u32, u32) {
+    let n = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    (n(16), n(20))
+}
+
 /// (id = file name without .md, French, English).
 pub const SHEETS: &[(&str, &str, &str)] = sheets!(
     "index",
+    "demarrage",
+    "interface",
     "g00",
     "g01",
     "g02",
@@ -63,8 +137,13 @@ pub const SHEETS: &[(&str, &str, &str)] = sheets!(
     "ecran-offset",
     "ecran-tool",
     "ecran-vps",
+    "vps-parcours",
     "ecran-listprog",
     "ecran-machine",
+    "reglages",
+    "parametres",
+    "moteurs",
+    "diagnostic",
     "type-plasma",
     "type-tour",
     "type-atc",
@@ -217,6 +296,8 @@ pub fn search(q: &str, en: bool) -> Vec<&'static str> {
             2
         } else if fold(t).contains(&q) {
             3
+        } else if q.split_whitespace().all(|w| fold(t).contains(w)) {
+            4
         } else {
             continue;
         };
@@ -245,6 +326,8 @@ pub enum Block {
     Item(usize, Option<u32>, Vec<Span>),
     Code(String, String),
     Table(Vec<Vec<Vec<Span>>>),
+    /// Description, file name without .png.
+    Image(String, String),
     Rule,
 }
 
@@ -362,6 +445,13 @@ pub fn parse(md: &str) -> Vec<Block> {
                 lvl as u8,
                 h.trim_start_matches('#').trim().to_string(),
             ));
+            continue;
+        }
+        if let Some((alt, file)) = s.strip_prefix("![").and_then(|i| i.split_once("](")) {
+            end_para(&mut para, &mut out);
+            let file = file.trim_end_matches(')').trim_end_matches(".png");
+            let name = file.rsplit('/').next().unwrap_or(file);
+            out.push(Block::Image(alt.to_string(), name.to_string()));
             continue;
         }
         if s == "---" {
@@ -532,7 +622,8 @@ mod tests {
         assert_eq!(for_code("M150"), Some("m100"));
         assert_eq!(for_code("M200"), None);
         for (id, fr, en) in SHEETS {
-            if id.starts_with('g') || id.starts_with('m') {
+            // g81, m06: a code, not "moteurs"
+            if id[1..].starts_with(|c: char| c.is_ascii_digit()) {
                 assert!(
                     fr.contains("## Support") && en.contains("## Support"),
                     "{id}: Support"
@@ -554,6 +645,8 @@ mod tests {
         let r = search("3", false);
         assert!(r[..2].contains(&"g02") && r[..2].contains(&"m03"), "{r:?}");
         assert!(search("zzzz", false).is_empty());
+        // words in any order, not next to each other
+        assert!(search("papier zéro", false).contains(&"ecran-offset"));
         assert_eq!(for_code("G03"), Some("g02"));
         assert_eq!(for_code("M5"), Some("m03"));
         assert_eq!(
@@ -577,6 +670,30 @@ mod tests {
         assert_eq!(search("safety", true).first(), Some(&"securite"));
         for q in ["arrêt", "homing"] {
             assert!(search(q, false).contains(&"securite"), "{q}");
+        }
+    }
+
+    /// Every image of a sheet exists, in the language of the sheet, and is used.
+    #[test]
+    fn images_des_fiches() {
+        let mut used = std::collections::HashSet::new();
+        for (id, fr, en) in SHEETS {
+            for (lang, t) in [("fr", fr), ("en", en)] {
+                for b in parse(t) {
+                    if let Block::Image(alt, name) = b {
+                        assert!(image(&name).is_some(), "{lang}/{id}: {name}");
+                        assert!(
+                            name.starts_with(lang) && !alt.is_empty(),
+                            "{lang}/{id}: {name}"
+                        );
+                        used.insert(name);
+                    }
+                }
+            }
+        }
+        for (name, png) in IMAGES {
+            assert!(used.contains(*name), "{name}: in no sheet");
+            assert!(png_size(png).0 > 800, "{name}");
         }
     }
 

@@ -5,6 +5,8 @@
 
 ## Arrêter
 
+![Ce que font E-STOP, FEED HOLD et RESET](../img/fr-arrets.png)
+
 | Situation | Quoi faire |
 |---|---|
 | Danger, ou l'écran ne répond plus | **E-STOP** de la machine |
@@ -13,7 +15,8 @@
 
 - **FEED HOLD** arrête les axes. VANADIUM n'arrête **pas** la broche : elle peut continuer à tourner.
 - **RESET** vide la carte et annule le programme. Pendant un mouvement, il cause souvent [ALARM:3](alarmes.md#alarm3--reset-pendant-un-mouvement) : refais ZERO RET.
-- Fermer VANADIUM ou débrancher n'envoie **aucun arrêt** : les lignes déjà dans la carte peuvent encore s'exécuter.
+- **Débrancher le câble n'arrête rien** : les lignes déjà dans la carte peuvent encore s'exécuter.
+- Fermer VANADIUM, DISCONNECT et UPDATE sont refusés tant que la machine travaille, ou que la broche ou l'arrosage est en marche.
 
 ## Pièges à connaître
 

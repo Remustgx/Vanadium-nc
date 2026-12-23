@@ -1,23 +1,33 @@
-<!-- mots: tool outil table longueur H diametre usure wear dents duree de vie measure -->
+<!-- mots: tool outil table longueur H diametre usure wear dents duree de vie measure reference mesurer -->
 # Écran TOOL
 
-La table d'outils.
+La table d'outils : combien mesure chaque outil.
 
-| Colonne | Rôle |
-|---|---|
-| T | Numéro (celui du programme : T3 M6) |
-| H | Longueur de l'outil, appliquée au changement (G43.1) |
-| Ø | Diamètre (simulation, VPS, compensation G41 / G42) |
-| Usure Ø | Ajoutée au diamètre pour G41 / G42 |
-| Usure longueur | Ajoutée à H |
-| Dents | Nombre de dents de l'outil |
-| Durée de vie | Limite en minutes de coupe ou en utilisations ; alerte à l'approche |
+![L'écran TOOL](../img/fr-tool.png)
 
-## Boutons
+1. Le **numéro** : celui du programme. T3 dans le programme = la ligne 3.
+2. Le **diamètre** et son **usure** : pour le dessin, VPS et G41 / G42.
+3. La **longueur H** par rapport à l'outil de référence, et son usure.
+4. **MEASURE** : mesurer la longueur.
+5. **LOAD M6** : monter cet outil, avec un changement guidé.
+6. L'outil **dans la broche**.
+7. **+ ADD TOOL** : nouvelle ligne.
+8. La **durée de vie** : une limite en minutes ou en utilisations. **RESET** : outil neuf.
+9. **RESET REFERENCE** : recommencer toutes les mesures.
 
-- **+ ADD TOOL** : nouvelle ligne.
-- **MEASURE** : amène le bout de l'outil sur une surface de référence (jog), puis MEASURE. Le premier outil mesuré fixe la référence (H = 0) ; les suivants reçoivent leur H par rapport à lui. **RESET REFERENCE** recommence.
-- **LOAD M6** : charger cet outil (changement guidé).
-- **RESET** (durée de vie) : outil neuf.
+## Mesurer les outils
 
-Voir aussi : [plasma](type-plasma.md), [changeur](type-atc.md), [M6](m06.md), [OFFSET](ecran-offset.md).
+![H est la différence avec l'outil de référence](../img/fr-longueur.png)
+
+Prends **toujours la même surface** : une cale, ou la table avec un papier.
+
+1. Monte le premier outil. Descends-le en JOG jusqu'à toucher, puis **MEASURE** sur sa ligne. Il devient la référence : H = 0.
+2. Remonte, monte l'outil suivant avec **LOAD M6**, touche la **même** surface, **MEASURE**.
+3. Continue avec les autres.
+4. Fais ensuite le Z0 de la pièce avec **un seul** outil déjà mesuré : voir [OFFSET](ecran-offset.md#faire-le-zéro-pièce).
+
+⚠ Si un outil bouge dans la pince, refais sa mesure. Sinon il coupe trop profond ou pas assez.
+
+Un seul outil dans ton programme ? Pas besoin de mesurer : fais seulement le Z0 avec lui.
+
+Voir aussi : [G43](g43.md), [M6](m06.md), [plasma](type-plasma.md), [changeur](type-atc.md).

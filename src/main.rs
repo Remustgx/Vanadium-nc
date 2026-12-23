@@ -16,6 +16,8 @@ mod engrave;
 mod exemples;
 mod gcode;
 mod help;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod help_pdf;
 mod keys;
 mod link;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,10 +48,11 @@ fn main() -> eframe::Result<()> {
             .cloned()
             .unwrap_or_else(|| "captures".into());
         let dir_p = std::path::Path::new(&dir);
-        // `--capture DIR demo`: a few screens with a program running; `tour`: images of the README
+        // `--capture DIR demo`: a few screens with a program running; `tour`: images of the README, `help`: of the HELP
         match match args.get(i + 2).map(String::as_str) {
             Some("demo") => ui::shots::demo(dir_p),
             Some("tour") => ui::shots::tour(dir_p),
+            Some("help") => ui::shots::help(dir_p),
             _ => ui::shots::run(dir_p),
         } {
             Ok(r) => println!("{r}\nImages dans {dir}"),

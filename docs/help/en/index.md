@@ -3,6 +3,25 @@
 
 Press **HELP** on any screen: help opens on that screen. In **EDIT** and **MEMORY**, HELP opens the sheet of the code on the cursor line (G83, M6…). Search a code or a word in the field at the top: "83", "G83" or "peck" find G83.
 
+## Start here
+
+- [Your first part, step by step](demarrage.md)
+- [Reading the screen](interface.md): the colors, the buttons
+
+## I want to…
+
+| I want to… | Sheet |
+|---|---|
+| Tell where the part is | [Setting the work zero](ecran-offset.md#setting-the-work-zero) |
+| Measure my tools | [Measuring the tools](ecran-tool.md#measuring-the-tools) |
+| Try without cutting | [DRY RUN](ecran-memory.md#dry-run-try-it-in-the-air) |
+| Go on after a stop | [Restart in the middle](ecran-memory.md#restart-in-the-middle) |
+| Leave an alarm | [Alarms and errors](alarmes.md#leaving-an-alarm) |
+| Tune my motors | [MOTORS](moteurs.md#finding-the-right-speed) |
+| Find out why a switch does not answer | [DIAGNOSTIC](diagnostic.md#checking-a-switch) |
+
+**Printing the help:** the **PDF** button, at the top of this window, puts every sheet in one file.
+
 ## Screens
 
 - [MEMORY](ecran-memory.md): run, follow and restart a program
@@ -12,8 +31,16 @@ Press **HELP** on any screen: help opens on that screen. In **EDIT** and **MEMOR
 - [OFFSET](ecran-offset.md): work offsets G54 to G59
 - [TOOL](ecran-tool.md): tool table, lengths, wear
 - [VPS](ecran-vps.md): probing and toolpaths without writing G-code
+- [VPS: the 10 templates](vps-parcours.md): pocket, contour, holes, engraving, DXF/SVG drawing, dimension by dimension
 - [LIST PROG](ecran-listprog.md): programs of the machine, USB copy
 - [MACHINE](ecran-machine.md): settings, history, macros, calibration, maintenance
+
+## Setting up the machine
+
+- [SETTING](reglages.md): the settings of the software, one by one
+- [$ parameters](parametres.md): the settings of the board, and "I have this problem"
+- [MOTORS](moteurs.md): steps per mm, speed, acceleration, S-curve
+- [DIAGNOSTIC](diagnostic.md): testing the inputs and outputs
 
 ## Machine types (experimental)
 
@@ -26,6 +53,13 @@ Press **HELP** on any screen: help opens on that screen. In **EDIT** and **MEMOR
 
 - [Safety](securite.md): stopping, limits, first run, what VANADIUM doesn't protect from
 - [$ commands and overrides](commandes.md): $H, $X, $$, FEED HOLD, FEED %, RAPIDS %
+
+## When something goes wrong
+
+- [Alarms and errors](alarmes.md): ALARM:1, error:33… what they mean and what to do
+- Danger: the machine's **E-STOP** button first. See [Safety](securite.md).
+- **FEED HOLD** stops the axes. Once stopped, you may jog; CYCLE START goes back to the stop point and resumes.
+- **RESET** stops everything and cancels the program.
 
 ## G codes
 
@@ -113,13 +147,6 @@ The codes GRBL, grblHAL or FluidNC run, and those VANADIUM **emulates** (transla
 | [M70 … M73](m70.md) | Save / restore the modal state |
 | [M98 / M99](m98.md) | Subprograms |
 | [M100 … M199](m100.md) | VANADIUM macros |
-
-## When something goes wrong
-
-- [Alarms and errors](alarmes.md): ALARM:1, error:33… what they mean and what to do
-- Danger: the machine's **E-STOP** button first. See [Safety](securite.md).
-- **FEED HOLD** stops the axes. Once stopped, you may jog; CYCLE START goes back to the stop point and resumes.
-- **RESET** stops everything and cancels the program.
 
 ---
 *GRBL doesn't know every Haas code: VANADIUM emulates part of them (drilling cycles, M6, cutter compensation…). Each sheet says what really happens on your board.*
