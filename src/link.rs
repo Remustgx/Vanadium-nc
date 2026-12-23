@@ -40,6 +40,8 @@ pub const TCP_PORT: &str = "NETWORK (TCP)";
 /// the controller buffer (CYCLE START must not run them: RESET first).
 pub const HELD: &str = "(FEED HOLD)";
 const POLL: Duration = Duration::from_millis(150);
+/// The board answers nothing for this long: the state shown is old.
+const SILENCE: Duration = Duration::from_secs(2);
 /// Silence after opening the port, while the board restarts: the bootloader
 /// of an Arduino Mega hangs if anything is sent to it ("?" included).
 /// We wait for the "Grbl ..." greeting; with no greeting after this delay (board that
@@ -225,6 +227,8 @@ pub enum Event {
     Rx(String),
     Tx(String),
     Status(Status),
+    /// true: the board stopped answering; false: it answers again.
+    Silent(bool),
     Msg(Msg),
     Setting(u32, f64),
     /// FluidNC running config (`$CD`), as printed by the board.
@@ -700,6 +704,13 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     let t0 = Instant::now();
     let mut greeted = false;
     let mut last_poll = Instant::now();
+    // silent board: `?` without any reply since `last_rx` (polls counted too: a loop
+    // that was itself asleep is not a silent board)
+    let mut last_rx = Instant::now();
+    let mut unanswered = 0;
+    let mut silent = false;
+    // $H sent, not finished: GRBL answers nothing while homing
+    let mut homing = false;
     let mut last_gc = Instant::now();
     // `$I` got no version: `version` is tried once (a Smoothieware board answers it)
     let mut tried_version = false;
@@ -1022,6 +1033,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             }
             out!(format!("{line}\n").as_bytes());
             in_flight.push(kind, n);
+            homing |= line.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("$H"));
             quiet = Instant::now();
             if kind == Kind::Manual {
                 emit(Event::Tx(line));
@@ -1030,7 +1042,15 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
 
         // 4) Read the replies
         match port.recv(&mut buf) {
-            Ok(n) => rxb.extend_from_slice(&buf[..n]),
+            Ok(0) => {}
+            Ok(n) => {
+                rxb.extend_from_slice(&buf[..n]);
+                last_rx = Instant::now();
+                unanswered = 0;
+                if std::mem::take(&mut silent) {
+                    emit(Event::Silent(false));
+                }
+            }
             Err(e) => {
                 emit(Event::Error(format!("Port série : {e}")));
                 emit(Event::Disconnected);
@@ -1262,6 +1282,12 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         if greeted && last_poll.elapsed() >= POLL {
             out!(b"?");
             last_poll = Instant::now();
+            homing &= !in_flight.is_empty();
+            unanswered += 1;
+            if !silent && !homing && unanswered >= 10 && last_rx.elapsed() >= SILENCE {
+                silent = true;
+                emit(Event::Silent(true));
+            }
         }
         if !greeted && t0.elapsed() > boot_wait {
             greeted = true; // board that doesn't restart when the port opens
@@ -1310,6 +1336,61 @@ mod tests {
         requires: ("", ""),
         emulate: Emu::Lines(|_| vec!["G0Z5".into(), "G1X1F100".into(), "G1X2".into()]),
     }];
+
+    /// A board that stops answering is reported, then its return too; not during $H
+    /// (GRBL is silent while homing).
+    #[test]
+    fn carte_muette() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::Arc;
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = srv.local_addr().unwrap().to_string();
+        let mute = Arc::new(AtomicBool::new(false));
+        let m = mute.clone();
+        std::thread::spawn(move || {
+            let (mut s, _) = srv.accept().unwrap();
+            s.write_all(b"Grbl 1.1h ['$' for help]\r\n").unwrap();
+            let mut b = [0u8; 256];
+            let mut homing = false;
+            let mut line = String::new();
+            while let Ok(n @ 1..) = s.read(&mut b) {
+                let mut out = String::new();
+                for c in b[..n].iter().map(|c| *c as char) {
+                    match c {
+                        '?' if !homing => out += "<Idle|MPos:0.000,0.000,0.000|FS:0,0>\r\n",
+                        '?' => {}
+                        '\n' => {
+                            homing |= line == "$H";
+                            if !homing {
+                                out += "ok\r\n";
+                            }
+                            line.clear();
+                        }
+                        c => line.push(c),
+                    }
+                }
+                if !m.load(SeqCst) && s.write_all(out.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        });
+        let (tc, re) = spawn(Target::Tcp(addr), egui::Context::default());
+        let silent = |secs| {
+            wait(&re, secs, |e| match e {
+                Event::Silent(s) => Some(*s),
+                _ => None,
+            })
+        };
+        assert_eq!(silent(3), None, "it answers");
+        mute.store(true, SeqCst);
+        assert_eq!(silent(5), Some(true));
+        mute.store(false, SeqCst);
+        assert_eq!(silent(5), Some(false));
+        tc.send(Cmd::Line("$H".into())).unwrap();
+        assert_eq!(silent(4), None, "homing: silence expected");
+        tc.send(Cmd::Disconnect).unwrap();
+    }
 
     /// RAPIDS 5 %: a program rapid and a direct G0 (GO TO, console) both run at the slow feed,
     /// and the program ends normally.

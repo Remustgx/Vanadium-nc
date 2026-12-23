@@ -1974,6 +1974,8 @@ pub struct App {
     /// Error that ended the connection (port, unsupported board...), shown on the
     /// startup screen; until then, the last error and when it came.
     conn_error: Option<String>,
+    /// The board stopped answering: state and position shown are old.
+    silent: bool,
     last_error: Option<(String, Instant)>,
     /// POWER UP screen passed: homing done ($H) or machine unlocked ($X).
     powered_up: bool,
@@ -2271,6 +2273,7 @@ impl App {
             ov_guess: None,
             splash_done: false,
             conn_error: None,
+            silent: false,
             last_error: None,
             powered_up: false,
             grbl_ready: false,
@@ -2684,6 +2687,7 @@ impl App {
             .as_ref()
             .is_some_and(|p| p.at.is_some() && !p.returning);
         self.connected()
+            && !self.silent
             && (!self.streaming || paused || self.hold_jog_ready())
             && self.routine.is_none()
     }
@@ -3524,6 +3528,16 @@ impl App {
         use NoteLevel as L;
         let mut v = Vec::new();
         let mut add = |level, kind, text: String| v.push(Note { level, kind, text });
+        if self.silent {
+            add(
+                L::Error,
+                K::Fault,
+                t!(
+                    "LA CARTE NE RÉPOND PLUS : l'état et la position affichés sont anciens, la machine bouge peut-être encore. Danger : arrêt d'urgence de la machine. Sinon, vérifie le câble et l'alimentation.",
+                    "THE CONTROLLER STOPPED ANSWERING: the state and position shown are old, the machine may still be moving. Danger: use the machine E-stop. Otherwise, check the cable and the power."
+                ),
+            );
+        }
         if let Some(f) = &self.fault {
             add(L::Error, K::Fault, t!("ALARME : {f}", "ALARM: {f}"));
         }
@@ -3739,6 +3753,19 @@ impl App {
             }
             Event::Yaml(text) => self.on_yaml(text),
             Event::Tx(l) => self.log(format!("> {l}")),
+            Event::Silent(s) => {
+                self.silent = s;
+                let m = if s {
+                    t!(
+                        "La carte ne répond plus",
+                        "The controller stopped answering"
+                    )
+                } else {
+                    t!("La carte répond de nouveau", "The controller answers again")
+                };
+                self.log(format!("[{m}]"));
+                self.hist("SYSTÈME", 0, m);
+            }
             Event::Status(s) => {
                 if s.state != "Alarm" {
                     self.alarm = None;
@@ -4053,6 +4080,7 @@ impl App {
                 self.hist("SYSTÈME", 0, s);
             }
             Event::Disconnected => {
+                self.silent = false;
                 self.held_stop = false;
                 self.op_pause = None;
                 self.pause_asked = false;
@@ -4282,6 +4310,11 @@ impl App {
             match u {
                 UiAct::Connect => self.connect(ctx),
                 UiAct::Disconnect => self.send(Cmd::Disconnect),
+                // what is sent now could start later, when the board wakes up
+                UiAct::CycleStart if self.silent => self.log(t!(
+                    "[CYCLE START refusé : la carte ne répond plus]",
+                    "[CYCLE START refused: the controller stopped answering]"
+                )),
                 UiAct::CycleStart => self.cycle_start(),
                 UiAct::DryRun(mm) => {
                     self.settings.dry_z = mm;
@@ -5448,12 +5481,16 @@ impl App {
         } else {
             format!("{}:{}", self.st.state, self.st.sub)
         };
-        let state = if self.connected() {
-            state
-        } else {
+        let state = if !self.connected() {
             "OFFLINE".to_string()
+        } else if self.silent {
+            "NO REPLY".to_string()
+        } else {
+            state
         };
-        let col = if self.connected() {
+        let col = if self.connected() && self.silent {
+            theme::ETAT_ALARME
+        } else if self.connected() {
             theme::couleur_etat(&self.st.state)
         } else {
             theme::GRIS
@@ -14149,6 +14186,32 @@ mod tests {
         app.on_event(Event::Reset);
         app.on_event(status_of("Alarm"));
         assert!(!app.homed, "board restarted by itself");
+    }
+
+    /// Silent board: shown, no jog and no CYCLE START until it answers; RESET still goes.
+    #[test]
+    fn carte_muette_affichee() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        app.load_text("p.nc".into(), None, "G0 X1\nM30");
+        app.screen = Screen::Memory;
+        app.on_event(status_of("Idle"));
+        assert!(app.can_move());
+        let shown = |a: &App| a.notes().iter().any(|n| n.text.contains("NE RÉPOND PLUS"));
+        app.on_event(Event::Silent(true));
+        assert!(shown(&app) && !app.can_move());
+        act(&mut app, &ctx, UiAct::CycleStart);
+        assert!(!app.streaming && rx.try_iter().next().is_none());
+        act(&mut app, &ctx, UiAct::Reset);
+        assert!(rx.try_iter().any(|c| matches!(c, Cmd::SoftReset)));
+        assert!(shown(&app), "RESET does not hide it");
+        app.on_event(Event::Silent(false));
+        assert!(!shown(&app) && app.can_move());
+        app.on_event(Event::Silent(true));
+        app.on_event(Event::Disconnected);
+        assert!(!app.silent);
     }
 
     /// #56: no POWER UP window; a lamp next to the logo while homing is needed.

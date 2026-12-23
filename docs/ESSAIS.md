@@ -213,6 +213,8 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] En l'air, macro PROBE START avec une ligne fausse (ex. `G70`) suivie d'un mouvement : la routine s'arrête en FEED HOLD sur l'erreur, le mouvement d'après ne part pas, CYCLE START est refusé jusqu'au RESET. *Error in a routine: everything stops.*
 - [ ] Programme avec `T7 M6` (T7 absent de TOOL) : fenêtre « hors table ». Annuler arrête le programme ; OK fait le changement d'outil sans correction de longueur. *M6 to a tool not in the table asks.*
 - [ ] IMPORT d'un fichier `.vanadium` ancien : l'outil en broche et le numéro de série G47 ne reculent pas. *Import keeps the spindle tool and the serial.*
+- [ ] Machine à l'arrêt : couper l'alimentation de la carte en gardant la connexion (carte réseau), ou débrancher le câble réseau. En 2 à 3 secondes : « LA CARTE NE RÉPOND PLUS » et NO REPLY à la place de l'état. *Silent board: shown within 2 to 3 seconds.*
+- [ ] ZERO RET, même long : ce message n'apparaît pas pendant le homing. *Not shown while homing.*
 - [ ] Copie de tools.txt, puis y écrire n'importe quoi et relancer : message « Table d'outils illisible », l'ancienne est dans tools-illisible.txt. Remettre la copie. *Unreadable tool table kept aside.*
 - [ ] Mise à jour depuis le logiciel : elle se fait comme avant ; le dossier de téléchargement est ~/.config/grbl-sender/update. *Update still works.*
 
