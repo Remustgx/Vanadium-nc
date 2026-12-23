@@ -2012,7 +2012,7 @@ impl App {
                         if has(drawing, Role::Pocket) {
                             row_stepover(ui, stepover);
                         }
-                        if has(drawing, Role::Outside) {
+                        if !plasma && has(drawing, Role::Outside) {
                             ui.label(tr("Attaches par défaut (OUTSIDE)"));
                             let old = *tabs;
                             if tc::int_field(ui, tabs, &NumSpec::new(tr("Attaches par défaut (OUTSIDE)"), 0).range(0.0, 20.0).width(150.0)) {
@@ -2028,11 +2028,13 @@ impl App {
                             ui.end_row();
                         }
                         if has(drawing, Role::Outside) || has(drawing, Role::Inside) {
-                            row_choice(ui, tr("Descente"), descent, &[(Descent::Passes, "PASSES"), (Descent::Helix, "HELIX")]);
-                            row_lead(ui, c, inch, *descent == Descent::Helix);
+                            if !plasma {
+                                row_choice(ui, tr("Descente"), descent, &[(Descent::Passes, "PASSES"), (Descent::Helix, "HELIX")]);
+                            }
+                            row_lead(ui, c, inch, !plasma && *descent == Descent::Helix);
                         }
                         // tab size and shape: the same for all the contours (#46)
-                        if drawing.as_ref().is_some_and(|d| d.tabs.iter().zip(&d.roles).any(|(n, r)| *n > 0 && matches!(r, Role::Outside | Role::Inside))) {
+                        if !plasma && drawing.as_ref().is_some_and(|d| d.tabs.iter().zip(&d.roles).any(|(n, r)| *n > 0 && matches!(r, Role::Outside | Role::Inside))) {
                             row_pos(ui, tr("Largeur d'attache"), tab_w, inch);
                             row_pos(ui, tr("Hauteur d'attache"), tab_h, inch);
                             row_choice(ui, tr("Forme d'attache"), tab_shape, &[(TabShape::Trapezoid, "TRAPEZOID"), (TabShape::Rect, "RECT")]);
@@ -2041,7 +2043,7 @@ impl App {
                             ui.label("ON LINE");
                             ui.checkbox(on_line, tr("usiner les contours ON LINE"));
                             ui.end_row();
-                            if *on_line {
+                            if *on_line && !plasma {
                                 row_pos(ui, tr("Profondeur ON LINE"), on_line_depth, inch);
                             }
                         }
@@ -2160,12 +2162,12 @@ impl App {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 ui.label(RichText::new(tr("Tout le groupe :")).color(DIM));
                                 for (role, txt) in ROLES {
-                                    if role != *grole && tc::btn(ui, txt, vec2(86.0, 34.0), CARD_HI, true).clicked() {
+                                    if role != *grole && !(plasma && role == Role::Pocket) && tc::btn(ui, txt, vec2(86.0, 34.0), CARD_HI, true).clicked() {
                                         regroup = Some((*grole, role));
                                     }
                                 }
                             });
-                            if matches!(grole, Role::Outside | Role::Inside) {
+                            if !plasma && matches!(grole, Role::Outside | Role::Inside) {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(tr("Attaches de tous")).color(DIM));
                                     tc::int_field(ui, &mut gtabs[g], &NumSpec::new(tr("Attaches de tous"), 0).range(0.0, 20.0).width(110.0));
@@ -2188,7 +2190,7 @@ impl App {
                                     ui.spacing_mut().item_spacing.x = 4.0;
                                     for (role, txt) in ROLES {
                                         // an open contour has no inside: ON LINE or IGNORE only
-                                        let ok = closed || matches!(role, Role::OnLine | Role::Ignore);
+                                        let ok = (closed || matches!(role, Role::OnLine | Role::Ignore)) && !(plasma && role == Role::Pocket);
                                         let changed = ui.add_enabled_ui(ok, |ui| tc::choice(ui, &mut d.roles[i], role, txt, vec2(86.0, 36.0))).inner;
                                         if changed && role == Role::Outside && d.tabs[i] == 0 {
                                             d.tabs[i] = def_tabs;
@@ -2196,7 +2198,7 @@ impl App {
                                     }
                                 });
                                 // tabs per closed OUTSIDE / INSIDE contour (#46)
-                                if closed && matches!(d.roles[i], Role::Outside | Role::Inside) {
+                                if !plasma && closed && matches!(d.roles[i], Role::Outside | Role::Inside) {
                                     ui.horizontal(|ui| {
                                         ui.label(tr("Attaches"));
                                         tc::int_field(ui, &mut d.tabs[i], &NumSpec::new(&t!("Attaches du contour {}", "Tabs of contour {}", i + 1), 0).range(0.0, 20.0).width(110.0));

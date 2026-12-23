@@ -357,7 +357,7 @@ impl Template {
     pub fn for_plasma(&self) -> bool {
         matches!(
             self,
-            Template::RectContour { .. } | Template::CircContour { .. }
+            Template::RectContour { .. } | Template::CircContour { .. } | Template::Import { .. }
         )
     }
 
@@ -897,6 +897,16 @@ fn lead_for(
     Some(Lead { rho, ..at })
 }
 
+/// Pierce: at the pierce height, torch on, wait for the arc, down to the cut height.
+fn torch_on(o: &mut Out, c: &Common, p: &Plasma) {
+    o.g0(None, None, Some(p.pierce_h));
+    o.raw(format!("S{} M3", c.rpm.round()));
+    if p.pierce_s > 0.0 {
+        o.raw(format!("G4 P{}", o.num(p.pierce_s)));
+    }
+    o.g1(None, None, Some(p.cut_h), c.feed);
+}
+
 /// Passes of a closed contour starting and ending at `s`: plunge (at the lead-in start
 /// when there is one), lead-in, the contour, lead-out, back to the plunge point.
 fn contour_passes(
@@ -911,12 +921,7 @@ fn contour_passes(
     o.g0(Some(entry.0), Some(entry.1), None);
     if let Some(p) = &c.plasma {
         // one pass; torch on only at the pierce height, off before Z goes up
-        o.g0(None, None, Some(p.pierce_h));
-        o.raw(format!("S{} M3", c.rpm.round()));
-        if p.pierce_s > 0.0 {
-            o.raw(format!("G4 P{}", o.num(p.pierce_s)));
-        }
-        o.g1(None, None, Some(p.cut_h), c.feed);
+        torch_on(o, c, p);
         if let Some(l) = lead {
             l.arc_in(o, c.feed);
         }
@@ -1101,6 +1106,9 @@ pub fn generate_with(
                 step_z: 1.0,
                 feed: p.feed,
                 rpm: p.rpm,
+                // the square edge is on the right of the travel (swirl of the usual
+                // nozzles): parts clockwise, holes counterclockwise, like a climb cut
+                climb: true,
                 ..c.clone()
             };
             &shadow
@@ -2219,6 +2227,9 @@ mod tests {
             ..common()
         };
         for t in Template::defaults() {
+            if matches!(t, Template::Import { .. }) {
+                continue; // needs a drawing: import_plasma
+            }
             let r = generate(&t, &c);
             assert_eq!(r.is_ok(), t.for_plasma(), "{t:?}");
             let Ok(g) = r else { continue };
@@ -3131,6 +3142,56 @@ mod tests {
     fn tabbed(mut d: Imported, n: u32) -> Imported {
         d.set_default_tabs(n);
         d
+    }
+
+    /// Plasma (#40): holes before the outline, each one a pierce on the scrap, one pass
+    /// at the cut height, torch off before Z goes up; no tabs, no pocket.
+    #[test]
+    fn import_plasma() {
+        let c = Common {
+            tool: 0,
+            tool_dia: 1.5,
+            climb: false,
+            plasma: Some(Plasma {
+                feed: 2500.0,
+                rpm: 1000.0,
+                pierce_h: 3.8,
+                pierce_s: 0.5,
+                cut_h: 1.5,
+            }),
+            ..common()
+        };
+        let mut d = square_hole();
+        d.tabs = vec![4; d.roles.len()];
+        let g = gen_imp(&import_tpl(), &c, &d);
+        let l = clean(&g);
+        let names: Vec<&String> = g.lines.iter().filter(|x| x.contains("(CONTOUR")).collect();
+        assert!(
+            names[0].contains("INSIDE") && names[1].contains("OUTSIDE"),
+            "{names:?}"
+        );
+        let on: Vec<usize> = (0..l.len()).filter(|i| l[*i] == "S1000M3").collect();
+        assert_eq!(on.len(), 2, "{l:?}");
+        // the last point before the first pierce is in the hole, the second off the part
+        let bb = placed_box(&d);
+        for (k, i) in on.iter().enumerate() {
+            assert_eq!(l[i - 1..i + 2], ["Z3.8", "S1000M3", "G4P0.5"]);
+            assert!(l[i + 2].starts_with("G1Z1.5"), "{l:?}");
+            let off = i + l[*i..].iter().position(|x| x == "M5").unwrap();
+            assert!(l[i + 3..off].iter().all(|x| !x.contains('Z')), "{l:?}");
+            assert_eq!(l[off + 1], "G0Z5");
+            let at = |a: char| l[..*i].iter().rev().find_map(|x| word(x, a)).unwrap();
+            let (x, y) = (at('X'), at('Y'));
+            let on_part = x > bb[0] && x < bb[2] && y > bb[1] && y < bb[3];
+            assert_eq!(on_part, k == 0, "pierce {k} at {x} {y}");
+        }
+        d.roles[0] = Role::Pocket;
+        assert!(generate_with(&import_tpl(), &c, Some(&d)).is_err());
+    }
+
+    /// Box of the outer contour once placed at the origin.
+    fn placed_box(d: &Imported) -> [f64; 4] {
+        import::placed(&import_tpl(), &common(), d).1
     }
 
     fn gen_imp(t: &Template, c: &Common, d: &Imported) -> Generated {

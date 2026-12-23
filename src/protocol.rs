@@ -37,6 +37,9 @@ pub struct Status {
     pub ov: [u32; 3], // feed, rapids, spindle
     pub pins: String,
     pub acc: String,
+    /// Torch height control in the board (grblHAL plasma plugin): arc voltage and its
+    /// letters (A arc ok, T torch, E enabled, R following, V / H locked).
+    pub thc: Option<(f64, String)>,
 }
 
 impl Default for Status {
@@ -54,6 +57,7 @@ impl Default for Status {
             ov: [100, 100, 100],
             pins: String::new(),
             acc: String::new(),
+            thc: None,
         }
     }
 }
@@ -129,6 +133,7 @@ impl StatusParser {
         let mut pins = String::new();
         let mut acc: Option<String> = None;
         let mut saw_ov = false;
+        let mut thc = None;
 
         for p in parts {
             let Some((k, v)) = p.split_once(':') else {
@@ -158,6 +163,10 @@ impl StatusParser {
                 }
                 "Pn" => pins = v.to_string(),
                 "A" => acc = Some(v.to_string()),
+                "THC" => {
+                    let (volts, f) = v.split_once(',').unwrap_or((v, ""));
+                    thc = volts.parse().ok().map(|x| (x, f.to_string()));
+                }
                 _ => {}
             }
         }
@@ -195,6 +204,7 @@ impl StatusParser {
             ov: self.ov,
             pins,
             acc,
+            thc,
         })
     }
 }

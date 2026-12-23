@@ -239,6 +239,10 @@ Expérimental, essayé seulement avec les simulateurs. **Torche débranchée** p
 - [ ] Plasma : TORCHE ON demande un appui d'une seconde, un toucher court ne fait rien. TORCHE OFF pendant un programme arrête aussi les axes. *One second press for ON; OFF during a program is a FEED HOLD.*
 - [ ] Plasma, SINGLE BLOCK : le programme ne s'arrête jamais torche allumée, un contour se coupe en entier. *SINGLE BLOCK never stops with the torch on.*
 - [ ] Plasma : `$32=1` refuse CYCLE START avec la raison. *Laser mode refused.*
+- [ ] Plasma, page VPS, Import DXF/SVG : les trous sont coupés avant le contour, le perçage se fait dans la chute. *Holes first, pierce in the scrap.*
+- [ ] Plasma, DRY RUN : tout le programme tourne, la torche ne s'allume jamais. *DRY RUN: the torch never lights.*
+- [ ] grblHAL avec le module plasma : la tension d'arc et l'état du THC s'affichent dans la case TORCHE. *Arc voltage and THC state in the TORCH tile.*
+- [ ] GRBL 1.1 ou FluidNC avec un THC externe : après une coupe, noter si le Z affiché correspond encore à la hauteur réelle. *External THC: does the displayed Z still match after a cut?*
 
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
