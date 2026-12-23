@@ -20,7 +20,7 @@
 ## Pitfalls
 
 - `$X` removes the alarm but does **not** find the position again.
-- Home with a **button** (ZERO RET). A `$H` typed in MDI does home the machine, but VANADIUM doesn't take note of it: GO TO stays locked.
+- `$H` typed in MDI counts like the ZERO RET button. A homing that failed, was refused or was cut by a RESET doesn't count: GO TO stays locked.
 - In `$C` mode VANADIUM starts no program, from MEMORY or from MDI, because the board is not idle. Send `$C` again to leave it. To check a program, use EDIT, the preview and DRY RUN instead.
 - **G28 RETURN**, in the same area of MDI, is not a reading: the machine **moves at once** (see [G28](g28.md)).
 

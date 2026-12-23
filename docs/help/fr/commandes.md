@@ -20,7 +20,7 @@ Les commandes **$** parlent à la carte, pas au programme. VANADIUM en envoie la
 ## Pièges
 
 - `$X` enlève l'alarme, mais ne retrouve **pas** la position.
-- Fais le homing avec un **bouton** (ZERO RET). Un `$H` tapé en MDI lance le homing, mais VANADIUM ne le note pas : GO TO reste bloqué.
+- `$H` tapé en MDI compte comme le bouton ZERO RET. Un homing raté, refusé ou coupé par un RESET ne compte pas : GO TO reste bloqué.
 - En mode `$C`, VANADIUM ne lance pas de programme, ni depuis MEMORY ni depuis MDI, car la carte n'est pas au repos (Idle). Renvoie `$C` pour en sortir. Pour vérifier un programme, utilise plutôt EDIT, l'aperçu et DRY RUN.
 - **G28 RETURN**, dans la même zone de MDI, n'est pas une lecture : la machine **bouge tout de suite** (voir [G28](g28.md)).
 

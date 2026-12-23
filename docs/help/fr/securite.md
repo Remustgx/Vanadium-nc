@@ -18,13 +18,13 @@
 ## Pièges à connaître
 
 - **Clavier** : avec une fenêtre de confirmation ou le pavé numérique ouvert, Espace n'envoie pas FEED HOLD et Échap n'envoie pas RESET. Pendant la saisie d'un texte non plus. Utilise les boutons à l'écran, ou l'E-STOP.
-- **Jog après un FEED HOLD** : au premier jog, VANADIUM vide la carte, puis **relance tout de suite la broche et l'arrosage** s'ils étaient en marche. Mains loin de l'outil. Pour l'arrêter : **SPINDLE STOP (M5)** dans MESSAGES.
-- **Porte de sécurité** : si la carte signale une porte ouverte (Door), VANADIUM l'affiche, mais CYCLE START ne relance pas le programme ensuite. Fais RESET, puis RESTART.
+- **Jog après un FEED HOLD** : si la broche ou l'arrosage est en marche dans le programme, une fenêtre demande une confirmation au premier jog. **CONFIRM les relance tout de suite** : mains loin de l'outil. CANCEL ne change rien. Pour arrêter la broche ensuite : **SPINDLE STOP (M5)** dans MESSAGES.
+- **Porte de sécurité** : si la carte signale une porte ouverte (Door), VANADIUM l'affiche, et CYCLE START ne relance rien tant qu'elle est ouverte. Une fois refermée, rien ne repart tout seul : CYCLE START reprend.
 - **ZERO RET** part sans confirmation : dégage la zone avant.
 
 ## Homing et limites
 
-- **Homing ($H)** : sans lui, la position machine est inconnue. VANADIUM bloque alors GO TO et les macros M100 à M199 qui bougent les axes, mais **pas** CYCLE START, RESTART ni M6. RESTART et le M6 d'origine montent en Z en coordonnées machine (G53) : fais ZERO RET d'abord.
+- **Homing ($H)** : sans lui, la position machine est inconnue. VANADIUM bloque alors GO TO, RESTART, le M6 d'origine et les macros M100 à M199 qui bougent les axes, mais **pas** CYCLE START : un programme avec un M6 s'arrête au M6. Si le homing est désactivé ($22=0), RESTART affiche un avertissement et M6 demande une confirmation.
 - **UNLOCK ($X)** enlève l'alarme, pas la cause. La position peut être fausse.
 - **Limites logicielles** ($20, avec homing) : la carte refuse d'aller plus loin que la course.
 - **Limites matérielles** ($21) : la carte s'arrête quand un interrupteur est touché.
@@ -48,8 +48,9 @@ Vérifie $20, $21 et $22 dans [MACHINE › PARAMETERS](ecran-machine.md).
 ## Ce que VANADIUM vérifie
 
 - Les codes que ta carte ne connaît pas : programme bloqué avant le départ.
-- La course X Y Z au CYCLE START, avec le zéro pièce actif. C'est un **avertissement** : tu peux démarrer quand même. RESTART ne refait pas cette vérification.
+- La course X Y Z au CYCLE START, avec le zéro de chaque repère appelé (G54 à G59.3). C'est un **avertissement** : tu peux démarrer quand même. RESTART ne refait pas cette vérification.
 - Une ligne refusée par la carte : FEED HOLD automatique, puis RESET obligatoire avant de repartir.
+- Une carte qui ne répond plus depuis 2 secondes : message rouge, jog et CYCLE START bloqués. Pas pendant le homing.
 - Pas d'envoi de programme par le WiFi.
 
 ## Ce que VANADIUM ne voit pas

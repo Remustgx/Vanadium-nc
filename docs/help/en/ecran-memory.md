@@ -18,6 +18,8 @@ The loaded program, ready to cut. **CYCLE START** runs it only from MEMORY (or M
 
 Type the number in **Line N**, then **RESTART…**: the window shows the preamble (safe Z, tool, spindle, approach) before you confirm.
 
+RESTART needs homing. It is refused while the position of an axis is unknown: after a G53, a G28, a G30, probing or a tool change, until the program gives that axis again in G90. The message names the next possible line when it finds one. To restart at a tool change, pick the line of the M6 itself.
+
 ## While cutting
 
 - **SINGLE BLOCK**: one line per CYCLE START. **OPTION STOP**: stops on M1. **BLOCK DELETE**: skips lines starting with /.
