@@ -83,6 +83,10 @@ impl App {
                 "plasma : la torche se rallumerait pendant le jog",
                 "plasma: the torch would light again during the jog"
             )),
+            _ if self.settings.lathe() => Err(t!(
+                "tour : le retour monterait en Z",
+                "lathe: the return goes up in Z"
+            )),
             None => Err(t!(
                 "point d'arrêt pas trouvé sur le parcours",
                 "stop point not found on the toolpath"
@@ -198,6 +202,18 @@ impl App {
         blocked_by(&self.problems)
     }
 
+    /// The active line is a threading (lathe, #16).
+    pub(super) fn in_thread(&self) -> bool {
+        self.prog
+            .as_ref()
+            .and_then(|p| p.clean.get(self.active_line()))
+            .is_some_and(|l| {
+                gcode::words(l)
+                    .iter()
+                    .any(|(c, v)| *c == 'G' && matches!(*v as i32, 32 | 33 | 76))
+            })
+    }
+
     /// A program is never streamed to a board on WiFi (dropped packets = ruined part):
     /// only from its SD card. Wired network (Ethernet) and USB are fine.
     pub(super) fn stream_block(&self) -> Option<String> {
@@ -217,6 +233,11 @@ impl App {
         }
         if let Some(w) = self.goal_block() {
             self.log(format!("[{w}]"));
+            return;
+        }
+        if let Some(w) = self.lathe_block() {
+            self.hist("PROGRAMME", 0, w.clone());
+            self.show_refusal(w);
             return;
         }
         if let Some(w) = self.stream_block().filter(|_| !self.mdi_running) {
@@ -281,7 +302,8 @@ impl App {
         self.exec_line = None;
         self.exec_seg = first_seg;
         let w = self.st.wpos;
-        self.track_prev = [w[0], w[1], w[2] - dz];
+        let y = if self.settings.lathe() { 0.0 } else { w[1] };
+        self.track_prev = [w[0], y, w[2] - dz];
         self.log(t!(
             "[CYCLE START, ligne {}]",
             "[CYCLE START, line {}]",
@@ -509,6 +531,12 @@ impl App {
     /// calls (read now: a macro can change after the load).
     pub(super) fn dry_block(&self) -> Option<String> {
         let p = self.prog.as_ref()?;
+        if self.settings.lathe() {
+            return Some(t!(
+                "DRY RUN pas fait pour le tour : il monte Z, la pièce resterait sur le chemin",
+                "DRY RUN not made for the lathe: it raises Z, the part would stay in the way"
+            ));
+        }
         p.dry_no.clone().or_else(|| {
             p.clean.iter().enumerate().find_map(|(i, l)| {
                 let n = usermacro::number_of(&gcode::words(l))?;
@@ -720,7 +748,8 @@ impl App {
         self.exec_line = None;
         self.exec_seg = first_seg;
         let w = self.st.wpos;
-        self.track_prev = [w[0], w[1], w[2] - dz];
+        let y = if self.settings.lathe() { 0.0 } else { w[1] };
+        self.track_prev = [w[0], y, w[2] - dz];
         let m = t!(
             "Retour de pause lancé : reprise à la ligne {}",
             "Pause return started: resume at line {}",
@@ -776,6 +805,10 @@ impl App {
         }
         let Some(p) = &self.prog else { return };
         if p.clean.is_empty() {
+            return;
+        }
+        if self.settings.lathe() {
+            self.lathe_restart();
             return;
         }
         let n = self.restart_line.min(p.clean.len() - 1);
@@ -939,7 +972,9 @@ impl App {
     /// Work position on the program's toolpath: DRY RUN offset taken off Z.
     pub(super) fn prog_pos(&self) -> [f64; 3] {
         let w = self.st.wpos;
-        [w[0], w[1], w[2] - self.dry_run.unwrap_or(0.0)]
+        // lathe: no Y, whatever the board says of it
+        let y = if self.settings.lathe() { 0.0 } else { w[1] };
+        [w[0], y, w[2] - self.dry_run.unwrap_or(0.0)]
     }
 
     /// Line shown as active: the one the machine is running, otherwise the first move of the run.

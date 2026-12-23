@@ -31,6 +31,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 mod help_win;
+mod lathe;
 mod listprog;
 mod routine_run;
 mod run;
@@ -912,8 +913,10 @@ struct Gfx {
     pan: Vec2,
     /// Framed on the toolpath (PART) instead of the whole machine travel (default).
     part: bool,
-    /// 2D top view only (plasma, #40): dragging moves instead of turning.
+    /// 2D view only (plasma from the top, lathe from the side): dragging moves it.
     flat: bool,
+    /// Lathe (#16): Z to the right, X up.
+    side: bool,
 }
 
 impl Gfx {
@@ -925,6 +928,25 @@ impl Gfx {
             (self.yaw, self.pitch) = ((-35f32).to_radians(), 35f32.to_radians());
         }
         self.flat = on;
+    }
+
+    fn shown_axes(&self) -> &'static [usize] {
+        match (self.side, self.flat) {
+            (true, _) => &[0, 2],
+            (_, true) => &[0, 1],
+            _ => &[0, 1, 2],
+        }
+    }
+
+    /// Point of the machine on the screen, before the scale.
+    fn proj(&self, v: [f32; 3]) -> (f32, f32) {
+        if self.side {
+            return (v[2], v[0]);
+        }
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        let yy = sy * v[0] + cy * v[1];
+        (cy * v[0] - sy * v[1], sp * yy + cp * v[2])
     }
 
     /// One finger / left click: turns the view (or moves it when flat).
@@ -2167,6 +2189,7 @@ pub struct App {
     h_rot: f32,
     /// Operator pause (end of block) and pause asked but not reached yet.
     op_pause: Option<OpPause>,
+    thread: lathe::ThreadForm,
     pause_asked: bool,
     /// FEED HOLD + JOG: reset sent to empty the controller buffer, its end of program
     /// and its restart are not a stop of the program.
@@ -2429,6 +2452,7 @@ impl App {
                 pan: Vec2::ZERO,
                 part: true,
                 flat: false,
+                side: false,
             },
             vps_drawing: None,
             vps_drawing_rev: 0,
@@ -2439,6 +2463,7 @@ impl App {
             h_rot: 0.0,
             wheel_live: None,
             op_pause: None,
+            thread: Default::default(),
             pause_asked: false,
             hold_reset: false,
             hold_ov: [100; 3],
@@ -2453,6 +2478,7 @@ impl App {
                 pan: Vec2::ZERO,
                 part: false,
                 flat: false,
+                side: false,
             },
             mem_gfx: Gfx {
                 yaw: (-35f32).to_radians(),
@@ -2461,6 +2487,7 @@ impl App {
                 pan: Vec2::ZERO,
                 part: false,
                 flat: false,
+                side: false,
             },
             mdi_gfx: Gfx {
                 yaw: 0.0,
@@ -2469,6 +2496,7 @@ impl App {
                 pan: Vec2::ZERO,
                 part: false,
                 flat: false,
+                side: false,
             },
             mem_view: MemView::Program,
             mdi_graphics: false,
@@ -2704,6 +2732,7 @@ impl App {
             bd: self.bd,
             m6_native: self.settings.m6_native,
             torch: self.settings.plasma(),
+            turning: self.settings.lathe(),
         });
     }
 
@@ -2880,7 +2909,7 @@ impl App {
             return;
         }
         let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
-        let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+        let clean = self.clean(&raw);
         let an = gcode::analyze_tools(
             &clean,
             self.settings.rapid,
@@ -2959,7 +2988,7 @@ impl App {
         if self.prog.is_none() && raw.iter().all(|l| l.trim().is_empty()) {
             return;
         }
-        let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+        let clean = self.clean(&raw);
         let an = gcode::analyze_tools(
             &clean,
             self.settings.rapid,
@@ -3210,7 +3239,7 @@ impl App {
     fn recheck_mem(&mut self) {
         let t = Translator::new(self.caps.clone()).with_tools(self.tool_radii());
         (self.problems, self.warnings) = match &self.prog {
-            Some(p) => (t.check(&p.raw), t.warnings(&p.raw)),
+            Some(p) => (t.check(&p.clean), t.warnings(&p.clean)),
             None => (vec![], vec![]),
         };
         self.caps_gen += 1;
@@ -3224,6 +3253,7 @@ impl App {
             && self.edit_checked.is_some_and(|(_, g)| g == self.caps_gen);
         if self.edit_checked != Some(key) && !typing {
             let lines: Vec<String> = self.edit.text.split('\n').map(str::to_string).collect();
+            let lines = self.clean(&lines);
             self.edit_problems = Translator::new(self.caps.clone())
                 .with_tools(self.tool_radii())
                 .check(&lines);
@@ -3344,7 +3374,7 @@ impl App {
             ));
             return;
         }
-        let lines: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+        let lines = self.clean(&raw);
         if let Some(w) = self.macro_home_block(&lines) {
             self.log(format!("[MDI : {w}]"));
             return;
@@ -3352,7 +3382,7 @@ impl App {
         // same PROGRAM CHECK as MEMORY (#72): incompatible lines refused, warnings
         // shown, travel exceeded asked first
         let t = Translator::new(self.caps.clone()).with_tools(self.tool_radii());
-        let problems = t.check(&raw);
+        let problems = t.check(&lines);
         if let Some(b) = blocked_by(&problems) {
             self.log(format!("[MDI : {b}]"));
             for p in &problems {
@@ -3362,7 +3392,7 @@ impl App {
             self.start_note = Some((b, Instant::now()));
             return;
         }
-        for w in t.warnings(&raw) {
+        for w in t.warnings(&lines) {
             self.log(format!("[⚠ MDI : {}]", w.reason));
         }
         let an = gcode::analyze_tools(
@@ -3466,7 +3496,7 @@ impl App {
     }
 
     fn key_jog(&mut self, axis: usize, dir: f64) {
-        if !self.can_move() || !self.jog_gate() {
+        if !self.can_move() || !self.jog_gate() || !self.axes().iter().any(|x| x.id == axis) {
             return;
         }
         let feed = self.settings.jog_feed;
@@ -3570,6 +3600,7 @@ impl App {
         let idle = (crate::shop::unix_now() - self.shop.last_spindle) as f64;
         self.settings.warmup_on
             && !self.settings.plasma()
+            && !self.settings.lathe()
             && h > 0.0
             && !self.warmup_skipped
             && self.settings.spindle_max > 0.0
@@ -3787,6 +3818,16 @@ impl App {
                 ),
             );
         }
+        if self.streaming && self.in_thread() {
+            add(
+                L::Warn,
+                K::DryRun,
+                t!(
+                    "FILETAGE : FEED HOLD attend la fin de la passe (une pause au milieu gâche le filet)",
+                    "THREADING: FEED HOLD waits for the end of the pass (a pause inside ruins the thread)"
+                ),
+            );
+        }
         if let Some((m, _)) = &self.start_note {
             add(L::Warn, K::StartRefused, m.clone());
         }
@@ -3891,6 +3932,7 @@ impl App {
                 }
                 self.caps = c;
                 self.identify_machine();
+                self.follow_lathe();
                 self.send_opts();
                 self.grbl_ready = true;
                 self.units_pending = true; // screen unit = default mode of the machine
@@ -4439,7 +4481,7 @@ impl App {
             if typing && !(modifiers.ctrl || modifiers.command || modifiers.alt) {
                 continue;
             }
-            if let Some((ax, d)) = act.jog() {
+            if let Some((ax, d)) = self.key_axis(act) {
                 a.ui.push(UiAct::Jog(ax, d));
                 continue;
             }
@@ -4451,7 +4493,7 @@ impl App {
                 keys::Action::StepUp => self.step_idx = (self.step_idx + 1).min(4),
                 keys::Action::StepDown => self.step_idx = self.step_idx.saturating_sub(1),
                 keys::Action::AxisX => self.h_axis = 0,
-                keys::Action::AxisY => self.h_axis = 1,
+                keys::Action::AxisY if !self.settings.lathe() => self.h_axis = 1,
                 keys::Action::AxisZ => self.h_axis = 2,
                 _ => {}
             }
@@ -4733,6 +4775,10 @@ impl App {
                         action: ConfirmAct::YamlSave(f),
                     });
                 }
+                UiAct::OpPause if self.settings.lathe() => self.show_refusal(t!(
+                    "PAUSE pas faite pour le tour (le retour monterait en Z) : utiliser SINGLE BLOCK ou FEED HOLD",
+                    "PAUSE not made for the lathe (its return goes up in Z): use SINGLE BLOCK or FEED HOLD"
+                )),
                 UiAct::OpPause => {
                     let can = self.streaming
                         && !self.mdi_running
@@ -5617,7 +5663,8 @@ impl App {
             Some(r) => self.routine_total = self.routine_total.max(r.steps.len()),
             None => self.routine_total = 0,
         }
-        let plasma = self.settings.plasma();
+        let (plasma, lathe) = (self.settings.plasma(), self.settings.lathe());
+        self.keep_radius();
         for g in [
             &mut self.gfx,
             &mut self.mem_gfx,
@@ -5626,7 +5673,8 @@ impl App {
             &mut self.lp.gfx,
             &mut self.help.gfx,
         ] {
-            g.lock_top(plasma);
+            g.lock_top(plasma || lathe);
+            g.side = lathe;
         }
         let mut a = Acts::default();
         self.dialog_keys(ctx);
@@ -6358,7 +6406,20 @@ impl App {
 
     /// Axes present on the controller (X Y Z, then A B C).
     fn axes(&self) -> Vec<Axis> {
-        self.caps.axis_list()
+        let mut v = self.caps.axis_list();
+        if self.settings.lathe() {
+            v.retain(|x| x.id != 1);
+        }
+        v
+    }
+
+    /// Shown value of X on a lathe: twice the radius the board knows.
+    fn ax_k(&self, id: usize) -> f64 {
+        if id == 0 && self.dia() {
+            2.0
+        } else {
+            1.0
+        }
     }
 
     /// Machine position of an axis (mm, or degrees for A B C).
@@ -6387,7 +6448,7 @@ impl App {
     /// Value as shown: mm / inch, or degrees (never converted with G20).
     fn ax_fmt(&self, id: usize, v: f64) -> String {
         if id < 3 {
-            fmt_len(v, self.settings.inch)
+            fmt_len(v * self.ax_k(id), self.settings.inch)
         } else {
             fmt_deg(v, self.ax_cont(id))
         }
@@ -6405,7 +6466,7 @@ impl App {
     /// Display unit → mm or degrees.
     fn ax_u(&self, id: usize) -> f64 {
         if id < 3 {
-            unit_f(self.settings.inch)
+            unit_f(self.settings.inch) / self.ax_k(id)
         } else {
             1.0
         }
@@ -6414,7 +6475,7 @@ impl App {
     /// Current jog step of an axis: mm, or degrees for A B C.
     fn ax_step(&self, id: usize) -> f64 {
         if id < 3 {
-            step_mm(self.step_idx, self.settings.inch)
+            step_mm(self.step_idx, self.settings.inch) / self.ax_k(id)
         } else {
             ROT_STEPS[self.step_idx.min(4)]
         }
@@ -6452,6 +6513,7 @@ impl App {
     /// Only the axes present; A B C in degrees. One column, or two (X Y Z | A B C)
     /// at 5-6 axes when `max_h` is too small for one.
     fn positions_table(&mut self, ui: &mut egui::Ui, a: &mut Acts, edit_work: bool, max_h: f32) {
+        let (lathe, dia) = (self.settings.lathe(), self.dia());
         let free = self.can_move();
         let c = self.connected();
         let wcs = self.modal.wcs();
@@ -6543,10 +6605,15 @@ impl App {
                             let wpos = self.ax_w(i);
                             let (op_t, w_t, m_t) = (self.ax_fmt(i, op), self.ax_fmt(i, wpos), self.ax_fmt(i, mpos));
                             let letter = LETTERS[i];
+                            let name = match (lathe && i == 0, dia) {
+                                (true, true) => "XØ".to_string(),
+                                (true, false) => "XR".to_string(),
+                                _ => letter.to_string(),
+                            };
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 cell(ui, LETTER_W, &mut |ui| {
-                                    let r = ui.label(RichText::new(letter.to_string()).size(vsize + 4.0).monospace().strong().color(AXIS_COL[i]));
+                                    let r = ui.label(RichText::new(name.clone()).size(vsize + 4.0).monospace().strong().color(AXIS_COL[i]));
                                     probes.push(Probe { name: format!("lettre {letter}"), rect: r.rect, touch: false });
                                 });
                                 // OPERATOR: display only
@@ -6633,7 +6700,7 @@ impl App {
                     if tc::btn(ui, "UNLOCK\n$X", vec2(w, 52.0), CARD_HI, c && !run).on_hover_text(tr("Déverrouiller l'alarme")).clicked() {
                         a.cmds.push(Cmd::Line("$X".into()));
                     }
-                    if !self.settings.plasma() && tc::btn(ui, "NEXT\nTOOL", vec2(w, 52.0), CARD_HI, free).on_hover_text(tr("Charger l'outil suivant de la table")).clicked() {
+                    if !self.settings.plasma() && !self.settings.lathe() && tc::btn(ui, "NEXT\nTOOL", vec2(w, 52.0), CARD_HI, free).on_hover_text(tr("Charger l'outil suivant de la table")).clicked() {
                         a.ui.push(UiAct::NextTool);
                     }
                 });
@@ -6644,8 +6711,13 @@ impl App {
                         ui.label(head("GO TO"));
                         ui.label(
                             RichText::new(t!(
-                                "G53 G0 · Z monte d'abord · {} mm des limites",
-                                "G53 G0 · Z up first · {} mm from the limits",
+                                "G53 G0 · {} · {} mm des limites",
+                                "G53 G0 · {} · {} mm from the limits",
+                                if self.settings.lathe() {
+                                    t!("un axe à la fois", "one axis at a time")
+                                } else {
+                                    t!("Z monte d'abord", "Z up first")
+                                },
                                 fmt_param(self.settings.goto_margin)
                             ))
                             .color(DIM),
@@ -6664,7 +6736,20 @@ impl App {
                     let mut go: Option<Vec<String>> = None;
                     let cw = ((ui.available_width() - 6.0) / 2.0).floor().min(170.0);
                     let aw = ((ui.available_width() - 30.0) / 6.0).floor().min(70.0);
+                    if self.settings.lathe() {
+                        // away from the part only, one axis at a time
+                        ui.horizontal(|ui| {
+                            for (l, k) in [("X+", 0), ("Z+", 2)] {
+                                if tc::btn(ui, l, vec2(cw, 50.0), CARD_HI, ok).clicked() {
+                                    go = self.goto_limit(k, true).map(|v| vec![format!("G53G0{}{v:.3}", LETTERS[k])]);
+                                }
+                            }
+                        });
+                    }
                     ui.vertical(|ui| {
+                        if self.settings.lathe() {
+                            return;
+                        }
                         // 4 corners, seen from above: back (Y+) at the top
                         egui::Grid::new("goto-corners").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
                             for (label, x, y) in [("↖ BACK LEFT", false, true), ("BACK RIGHT ↗", true, true)] {
@@ -6864,7 +6949,7 @@ impl App {
         let indent = ((avail - pad_w) / 2.0).max(0.0);
         let hints: Vec<((usize, f64), String)> = keys::actions()
             .into_iter()
-            .filter_map(|act| act.jog().map(|j| (j, self.key_label(act))))
+            .filter_map(|act| self.key_axis(act).map(|j| (j, self.key_label(act))))
             .collect();
         let hint = |ax: usize, d: f64| {
             hints
@@ -6891,6 +6976,22 @@ impl App {
             ],
             [None, Some(("Y−", 1, -1.0)), None, Some(("Z−", 2, -1.0)), r3],
         ];
+        // lathe: as seen from above the bed, Z along the part
+        let layout = if self.settings.lathe() {
+            [
+                [None, Some(("X+", 0, 1.0)), None, None, r1],
+                [
+                    Some(("Z−", 2, -1.0)),
+                    Some(("■", 9, 0.0)),
+                    Some(("Z+", 2, 1.0)),
+                    None,
+                    None,
+                ],
+                [None, Some(("X−", 0, -1.0)), None, None, r3],
+            ]
+        } else {
+            layout
+        };
         let mut probes = std::mem::take(&mut self.probes);
         let mut clicks: Vec<(usize, f64)> = vec![];
         // one pad button; `ax` 9 = jog cancel
@@ -8089,7 +8190,6 @@ impl App {
 
     /// DISTANCE TO GO and work position.
     fn dtg_card(&self, ui: &mut egui::Ui) {
-        let inch = self.settings.inch;
         let run = self.shown_running();
         let pos = self.st.wpos;
         let mv = if run { self.active_move() } else { None };
@@ -8141,7 +8241,7 @@ impl App {
                             1.0
                         };
                         (
-                            fmt_len(d, inch),
+                            self.ax_fmt(k, d),
                             if d.abs() > 0.0005 { tc::LAMP } else { TEXT },
                             Some(frac as f32),
                         )
@@ -8178,7 +8278,7 @@ impl App {
                     });
                     cell(ui, cw, &mut |ui| {
                         let w = if k < 3 {
-                            fmt_len(pos[k], inch)
+                            self.ax_fmt(k, pos[k])
                         } else {
                             self.ax_fmt(k, self.ax_w(k))
                         };
@@ -8322,7 +8422,15 @@ impl App {
                             TEXT,
                         ),
                         (
-                            t!("{}  ·  corr. {} %", "{}  ·  ovr. {} %", dir.0, ov[2]),
+                            match self.st.rpm_real {
+                                Some(r) => t!(
+                                    "{}  ·  {} %  ·  mesurée {r:.0}",
+                                    "{}  ·  {} %  ·  measured {r:.0}",
+                                    dir.0,
+                                    ov[2]
+                                ),
+                                None => t!("{}  ·  corr. {} %", "{}  ·  ovr. {} %", dir.0, ov[2]),
+                            },
                             if ov[2] == 100 { dir.1 } else { tc::LAMP },
                         ),
                     ],
@@ -8551,13 +8659,7 @@ impl App {
             );
             return;
         };
-        let (sy, cy) = g.yaw.sin_cos();
-        let (sp, cp) = g.pitch.sin_cos();
-        let proj = |v: [f32; 3]| -> (f32, f32) {
-            let x = cy * v[0] - sy * v[1];
-            let yy = sy * v[0] + cy * v[1];
-            (x, sp * yy + cp * v[2])
-        };
+        let proj = |v: [f32; 3]| g.proj(v);
         let mn = an.min.map(|v| v as f32);
         let mx = an.max.map(|v| v as f32);
         let corners: Vec<[f32; 3]> = (0..8)
@@ -8647,7 +8749,16 @@ impl App {
             .max(1.0)
             * 0.12;
         let o = to_s([0.0; 3]);
-        for k in 0..if g.flat { 2 } else { 3 } {
+        if g.side {
+            // axis of the part
+            painter.extend(egui::Shape::dashed_line(
+                &[pos2(rect.left(), o.y), pos2(rect.right(), o.y)],
+                Stroke::new(1.0_f32, Color32::from_rgb(120, 130, 150)),
+                14.0,
+                5.0,
+            ));
+        }
+        for &k in g.shown_axes() {
             let mut e = [0.0f32; 3];
             e[k] = len;
             let pe = to_s(e);
@@ -8698,7 +8809,11 @@ impl App {
         // Tool: point + shank pointing up
         let wp = self.st.wpos.map(|v| v as f32);
         let t = to_s(wp);
-        let top = to_s([wp[0], wp[1], wp[2] + len * 0.9]);
+        let top = to_s(if g.side {
+            [wp[0] + len * 0.9, wp[1], wp[2]]
+        } else {
+            [wp[0], wp[1], wp[2] + len * 0.9]
+        });
         painter.line_segment(
             [t, top],
             Stroke::new(4.0_f32, Color32::from_rgb(255, 90, 90).gamma_multiply(0.7)),
@@ -8729,14 +8844,24 @@ impl App {
             painter.text(
                 rect.left_top() + vec2(12.0, 10.0),
                 Align2::LEFT_TOP,
-                t!(
-                    "{}   outil X{} Y{} Z{}",
-                    "{}   tool X{} Y{} Z{}",
-                    name,
-                    fmt_len(self.st.wpos[0], inch),
-                    fmt_len(self.st.wpos[1], inch),
-                    fmt_len(self.st.wpos[2], inch)
-                ),
+                if g.side {
+                    t!(
+                        "{}   outil X{} Z{}",
+                        "{}   tool X{} Z{}",
+                        name,
+                        self.ax_fmt(0, self.st.wpos[0]),
+                        self.ax_fmt(2, self.st.wpos[2])
+                    )
+                } else {
+                    t!(
+                        "{}   outil X{} Y{} Z{}",
+                        "{}   tool X{} Y{} Z{}",
+                        name,
+                        fmt_len(self.st.wpos[0], inch),
+                        fmt_len(self.st.wpos[1], inch),
+                        fmt_len(self.st.wpos[2], inch)
+                    )
+                },
                 FontId::monospace(14.0),
                 Color32::LIGHT_GRAY,
             );
@@ -9031,7 +9156,6 @@ impl App {
     /// on the left, the other positions (G28, G30, G92, TLO, probe) on the right.
     fn screen_offset(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let inch = self.settings.inch;
-        let u = unit_f(inch);
         let free = self.can_move();
         let active = self.modal.wcs();
         // vertical scrolling only as a last resort on a very small window
@@ -9054,13 +9178,16 @@ impl App {
                 self.wcs_zero_sel = 6;
             }
             let sel = self.wcs_zero_sel;
+            let lathe = self.settings.lathe();
+            let all = if lathe { "XZ" } else { "XYZ" };
             let zero_axes: Vec<usize> = match sel {
+                6 if lathe => vec![0, 2],
                 6 => vec![0, 1, 2],
                 7 => axes.clone(),
                 k => vec![k],
             };
             let zero_label = match sel {
-                6 => "XYZ".to_string(),
+                6 => all.to_string(),
                 7 => tr("TOUS").to_string(),
                 k => LETTERS[k].to_string(),
             };
@@ -9087,7 +9214,7 @@ impl App {
                         for id in &axes {
                             tc::choice(ui, &mut s, *id, &LETTERS[*id].to_string(), vec2(52.0, 40.0));
                         }
-                        tc::choice(ui, &mut s, 6, "XYZ", vec2(64.0, 40.0));
+                        tc::choice(ui, &mut s, 6, all, vec2(64.0, 40.0));
                         if rot {
                             tc::choice(ui, &mut s, 7, tr("TOUS"), vec2(76.0, 40.0));
                         }
@@ -9107,6 +9234,7 @@ impl App {
                             for id in &axes {
                                 let id = *id;
                                 if id < 3 {
+                                    let u = self.ax_u(id);
                                     let mut d = self.wcs_edit[n][id] / u;
                                     let spec = NumSpec::new(format!("{name} {}", LETTERS[id]), if inch { 4 } else { 3 }).width(fw).height(30.0);
                                     if tc::num_field(ui, &mut d, &spec) {
@@ -9155,7 +9283,11 @@ impl App {
                             let v = self.offsets.get(k).copied().unwrap_or([0.0; 3]);
                             let r = self.rot_offsets.get(k).copied().unwrap_or([0.0; 3]);
                             let rot: Vec<String> = self.axes().iter().filter_map(|x| x.rot().map(|i| format!("{} {:.3}°", x.letter, r[i]))).collect();
-                            let xyz = format!("X {}  Y {}  Z {}", fmt_len(v[0], inch), fmt_len(v[1], inch), fmt_len(v[2], inch));
+                            let xyz = if lathe {
+                                format!("X {}  Z {}", self.ax_fmt(0, v[0]), self.ax_fmt(2, v[2]))
+                            } else {
+                                format!("X {}  Y {}  Z {}", fmt_len(v[0], inch), fmt_len(v[1], inch), fmt_len(v[2], inch))
+                            };
                             // A B C on a second line: the column stays narrow
                             if rot.is_empty() {
                                 ui.monospace(xyz);
@@ -9565,6 +9697,16 @@ impl App {
                 .clicked()
             {
                 let lines: Vec<String> = e.text.split('\n').map(|l| l.to_string()).collect();
+                let lines = if caps.turning {
+                    crate::core::lathe::to_radius(
+                        &lines
+                            .iter()
+                            .map(|l| gcode::clean_line(l))
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    lines
+                };
                 let v = App::edit_check(&caps, &lines);
                 e.status = if v.is_empty() {
                     tr("Vérification : aucun problème pour GRBL").into()
@@ -9935,6 +10077,10 @@ impl App {
     fn screen_vps(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         // plasma: no probe, toolpaths only
         let plasma = self.settings.plasma();
+        if self.settings.lathe() {
+            self.screen_thread(ui, a);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("VPS").size(22.0).strong().color(ACCENT));
             ui.label(RichText::new("Visual Programming System").color(DIM));
@@ -10493,7 +10639,7 @@ impl App {
             if self.mdi_graphics {
                 // MDI program toolpath (recomputed when the text changes)
                 if self.mdi_an.as_ref().is_none_or(|(t, _)| *t != self.mdi) {
-                    let clean: Vec<String> = self.mdi.lines().map(gcode::clean_line).collect();
+                    let clean = self.clean(&self.mdi.lines().map(String::from).collect::<Vec<_>>());
                     let an = gcode::analyze_tools(&clean, self.settings.rapid, self.kin(), self.settings.serial, Some(&self.tool_radii()));
                     self.mdi_an = Some((self.mdi.clone(), an));
                 }
@@ -10609,7 +10755,7 @@ impl App {
                 .filter(|l| !l.is_empty())
                 .collect();
             if self.mdi_run.prog.as_ref().is_none_or(|p| p.raw != raw) {
-                let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+                let clean = self.clean(&raw);
                 self.mdi_run = self.mdi_run_of(&raw.join("\n"), &clean);
             }
         }
@@ -10698,6 +10844,21 @@ impl App {
                     }
                 });
                 ui.end_row();
+                if s.lathe() {
+                    ui.label(t!("Affichage de X (tour)", "X display (lathe)"));
+                    ui.horizontal(|ui| {
+                        tc::choice(ui, &mut s.lathe_dia, true, "DIA", vec2(90.0, 40.0));
+                        tc::choice(ui, &mut s.lathe_dia, false, "RAY", vec2(90.0, 40.0));
+                        ui.label(
+                            RichText::new(t!(
+                                "affichage seulement : un programme est en diamètre, sauf après G8",
+                                "display only: a program is in diameter, except after G8"
+                            ))
+                            .color(DIM),
+                        );
+                    });
+                    ui.end_row();
+                }
                 ui.label(tr("Langue des descriptions (les boutons restent en anglais)"));
                 ui.horizontal(|ui| {
                     tc::choice(ui, &mut s.english, true, "ENGLISH", vec2(110.0, 40.0));
@@ -10905,6 +11066,15 @@ impl App {
     fn keys_setting(&mut self, ui: &mut egui::Ui) {
         tc::section(ui, tr("RACCOURCIS CLAVIER"));
         ui.label(RichText::new(tr("Tout se fait au toucher. Ces touches restent disponibles avec un clavier branché ; aucune touche F.")).color(DIM));
+        if self.settings.lathe() {
+            ui.label(
+                RichText::new(t!(
+                    "Tour : les touches Jog X bougent Z (gauche-droite) et les touches Jog Y bougent X (haut-bas), comme sur la page JOG.",
+                    "Lathe: the Jog X keys move Z (left-right) and the Jog Y keys move X (up-down), as on the JOG page."
+                ))
+                .color(AMBER),
+            );
+        }
         ui.horizontal(|ui| {
             ui.label(tr("Écrire le raccourci sur les boutons"));
             tc::choice(
@@ -12718,6 +12888,7 @@ impl App {
     /// (`replace`: even over a text that is not ours).
     fn set_machine(&mut self, m: config::MachineType, replace: bool) {
         self.settings.machine = Some(m);
+        self.follow_lathe();
         if !self.connected() {
             return;
         }
@@ -12776,12 +12947,11 @@ impl App {
 
     /// Buttons of the machine type (question and SETTING).
     fn machine_buttons(ui: &mut egui::Ui, cur: &mut Option<config::MachineType>, size: Vec2) {
-        use config::MachineType::{Mill, Plasma};
+        use config::MachineType::{Lathe, Mill, Plasma};
         ui.horizontal(|ui| {
             tc::choice(ui, cur, Some(Mill), &t!("FRAISEUSE", "MILL"), size);
             tc::choice(ui, cur, Some(Plasma), "PLASMA", size);
-            tc::btn(ui, &t!("TOUR", "LATHE"), size, CARD_HI, false)
-                .on_disabled_hover_text(t!("Tour : plus tard (#16)", "Lathe: later (#16)"));
+            tc::choice(ui, cur, Some(Lathe), &t!("TOUR", "LATHE"), size);
         });
     }
 
@@ -12812,8 +12982,8 @@ impl App {
             );
             ui.label(
                 RichText::new(t!(
-                    "L'interface s'adapte. Le choix est gardé dans la carte (texte $I), pour la reconnaître partout. Modifiable dans MACHINE › SETTING. Tour : plus tard.",
-                    "The interface adapts. The choice is kept in the board ($I text), to know it again anywhere. Can be changed in MACHINE › SETTING. Lathe: later."
+                    "L'interface s'adapte. Le choix est gardé dans la carte (texte $I), pour la reconnaître partout. Modifiable dans MACHINE › SETTING.",
+                    "The interface adapts. The choice is kept in the board ($I text), to know it again anywhere. Can be changed in MACHINE › SETTING."
                 ))
                 .color(DIM),
             );
@@ -14324,9 +14494,14 @@ mod tests {
             app.send(Cmd::Disconnect);
             (m, arc)
         };
-        let (plain, _) = run(None);
-        for n in [5, 6, 9] {
-            let (end, arc) = run(Some(n));
+        // each on its own simulator, together
+        let mut runs = std::thread::scope(|s| {
+            let run = &run;
+            let t = [None, Some(5), Some(6), Some(9)].map(|h| s.spawn(move || run(h)));
+            t.map(|t| t.join().unwrap()).into_iter()
+        });
+        let (plain, _) = runs.next().unwrap();
+        for (n, (end, arc)) in [5, 6, 9].into_iter().zip(runs) {
             assert!(
                 (0..3).all(|k| (plain[k] - end[k]).abs() < 1e-3),
                 "hold in line {n}: same end {plain:?} {end:?}"
@@ -16068,7 +16243,13 @@ mod tests {
     fn texte_garde_par_les_simulateurs() {
         for port in [SIM_PORT, SIM_HAL_PORT]
             .into_iter()
-            .chain(link::SIM_FAMILY.iter().map(|(n, _)| *n))
+            // the lathe board says it by itself, never asked (`tour_simulateur`)
+            .chain(
+                link::SIM_FAMILY
+                    .iter()
+                    .filter(|(_, k)| *k != crate::sim::SimKind::HalLathe)
+                    .map(|(n, _)| *n),
+            )
         {
             let ctx = egui::Context::default();
             let mut app = test_app();
@@ -16092,8 +16273,114 @@ mod tests {
         }
     }
 
+    /// #16: grblHAL lathe simulator. M12 x 1.75 in diameter, refusals, restart, G7 left in
+    /// the board.
+    #[test]
+    fn tour_simulateur() {
+        let port = link::SIM_FAMILY
+            .iter()
+            .find(|(_, k)| *k == crate::sim::SimKind::HalLathe)
+            .unwrap()
+            .0;
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        style_ctx(&ctx);
+        let mut app = test_app();
+        app.port = port.to_string();
+        app.connect(&ctx);
+        assert!(pump(&mut app, &ctx, 10, |a| a.grbl_ready
+            && a.st.state != "Déconnecté"));
+        app.splash_done = true;
+        // the board says LATHE: not asked
+        assert_eq!(app.settings.machine, Some(config::MachineType::Lathe));
+        assert!(app.caps.turning && !app.ask_machine());
+        for screen in MAIN_SCREENS.map(|s| s.0) {
+            app.screen = screen;
+            let _ = ctx.run(crate::capture::input(1400.0, 900.0, 0.2), |c| app.frame(c));
+        }
+        let axes: String = app.axes().iter().map(|a| a.letter).collect();
+        assert_eq!(axes, "XZ");
+        assert!(app.gfx.side && app.gfx.flat);
+        app.send(Cmd::Line("$X".into()));
+        app.send(Cmd::Line("G10L2P1X-150Y0Z-50".into()));
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"
+            && (a.st.wco[0] + 150.0).abs() < 1e-3));
+        // shown in diameter, typed in diameter, stepped in diameter
+        app.settings.inch = false;
+        assert_eq!(app.ax_fmt(0, 7.0), "14.000");
+        assert_eq!(app.ax_u(0), 0.5);
+        app.settings.lathe_dia = false;
+        assert_eq!(app.ax_fmt(0, 7.0), "7.000");
+        app.settings.lathe_dia = true;
+        // arrows as on the screen: right = Z+, up = X+
+        assert_eq!(app.key_axis(keys::Action::JogXPlus), Some((2, 1.0)));
+        assert_eq!(app.key_axis(keys::Action::JogYPlus), Some((0, 1.0)));
+        let y = app.st.mpos[1];
+        app.key_jog(1, 1.0);
+        assert!(!pump(&mut app, &ctx, 1, |a| a.st.state != "Idle") && app.st.mpos[1] == y);
+
+        let m12 = "T101\nG21 G18 G7\nM3 S3000\nG0 X14 Z3\nG76 X9.85 Z-20 K1.07 D0.6 F1.75 A60 P1\nG0 X30 Z30\nM5\nM30";
+        app.load_text("m12.nc".into(), None, m12);
+        assert!(app.blocked().is_none(), "{:?}", app.problems);
+        assert!(app.dry_block().is_some());
+        app.homed = true;
+        app.screen = Screen::Memory;
+        app.start_file(0, vec![], 0);
+        assert!(pump(&mut app, &ctx, 5, |a| a.streaming));
+        let (mut thread, mut low) = (false, f64::MAX);
+        assert!(pump(&mut app, &ctx, 90, |a| {
+            thread |= a.in_thread() && a.st.rpm_real.is_some_and(|r| r > 0.0);
+            low = low.min(a.st.wpos[0]);
+            !a.streaming && a.st.state == "Idle"
+        }));
+        assert!(thread, "G76 followed, with the measured speed");
+        assert!((low - 4.925).abs() < 1e-3, "root radius {low}");
+        assert!((app.st.wpos[0] - 15.0).abs() < 1e-3, "X30 is a diameter");
+
+        // restart: at the G76 (in front of the part), X away first
+        app.restart_line = 4;
+        app.prepare_restart();
+        let Some(ConfirmAct::Restart { pre, start, .. }) = app.confirm.take().map(|c| c.action)
+        else {
+            panic!("{}", refusal(&app));
+        };
+        let at = |x: &str| pre.iter().position(|l| l.starts_with(x)).unwrap();
+        assert_eq!(start, 4);
+        assert!(
+            at("G53G0X") < at("G0Z3") && at("G0Z3") < at("G0X7"),
+            "{pre:?}"
+        );
+        assert!(!pre.iter().any(|l| l.starts_with("G53G0Z")));
+        // refused beside the part, pause refused, two tools refused
+        app.load_text(
+            "t.nc".into(),
+            None,
+            "G0 X20 Z2\nG1 Z-10 F100\nG0 X30\nG0 Z5\nM30",
+        );
+        app.restart_line = 3;
+        app.prepare_restart();
+        assert!(app.confirm.is_none() && refusal(&app).contains("devant la pièce"));
+        app.load_text("t.nc".into(), None, "T101\nG0 X20 Z2\nT202\nG0 X30\nM30");
+        app.start_file(0, vec![], 0);
+        assert!(!app.streaming && refusal(&app).contains("un seul outil"));
+        act(&mut app, &ctx, UiAct::OpPause);
+        assert!(refusal(&app).contains("PAUSE"));
+        act(&mut app, &ctx, UiAct::RunProbe);
+        assert!(app.routine.is_none() && refusal(&app).contains("tour"));
+        // a board left in diameter
+        app.modal.words.push("G7".into());
+        app.keep_radius();
+        assert!(!app.modal.words.iter().any(|w| w == "G7"));
+        // back to a mill: diameters are no longer halved
+        app.load_text("t.nc".into(), None, "G0 X20 Z2\nM30");
+        assert_eq!(app.prog.as_ref().unwrap().clean[0], "G18G0X10Z2");
+        app.set_machine(config::MachineType::Mill, false);
+        assert_eq!(app.prog.as_ref().unwrap().clean[0], "G0X20Z2");
+        assert!(!app.caps.turning);
+    }
+
     /// #40, on both simulators: the type is asked at the connection (Escape = LATER, no
-    /// RESET behind), then a plasma machine: no 3D, warm-up, DRY RUN or milling
+    /// RESET behind), then a plasma machine: no 3D, warm-up or milling
     /// template, and a VPS contour runs with the torch never on above the pierce height.
     #[test]
     fn plasma_simulateurs() {
@@ -17932,6 +18219,7 @@ pub mod shots {
         app.screen = screen;
         app.mach_sub = sub;
         app.mem_view = MemView::Graphics;
+        app.whats_new = None;
         let mut total = Duration::ZERO;
         let mut out = None;
         const N: u32 = 6;
@@ -18026,6 +18314,38 @@ pub mod shots {
                 let s = shot(&mut app, &ctx, &mut raster, 1366.0, 768.0, screen, sub);
                 s.img
                     .save(dir.join(format!("plasma-{sim}-{name}.png")))
+                    .map_err(std::io::Error::other)?;
+            }
+            app.send(Cmd::Disconnect);
+        }
+        // lathe interface (#16)
+        {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            style_ctx(&ctx);
+            let port = link::SIM_FAMILY
+                .iter()
+                .find(|(_, k)| *k == crate::sim::SimKind::HalLathe)
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default();
+            let mut app = sim_app_on(port, &ctx);
+            app.set_machine(config::MachineType::Lathe, false);
+            app.load_text(
+                "m12.nc".into(),
+                None,
+                "G21 G18\nM3 S400\nG0 X14 Z3\nG1 X12 F200\nG1 Z-22\nG0 X16\nG0 Z3\nG76 X9.85 Z-20 K1.07 D0.35 F1.75 A60 P1\nG0 X30 Z30\nM5\nM30",
+            );
+            app.restart_line = 7;
+            let mut raster = Raster::default();
+            let mut shots = SCREENS.to_vec();
+            shots.extend([
+                ("vps", Screen::Vps, MachSub::Current),
+                ("setting", Screen::Machine, MachSub::Setting),
+            ]);
+            for (name, screen, sub) in shots {
+                let s = shot(&mut app, &ctx, &mut raster, 1366.0, 768.0, screen, sub);
+                s.img
+                    .save(dir.join(format!("tour-{name}.png")))
                     .map_err(std::io::Error::other)?;
             }
             app.send(Cmd::Disconnect);

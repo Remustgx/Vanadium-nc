@@ -26,13 +26,14 @@ pub const SIM_PORT: &str = "SIMULATION";
 /// Simulator that presents itself as grblHAL (1024 buffer, native M6).
 pub const SIM_HAL_PORT: &str = "SIMULATION grblHAL";
 /// Simulators of the other members of the GRBL family (port name, kind).
-pub const SIM_FAMILY: [(&str, crate::sim::SimKind); 6] = [
+pub const SIM_FAMILY: [(&str, crate::sim::SimKind); 7] = [
     ("SIMULATION grbl-Mega-5X", crate::sim::SimKind::Mega5x),
     ("SIMULATION Grbl_ESP32", crate::sim::SimKind::Esp32),
     ("SIMULATION FluidNC", crate::sim::SimKind::Fluid),
     ("SIMULATION grblHAL 4 axes", crate::sim::SimKind::HalAxes(4)),
     ("SIMULATION grblHAL 5 axes", crate::sim::SimKind::HalAxes(5)),
     ("SIMULATION grblHAL 6 axes", crate::sim::SimKind::HalAxes(6)),
+    ("SIMULATION grblHAL lathe", crate::sim::SimKind::HalLathe),
 ];
 /// Port list entry: grblHAL board over the network (address in SETTING / next to it).
 pub const TCP_PORT: &str = "NETWORK (TCP)";
@@ -220,6 +221,8 @@ pub enum Cmd {
         m6_native: bool,
         /// Plasma (#40): the spindle output is a torch, never left on while stopped.
         torch: bool,
+        /// Lathe (#16): Haas threading.
+        turning: bool,
     },
     /// RAPIDS 5 %: G0 moves sent as G1 at this feed (mm/min); None = normal rapids.
     SlowRapid(Option<f64>),
@@ -942,8 +945,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     bd: c,
                     m6_native: m,
                     torch: t,
+                    turning,
                 }) => {
                     torch = t;
+                    caps.turning = turning;
                     sb = a;
                     opt = b;
                     bd = c;
@@ -1929,17 +1934,28 @@ mod tests {
 
     /// Same handwheel test on the other boards: the deferred jog cancel changes nothing for them.
     #[test]
-    fn manivelle_ne_fige_pas_autres_cartes() {
-        use crate::sim::SimKind;
-        for t in [
-            Target::Sim,
-            Target::SimHal,
-            Target::SimKind(SimKind::Esp32),
-            Target::SimKind(SimKind::Fluid),
-            Target::SimKind(SimKind::HalAxes(5)),
-        ] {
-            manivelle_stress(t);
-        }
+    fn manivelle_ne_fige_pas_grbl() {
+        manivelle_stress(Target::Sim);
+    }
+
+    #[test]
+    fn manivelle_ne_fige_pas_grblhal() {
+        manivelle_stress(Target::SimHal);
+    }
+
+    #[test]
+    fn manivelle_ne_fige_pas_esp32() {
+        manivelle_stress(Target::SimKind(crate::sim::SimKind::Esp32));
+    }
+
+    #[test]
+    fn manivelle_ne_fige_pas_fluidnc() {
+        manivelle_stress(Target::SimKind(crate::sim::SimKind::Fluid));
+    }
+
+    #[test]
+    fn manivelle_ne_fige_pas_hal_5_axes() {
+        manivelle_stress(Target::SimKind(crate::sim::SimKind::HalAxes(5)));
     }
 
     fn manivelle_stress(target: Target) {
@@ -2172,6 +2188,7 @@ mod tests {
                 bd: false,
                 m6_native: false,
                 torch,
+                turning: false,
             })
             .unwrap();
             for l in ["$X", "M3S1000", "G1X50F100"] {

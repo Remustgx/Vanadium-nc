@@ -8,6 +8,14 @@ impl App {
         if !self.connected() {
             return;
         }
+        if self.settings.lathe() {
+            // warm-up, tool change, probing: all go up in Z to be clear of the part
+            self.show_refusal(t!(
+                "« {name} » n'existe pas encore pour le tour (il monte en Z pour se dégager)",
+                "“{name}” is not made for the lathe yet (it goes up in Z to be clear)"
+            ));
+            return;
+        }
         if self.routine.is_some() {
             self.log(tr("[Une routine est déjà en cours]"));
             return;

@@ -33,6 +33,8 @@ pub struct Capabilities {
     pub build: String,
     /// grblHAL in lathe mode (`LATHE` in NEWOPT).
     pub lathe: bool,
+    /// The operator says it is a lathe (#16), whatever the board says: Haas threading.
+    pub turning: bool,
     pub axes: u8,
     /// Axis letters (`[AXS:5:XYZXY]`): a repeated letter = 2nd motor of the same axis.
     pub axis_letters: String,
@@ -85,6 +87,7 @@ impl Default for Capabilities {
             version: String::new(),
             build: String::new(),
             lathe: false,
+            turning: false,
             axes: 3,
             axis_letters: "XYZ".into(),
             rx_buffer: 128,

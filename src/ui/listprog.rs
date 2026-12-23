@@ -50,6 +50,7 @@ impl ListProg {
                 pan: Vec2::ZERO,
                 part: true,
                 flat: false,
+                side: false,
             },
             msg: String::new(),
         }
@@ -545,7 +546,7 @@ impl App {
                 if let Ok(bytes) = std::fs::read(path) {
                     let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
                     let raw: Vec<String> = text.lines().map(|l| l.trim_end().to_string()).collect();
-                    let clean: Vec<String> = raw.iter().map(|l| gcode::clean_line(l)).collect();
+                    let clean = self.clean(&raw);
                     let an = gcode::analyze_tools(
                         &clean,
                         self.settings.rapid,

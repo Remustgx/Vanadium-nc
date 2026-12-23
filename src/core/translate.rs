@@ -12,6 +12,7 @@
 use super::caps::{Capabilities, Firmware};
 use super::comp::{self, Prepared, ToolRadii};
 use super::cycles::{self, Modal};
+use super::lathe;
 use super::usermacro::{self, UserMacros};
 use crate::gcode::{self, Level};
 use std::sync::Arc;
@@ -766,6 +767,9 @@ impl Translator {
         if let Some(r) = self.compensated(source, &cl, &w) {
             return r;
         }
+        if let Some(r) = self.lathe(source, &w) {
+            return r;
+        }
         let g47 = has(&w, 'G', 470);
         let in_cycle = !g47 && (self.m.cycle_active() || drill(&w));
         let emulate = !self.caps.drill_cycles;
@@ -843,6 +847,64 @@ impl Translator {
         }
     }
 
+    /// Lathe (#16): Haas G32 / G76 developed into G33 passes, and what would be read wrong.
+    fn lathe(&mut self, source: usize, w: &[(char, f64)]) -> Option<Result<Expansion, Problem>> {
+        let name = match (has(w, 'G', 320), lathe::threading(w)) {
+            (true, _) => "G32",
+            (_, true) => "G76",
+            _ => "G50",
+        };
+        let err = |reason: String| {
+            Some(Err(Problem {
+                line: source,
+                code: name.into(),
+                reason: format!("{name} : {reason}"),
+            }))
+        };
+        if !self.caps.turning {
+            return if lathe::threading(w) {
+                err(t!(
+                    "filetage de tour, choisir TOUR dans MACHINE › SETTING",
+                    "lathe threading, choose LATHE in MACHINE › SETTING"
+                ))
+            } else {
+                None
+            };
+        }
+        // Haas: maximum speed; the board would take it as the speed of the spindle
+        if has(w, 'G', 500) && w.iter().any(|(c, _)| *c == 'S') {
+            return err(t!(
+                "vitesse maximale pas prise en charge, enlever cette ligne",
+                "maximum speed not supported, remove this line"
+            ));
+        }
+        if lathe::threading(w) && !self.caps.spindle_sync {
+            return err(t!(
+                "nécessite synchro broche (grblHAL + encodeur)",
+                "requires spindle sync (grblHAL + encoder)"
+            ));
+        }
+        match self.m.threading(w)? {
+            Err(e) => err(e),
+            Ok(t) => Some(Ok(Expansion {
+                source,
+                description: if t.passes == 0 {
+                    t!("{name} filetage", "{name} threading")
+                } else {
+                    t!(
+                        "{name} filetage, {} passes",
+                        "{name} threading, {} passes",
+                        t.passes
+                    )
+                },
+                mode: Mode::Emulated,
+                lines: t.lines,
+                stops: vec![],
+                serial_next: None,
+            })),
+        }
+    }
+
     /// M101: the lines of custom macro 101 (#19), each one translated like a program
     /// line (drilling cycles emulated, modal state followed). Alone on its line (N allowed).
     fn user_macro(
@@ -876,6 +938,13 @@ impl Translator {
             return Err(err(format!("{code} {e}")));
         }
         let mut lines = Vec::new();
+        // its X would be read in radius
+        if self.caps.turning && usermacro::moves_axes(&m.body) {
+            return Err(err(t!(
+                "{code} : une macro qui bouge un axe n'est pas acceptée en mode tour",
+                "{code}: a macro that moves an axis is not accepted in lathe mode"
+            )));
+        }
         for (k, l) in usermacro::lines(&m.body).iter().enumerate() {
             match self.translate(source, l) {
                 Ok(e) => lines.extend(e.lines),

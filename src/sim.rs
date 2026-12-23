@@ -28,6 +28,11 @@ enum Blk {
         to: [f64; 6],
         rate: f64,
     },
+    /// G33: feed hold and overrides ignored until its end, like grblHAL.
+    Thread {
+        to: [f64; 6],
+        rate: f64,
+    },
     Dwell(f64),
     Home(f64),
     Pause,
@@ -44,6 +49,8 @@ pub enum SimKind {
     Fluid,
     /// grblHAL with rotary axes: 4 (XYZA), 5 (XYZAC, trunnion table) or 6 (XYZABC).
     HalAxes(u8),
+    /// grblHAL lathe with a spindle encoder: G33, real spindle speed.
+    HalLathe,
 }
 
 pub struct Sim {
@@ -99,6 +106,8 @@ pub struct Sim {
     /// Output switched off by 0x9E; tests: a torch that ignores it.
     spin_off: bool,
     torch_stuck: bool,
+    /// Tests: lathe whose spindle encoder gives no index.
+    pub no_index: bool,
 }
 
 /// Small FluidNC config of the simulator (same kinematics as the `$$` of the fake GRBL).
@@ -213,6 +222,7 @@ impl Sim {
             build: String::new(),
             spin_off: false,
             torch_stuck: false,
+            no_index: false,
         };
         s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
@@ -246,6 +256,9 @@ impl Sim {
             }
             .into();
         }
+        if k == SimKind::HalLathe {
+            s.hal = true;
+        }
         if k == SimKind::Fluid {
             s.yaml = crate::core::yaml::parse(FLUID_YAML).unwrap_or_default();
         }
@@ -253,6 +266,10 @@ impl Sim {
         s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
         s
+    }
+
+    fn lathe(&self) -> bool {
+        self.kind == Some(SimKind::HalLathe)
     }
 
     /// Fake GRBL whose spindle output ignores 0x9E (tests).
@@ -424,7 +441,7 @@ impl Sim {
             "Alarm"
         } else if self.check {
             "Check"
-        } else if self.hold {
+        } else if self.hold && !matches!(self.q.front(), Some(Blk::Thread { .. })) {
             "Hold:0"
         } else {
             match self.q.front() {
@@ -439,7 +456,7 @@ impl Sim {
                 let o = if *rapid { self.ov[1] } else { self.ov[0] };
                 rate * o as f64 / 100.0
             }
-            Some(Blk::Probe { rate, .. }) => *rate,
+            Some(Blk::Probe { rate, .. } | Blk::Thread { rate, .. }) => *rate,
             _ => 0.0,
         };
         let spin = if self.spin == 5 || self.spin_off {
@@ -454,6 +471,9 @@ impl Sim {
             if self.rep_inch { feed / 25.4 } else { feed },
             spin
         );
+        if self.lathe() {
+            s += &format!(",{:.0}", spin * 0.99); // measured by the encoder
+        }
         if self.kind == Some(SimKind::Fluid) {
             s = s.replace("|FS:", "|Bf:15,128|FS:"); // FluidNC reports its buffers
         }
@@ -759,7 +779,11 @@ impl Sim {
                 let n = 3 + self.rot_axes.len();
                 self.say(&format!("[OPT:VNMSL,35,1024,{n},0]"));
                 self.say(&format!("[AXS:{n}:XYZ{}]", self.rot_axes));
-                self.say("[NEWOPT:ENUMS,RT+,HOME,TC]");
+                self.say(if self.lathe() {
+                    "[NEWOPT:ENUMS,RT+,HOME,LATHE,SS]"
+                } else {
+                    "[NEWOPT:ENUMS,RT+,HOME,TC]"
+                });
                 self.say("[FIRMWARE:grblHAL]");
                 Ok(true)
             }
@@ -784,7 +808,7 @@ impl Sim {
                         self.say("[CLUSTER:16]");
                         self.say("[MSG:INFO: Machine: Sim FluidNC]");
                     }
-                    None | Some(SimKind::HalAxes(_)) => {
+                    None | Some(SimKind::HalAxes(_) | SimKind::HalLathe) => {
                         self.say(&format!("[VER:1.1h.SIMULATION:{}]", self.build));
                         self.say("[OPT:V,15,128]");
                     }
@@ -901,6 +925,8 @@ impl Sim {
                         591..=593 if self.hal => self.active = (g - 585) as usize,
                         530 => g53 = true,
                         40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 => non = Some(g),
+                        330 if self.lathe() => motion = Some(g),
+                        80 | 950 if self.lathe() => {}
                         930 | 940 | 400 | 610 | 901 | 911 => {}
                         _ => return Err(20),
                     }
@@ -1059,6 +1085,16 @@ impl Sim {
                         self.push_move(p, f, false, false);
                     }
                 }
+                330 => {
+                    if self.spin == 5 || self.s <= 0.0 {
+                        return Err(14); // spindle not running
+                    }
+                    self.q.push_back(Blk::Thread {
+                        to,
+                        rate: ijk[2].unwrap_or(0.0) * u * self.s,
+                    });
+                    self.plan = to;
+                }
                 382..=385 => {
                     if self.feed <= 0.0 {
                         return Err(22);
@@ -1125,6 +1161,17 @@ impl Sim {
                     }
                     let o = (if rapid { self.ov[1] } else { self.ov[0] }) as f64 / 100.0;
                     if self.advance(to, rate * o, &mut dt) {
+                        self.q.pop_front();
+                    }
+                }
+                Blk::Thread { to, rate } => {
+                    if self.no_index {
+                        // the index pulse never comes (grblHAL waits 5 s)
+                        self.alarm = true;
+                        self.say("ALARM:14");
+                        return;
+                    }
+                    if self.advance(to, rate, &mut dt) {
                         self.q.pop_front();
                     }
                 }
@@ -1237,6 +1284,17 @@ mod tests {
         s.send(b"?").unwrap();
         let o = run(&mut s, 30);
         assert!(o.contains("<Idle|MPos:"), "{o}");
+    }
+
+    /// Lathe: an encoder that gives no index stops the thread (grblHAL alarm 14).
+    #[test]
+    fn filetage_sans_index() {
+        for no_index in [false, true] {
+            let mut s = Sim::new_kind(SimKind::HalLathe);
+            s.no_index = no_index;
+            s.send(b"$X\nG21G18G90G0X0Z0\nM3S3000\nG33Z-2K1\n").unwrap();
+            assert_eq!(run(&mut s, 2500).contains("ALARM:14"), no_index);
+        }
     }
 
     /// Simulator $I → Capabilities: GRBL 1.1 and fake grblHAL.
