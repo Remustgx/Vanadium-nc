@@ -276,6 +276,11 @@ impl Capabilities {
                     "grbl-Mega".into()
                 };
             }
+            // answered by VANADIUM itself (see `mach3`)
+            if self.version.ends_with("MACH3") {
+                self.variant = "Mach3 USB (RNR)".into();
+                self.line_max = None;
+            }
             let known = self.version.is_empty()
                 || self.version.starts_with("1.1")
                 || self.version.starts_with("0.9");

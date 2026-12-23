@@ -79,6 +79,7 @@ VANADIUM NC parle à beaucoup de cartes (GRBL 1.1, grblHAL, grbl-Mega-5X, Grbl_E
 | Arduino Uno / Nano · GRBL 1.1 | — | 🧪 à tester par vous, j'attends votre retour |
 | grblHAL (Teensy, STM32, ESP32…), 3 à 6 axes | — | 🧪 à tester par vous, j'attends votre retour |
 | Grbl_ESP32 · FluidNC | — | 🧪 à tester par vous, j'attends votre retour |
+| Carte Mach3 USB (RNR, `a720:f803`), **bêta** | — | 🧪 simulateur seulement pour l'instant, j'attends votre retour |
 
 Chaque rapport « ça fonctionne » ajoute une ligne à ce tableau.
 
@@ -88,7 +89,7 @@ Chaque rapport « ça fonctionne » ajoute une ligne à ce tableau.
 - Bouton ZERO RET qui clignote à côté du logo tant que le homing est requis, page JOG avec positions OPERATOR / WORK / MACHINE, manivelle et GO TO aux coins.
 - **HELP** intégré (barre du haut) : la fiche du code G / M sous le curseur dans EDIT et MEMORY, l'aide de chaque écran, les alarmes et erreurs (« ? AIDE » dans l'historique), recherche, exemples dessinés avec COPIER EN MDI. En français et en anglais.
 - VPS : cycles de palpage et gabarits de parcours (poches, contours, surfaçage, perçage) avec schéma et aperçu 3D.
-- **Nouveau, expérimental (pas essayé sur une vraie machine)** : table plasma, tour avec filetage, changeur d'outils RapidChange sur FluidNC.
+- **Nouveau, expérimental (pas essayé sur une vraie machine)** : table plasma, tour avec filetage, changeur d'outils RapidChange sur FluidNC, cartes Mach3 USB (RNR) sans Mach3 (protocole documenté par [GRBL2MACH](https://github.com/manuprendlair/GRBL2MACH)).
 - Table d'outils, macros M6, palpage et réchauffement machine, calibration pas/mm et équerrage, raccourcis modifiables.
 - Fenêtre REPORT : bugs et demandes de fonction envoyés directement sur GitHub avec captures.
 

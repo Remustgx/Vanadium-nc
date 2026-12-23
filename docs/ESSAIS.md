@@ -278,6 +278,23 @@ Expérimental, essayé seulement avec le simulateur. Il faut FluidNC et sa macro
 - [ ] Éteindre et rallumer la carte avec un outil en broche, puis changer : l'outil est bien rangé dans sa pochette. *Power cycle with a tool in the spindle: it is put back in its pocket.*
 - [ ] Capteur qui ne voit pas l'outil : programme arrêté, pas de reprise automatique. *Sensor failure: program stopped, never resumed by itself.*
 
+## 29. Carte Mach3 USB (RNR) / *Mach3 USB board*
+
+Bêta, essayé seulement avec le simulateur. Fiche d'aide : « Carte Mach3 USB (RNR) ». **Ordre : moteurs coupés, puis sans outil, la main sur l'arrêt d'urgence câblé.** *Beta, simulator only so far. Motors off first, then no tool, hand on the wired emergency stop.*
+
+- [ ] Carte branchée, Mach3 fermé : le port MACH3 USB (RNR) apparaît (noter Windows, Mac ou Linux). *The port shows up (tell which system).*
+- [ ] Linux : AUTORISER, puis la connexion marche sans redémarrer. *Linux: ALLOW, then it connects.*
+- [ ] IMPORT MACH3 : les valeurs sont celles de Mach3 (pas/mm, vitesses, accélérations, entrées). *Imported values match Mach3.*
+- [ ] Avant ÉCRIRE, un jog est refusé. *Before WRITE, a jog is refused.*
+- [ ] Moteurs coupés : chaque capteur, le palpeur et l'arrêt d'urgence s'affichent dans ENTRÉES. *Each input shows up.*
+- [ ] Jog de 1 mm, puis 100 mm par axe : bon sens, bonne distance (à mesurer). *Right direction and distance.*
+- [ ] ZERO RET deux fois : même position au comparateur. *Homing twice: same position.*
+- [ ] Capteur de limite touché à la main pendant un jog lent : noter ce qui se passe. *Limit switch pressed during a slow jog: tell what happens.*
+- [ ] Arrêt d'urgence pendant un mouvement : arrêt immédiat, ALARM 90, homing redemandé. *Emergency stop: stops at once, ALARM 90.*
+- [ ] Câble USB débranché pendant un mouvement lent : la machine s'arrête, la broche aussi ? *USB unplugged: does it stop, spindle too?*
+- [ ] Programme à vide de 10 minutes, retour à X0 Y0 : même position qu'au départ. *10 minutes in the air, back to zero: same position.*
+- [ ] Broche : vitesse à 100 % et 50 %, arrosage, brouillard sur les bonnes sorties. *Spindle, flood and mist outputs.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

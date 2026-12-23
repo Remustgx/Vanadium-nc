@@ -49,6 +49,10 @@ Au homing, l'interrupteur n'a pas été trouvé dans la course de recherche. Vé
 
 Axe double (deux moteurs) : un des deux interrupteurs n'a pas répondu.
 
+## ALARM:90 et ALARM:91 — Carte Mach3 USB
+
+90 : l'entrée d'arrêt d'urgence de la carte est active. 91 : la carte s'est arrêtée seule, a été débranchée ou a perdu des pas ; la position est **perdue**, refaire $H. Voir [Carte Mach3 USB](type-mach3.md).
+
 ## Erreurs fréquentes
 
 | Erreur | Cause | Quoi faire |

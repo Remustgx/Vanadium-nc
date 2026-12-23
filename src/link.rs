@@ -35,6 +35,9 @@ pub const SIM_FAMILY: [(&str, crate::sim::SimKind); 7] = [
     ("SIMULATION grblHAL 6 axes", crate::sim::SimKind::HalAxes(6)),
     ("SIMULATION grblHAL lathe", crate::sim::SimKind::HalLathe),
 ];
+/// Mach3 USB board (RNR), driven by VANADIUM itself (see `mach3`), and its simulator.
+pub const MACH3_PORT: &str = "MACH3 USB (RNR)";
+pub const MACH3_SIM: &str = "SIMULATION Mach3 USB";
 /// Port list entry: grblHAL board over the network (address in SETTING / next to it).
 pub const TCP_PORT: &str = "NETWORK (TCP)";
 /// In a FileEnd message: the program was stopped with a FEED HOLD, lines are still in
@@ -122,6 +125,9 @@ pub fn board_ports() -> Vec<(String, String)> {
         })
         .collect();
     v.sort();
+    if crate::mach3::present() {
+        v.push((MACH3_PORT.into(), MACH3_PORT.into()));
+    }
     v
 }
 
@@ -174,6 +180,8 @@ pub enum Target {
     SimKind(crate::sim::SimKind),
     /// grblHAL Ethernet / WiFi: "192.168.5.1:23".
     Tcp(String),
+    /// Mach3 USB board; true: the simulated one.
+    Mach3(bool),
 }
 
 pub enum Cmd {
@@ -693,7 +701,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         }
     }
     // network: no board restart when opening, no need to wait long
-    let boot_wait = if matches!(target, Target::Tcp(_)) {
+    let boot_wait = if matches!(target, Target::Tcp(_) | Target::Mach3(_)) {
         Duration::from_millis(500)
     } else {
         BOOT_WAIT
@@ -740,6 +748,19 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                 )
             })
             .map_err(|e| format!("Impossible d'ouvrir {n} : {e}")),
+        #[cfg(target_arch = "wasm32")]
+        Target::Mach3(_) => Err("Mach3 USB".into()),
+        #[cfg(not(target_arch = "wasm32"))]
+        Target::Mach3(sim) => {
+            let file = crate::config::dir().join("mach3.txt");
+            if sim {
+                // the tests must not depend on the settings of the user
+                let file = (!cfg!(test)).then_some(file);
+                crate::mach3::open_sim(file).map(|t| (t, MACH3_SIM.to_string()))
+            } else {
+                crate::mach3::open(file).map(|t| (t, MACH3_PORT.to_string()))
+            }
+        }
         Target::Tcp(a) => TcpT::open(&a)
             .map(|t| (Box::new(t) as Box<dyn Transport>, format!("tcp://{a}")))
             .map_err(|e| format!("Impossible de joindre {a} : {e}")),

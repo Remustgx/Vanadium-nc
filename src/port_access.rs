@@ -5,7 +5,9 @@
 /// udev rule; before 73-seat-late.rules, which turns the uaccess tag into an ACL.
 pub const RULE_FILE: &str = "/etc/udev/rules.d/70-vanadium-nc-serial.rules";
 pub const RULE: &str = "# VANADIUM NC : ports série USB pour l'utilisateur devant l'écran\n\
-SUBSYSTEM==\"tty\", KERNEL==\"ttyUSB[0-9]*|ttyACM[0-9]*\", TAG+=\"uaccess\"\n";
+SUBSYSTEM==\"tty\", KERNEL==\"ttyUSB[0-9]*|ttyACM[0-9]*\", TAG+=\"uaccess\"\n\
+# carte Mach3 USB (RNR)\n\
+SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"a720\", ATTRS{idProduct}==\"f803\", TAG+=\"uaccess\"\n";
 
 /// Port named in a link error when Linux refused it (link.rs: "Impossible d'ouvrir {n} : {e}").
 pub fn denied_port(err: &str) -> Option<String> {
@@ -20,7 +22,7 @@ pub fn denied_port(err: &str) -> Option<String> {
 
 /// Root script run by pkexec: $1 user, $2 rule, $3 rule file, $4 port.
 const SCRIPT: &str = "usermod -aG dialout \"$1\" && printf '%s' \"$2\" > \"$3\" \
-&& udevadm control --reload-rules && udevadm trigger --subsystem-match=tty --action=change \
+&& udevadm control --reload-rules && udevadm trigger --subsystem-match=tty --subsystem-match=hidraw --action=change \
 && udevadm settle; setfacl -m u:\"$1\":rw \"$4\" 2>/dev/null; exit 0";
 
 fn args<'a>(user: &'a str, port: &'a str) -> Vec<&'a str> {
