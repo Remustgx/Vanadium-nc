@@ -3161,6 +3161,22 @@ impl App {
     /// CYCLE START in MDI: the small program is sent like a file
     /// (SINGLE BLOCK, M6 and end of motion handled), without touching MEMORY.
     /// System commands ($) are sent directly.
+    /// `$H` from a button or the MDI: `homed` once the machine is idle again.
+    fn note_homing(&mut self, l: &str) {
+        if !l.eq_ignore_ascii_case("$H") {
+            return;
+        }
+        self.homing_sent = true;
+        if let Some(p) = self.op_pause.as_mut() {
+            p.unreliable.get_or_insert_with(|| {
+                t!(
+                    "homing refait pendant la pause",
+                    "homing done again during the pause"
+                )
+            });
+        }
+    }
+
     fn run_mdi(&mut self) {
         let raw: Vec<String> = self
             .mdi
@@ -3176,6 +3192,7 @@ impl App {
         if sys == raw.len() {
             self.mdi_hist_push(text);
             for l in raw {
+                self.note_homing(&l);
                 self.send(Cmd::Line(l));
             }
             return;
@@ -3980,6 +3997,8 @@ impl App {
             }
             Event::Alarm(n) => {
                 self.alarm = Some(n);
+                // homing failed. Not done on the Alarm state: $H is often sent from it
+                self.homing_sent = false;
                 self.alarm_kept = protocol::alarm_keeps_position(n);
                 if !self.alarm_kept {
                     self.homed = false;
@@ -4001,6 +4020,10 @@ impl App {
                 }
                 self.log(format!("error:{code} : {t}"));
                 self.hist("ERREUR", code, t);
+                // maybe the $H itself (error:5, homing disabled): the board doesn't say which line
+                if line.is_none() {
+                    self.homing_sent = false;
+                }
                 // a refused line of a routine (macro M6, PROBE START...): the next lines are
                 // already in the board and would run without it: stop them, like a program
                 if line.is_none() && self.routine.take().is_some() {
@@ -4017,6 +4040,7 @@ impl App {
             Event::Reset if self.hold_reset => {
                 self.held_stop = false;
                 self.hold_reset = false;
+                self.homing_sent = false;
                 self.need_tlo = self.settings.current_tool != 0;
                 self.hold_after_reset();
             }
@@ -4025,6 +4049,7 @@ impl App {
                 if !std::mem::take(&mut self.reset_sent) {
                     self.alarm_kept = false;
                 }
+                self.homing_sent = false;
                 self.held_stop = false;
                 self.dry_run = None;
                 self.pending_dry = None;
@@ -5198,16 +5223,8 @@ impl App {
             if jog && !self.jog_gate() {
                 continue;
             }
-            if matches!(&c, Cmd::Line(l) if l == "$H") {
-                self.homing_sent = true;
-                if let Some(p) = self.op_pause.as_mut() {
-                    p.unreliable.get_or_insert_with(|| {
-                        t!(
-                            "homing refait pendant la pause",
-                            "homing done again during the pause"
-                        )
-                    });
-                }
+            if let Cmd::Line(l) = &c {
+                self.note_homing(l);
             }
             self.guess_from(&c);
             self.send(c);
@@ -14149,6 +14166,71 @@ mod tests {
         app.on_event(Event::Reset);
         app.on_event(status_of("Alarm"));
         assert!(!app.homed, "board restarted by itself");
+    }
+
+    /// #78: `$H` counts as a homing from a button or the MDI, also from the power-up
+    /// lock; a failed, refused or interrupted one never does.
+    #[test]
+    fn homing_note_seulement_si_reussi() {
+        let ctx = egui::Context::default();
+        // `via`: button, or text typed in MDI
+        let start = |via: Option<&str>| {
+            let mut app = test_app();
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.tx = Some(tx);
+            app.grbl_ready = true;
+            app.on_event(status_of("Alarm"));
+            match via {
+                Some(text) => {
+                    app.mdi = text.into();
+                    app.run_mdi();
+                }
+                None => app.apply(
+                    Acts {
+                        cmds: vec![Cmd::Line("$H".into())],
+                        ..Default::default()
+                    },
+                    &ctx,
+                ),
+            }
+            assert!(rx
+                .try_iter()
+                .any(|c| matches!(c, Cmd::Line(l) if l.eq_ignore_ascii_case("$H"))));
+            // the board may still report the lock before it starts moving
+            app.on_event(status_of("Alarm"));
+            app
+        };
+        for via in [None, Some("$H"), Some("$h")] {
+            let mut app = start(via);
+            app.on_event(status_of("Home"));
+            assert!(!app.homed, "{via:?}: still moving");
+            app.on_event(status_of("Idle"));
+            assert!(app.homed, "{via:?}: homed");
+
+            let refused = Event::GrblError {
+                code: 5,
+                line: None,
+                cmd: String::new(),
+            };
+            for (what, e) in [
+                ("ALARM:9", Event::Alarm(9)),
+                ("reset", Event::Reset),
+                ("error:5", refused),
+            ] {
+                let mut app = start(via);
+                app.on_event(e);
+                app.on_event(status_of("Alarm"));
+                app.on_event(status_of("Idle")); // UNLOCK
+                assert!(!app.homed, "{via:?}, {what}: not homed");
+            }
+        }
+        // $X alone is not a homing
+        let mut app = test_app();
+        app.on_event(status_of("Alarm"));
+        app.mdi = "$X".into();
+        app.run_mdi();
+        app.on_event(status_of("Idle"));
+        assert!(!app.homed);
     }
 
     /// #56: no POWER UP window; a lamp next to the logo while homing is needed.
