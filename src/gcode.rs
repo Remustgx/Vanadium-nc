@@ -211,9 +211,46 @@ pub struct Analysis {
     /// A, B, C after each line that moves them (line, values in degrees; None =
     /// not set yet). Empty: the program has no rotary axis.
     pub rot_at: Vec<(usize, [Option<f64>; 3])>,
+    /// Range of the moves in each work offset (travel check).
+    pub boxes: Vec<WcsBox>,
+    /// Axes given since the last change of work offset: the others keep their machine
+    /// position, unknown in the new offset.
+    given: [bool; 3],
+}
+
+/// Moves made in one work offset (mm). `min > max`: axis not moved in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WcsBox {
+    /// G code × 10 (540 = G54, 591 = G59.1), None: the one active at the start.
+    pub wcs: Option<i32>,
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+}
+
+impl WcsBox {
+    fn new(wcs: Option<i32>) -> Self {
+        Self {
+            wcs,
+            min: [f64::MAX; 3],
+            max: [f64::MIN; 3],
+        }
+    }
 }
 
 impl Analysis {
+    /// G54 to G59.3 met: the next moves go in its box (always the last one).
+    fn set_wcs(&mut self, g: i32) {
+        if self.boxes.last().is_some_and(|b| b.wcs == Some(g)) {
+            return;
+        }
+        let b = match self.boxes.iter().position(|b| b.wcs == Some(g)) {
+            Some(i) => self.boxes.remove(i),
+            None => WcsBox::new(Some(g)),
+        };
+        self.boxes.push(b);
+        self.given = [false; 3];
+    }
+
     /// A, B, C in effect at line `n` (after it), degrees.
     pub fn rot_of(&self, n: usize) -> [Option<f64>; 3] {
         match self.rot_at.partition_point(|(l, _)| *l <= n) {
@@ -228,6 +265,15 @@ impl Analysis {
         for k in 0..3 {
             self.min[k] = self.min[k].min(a[k]).min(b[k]);
             self.max[k] = self.max[k].max(a[k]).max(b[k]);
+        }
+        if let Some(x) = self.boxes.last_mut() {
+            for k in (0..3).filter(|k| self.given[*k]) {
+                // the start point is the end of the move before, already counted, except
+                // the first one of the program
+                let a = if x.wcs.is_none() { a[k] } else { b[k] };
+                x.min[k] = x.min[k].min(a).min(b[k]);
+                x.max[k] = x.max[k].max(a).max(b[k]);
+            }
         }
         self.has_motion = true;
         self.segs.push(Seg {
@@ -449,6 +495,14 @@ pub fn analyze_serial(lines: &[String], rapid: f64, serial: u32) -> Analysis {
     analyze_comp(lines, rapid, serial, None)
 }
 
+/// Work offset called by a line (×10).
+fn wcs_of(w: &[(char, f64)]) -> Option<i32> {
+    w.iter()
+        .filter(|(c, _)| *c == 'G')
+        .map(|(_, v)| (v * 10.0).round() as i32)
+        .find(|g| matches!(g, 540 | 550 | 560 | 570 | 580 | 590..=593))
+}
+
 fn analyze_comp(
     lines: &[String],
     rapid: f64,
@@ -458,6 +512,8 @@ fn analyze_comp(
     let mut an = Analysis {
         min: [f64::MAX; 3],
         max: [f64::MIN; 3],
+        boxes: vec![WcsBox::new(None)],
+        given: [true; 3],
         ..Default::default()
     };
     let rapid = rapid.max(1.0);
@@ -518,6 +574,12 @@ fn analyze_comp(
                 vec![l.to_string()]
             });
         }
+        // a cycle or a compensated line is replaced by its moves: its G55 is read here
+        if let [l] = srcs.as_slice() {
+            if let Some(g) = wcs_of(&words(l)) {
+                an.set_wcs(g);
+            }
+        }
         for l in &subs {
             let l = l.as_str();
             if !l.is_empty() && !l.starts_with('$') {
@@ -540,6 +602,7 @@ fn analyze_comp(
                                 40 | 100 | 280 | 281 | 300 | 301 | 920 | 921 | 431 | 490 => {
                                     nonmodal = Some(g)
                                 }
+                                540 | 550 | 560 | 570 | 580 | 590..=593 => an.set_wcs(g),
                                 _ => {}
                             }
                         }
@@ -590,6 +653,7 @@ fn analyze_comp(
                     } else {
                         let mut tgt = pos;
                         for k in 0..3 {
+                            an.given[k] |= axis[k].is_some();
                             if let Some(v) = axis[k] {
                                 tgt[k] = if abs { v * u } else { pos[k] + v * u };
                             }
