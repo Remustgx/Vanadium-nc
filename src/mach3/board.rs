@@ -88,6 +88,9 @@ pub struct Fake {
     starved: bool,
     pub estop: bool,
     pub unplugged: bool,
+    /// Firmware measured by BreakoutCNC: SetPositions is ignored, the reset of the e-stop puts
+    /// the counters at 0. False: the one of GRBL2MACH, that takes them.
+    pub own_count: bool,
 }
 
 const REPORT: Duration = Duration::from_millis(50);
@@ -125,6 +128,7 @@ impl Fake {
             starved: false,
             estop: false,
             unplugged: false,
+            own_count: false,
         }
     }
 
@@ -233,7 +237,12 @@ impl Board for Fake {
                 st.state = ST_ESTOP;
                 self.buf.clear();
             }
-            2 if !self.estop => st.state = ST_READY,
+            2 if !self.estop => {
+                st.state = ST_READY;
+                if self.own_count {
+                    st.live = [0; AXES];
+                }
+            }
             3 => self.outputs = f[5],
             4 | 5 => {
                 if f[1] == 4 && st.state == ST_READY {
@@ -256,7 +265,7 @@ impl Board for Fake {
                     st.state = ST_READY;
                 }
             }
-            9 => {
+            9 if !self.own_count => {
                 for k in 0..AXES {
                     if f[21] >> k & 1 == 1 {
                         let i = 5 + 4 * k;

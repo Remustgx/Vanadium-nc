@@ -291,6 +291,7 @@ Bêta, essayé seulement avec le simulateur. Fiche d'aide : « Carte Mach3 USB (
 - [ ] Jog de 1 mm, puis 100 mm par axe : bon sens, bonne distance (à mesurer). *Right direction and distance.*
 - [ ] Machine sans capteur : pas de homing demandé, le programme part après le zéro pièce. Capteurs ajoutés ensuite : ZERO RET est demandé. *No switches: no homing asked. Switches added: homing asked.*
 - [ ] ZERO RET deux fois : même position au comparateur. *Homing twice: same position.*
+- [ ] Après ZERO RET, la position machine affichée est le recul du capteur (ex. -0.5), pas la distance parcourue. Puis RESET, UNLOCK et un jog de 1 mm : la position continue d'où elle était. *After homing the machine position is the pull-off, not the distance travelled. RESET, UNLOCK, 1 mm jog: it goes on from there.*
 - [ ] Capteur de limite touché à la main pendant un jog lent : noter ce qui se passe. *Limit switch pressed during a slow jog: tell what happens.*
 - [ ] Arrêt d'urgence pendant un mouvement : arrêt immédiat, ALARM 90, homing redemandé. *Emergency stop: stops at once, ALARM 90.*
 - [ ] Câble USB débranché pendant un mouvement lent : la machine s'arrête, la broche aussi ? *USB unplugged: does it stop, spindle too?*

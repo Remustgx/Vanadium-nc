@@ -26,8 +26,26 @@ fn prof() -> Profile {
     p
 }
 
+thread_local! {
+    /// Board of `new`: see `Fake::own_count`.
+    static OWN_COUNT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The test on both firmwares, together.
+fn both(test: fn()) {
+    std::thread::scope(|s| {
+        for own in [false, true] {
+            s.spawn(move || {
+                OWN_COUNT.set(own);
+                test();
+            });
+        }
+    });
+}
+
 fn new(p: Profile) -> Ctl<Fake> {
     let mut c = Ctl::new(Fake::new(&p), p, None);
+    c.b.own_count = OWN_COUNT.get();
     c.connect().unwrap();
     text(&mut c);
     c
@@ -85,9 +103,11 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 /// Homing: alarm before, 0 minus the pull-off after, the same place every time.
 #[test]
 fn homing_repetable() {
-    for ms in [0.0, 60.0, 500.0] {
-        homing_repetable_(ms);
-    }
+    both(|| {
+        for ms in [0.0, 60.0, 500.0] {
+            homing_repetable_(ms);
+        }
+    });
 }
 
 fn homing_repetable_(ms: f64) {
@@ -157,9 +177,11 @@ fn programme_complet() {
 
 #[test]
 fn palpage_touche_ou_alarme() {
-    for ms in [0.0, 60.0, 500.0] {
-        palpage_touche_ou_alarme_(ms);
-    }
+    both(|| {
+        for ms in [0.0, 60.0, 500.0] {
+            palpage_touche_ou_alarme_(ms);
+        }
+    });
 }
 
 fn palpage_touche_ou_alarme_(ms: f64) {
@@ -190,9 +212,11 @@ fn palpage_touche_ou_alarme_(ms: f64) {
 
 #[test]
 fn hold_reprise_et_reset() {
-    for ms in [0.0, 60.0, 500.0] {
-        hold_reprise_et_reset_(ms);
-    }
+    both(|| {
+        for ms in [0.0, 60.0, 500.0] {
+            hold_reprise_et_reset_(ms);
+        }
+    });
 }
 
 fn hold_reprise_et_reset_(ms: f64) {
@@ -221,9 +245,11 @@ fn hold_reprise_et_reset_(ms: f64) {
 
 #[test]
 fn jog_annule() {
-    for ms in [0.0, 60.0, 500.0] {
-        jog_annule_(ms);
-    }
+    both(|| {
+        for ms in [0.0, 60.0, 500.0] {
+            jog_annule_(ms);
+        }
+    });
 }
 
 fn jog_annule_(ms: f64) {
@@ -243,9 +269,72 @@ fn jog_annule_(ms: f64) {
     assert!((mm(&c)[0] - x + 1.0).abs() < 0.011);
 }
 
+/// Whatever the board does with its counters, the machine position stays the real one: after
+/// the homing, a reset, an emergency stop, a new homing.
+#[test]
+fn position_gardee_apres_homing_et_reset() {
+    both(|| {
+        let mut c = new(prof());
+        all(&mut c, "$H\n");
+        assert!(near(mm(&c), [-0.5; 3]), "homed: {:?}", mm(&c));
+        // steps between the machine position and the real one: set by the homing
+        let gap = |c: &Ctl<Fake>| -> [i64; AXES] {
+            std::array::from_fn(|k| c.b.real[k] - c.st.live[k] as i64)
+        };
+        let zero = gap(&c);
+        let go = |c: &mut Ctl<Fake>, x: f64| {
+            let t = all(c, &format!("G21G90G53G0X{x}Y-7Z-3\n"));
+            assert_eq!(t.trim(), "ok");
+            assert!(near(mm(c), [x, -7.0, -3.0]), "{:?}", mm(c));
+            assert_eq!(gap(c), zero, "to X{x}");
+        };
+        go(&mut c, -20.0);
+        // reset at rest: the board stays armed
+        c.byte(0x18);
+        until(&mut c, |c| c.halting.is_none());
+        go(&mut c, -30.0);
+        // emergency stop, then armed again by the spindle
+        c.b.estop = true;
+        until(&mut c, |c| c.alarm && c.halting.is_none());
+        assert!(near(mm(&c), [-30.0, -7.0, -3.0]), "{:?}", mm(&c));
+        c.b.estop = false;
+        for _ in 0..40 {
+            c.step().unwrap();
+        }
+        all(&mut c, "$X\nM3S1000\nM5\n");
+        assert!(near(mm(&c), [-30.0, -7.0, -3.0]), "{:?}", mm(&c));
+        go(&mut c, -10.0);
+        all(&mut c, "$H\n");
+        let now = gap(&c);
+        assert!(
+            (0..3).all(|k| (now[k] - zero[k]).abs() <= 2),
+            "{now:?} {zero:?}"
+        );
+    });
+}
+
+/// Counters that never settle: alarm and homing lost, instead of a position made up.
+#[test]
+fn compteurs_jamais_stables() {
+    let mut c = new(prof());
+    all(&mut c, "$H\n");
+    c.align(c.st.live);
+    // a frame the board never takes
+    c.align.as_mut().unwrap().seq = c.seq.wrapping_add(1000);
+    put(&mut c, "G21G90G53G0X-20\n");
+    let real = c.b.real;
+    let t = until(&mut c, |c| c.alarm && c.halting.is_none());
+    assert!(t.contains("ALARM:91") && !c.homed, "{t}");
+    assert_eq!(c.b.real, real);
+}
+
 /// Emergency stop input, board that disappears, unknown settings: nothing goes on.
 #[test]
 fn arret_urgence_et_carte_perdue() {
+    both(arret_urgence_et_carte_perdue_);
+}
+
+fn arret_urgence_et_carte_perdue_() {
     let mut c = new(prof());
     all(&mut c, "$X\nG21G90\nM3S1000\n");
     put(&mut c, "G1X60F3000\n");
