@@ -19,6 +19,18 @@ mod import;
 pub use import::{placed, tab_points};
 
 /// Parameters shared by all templates.
+/// Plasma cut (#40), in program units: replaces tool, spindle and depth.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plasma {
+    pub feed: f64,
+    /// S sent with M3: the maximum, the output is all or nothing.
+    pub rpm: f64,
+    pub pierce_h: f64,
+    /// Pierce delay (s).
+    pub pierce_s: f64,
+    pub cut_h: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Common {
     pub tool: u32,
@@ -54,6 +66,8 @@ pub struct Common {
     pub hole_pitch: f64,
     /// Warn when that helix is steeper than 3° (software setting, #70).
     pub helix_warn: bool,
+    /// Plasma machine (#40): `tool_dia` is the kerf. None: mill.
+    pub plasma: Option<Plasma>,
 }
 
 impl Default for Common {
@@ -77,6 +91,7 @@ impl Default for Common {
             // the former automatic pitch gave 5 turns on the default hole (#70)
             hole_pitch: 0.6,
             helix_warn: true,
+            plasma: None,
         }
     }
 }
@@ -338,6 +353,14 @@ impl Template {
         )
     }
 
+    /// Templates offered on a plasma machine (#40).
+    pub fn for_plasma(&self) -> bool {
+        matches!(
+            self,
+            Template::RectContour { .. } | Template::CircContour { .. }
+        )
+    }
+
     /// Default templates (in mm).
     pub fn defaults() -> Vec<Template> {
         vec![
@@ -514,14 +537,23 @@ impl Common {
             z_top: self.z_top.map(|z| z * k),
             lead_r: self.lead_r * k,
             hole_pitch: self.hole_pitch * k,
+            plasma: self.plasma.clone().map(|p| Plasma {
+                feed: p.feed * k,
+                pierce_h: p.pierce_h * k,
+                cut_h: p.cut_h * k,
+                ..p
+            }),
             ..self.clone()
         }
     }
 
-    /// Radius of the lead-in / lead-out arcs (#55): the one set, otherwise the tool radius.
+    /// Radius of the lead-in / lead-out arcs (#55): the one set, otherwise the tool radius
+    /// (plasma: 3 kerfs, the pierce splashes must stay away from the part).
     pub fn lead_radius(&self) -> f64 {
         if self.lead_r > 1e-9 {
             self.lead_r
+        } else if self.plasma.is_some() {
+            self.tool_dia * 3.0
         } else {
             self.tool_dia / 2.0
         }
@@ -877,6 +909,24 @@ fn contour_passes(
 ) {
     let entry = lead.map_or(s, |l| l.start());
     o.g0(Some(entry.0), Some(entry.1), None);
+    if let Some(p) = &c.plasma {
+        // one pass; torch on only at the pierce height, off before Z goes up
+        o.g0(None, None, Some(p.pierce_h));
+        o.raw(format!("S{} M3", c.rpm.round()));
+        if p.pierce_s > 0.0 {
+            o.raw(format!("G4 P{}", o.num(p.pierce_s)));
+        }
+        o.g1(None, None, Some(p.cut_h), c.feed);
+        if let Some(l) = lead {
+            l.arc_in(o, c.feed);
+        }
+        path(o);
+        if let Some(l) = lead {
+            l.arc_out(o, c.feed);
+        }
+        o.raw("M5");
+        return;
+    }
     let mut prev = 0.0;
     for &z in levels {
         plunge_to(o, c, prev, z);
@@ -1034,6 +1084,28 @@ pub fn generate_with(
     c: &Common,
     drawing: Option<&crate::drawing::Imported>,
 ) -> Result<Generated, String> {
+    // plasma: only the templates that go through `contour_passes` light the torch right
+    let shadow;
+    let c = match &c.plasma {
+        None => c,
+        Some(p) => {
+            if !t.for_plasma() {
+                return Err(tr("gabarit de fraisage : pas de parcours plasma").into());
+            }
+            pos(p.pierce_h, tr("la hauteur de perçage"))?;
+            pos(p.cut_h, tr("la hauteur de coupe"))?;
+            shadow = Common {
+                tool: 1, // tool, plunge and depth are not used: only made valid
+                plunge: p.feed,
+                depth: 1.0,
+                step_z: 1.0,
+                feed: p.feed,
+                rpm: p.rpm,
+                ..c.clone()
+            };
+            &shadow
+        }
+    };
     validate(t, c)?;
     let mut o = Out::new(c.inch);
     let mut warn: Vec<String> = Vec::new();
@@ -1514,18 +1586,30 @@ pub fn generate_with(
     } else {
         format!(" {}", c.tool_desc.trim().replace(['(', ')'], ""))
     };
-    if t.is_drill() {
+    if c.plasma.is_some() {
+        o.raw(format!("(PLASMA, saignee {} {u})", o.num(c.tool_dia)));
+    } else if t.is_drill() {
         o.raw(format!("(T{}{desc})", c.tool));
     } else {
         o.raw(format!("(T{} D{} {u}{desc})", c.tool, o.num(c.tool_dia)));
     }
-    o.raw(format!(
-        "(Profondeur {}, passe {}, Z securitaire {} {u})",
-        o.num(c.depth),
-        o.num(c.step_z),
-        o.num(c.safe_z)
-    ));
-    if t.is_drill() {
+    if c.plasma.is_none() {
+        o.raw(format!(
+            "(Profondeur {}, passe {}, Z securitaire {} {u})",
+            o.num(c.depth),
+            o.num(c.step_z),
+            o.num(c.safe_z)
+        ));
+    }
+    if let Some(p) = &c.plasma {
+        o.raw(format!(
+            "(Percage a {} {u} pendant {} s, coupe a {} {u}, avance {} {u}/min)",
+            o.num(p.pierce_h),
+            o.num(p.pierce_s),
+            o.num(p.cut_h),
+            o.feed_num(c.feed)
+        ));
+    } else if t.is_drill() {
         o.raw(format!(
             "(Broche {} tr/min, avance de percage {} {u}/min)",
             c.rpm.round(),
@@ -1556,8 +1640,10 @@ pub fn generate_with(
         if c.inch { "G20" } else { "G21" }
     ));
     o.raw(format!("G{}", 53 + c.wcs));
-    o.raw(format!("T{} M6", c.tool));
-    o.raw(format!("S{} M3", c.rpm.round()));
+    if c.plasma.is_none() {
+        o.raw(format!("T{} M6", c.tool));
+        o.raw(format!("S{} M3", c.rpm.round()));
+    }
     let safe = format!("G0 Z{}", o.num(c.safe_z));
     let mut body = body.lines.into_iter().peekable();
     if let Some(t) = &top {
@@ -2118,6 +2204,41 @@ mod tests {
 
     /// #55: RECT / CIRC CONTOUR enter and leave on quarter arcs tangent to the contour,
     /// on the scrap side, of the radius set (0 = tool radius); OFF: plunge on the contour.
+    #[test]
+    fn contours_plasma() {
+        let c = Common {
+            tool: 0,
+            tool_dia: 1.5,
+            plasma: Some(Plasma {
+                feed: 2500.0,
+                rpm: 1000.0,
+                pierce_h: 3.8,
+                pierce_s: 0.5,
+                cut_h: 1.5,
+            }),
+            ..common()
+        };
+        for t in Template::defaults() {
+            let r = generate(&t, &c);
+            assert_eq!(r.is_ok(), t.for_plasma(), "{t:?}");
+            let Ok(g) = r else { continue };
+            let l = clean(&g);
+            // torch: once, at the pierce height, off before Z goes up; no tool change
+            let on: Vec<usize> = (0..l.len()).filter(|i| l[*i].contains("M3")).collect();
+            assert_eq!(on.len(), 2, "M3 and M30: {l:?}");
+            let i = on[0];
+            assert_eq!(
+                l[i - 1..i + 3],
+                ["Z3.8", "S1000M3", "G4P0.5", "G1Z1.5F2500"],
+                "{l:?}"
+            );
+            let off = l.iter().position(|x| x == "M5").unwrap();
+            assert!(l[i + 3..off].iter().all(|x| !x.contains('Z')), "{l:?}");
+            assert_eq!(l[off + 1], "G0Z5");
+            assert!(!l.iter().any(|x| x.contains("M6")));
+        }
+    }
+
     #[test]
     fn contours_arcs_entree_sortie() {
         let rect = Template::RectContour {

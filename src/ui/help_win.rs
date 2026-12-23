@@ -35,6 +35,7 @@ impl HelpWin {
                 zoom: 1.0,
                 pan: Vec2::ZERO,
                 part: true,
+                flat: false,
             },
         }
     }

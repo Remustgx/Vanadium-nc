@@ -124,6 +124,24 @@ pub fn board_ports() -> Vec<(String, String)> {
     v
 }
 
+/// Identity of a USB board that stays the same on another port. None: no serial number
+/// (many CH340), two boards could not be told apart.
+#[cfg(target_arch = "wasm32")]
+pub fn usb_id(_port: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn usb_id(port: &str) -> Option<String> {
+    let ps = serialport::available_ports().ok()?;
+    let p = ps.into_iter().find(|p| p.port_name == port)?;
+    let serialport::SerialPortType::UsbPort(u) = p.port_type else {
+        return None;
+    };
+    let sn = u.serial_number.filter(|s| !s.trim().is_empty())?;
+    Some(format!("usb {:04x}:{:04x} {}", u.vid, u.pid, sn.trim()))
+}
+
 /// Smoothieboard USB identifier (1d50:6015), also used by Re-ARM / MKS SBase with Smoothieware:
 /// refused before anything is sent to it.
 #[cfg(target_arch = "wasm32")]
