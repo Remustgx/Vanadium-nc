@@ -1,7 +1,7 @@
-<!-- mots: vps gabarit assistant palpage probing toolpaths poche surfacage contour rainure percage gravure dxf svg import attaches -->
+<!-- mots: vps gabarit assistant palpage probing toolpaths poche surfacage contour rainure percage gravure dxf svg import attaches plan work simulation -->
 # Écran VPS
 
-Programmer sans écrire de G-code. Deux onglets : **a) PROBING** (palper la pièce) et **b) TOOLPATHS** (parcours d'usinage).
+Programmer sans écrire de G-code. Trois onglets : **a) PROBING** (palper la pièce), **b) TOOLPATHS** (un usinage à la fois) et **c) WORK PLAN** (toute la pièce, avec plusieurs outils).
 
 ## a) PROBING
 
@@ -58,17 +58,24 @@ Le coin se choisit vu du dessus : **FRONT LEFT** = devant à gauche, **BACK RIGH
 
 ![L'onglet TOOLPATHS](../img/fr-vps.png)
 
-1. Choisis un **gabarit** : FACING, RECT POCKET, CIRC POCKET, RECT CONTOUR, CIRC CONTOUR, SLOT, DRILL GRID, BOLT CIRCLE, ENGRAVE ou IMPORT DXF/SVG.
+1. Choisis un **gabarit** : FACING, RECT POCKET, CIRC POCKET, RECT CONTOUR, CIRC CONTOUR, RECT BOSS, CIRC BOSS, SLOT, CHAMFER, DRILL GRID, BOLT CIRCLE, HOLE LIST, ENGRAVE ou IMPORT DXF/SVG.
 2. Remplis les **cotes**, puis les **PARAMÈTRES COMMUNS** : outil (table [TOOL](ecran-tool.md)), vitesse, avances, profondeur, passe en Z, Z sécuritaire, repère. Toucher le nom d'un paramètre commun montre ce qu'il veut dire.
 3. **SCHÉMA** montre ce que veut dire chaque cote, **APERÇU** le vrai trajet.
 4. Regarde le **dessin** et lis les avertissements en jaune.
-5. **ADD TO PROGRAM** : le placer dans le programme d'EDIT (flèches ou clic, ENTRÉE pour accepter).
-6. **TO MDI** : remplace le programme MDI ; CYCLE START le lance.
-7. **TO LIST PROG** : nouveau fichier dans [LIST PROG](ecran-listprog.md) ; un fichier existant n'est pas écrasé.
+5. **ADD TO PLAN** : l'ajouter au [plan d'usinage](vps-plan.md), pour une pièce à plusieurs opérations.
+6. **ADD TO PROGRAM** : le placer dans le programme d'EDIT (flèches ou clic, ENTRÉE pour accepter).
+7. **TO MDI** : remplace le programme MDI ; CYCLE START le lance.
+8. **TO LIST PROG** : nouveau fichier dans [LIST PROG](ecran-listprog.md) ; un fichier existant n'est pas écrasé.
 
-Aucun de ces trois boutons ne fait bouger la machine.
+Aucun de ces quatre boutons ne fait bouger la machine.
 
-Chaque gabarit, chaque cote et chaque paramètre, en images : [VPS : les 10 gabarits](vps-parcours.md).
+Chaque gabarit, chaque cote et chaque paramètre, en images : [VPS : les 14 gabarits](vps-parcours.md).
+
+## c) WORK PLAN
+
+![L'onglet WORK PLAN](../img/fr-vps-plan.png)
+
+Les opérations d'une pièce, dans l'ordre, avec leurs outils : la pièce se dessine à droite et **un seul programme** en sort. Chaque bouton est expliqué dans [WORK PLAN](vps-plan.md).
 
 ## Pièges
 

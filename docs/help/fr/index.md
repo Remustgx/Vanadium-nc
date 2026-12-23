@@ -31,7 +31,8 @@ Appuie sur **HELP** sur n'importe quel écran : l'aide s'ouvre sur cet écran. D
 - [OFFSET](ecran-offset.md) : zéros pièce G54 à G59
 - [TOOL](ecran-tool.md) : table d'outils, longueurs, usure
 - [VPS](ecran-vps.md) : palpage et parcours sans écrire de G-code
-- [VPS : les 10 gabarits](vps-parcours.md) : poche, contour, trous, gravure, dessin DXF/SVG, cote par cote
+- [WORK PLAN](vps-plan.md) : toute une pièce en un programme, avec la simulation
+- [VPS : les 14 gabarits](vps-parcours.md) : poche, contour, trous, gravure, dessin DXF/SVG, cote par cote
 - [LIST PROG](ecran-listprog.md) : programmes de la machine, copie USB
 - [MACHINE](ecran-machine.md) : réglages, historique, macros, calibration, entretien
 

@@ -170,6 +170,9 @@ impl App {
         if self.screen == Screen::Tool && self.settings.plasma() {
             return Some(("type-plasma", None));
         }
+        if self.screen == Screen::Vps && self.vps_tab == VpsTab::Plan {
+            return Some(("vps-plan", None));
+        }
         if self.screen == Screen::Vps && self.vps_tab == VpsTab::Paths {
             let k = vps_page::KINDS[self.vps_kind.min(vps_page::KINDS.len() - 1)];
             return Some(("vps-parcours", Some(help::anchor(k))));

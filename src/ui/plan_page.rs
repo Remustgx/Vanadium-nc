@@ -590,8 +590,8 @@ impl App {
             });
         ui.label(
             RichText::new(t!(
-                "M1 arrête le programme seulement quand OPT STOP est allumé.",
-                "M1 stops the program only when OPT STOP is on."
+                "M1 arrête le programme seulement quand OPTION STOP est allumé.",
+                "M1 stops the program only when OPTION STOP is on."
             ))
             .color(DIM),
         );

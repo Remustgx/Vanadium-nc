@@ -686,7 +686,34 @@ def vps_trous(d, t):
             d.text(c + 74, 163, t("1 tour", "1 turn"), 15, GREEN)
 
 
-DRAWINGS = {"cotes": (992, 342), "cotes-outil": (992, 332), "attaches": (992, 332), "palpage-cotes": (992, 376), "vps-trous": (992, 342),
+def vps_finition(d, t):
+    """Section of a pocket: roughing, floor, walls."""
+    names = [t("1. ÉBAUCHE", "1. ROUGHING"), t("2. FOND", "2. FLOOR"), t("3. PAROIS", "3. WALLS")]
+    subs = [t("laisse une peau", "leaves a skin"), t("enlève la peau du fond", "removes the skin of the floor"),
+            t("un tour, toute la hauteur", "one turn, the full height")]
+    for i in range(3):
+        x = 12 + i * 328
+        d.rect(x, 12, x + 312, 288, CARD, LINE)
+        d.text(x + 156, 38, names[i], 19, AMBER, "mm", bold=True)
+        d.rect(x + 30, 110, x + 282, 236, PART, "#8B6B40", 2, 1)
+        l, r, b = x + 76, x + 236, 206  # finished pocket
+        s = 12 if i < 2 else 0
+        f = 10 if i == 0 else 0
+        d.rect(l, 108, r, b, "#120E09", None, 0, 1)
+        if s:
+            d.rect(l, 111, l + s, b, GREEN, None, 0, 1)
+            d.rect(r - s, 111, r, b, GREEN, None, 0, 1)
+        if f:
+            d.rect(l, b - f, r, b, GREEN, None, 0, 1)
+        c = (x + 156, x + 156, r - 18)[i]
+        d.rect(c - 18, 66, c + 18, b - f, "#5C6B7A", TEXT, 2, 1)
+        if i < 2:
+            d.arrow(c + 26, 150, c + 58, 150, BLUE, 4, both=False)
+            d.arrow(c - 26, 150, c - 58, 150, BLUE, 4, both=False)
+        d.text(x + 156, 262, subs[i], 16, TEXT, "mm")
+
+
+DRAWINGS = {"cotes": (992, 342), "cotes-outil": (992, 332), "attaches": (992, 332), "palpage-cotes": (992, 376), "vps-trous": (992, 342), "vps-finition": (992, 300),
             "etapes": (996, 184), "couleurs": (900, 330), "zeros": (960, 410), "zeropiece": (992, 386),
             "longueur": (960, 370), "dryrun": (930, 340), "arrets": (996, 380), "percage": (992, 460),
             "retour": (994, 344), "arc": (930, 400), "compensation": (992, 374), "absolu": (994, 354),
@@ -705,7 +732,8 @@ SCREENS = {
     "offset": (PAGE, [(160, 130), (556, 130), (954, 130), (L, 331), (L, 373), (558, 350), (634, 350), (800, 320), (800, 571)]),
     "tool": (PAGE, [(L, 284), (350, 222), (745, 222), (980, 250), (1072, 250), (1210, 258), (L, 407), (L, 457), (662, 190)]),
     "probe": (PAGE, [(L, 207), (L, 271), (L, 358), (L, 445), (L, 494), (686, 207), (686, 320)]),
-    "vps": (PAGE, [(L, 177), (L, 397), (576, 220), (576, 350), (618, 589), (843, 589), (1072, 589)]),
+    "vps": (PAGE, [(L, 177), (L, 397), (576, 220), (576, 350), (616, 587), (782, 587), (948, 587), (1114, 587)]),
+    "vps-plan": (PAGE, [(L, 208), (462, 180), (L, 463), (640, 210), (596, 464), (596, 517), (596, 550), (596, 592)]),
     "listprog": (PAGE, [(874, 122), (1006, 112), (586, 207), (674, 239), (937, 219), (1048, 219), (1164, 239), (1104, 282), (674, 548)]),
     "setting": (PAGE, [(L, 193), (L, 269), (L, 320), (L, 399), (L, 457)]),
     "params": (PAGE, [(471, 145), (568, 145), (670, 145), (784, 145), (1000, 163), (568, 238), (L, 417)]),
@@ -730,7 +758,7 @@ def screen(src, lang, name):
     store(d.im.resize((w, round(d.im.height * w / d.im.width)), Image.LANCZOS), lang, name)
 
 
-VPS = ["facing", "rectpocket", "circpocket", "rectcontour", "circcontour", "slot", "drillgrid", "boltcircle", "engrave", "import"]
+VPS = ["facing", "rectpocket", "circpocket", "rectcontour", "circcontour", "slot", "drillgrid", "boltcircle", "engrave", "import", "rectboss", "circboss", "holelist", "chamfer"]
 PARAMS = ["feed", "plunge", "depth", "stepz", "safez", "climb"]
 
 
