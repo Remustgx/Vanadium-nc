@@ -36,6 +36,7 @@ mod atc;
 mod help_win;
 mod lathe;
 mod listprog;
+mod motors;
 #[cfg(not(target_arch = "wasm32"))]
 mod mach3_page;
 mod routine_run;
@@ -123,10 +124,11 @@ fn beta_hint() -> String {
 const UI_W: f32 = 1550.0;
 const UI_H: [f32; 2] = [740.0, 800.0];
 
-/// Zoom so the whole interface fits a window of `size` points (at zoom 1): never above 1 (#37).
+/// Zoom so the whole interface fills a window of `size` points (at zoom 1): smaller on a
+/// small screen (#37), bigger on a large one.
 fn fit_zoom(size: Vec2, axes: usize) -> f32 {
     let h = UI_H[usize::from(axes > 4)];
-    (size.x / UI_W).min(size.y / h).min(1.0)
+    (size.x / UI_W).min(size.y / h).min(3.0)
 }
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 use crate::core::axes::{Axis, LETTERS};
@@ -587,6 +589,7 @@ const MAIN_SCREENS: [(Screen, &str); 9] = [
 #[derive(Clone, Copy, PartialEq)]
 enum MachSub {
     Parameters,
+    Motors,
     Setting,
     Alarms,
     Current,
@@ -595,8 +598,9 @@ enum MachSub {
     Maintenance,
 }
 
-const MACH_SUBS: [(MachSub, &str); 7] = [
+const MACH_SUBS: [(MachSub, &str); 8] = [
     (MachSub::Parameters, "PARAMETERS"),
+    (MachSub::Motors, "MOTORS"),
     (MachSub::Setting, "SETTING"),
     (MachSub::Alarms, "ALARMS"),
     (MachSub::Current, "CURRENT COMMANDS"),
@@ -1639,6 +1643,8 @@ fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
 }
 
 enum ConfirmAct {
+    /// Save the machine settings, then close the software.
+    Close,
     Start,
     /// Start this checked MDI program: clean lines, text for the history (travel exceeded, #72)
     StartMdi(Vec<String>, String),
@@ -2039,6 +2045,8 @@ enum UiAct {
     /// Warm-up proposal: skip it (noted); CYCLE START again starts the program.
     WarmupSkip,
     WriteGrbl,
+    Close,
+    Fullscreen,
     Mach3File(PathBuf),
     Mach3Save,
     Mach3Export,
@@ -2178,6 +2186,18 @@ pub struct App {
     port_access: Option<PortAccess>,
     /// What to check after the import of a Mach3 profile.
     mach3_notes: Vec<String>,
+    /// Mach3 page asked for without choosing the board as port, and its tab.
+    mach3_open: bool,
+    mach3_tab: usize,
+    /// MOTORS page: axis shown, length of the test move.
+    motor: u32,
+    motor_dist: f64,
+    /// Full screen of the last time put back.
+    window_ready: bool,
+    /// Closing asked: waits for the board to take its settings.
+    closing: Option<Instant>,
+    close_warned: bool,
+    closed: bool,
     /// Mach3 USB board: its settings file, the values it had when last read, and those
     /// of the page.
     mach3_file: PathBuf,
@@ -2489,6 +2509,14 @@ impl App {
             upd: UpdateState::default(),
             port_access: None,
             mach3_notes: Vec::new(),
+            mach3_open: false,
+            mach3_tab: 0,
+            motor: 0,
+            motor_dist: 100.0,
+            window_ready: false,
+            closing: None,
+            close_warned: false,
+            closed: false,
             // the tests never see the machine of the user
             mach3_file: if cfg!(test) {
                 std::env::temp_dir()
@@ -5178,6 +5206,17 @@ impl App {
                     if let Some(cf) = self.confirm.take() {
                         if ok {
                             match cf.action {
+                                ConfirmAct::Close => {
+                                    let grbl = self.unsaved().1;
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    if self.unsaved().0 > 0 {
+                                        self.mach3_save();
+                                    }
+                                    if grbl > 0 {
+                                        self.write_grbl();
+                                    }
+                                    self.closing = Some(Instant::now());
+                                }
                                 ConfirmAct::Start => {
                                     let t = self.settings.current_tool;
                                     self.start_file(0, vec![], t);
@@ -5605,26 +5644,9 @@ impl App {
                 },
                 #[cfg(target_arch = "wasm32")]
                 UiAct::Mach3File(_) | UiAct::Mach3Save | UiAct::Mach3Export => {}
-                UiAct::WriteGrbl => {
-                    let changes: Vec<(u32, f64)> = self
-                        .grbl_edit
-                        .iter()
-                        .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
-                        .map(|(k, v)| (*k, *v))
-                        .collect();
-                    // homing first: GRBL refuses $20=1 without it
-                    let (first, rest): (Vec<_>, Vec<_>) =
-                        changes.iter().partition(|(k, v)| *k == 22 && *v != 0.0);
-                    for (k, v) in first.into_iter().chain(rest) {
-                        self.send(Cmd::Line(format!("${k}={}", fmt_param(v))));
-                    }
-                    self.send(Cmd::Hidden("$$".into()));
-                    self.log(t!(
-                        "[{} paramètre(s) machine écrit(s)]",
-                        "[{} machine parameter(s) written]",
-                        changes.len()
-                    ));
-                }
+                UiAct::Close => self.ask_close(),
+                UiAct::Fullscreen => self.fullscreen(ctx),
+                UiAct::WriteGrbl => self.write_grbl(),
                 UiAct::RevertGrbl => self.grbl_edit = self.grbl.clone(),
                 UiAct::ExportParams => {
                     match self.write_params(&config::dir(), "vanadium-parametres") {
@@ -5847,14 +5869,18 @@ impl App {
     pub fn frame(&mut self, ctx: &egui::Context) {
         crate::i18n::set_english(self.settings.english);
         // #37: a smaller window shrinks the whole interface instead of cutting it
-        let z = fit_zoom(
-            ctx.screen_rect().size() * ctx.zoom_factor(),
-            self.caps.axis_list().len(),
-        );
+        let size = ctx.screen_rect().size() * ctx.zoom_factor();
+        let z = if self.splash_done || self.connected() {
+            fit_zoom(size, self.caps.axis_list().len())
+        } else {
+            // the start screen has little to show: bigger
+            (size.x / 1000.0).min(size.y / 640.0).min(3.0)
+        };
         if (z - ctx.zoom_factor()).abs() > 0.002 {
             ctx.set_zoom_factor(z);
         }
         self.poll_events();
+        self.window_tick(ctx);
         self.tick_routine();
         self.atc_tick();
 
@@ -6110,6 +6136,10 @@ impl App {
             .fill(tc::PANEL)
             .inner_margin(egui::Margin::symmetric(10.0, 8.0));
         let bar = egui::TopBottomPanel::top("top").frame(frame).show_separator_line(false).show(ctx, |ui| {
+            // the font before `fonts`: both lock the context
+            let title_font = metal::strong(ui.ctx(), 26.0);
+            let title_w = ui.fonts(|f| f.layout_no_wrap(self.page_title().to_string(), title_font, TEXT).size().x);
+            let mut keys_left = f32::MAX;
             let row = ui.horizontal(|ui| {
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
                 if let Some(m) = self.settings.machine {
@@ -6118,6 +6148,8 @@ impl App {
                 self.home_lamp_button(ui, a);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    self.window_keys(ui, a);
+                    ui.add_space(8.0);
                     // display + machine mode (G20 / G21, sent as soon as it is idle)
                     if tc::choice(ui, &mut self.settings.inch, true, "INCH", vec2(74.0, 36.0)) | tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 36.0)) {
                         self.units_pending = true;
@@ -6153,14 +6185,12 @@ impl App {
                     {
                         self.report.open = !self.report.open;
                     }
+                    keys_left = ui.min_rect().left();
                     // version of the software, left of REPORT (#35), only if it stays clear
                     // of the page title drawn at the center of the bar
                     // BETA (#44): new software, not tested on every machine yet
                     let ver = format!("v{}", update::VERSION);
-                    let title_font = metal::strong(ui.ctx(), 26.0);
-                    let (title_w, ver_w) = ui.fonts(|f| {
-                        (f.layout_no_wrap(self.page_title().to_string(), title_font.clone(), TEXT).size().x, f.layout_no_wrap(format!("{ver} BETA"), FontId::proportional(14.0), DIM).size().x)
-                    });
+                    let ver_w = ui.fonts(|f| f.layout_no_wrap(format!("{ver} BETA"), FontId::proportional(14.0), DIM).size().x);
                     let title_right = ui.ctx().screen_rect().center().x + title_w / 2.0;
                     if ui.available_rect_before_wrap().right() - ver_w - 16.0 > title_right {
                         ui.label(RichText::new("BETA").size(14.0).strong().color(tc::LAMP)).on_hover_text(beta_hint());
@@ -6169,7 +6199,9 @@ impl App {
                 });
             });
             let r = row.response.rect;
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, self.page_title(), metal::strong(ui.ctx(), 26.0), TEXT);
+            // a long title moves left of the keys
+            let x = r.center().x.min(keys_left - 14.0 - title_w / 2.0);
+            ui.painter().text(pos2(x, r.center().y), Align2::CENTER_CENTER, self.page_title(), metal::strong(ui.ctx(), 26.0), TEXT);
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let can_rw = c && !self.streaming && self.routine.is_none();
@@ -6207,13 +6239,180 @@ impl App {
         bar.response.rect.bottom()
     }
 
+    /// Close and full screen, right to left. The browser has its own.
+    fn window_keys(&self, ui: &mut egui::Ui, a: &mut Acts) {
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        for (icon, act, tip) in [
+            ("CLOSE", UiAct::Close, t!("Fermer VANADIUM : tous les réglages sont enregistrés", "Close VANADIUM: every setting is saved")),
+            ("FULL", UiAct::Fullscreen, t!("Plein écran (F11)", "Full screen (F11)")),
+        ] {
+            let r = tc::btn(ui, "", vec2(46.0, 36.0), CARD_HI, true).on_hover_text(tip);
+            metal::icon(ui.painter(), icon, r.rect.center(), TEXT);
+            if r.clicked() {
+                a.ui.push(act);
+            }
+        }
+    }
+
+    fn fullscreen(&mut self, ctx: &egui::Context) {
+        // the window manager can also leave the full screen
+        let now = ctx.input(|i| i.viewport().fullscreen);
+        self.settings.fullscreen = !now.unwrap_or(self.settings.fullscreen);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.settings.fullscreen));
+    }
+
+    /// Full screen of the last time, F11, and the closing of the window (its own button too).
+    fn window_tick(&mut self, ctx: &egui::Context) {
+        if cfg!(target_arch = "wasm32") || self.dry {
+            return;
+        }
+        if !std::mem::replace(&mut self.window_ready, true) && self.settings.fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+        if self.key_capture.is_none() && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.fullscreen(ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_close();
+        }
+        self.close_tick();
+        if self.closed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.closing.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// Machine settings typed and not saved: (Mach3, GRBL).
+    fn unsaved(&self) -> (usize, usize) {
+        #[cfg(target_arch = "wasm32")]
+        return (0, if self.connected() { self.grbl_changed() } else { 0 });
+        #[cfg(not(target_arch = "wasm32"))]
+        let mach3 = self.mach3_changed().len();
+        // a Mach3 board also lists its settings as $n: counted once
+        #[cfg(not(target_arch = "wasm32"))]
+        let grbl = if self.mach3() { 0 } else { self.grbl_changed() };
+        #[cfg(not(target_arch = "wasm32"))]
+        (mach3, if self.connected() { grbl } else { 0 })
+    }
+
+    fn grbl_changed(&self) -> usize {
+        self.grbl_edit
+            .iter()
+            .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
+            .count()
+    }
+
+    fn write_grbl(&mut self) {
+        let changes: Vec<(u32, f64)> = self
+            .grbl_edit
+            .iter()
+            .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        // homing first: GRBL refuses $20=1 without it
+        let (first, rest): (Vec<_>, Vec<_>) =
+            changes.iter().partition(|(k, v)| *k == 22 && *v != 0.0);
+        for (k, v) in first.into_iter().chain(rest) {
+            self.send(Cmd::Line(format!("${k}={}", fmt_param(v))));
+        }
+        self.send(Cmd::Hidden("$$".into()));
+        self.log(t!(
+            "[{} paramètre(s) machine écrit(s)]",
+            "[{} machine parameter(s) written]",
+            changes.len()
+        ));
+    }
+
+    /// Close: refused while the machine works, asked when something is not saved.
+    fn ask_close(&mut self) {
+        let st = &self.st;
+        let works = self.streaming
+            || self.routine.is_some()
+            || ["Run", "Jog", "Home", "Hold"].iter().any(|s| st.state.starts_with(s))
+            || st.acc.contains(['S', 'C']);
+        // a board that stopped answering must not keep the window open
+        if self.connected() && !self.silent && works {
+            self.start_note = Some((
+                t!(
+                    "Fermeture refusée : la machine travaille ou la broche tourne. Arrête-la d'abord (RESET).",
+                    "Close refused: the machine is working or the spindle is on. Stop it first (RESET)."
+                ),
+                Instant::now(),
+            ));
+            return;
+        }
+        if self.confirm.is_some() || self.closing.is_some() {
+            return;
+        }
+        let (mach3, grbl) = self.unsaved();
+        let mut l = Vec::new();
+        if mach3 > 0 {
+            l.push(t!("- Machine Mach3 : {mach3} valeur(s) modifiée(s) seront ENREGISTRÉES", "- Mach3 machine: {mach3} changed value(s) will be SAVED"));
+        }
+        if grbl > 0 {
+            l.push(t!("- Carte GRBL : {grbl} paramètre(s) modifié(s) seront ÉCRITS dans la carte", "- GRBL board: {grbl} changed parameter(s) will be WRITTEN to the board"));
+        }
+        if self.edit.dirty {
+            l.push(t!("- EDIT : le programme n'est pas enregistré, ses changements seront PERDUS", "- EDIT: the program is not saved, its changes will be LOST"));
+        }
+        if l.is_empty() {
+            self.closing = Some(Instant::now());
+        } else {
+            self.confirm = Some(Confirm {
+                title: t!("FERMER VANADIUM", "CLOSE VANADIUM"),
+                text: l.join("\n"),
+                action: ConfirmAct::Close,
+            });
+        }
+    }
+
+    /// Closes once the board has taken its settings and the files are written.
+    fn close_tick(&mut self) {
+        let Some(t) = self.closing else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.unsaved().0 > 0 {
+            self.mach3_sync();
+        }
+        let mut stay = None;
+        if self.unsaved() != (0, 0) {
+            if t.elapsed() < Duration::from_secs(4) {
+                return;
+            }
+            // said once: a board that refuses a value must not keep the window open for ever
+            if !std::mem::replace(&mut self.close_warned, true) {
+                stay = Some(t!("Fermeture annulée : la machine n'a pas pris tous ses réglages (MACHINE › PARAMETERS). Fermer encore une fois : ils seront perdus.", "Close cancelled: the machine did not take all its settings (MACHINE › PARAMETERS). Close once more: they will be lost."));
+            }
+        }
+        if stay.is_none() {
+            self.save_settings();
+            (self.shop_dirty, self.hist_dirty) = (true, true);
+            self.shop_tick();
+            let lost = !cfg!(test) && config::snapshot(&self.settings, &self.tools) != self.saved;
+            // a full disk neither
+            if lost && !std::mem::replace(&mut self.close_warned, true) {
+                stay = Some(t!("Réglages PAS enregistrés (disque plein ou protégé ?). Fermer encore une fois : ils seront perdus.", "Settings NOT saved (disk full or protected?). Close once more: they will be lost."));
+            }
+        }
+        self.closing = None;
+        match stay {
+            Some(m) => self.start_note = Some((m, Instant::now())),
+            None => {
+                self.send(Cmd::Disconnect);
+                self.closed = true;
+            }
+        }
+    }
+
     /// Startup screen: logo, version, port choice and Connect.
     fn splash(&mut self, ctx: &egui::Context, a: &mut Acts) {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(theme::FOND))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
-                let wide = r.width() >= 1100.0;
                 // the four colors of vanadium, the ones of the machine states
                 let states = [
                     theme::ETAT_MANUEL,
@@ -6227,21 +6426,20 @@ impl App {
                     ui.painter()
                         .rect_filled(Rect::from_min_size(at, vec2(w, 6.0)), 0.0, c);
                 }
-                // the logo beside the connection, or above it on a narrow window
-                let lw = if wide { 360.0 } else { 260.0 };
-                let logo = vec2(lw, lw * 660.0 / 1020.0);
+                let corner = Rect::from_min_size(r.right_top() + vec2(-160.0, 8.0), vec2(150.0, 40.0));
+                ui.allocate_new_ui(
+                    UiBuilder::new()
+                        .max_rect(corner)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    |ui| self.window_keys(ui, a),
+                );
+                // the logo above the connection
+                let logo = vec2(240.0, 240.0 * 660.0 / 1020.0);
                 let cw = 600.0_f32.min(r.width() - 32.0);
                 let c = r.center();
-                let (at, top) = if wide {
-                    let x = c.x - (lw + 70.0 + cw) / 2.0;
-                    (pos2(x, c.y - logo.y / 2.0), pos2(x + lw + 70.0, c.y - 150.0))
-                } else {
-                    let y = (c.y - 240.0).max(r.top() + 8.0);
-                    (
-                        pos2(c.x - lw / 2.0, y),
-                        pos2(c.x - cw / 2.0, y + logo.y + 8.0),
-                    )
-                };
+                let y = (c.y - 220.0).max(r.top() + 8.0);
+                let at = pos2(c.x - logo.x / 2.0, y);
+                let top = pos2(c.x - cw / 2.0, y + logo.y + 16.0);
                 egui::Image::new(egui::include_image!("../assets/vanadium-logo-sombre.png"))
                     .paint_at(ui, Rect::from_min_size(at, logo));
                 let col = Rect::from_min_max(top, pos2(top.x + cw, r.bottom() - 8.0));
@@ -6263,6 +6461,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| self.port_picker(ui, a));
                         ui.add_space(8.0);
+                        ui.horizontal(|ui| {
                         if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
                             .on_hover_text(tr(
                                 "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
@@ -6271,6 +6470,17 @@ impl App {
                         {
                             self.splash_done = true;
                         }
+                        if !cfg!(target_arch = "wasm32")
+                            && tc::btn(ui, "MACH3 USB SETUP", vec2(200.0, 40.0), CARD_HI, true)
+                                .on_hover_text(t!("Moteurs, entrées, sorties et broche d'une carte Mach3 USB, même sans la carte", "Motors, inputs, outputs and spindle of a Mach3 USB board, even without the board"))
+                                .clicked()
+                        {
+                            self.splash_done = true;
+                            self.screen = Screen::Machine;
+                            self.mach_sub = MachSub::Parameters;
+                            self.mach3_open = true;
+                        }
+                        });
                     });
                     if let Some(e) = &self.conn_error {
                         ui.add_space(10.0);
@@ -6445,7 +6655,7 @@ impl App {
                     "",
                     self.mach_sub == sub,
                     badge,
-                    vec2(172.0, 40.0),
+                    vec2(160.0, 40.0),
                 )
                 .clicked()
                 {
@@ -6455,11 +6665,14 @@ impl App {
         });
         ui.add_space(4.0);
         match self.mach_sub {
+            MachSub::Motors => {
+                ui.add_enabled_ui(!self.streaming, |ui| self.screen_motors(ui, a));
+            }
             MachSub::Parameters if self.caps.settings == crate::core::SettingsStyle::Yaml => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_yaml_params(ui, a));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            MachSub::Parameters if self.mach3() => {
+            MachSub::Parameters if self.mach3_page() => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_mach3(ui, a));
             }
             MachSub::Parameters => {
@@ -12136,13 +12349,17 @@ impl App {
         let can = self.connected()
             && !self.streaming
             && matches!(self.st.state.as_str(), "Idle" | "Alarm");
-        let changed: usize = self
-            .grbl_edit
-            .iter()
-            .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
-            .count();
+        let changed = self.grbl_changed();
         ui.horizontal(|ui| {
             tc::section(ui, tr("PARAMÈTRES MACHINE (GRBL $$)"));
+            if !cfg!(target_arch = "wasm32")
+                && !self.connected()
+                && tc::btn(ui, "MACH3 USB BOARD", vec2(180.0, 42.0), CARD_HI, true)
+                    .on_hover_text(t!("Moteurs, entrées, sorties et broche d'une carte Mach3 USB", "Motors, inputs, outputs and spindle of a Mach3 USB board"))
+                    .clicked()
+            {
+                self.mach3_open = true;
+            }
             if tc::btn(ui, "READ", vec2(100.0, 42.0), CARD_HI, self.tx.is_some()).clicked() {
                 a.cmds.push(Cmd::Hidden("$$".into()));
             }
@@ -15652,6 +15869,48 @@ mod tests {
         app.send(Cmd::Disconnect);
     }
 
+    /// Closing: refused while a program runs, saves the Mach3 page, says what would be lost.
+    #[test]
+    fn fermer_enregistre_les_reglages() {
+        let ctx = egui::Context::default();
+        let dir = temp_dir("fermer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = test_app();
+        app.mach3_file = dir.join(config::MACHINE_FILE);
+        app.mach3_sync();
+        app.mach3_edit.insert(647, 0.0);
+        app.edit.dirty = true;
+        app.ask_close();
+        let c = app.confirm.as_ref().expect("asked");
+        assert!(c.text.contains("1 valeur") && c.text.contains("PERDUS"), "{}", c.text);
+        app.close_tick();
+        assert!(!app.closed);
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        app.close_tick();
+        assert!(app.closed, "{:?}", app.start_note);
+        let p = crate::mach3::Profile::load(&app.mach3_file).unwrap();
+        assert_eq!(p.get(647), 0.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut app = shots::sim_app(3, &ctx);
+        assert!(pump(&mut app, &ctx, 5, |a| a.grbl.contains_key(&132)));
+        app.streaming = true;
+        app.ask_close();
+        assert!(app.closing.is_none() && app.confirm.is_none() && app.start_note.is_some());
+        app.streaming = false;
+        // a GRBL parameter typed and not written: written to the board, then closed
+        let new = 1.0 - app.grbl[&21];
+        app.grbl_edit.insert(21, new);
+        app.ask_close();
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        app.close_tick();
+        assert!(!app.closed, "waits for the board");
+        // the simulator keeps no parameter: its answer is given here
+        app.on_event(Event::Setting(21, new));
+        app.close_tick();
+        assert!(app.closed, "{:?}", app.start_note);
+    }
+
     /// Settings of a Mach3 machine without the board: set, saved, exported, imported in
     /// another one, carried by the export of the whole software.
     #[test]
@@ -18784,7 +19043,8 @@ mod tests {
     #[test]
     fn zoom_suit_la_fenetre() {
         let z = |w, h, n| (fit_zoom(vec2(w, h), n) * 1000.0).round() / 1000.0;
-        assert_eq!(z(1920.0, 1080.0, 3), 1.0);
+        assert_eq!(z(1920.0, 1080.0, 3), 1.239);
+        assert_eq!(z(3840.0, 2160.0, 3), 2.477);
         assert_eq!(z(1366.0, 700.0, 3), 0.881); // Qosmio F60, Debian (#37)
         assert_eq!(z(1550.0, 740.0, 4), 1.0);
         assert_eq!(z(1550.0, 740.0, 5), 0.925);
@@ -19374,6 +19634,7 @@ pub mod shots {
         take(&mut app, "listprog", Screen::ListProg, MachSub::Setting, Graphics)?;
         for (name, sub) in [
             ("mach-param", MachSub::Parameters),
+            ("mach-moteurs", MachSub::Motors),
             ("mach-setting", MachSub::Setting),
             ("mach-alarmes", MachSub::Alarms),
             ("mach-current", MachSub::Current),
@@ -19576,18 +19837,24 @@ pub mod shots {
                     }
                     app.splash_done = true;
                 }
-                let s = shot(
-                    &mut app,
-                    &ctx,
-                    &mut raster,
-                    w,
-                    h,
-                    Screen::Machine,
-                    MachSub::Parameters,
-                );
-                s.img
-                    .save(dir.join(format!("{name}.png")))
-                    .map_err(std::io::Error::other)?;
+                for tab in 0..4 {
+                    app.mach3_tab = tab;
+                    app.mach3_edit.insert(646, 80.0);
+                    app.mach3_edit.insert(110, 6000.0);
+                    let sub = if tab == 3 { MachSub::Motors } else { MachSub::Parameters };
+                    let s = shot(
+                        &mut app,
+                        &ctx,
+                        &mut raster,
+                        w,
+                        h,
+                        Screen::Machine,
+                        sub,
+                    );
+                    s.img
+                        .save(dir.join(format!("{name}-{tab}.png")))
+                        .map_err(std::io::Error::other)?;
+                }
             }
             app.send(Cmd::Disconnect);
         }

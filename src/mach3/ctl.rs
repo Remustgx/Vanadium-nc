@@ -363,7 +363,7 @@ impl<B: Board> Ctl<B> {
         if self.m.mist {
             out |= bit(OUT_PIN + 3);
         }
-        let duty = if on && self.m.s > 0.0 {
+        let duty = if on && self.m.s > 0.0 && self.p.on(SPEED_OUT) {
             let max = self.p.get(30);
             let s = (self.m.s * self.ov[2] as f64 / 100.0).clamp(self.p.get(31).min(max), max);
             (s / max * 1000.0).round() as u16

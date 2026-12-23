@@ -1,0 +1,444 @@
+//! MACHINE > MOTORS: steps per mm, speed, acceleration and S-curve of each axis, with the
+//! speed curve they give. GRBL, grblHAL and the Mach3 USB board share the numbers: $100
+//! steps, $110 speed, $120 acceleration, $130 travel, $2 / $3 / $23 directions.
+
+use super::*;
+
+pub(super) type Map = std::collections::BTreeMap<u32, f64>;
+
+pub(super) fn num(
+    ui: &mut egui::Ui,
+    base: &Map,
+    m: &mut Map,
+    n: u32,
+    what: &str,
+    unit: &str,
+    dec: usize,
+) {
+    num_max(ui, base, m, n, what, unit, dec, 1e6);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn num_max(
+    ui: &mut egui::Ui,
+    base: &Map,
+    m: &mut Map,
+    n: u32,
+    what: &str,
+    unit: &str,
+    dec: usize,
+    max: f64,
+) {
+    let now = m.get(&n).copied();
+    if let Some(v) = m.get_mut(&n) {
+        let s = NumSpec::new(format!("{what} (${n})"), dec).suffix(unit);
+        mark(ui, base.get(&n).copied(), now, |ui| {
+            tc::num_field(ui, v, &s.range(0.0, max).width(150.0));
+        });
+    }
+}
+
+/// Frame around a value that is not saved yet, with the saved one in the tooltip.
+pub(super) fn mark(
+    ui: &mut egui::Ui,
+    old: Option<f64>,
+    now: Option<f64>,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let r = ui.scope(add).response;
+    if let (Some(o), Some(n)) = (old, now) {
+        if (o - n).abs() > 1e-9 {
+            ui.painter()
+                .rect_stroke(r.rect.expand(1.0), 4.0, egui::Stroke::new(2.0_f32, AMBER));
+            r.on_hover_text(t!("Enregistré : {o}", "Saved: {o}"));
+        }
+    }
+}
+
+/// Switch kept as 0 / 1, or as one bit of a mask.
+pub(super) fn flag(ui: &mut egui::Ui, base: &Map, m: &mut Map, n: u32, bit: u32) {
+    let b = |v: Option<&f64>| v.map(|v| (*v as u32 & bit) as f64);
+    let (old, now) = (b(base.get(&n)), b(m.get(&n)));
+    if let Some(v) = m.get_mut(&n) {
+        let mut on = *v as u32 & bit != 0;
+        let txt = if on { tr("oui") } else { tr("non") };
+        mark(ui, old, now, |ui| {
+            if ui.checkbox(&mut on, txt).changed() {
+                *v = (*v as u32 & !bit | if on { bit } else { 0 }) as f64;
+            }
+        });
+    }
+}
+
+/// A move of one axis from stop to stop, in mm (or degrees) and seconds.
+struct Motion {
+    /// Speed reached, acceleration time, time at that speed, S-curve time.
+    v: f64,
+    ta: f64,
+    tc: f64,
+    ts: f64,
+}
+
+impl Motion {
+    fn new(dist: f64, vmax: f64, acc: f64, ts: f64) -> Self {
+        // too short to reach the speed: a triangle
+        let v = vmax.min((dist * acc).sqrt());
+        let ta = v / acc;
+        // `max`: rounding can give -1e-16 for a triangle
+        Self { v, ta, tc: (dist / v - ta).max(0.0), ts }
+    }
+
+    fn time(&self) -> f64 {
+        2.0 * self.ta + self.tc + self.ts
+    }
+
+    /// Distance done at `t` without S-curve.
+    fn pos(&self, t: f64) -> f64 {
+        let (v, ta, tc) = (self.v, self.ta, self.tc);
+        let t = t.clamp(0.0, 2.0 * ta + tc);
+        let up = t.min(ta);
+        let flat = (t - ta).clamp(0.0, tc);
+        let down = (t - ta - tc).max(0.0);
+        v * up * up / (2.0 * ta) + v * flat + v * down * (1.0 - down / (2.0 * ta))
+    }
+
+    /// Speed at `t`; the S-curve is the average over `ts`, like the driver of the board.
+    fn speed(&self, t: f64) -> f64 {
+        let w = if self.ts > 0.0 { self.ts } else { self.time() / 1e4 };
+        (self.pos(t) - self.pos(t - w)) / w
+    }
+
+    fn acc(&self, t: f64) -> f64 {
+        let h = self.time() / 1e3;
+        (self.speed(t + h) - self.speed(t - h)) / (2.0 * h)
+    }
+}
+
+/// Round scale (1, 2 or 5 x 10^n) above `v`: it stays still while a value changes a little.
+fn scale(v: f64) -> f64 {
+    let p = 10f64.powf(v.max(1e-6).log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|k| k * p)
+        .find(|s| *s >= v * 1.05)
+        .unwrap_or(20.0 * p)
+}
+
+impl App {
+    /// The Mach3 page is shown: such a board, or its setup asked for without it.
+    pub(super) fn mach3_page(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.mach3() || (self.mach3_open && !self.connected());
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn mach3(&self) -> bool {
+        false
+    }
+
+    /// Highest step rate of the board (steps/s). None: not known, it is not made up.
+    fn step_rate(&self, m: &Map) -> Option<f64> {
+        if self.mach3_page() {
+            // the driver keeps 5 % (mach3/ctl.rs `limits`)
+            return m.get(&644).map(|k| k * 1000.0 * 0.95);
+        }
+        // GRBL on an Arduino (its small buffer tells it apart from the 32-bit ports): 30 kHz.
+        // shortcut: grblHAL and FluidNC depend on the processor and do not say it
+        (self.connected()
+            && self.caps.firmware == crate::core::Firmware::Grbl
+            && self.caps.rx_buffer <= 256)
+            .then_some(30_000.0)
+    }
+
+    pub(super) fn screen_motors(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
+        let mach3 = self.mach3_page();
+        #[cfg(not(target_arch = "wasm32"))]
+        if mach3 {
+            self.mach3_sync();
+        }
+        if !mach3 && self.caps.settings == crate::core::SettingsStyle::Yaml {
+            ui.label(t!(
+                "FluidNC : les moteurs se règlent dans PARAMETERS (fichier config.yaml).",
+                "FluidNC: the motors are set in PARAMETERS (config.yaml file)."
+            ));
+            return;
+        }
+        let free = !self.connected() || matches!(self.st.state.as_str(), "Idle" | "Alarm");
+        let changed = match self.unsaved() {
+            (n, _) if mach3 => n,
+            (_, n) => n,
+        };
+        ui.horizontal(|ui| {
+            tc::section(ui, &t!("MOTEURS", "MOTORS"));
+            let txt = t!("ENREGISTRER ({changed})", "SAVE ({changed})");
+            let col = if changed > 0 { GREEN } else { GRAY };
+            if tc::btn(ui, &txt, vec2(180.0, 42.0), col, free && (mach3 || changed > 0)).clicked() {
+                a.ui.push(if mach3 { UiAct::Mach3Save } else { UiAct::WriteGrbl });
+            }
+            if tc::btn(ui, "CANCEL", vec2(110.0, 42.0), CARD_HI, changed > 0).clicked() {
+                if mach3 {
+                    self.mach3_edit = self.mach3_base.clone();
+                } else {
+                    a.ui.push(UiAct::RevertGrbl);
+                }
+            }
+            if !cfg!(target_arch = "wasm32") && !self.connected() && !self.mach3() {
+                ui.separator();
+                tc::choice(ui, &mut self.mach3_open, false, "GRBL", vec2(100.0, 42.0));
+                tc::choice(ui, &mut self.mach3_open, true, "MACH3 USB", vec2(130.0, 42.0));
+            }
+        });
+        for n in &self.mach3_notes {
+            ui.label(RichText::new(format!("• {n}")).color(AMBER));
+        }
+        let (base, mut m) = if mach3 {
+            (self.mach3_base.clone(), self.mach3_edit.clone())
+        } else {
+            (self.grbl.clone(), self.grbl_edit.clone())
+        };
+        if !m.contains_key(&100) {
+            ui.label(t!(
+                "Connecte la machine pour lire ses moteurs.",
+                "Connect the machine to read its motors."
+            ));
+            return;
+        }
+        let rate = self.step_rate(&m);
+        // axis A of a Mach3 board: only when used
+        let all: Vec<u32> = (0..6)
+            .filter(|k| m.contains_key(&(100 + k)))
+            .filter(|k| !mach3 || *k < 3 || m.get(&645).is_some_and(|v| *v != 0.0))
+            .collect();
+        if !all.contains(&self.motor) {
+            self.motor = 0;
+        }
+        ui.horizontal(|ui| {
+            for k in &all {
+                let l = LETTERS[*k as usize].to_string();
+                tc::choice(ui, &mut self.motor, *k, &l, vec2(80.0, 44.0));
+            }
+            if mach3 {
+                ui.add_space(12.0);
+                ui.label(t!("Axe A (4e axe, en degrés)", "A axis (4th axis, degrees)"));
+                flag(ui, &base, &mut m, 645, 1);
+            }
+        });
+        let k = self.motor;
+        let l = LETTERS[k as usize];
+        let u = if k < 3 { "mm" } else { "°" };
+        let get = |m: &Map, n: u32| m.get(&n).copied().unwrap_or(0.0);
+        let cap = rate.map(|r| (r * 60.0 / get(&m, 100 + k).max(1e-6)).floor());
+        let page = ui.available_rect_before_wrap();
+        let (left, right) = page.split_left_right_at_x(page.left() + 440.0);
+        let grid = |id: &str| {
+            egui::Grid::new(id).striped(true).num_columns(2).spacing([14.0, 6.0])
+        };
+        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+                grid("motor").show(ui, |ui| {
+                    let t = t!("Pas par {u}", "Steps per {u}");
+                    ui.label(&t);
+                    num(ui, &base, &mut m, 100 + k, &format!("{l} : {t}"), "", 4);
+                    ui.end_row();
+                    let t = t!("Vitesse max", "Max speed");
+                    ui.label(&t);
+                    // never above what the board can send
+                    num_max(ui, &base, &mut m, 110 + k, &format!("{l} : {t}"), &format!("{u}/min"), 0, cap.unwrap_or(1e6).max(1.0));
+                    ui.end_row();
+                    let t = t!("Accélération", "Acceleration");
+                    ui.label(&t);
+                    num(ui, &base, &mut m, 120 + k, &format!("{l} : {t}"), &format!("{u}/s²"), 1);
+                    ui.end_row();
+                    if m.contains_key(&646) {
+                        let t = t!("S-curve, tous les axes (0 = sans)", "S-curve, every axis (0 = off)");
+                        ui.label(&t);
+                        num_max(ui, &base, &mut m, 646, &t, "ms", 0, 200.0);
+                        ui.end_row();
+                    }
+                    let t = t!("Course", "Travel");
+                    ui.label(&t);
+                    num(ui, &base, &mut m, 130 + k, &format!("{l} : {t}"), u, 2);
+                    ui.end_row();
+                    for (n, t) in [
+                        (3, t!("Sens inversé", "Reversed")),
+                        (2, t!("Pas actif bas", "Step active low")),
+                        (23, t!("Homing vers -", "Home to -")),
+                    ] {
+                        // homing of A by a Mach3 board: not offered
+                        if m.contains_key(&n) && !(mach3 && n == 23 && k == 3) {
+                            ui.label(t);
+                            flag(ui, &base, &mut m, n, 1 << k);
+                            ui.end_row();
+                        }
+                    }
+                    for (n, t, un, dec) in [
+                        (11, t!("Écart permis dans les coins", "Deviation allowed in corners"), "mm", 4),
+                        (12, t!("Écart permis dans les arcs", "Deviation allowed in arcs"), "mm", 4),
+                        (644, t!("Fréquence max des pas (carte)", "Highest step rate (board)"), "kHz", 0),
+                    ] {
+                        if m.contains_key(&n) {
+                            ui.label(&t);
+                            num_max(ui, &base, &mut m, n, &t, un, dec, if n == 644 { 100.0 } else { 1e6 });
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+        });
+        ui.allocate_new_ui(UiBuilder::new().max_rect(right.with_min_x(right.left() + 12.0)), |ui| {
+            self.motor_view(ui, &m, k, u, cap);
+        });
+        if mach3 {
+            self.mach3_edit = m;
+        } else {
+            self.grbl_edit = m;
+        }
+    }
+
+    /// What the board can do, then the curves of a test move.
+    fn motor_view(&mut self, ui: &mut egui::Ui, m: &Map, k: u32, u: &str, cap: Option<f64>) {
+        let get = |n: u32| m.get(&n).copied().unwrap_or(0.0);
+        let (spm, set, acc) = (get(100 + k), get(110 + k), get(120 + k));
+        let kind = if self.caps.variant.is_empty() { "GRBL".to_string() } else { self.caps.variant.clone() };
+        let khz = set * spm / 60_000.0;
+        let (txt, col) = match cap {
+            Some(c) if set > c => (
+                t!("⚠ {set:.0} {u}/min demande {khz:.1} kHz : la carte ne suit pas au-delà de {c:.0} {u}/min avec {spm} pas/{u}. Baisse la vitesse ou les pas.",
+                   "⚠ {set:.0} {u}/min needs {khz:.1} kHz: the board cannot follow above {c:.0} {u}/min with {spm} steps/{u}. Lower the speed or the steps."),
+                theme::ETAT_ALARME,
+            ),
+            Some(c) => (
+                t!("Maximum de la carte : {c:.0} {u}/min avec {spm} pas/{u}. Réglé : {set:.0} ({khz:.1} kHz, {:.0} % de la carte).",
+                   "Highest speed of the board: {c:.0} {u}/min with {spm} steps/{u}. Set: {set:.0} ({khz:.1} kHz, {:.0} % of the board).", set / c * 100.0),
+                TEXT,
+            ),
+            None => (
+                t!("Réglé : {set:.0} {u}/min = {khz:.1} kHz de pas. {kind} n'annonce pas son maximum : vérifie-le dans la fiche de ta carte.",
+                   "Set: {set:.0} {u}/min = {khz:.1} kHz of steps. {kind} does not tell its limit: check it in the data sheet of your board."),
+                TEXT,
+            ),
+        };
+        ui.label(RichText::new(txt).size(16.0).color(col));
+        ui.label(RichText::new(t!(
+            "C'est la limite de la carte, pas du moteur : il peut décrocher bien avant. Monte la vitesse et l'accélération par petits pas.",
+            "This is the limit of the board, not of the motor: it can lose steps well before. Raise the speed and the acceleration little by little."
+        )).color(DIM));
+        ui.horizontal(|ui| {
+            ui.label(t!("Déplacement d'essai", "Test move"));
+            let s = NumSpec::new(t!("Déplacement d'essai", "Test move"), 1).suffix(u);
+            tc::num_field(ui, &mut self.motor_dist, &s.range(0.1, 100_000.0).width(130.0));
+        });
+        let v = cap.map_or(set, |c| set.min(c));
+        // `!(x > 0)` also refuses NaN
+        if !(v > 0.0 && acc > 0.0 && spm > 0.0) {
+            return;
+        }
+        let mv = Motion::new(self.motor_dist, v / 60.0, acc, get(646) / 1000.0);
+        let reach = mv.ta + mv.ts;
+        ui.label(
+            RichText::new(if mv.v * 60.0 < v - 0.5 {
+                t!("Trop court pour atteindre {v:.0} {u}/min : maximum {:.0}. Durée {:.2} s.",
+                   "Too short to reach {v:.0} {u}/min: {:.0} at most. Time {:.2} s.", mv.v * 60.0, mv.time())
+            } else {
+                t!("{v:.0} {u}/min atteint en {reach:.2} s et {:.1} {u}. Durée {:.2} s.",
+                   "{v:.0} {u}/min reached in {reach:.2} s and {:.1} {u}. Time {:.2} s.", mv.v * reach / 2.0, mv.time())
+            })
+            .size(16.0),
+        );
+        let r = ui.available_rect_before_wrap();
+        if r.height() < 120.0 {
+            return;
+        }
+        let p = ui.painter().with_clip_rect(r);
+        p.add(tc::view_plate(r));
+        let (top, bot) = r.shrink2(vec2(16.0, 10.0)).split_top_bottom_at_fraction(0.56);
+        let t_max = scale(mv.time());
+        let font = FontId::monospace(13.0);
+        let blue = theme::ETAT_IDLE;
+        let strong = metal::strong(ui.ctx(), 14.0);
+        let v_top = scale(set.max(1.0));
+        let a_top = scale(acc);
+        for (r, name, high, low, col, y) in [
+            (top, t!("VITESSE ({u}/min)", "SPEED ({u}/min)"), v_top, 0.0, blue,
+             Box::new(|t: f64| mv.speed(t) * 60.0) as Box<dyn Fn(f64) -> f64>),
+            (bot, t!("ACCÉLÉRATION ({u}/s²)", "ACCELERATION ({u}/s²)"), a_top, -a_top, AMBER,
+             Box::new(|t: f64| mv.acc(t))),
+        ] {
+            p.text(r.left_top(), Align2::LEFT_TOP, name, strong.clone(), DIM);
+            let g = Rect::from_min_max(r.min + vec2(70.0, 22.0), r.max - vec2(10.0, 18.0));
+            let at = |t: f64, y: f64| {
+                pos2(
+                    g.left() + (t / t_max) as f32 * g.width(),
+                    g.bottom() - ((y - low) / (high - low)) as f32 * g.height(),
+                )
+            };
+            let thin = Stroke::new(1.0_f32, LINE);
+            for i in 0..=4 {
+                let f = i as f64 / 4.0;
+                let (y, t) = (low + (high - low) * f, t_max * f);
+                p.line_segment([at(0.0, y), at(t_max, y)], thin);
+                p.line_segment([at(t, low), at(t, high)], thin);
+                if i % 2 == 0 {
+                    p.text(at(0.0, y) - vec2(6.0, 0.0), Align2::RIGHT_CENTER, format!("{y:.0}"), font.clone(), DIM);
+                }
+                p.text(at(t, low) + vec2(0.0, 3.0), Align2::CENTER_TOP, format!("{t:.2} s"), font.clone(), DIM);
+            }
+            // limit of the board, when it is in the picture
+            if let Some(c) = cap.filter(|c| low == 0.0 && *c <= high) {
+                p.line_segment([at(0.0, c), at(t_max, c)], Stroke::new(2.0_f32, theme::ETAT_ALARME));
+                p.text(at(t_max, c) - vec2(4.0, 3.0), Align2::RIGHT_BOTTOM, t!("maximum de la carte", "limit of the board"), font.clone(), theme::ETAT_ALARME);
+            }
+            const N: usize = 240;
+            let pts = (0..=N).map(|i| {
+                let t = mv.time() * i as f64 / N as f64;
+                at(t, y(t))
+            });
+            p.add(egui::Shape::line(pts.collect(), Stroke::new(2.5_f32, col)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn courbe_de_vitesse() {
+        // 100 mm at 50 mm/s, 100 mm/s²: 0.5 s up, 1.5 s flat, 0.5 s down
+        for ts in [0.0, 0.1] {
+            let m = Motion::new(100.0, 50.0, 100.0, ts);
+            assert!((m.time() - 2.5 - ts).abs() < 1e-9);
+            assert!((m.pos(9.0) - 100.0).abs() < 1e-9);
+            assert!((m.speed(1.2) - 50.0).abs() < 1e-6);
+            let peak = (0..1000).map(|i| m.acc(m.time() * i as f64 / 1000.0)).fold(0.0, f64::max);
+            assert!((peak - 100.0).abs() < 1.0, "{peak}");
+        }
+        // the S-curve: half of the acceleration in the middle of its time
+        let m = Motion::new(100.0, 50.0, 100.0, 0.1);
+        assert!((m.acc(0.05) - 50.0).abs() < 1.0, "{}", m.acc(0.05));
+        // too short: the speed is not reached
+        assert!((Motion::new(1.0, 50.0, 100.0, 0.0).v - 10.0).abs() < 1e-9);
+        // never a negative time, whatever the rounding (it stopped the software)
+        for i in 1..2000 {
+            let m = Motion::new(i as f64 * 0.37, 1e4, 50.0 + i as f64 * 0.73, 0.08);
+            assert!(m.tc >= 0.0 && m.speed(m.time() / 2.0).is_finite());
+        }
+        assert_eq!((scale(1000.0), scale(900.0), scale(3000.0)), (2000.0, 1000.0, 5000.0));
+    }
+
+    #[test]
+    fn limite_de_pas_selon_la_carte() {
+        let mut app = tests_app();
+        let m: Map = [(100, 400.0), (644, 100.0)].into();
+        // no board: nothing made up
+        assert_eq!(app.step_rate(&m), None);
+        app.mach3_open = true;
+        assert_eq!(app.step_rate(&m), Some(95_000.0));
+    }
+
+    fn tests_app() -> App {
+        super::super::tests::test_app()
+    }
+}

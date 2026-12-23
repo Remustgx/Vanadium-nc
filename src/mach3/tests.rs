@@ -146,6 +146,13 @@ fn programme_complet() {
     assert!(!ops[..on].contains(&4));
     assert!(c.b.log.iter().any(|f| f[1] == 14 && f[5..7] == [0xf4, 1]));
     assert_eq!((c.b.outputs, c.pwm), (0, 0));
+    // spindle with on / off only: the output switches, no speed is sent
+    all(&mut c, "$647=0\n");
+    let n = c.b.log.len();
+    all(&mut c, "S12000M3\nG1X1F3000\nM5\n");
+    let log = &c.b.log[n..];
+    assert!(log.iter().any(|f| f[1] == 3 && f[5] == 1));
+    assert!(!log.iter().any(|f| f[1] == 14 && f[5..7] != [0, 0]));
 }
 
 #[test]

@@ -228,6 +228,16 @@ pub fn icon(p: &Painter, name: &str, c: Pos2, col: Color32) {
         p.circle_filled(c + vec2(x, y), r, col);
     };
     match name {
+        // corners of the screen
+        "FULL" => {
+            for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] {
+                line(&[(8. * x, 3. * y), (8. * x, 8. * y), (3. * x, 8. * y)]);
+            }
+        }
+        "CLOSE" => {
+            line(&[(-7., -7.), (7., 7.)]);
+            line(&[(7., -7.), (-7., 7.)]);
+        }
         // pencil
         "EDIT" => {
             line(&[(-8., 8.), (-6., 2.), (4., -8.), (8., -4.), (-2., 6.), (-8., 8.)]);
