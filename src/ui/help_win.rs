@@ -319,7 +319,6 @@ impl App {
                             Block::Table(rows) => {
                                 egui::Frame::none()
                                     .fill(Color32::from_rgb(16, 21, 28))
-                                    .rounding(8.0)
                                     .inner_margin(8.0)
                                     .show(ui, |ui| {
                                         egui::Grid::new(ui.next_auto_id())
@@ -363,7 +362,6 @@ impl App {
                             Block::Code(_, code) => {
                                 egui::Frame::none()
                                     .fill(Color32::from_rgb(9, 12, 17))
-                                    .rounding(6.0)
                                     .inner_margin(8.0)
                                     .show(ui, |ui| {
                                         ui.label(
@@ -414,7 +412,6 @@ impl App {
         let an = gcode::analyze_tools(&lines, self.settings.rapid, None, 0, None);
         egui::Frame::none()
             .fill(Color32::from_rgb(16, 21, 28))
-            .rounding(8.0)
             .inner_margin(10.0)
             .show(ui, |ui| {
                 ui.label(

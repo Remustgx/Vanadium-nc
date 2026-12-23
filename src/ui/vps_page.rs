@@ -590,8 +590,7 @@ fn tool_side(p: &egui::Painter, tip: egui::Pos2, w: f32, h: f32) {
 fn param_sketch(ui: &mut egui::Ui, size: Vec2, prm: Param, c: &vps::Common, drill: bool) {
     let (resp, p) = ui.allocate_painter(size, Sense::hover());
     let rect = resp.rect;
-    p.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
-    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+    p.add(tc::view_plate(rect));
     p.text(
         rect.left_top() + vec2(12.0, 8.0),
         Align2::LEFT_TOP,
@@ -988,8 +987,7 @@ fn schematic(
     use crate::engrave;
     let (resp, p) = ui.allocate_painter(size, Sense::hover());
     let rect = resp.rect;
-    p.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
-    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+    p.add(tc::view_plate(rect));
     p.text(
         rect.left_top() + vec2(12.0, 8.0),
         Align2::LEFT_TOP,
@@ -1573,8 +1571,7 @@ pub(super) fn preview(
 ) {
     let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = resp.rect;
-    painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
-    painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+    painter.add(tc::view_plate(rect));
     if resp.dragged_by(egui::PointerButton::Primary) {
         g.drag(resp.drag_delta());
     }

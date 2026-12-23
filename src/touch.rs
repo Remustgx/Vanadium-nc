@@ -322,6 +322,17 @@ pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -
     r.inner
 }
 
+/// Background of a drawing (toolpath, VPS).
+pub fn view_plate(r: Rect) -> Shape {
+    metal::plate(
+        r,
+        16.0,
+        Color32::from_rgb(20, 30, 39),
+        Color32::from_rgb(6, 9, 12),
+        Stroke::new(1.0_f32, LINE),
+    )
+}
+
 /// Background of a card.
 pub fn card_plate(r: Rect) -> Shape {
     metal::plate(
@@ -355,7 +366,7 @@ pub fn section(ui: &mut egui::Ui, text: &str) {
     title_row(ui, text, 20.0, TEXT);
 }
 
-/// Rounded progress bar.
+/// Progress bar in slanted segments.
 pub fn bar(ui: &mut egui::Ui, frac: f32, h: f32, col: Color32) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     paint_bar(ui.painter(), rect, frac, col);
@@ -363,16 +374,7 @@ pub fn bar(ui: &mut egui::Ui, frac: f32, h: f32, col: Color32) -> Rect {
 }
 
 pub fn paint_bar(p: &egui::Painter, rect: Rect, frac: f32, col: Color32) {
-    p.rect_filled(rect, rect.height() / 2.0, FIELD);
-    let f = frac.clamp(0.0, 1.0);
-    if f > 0.0 {
-        let w = (rect.width() * f).max(rect.height());
-        p.rect_filled(
-            Rect::from_min_size(rect.min, vec2(w, rect.height())),
-            rect.height() / 2.0,
-            col,
-        );
-    }
+    metal::gauge(p, rect, frac, col, None);
 }
 
 // ---------------------------------------------------------------------------
@@ -619,7 +621,6 @@ pub fn keypad_window(ctx: &egui::Context) {
             let w = key.x * 4.0 + 8.0 * 3.0;
             egui::Frame::none()
                 .fill(FIELD)
-                .rounding(8.0)
                 .stroke(Stroke::new(1.0_f32, if kp.fresh { ACCENT } else { LINE }))
                 .inner_margin(12.0)
                 .show(ui, |ui| {
@@ -689,17 +690,18 @@ pub fn keypad_window(ctx: &egui::Context) {
                             } else {
                                 Color32::from_rgb(60, 52, 40)
                             };
-                            if ui
-                                .add_enabled(
-                                    enabled,
-                                    egui::Button::new(
-                                        RichText::new(k).size(24.0).strong().color(TEXT),
-                                    )
-                                    .fill(fill)
-                                    .rounding(8.0)
-                                    .min_size(key),
-                                )
-                                .clicked()
+                            if self::key(
+                                ui,
+                                k,
+                                metal::strong(ui.ctx(), 26.0),
+                                key,
+                                (fill, TEXT),
+                                enabled,
+                                12.0,
+                                false,
+                                Sense::click(),
+                            )
+                            .clicked()
                             {
                                 match k {
                                     "⬅" => {

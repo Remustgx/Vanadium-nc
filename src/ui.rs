@@ -447,7 +447,6 @@ fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui
     egui::Frame::none()
         .fill(fill)
         .inner_margin(10.0)
-        .rounding(8.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -4010,7 +4009,7 @@ impl App {
             add(L::Info, K::Report, n.text.clone());
         }
         for m in &self.fw_msgs {
-            add(L::Info, K::Firmware, format!("MSG : {m}"));
+            add(L::Info, K::Firmware, format!("MSG : {}", m.replace("'|'", "' | '")));
         }
         // a routine waiting for the operator (insert the tool...) comes first: it is what to do now
         let prompt = self
@@ -4229,7 +4228,7 @@ impl App {
                 Msg::Prb(p, ok) => self.last_prb = Some((p, ok)),
                 Msg::Text(t) => {
                     if let Some(m) = t.strip_prefix("MSG:") {
-                        self.hist("MSG", 0, m.to_string());
+                        self.hist("MSG", 0, m.replace("'|'", "' | '"));
                         // end of program: not a message to read
                         if m.trim() != "Pgm End" && !self.fw_msgs.iter().any(|x| x == m.trim()) {
                             self.fw_msgs.push(m.trim().to_string());
@@ -5750,6 +5749,19 @@ fn stat(ui: &mut egui::Ui, label: &str, value: String, col: Color32) {
     });
 }
 
+/// Letter of an axis on a plate of its color.
+fn axis_tile(p: &egui::Painter, r: Rect, name: &str, axis: usize) {
+    let col = metal::shade(AXIS_COL[axis], -0.45);
+    p.add(metal::key(r, 9.0, col, false, false, false));
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        name,
+        metal::strong(p.ctx(), r.height() * 0.7),
+        Color32::WHITE,
+    );
+}
+
 fn vsep(ui: &mut egui::Ui, h: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(9.0, h), Sense::hover());
     ui.painter().line_segment(
@@ -5812,7 +5824,6 @@ fn tile(
 fn chip(ui: &mut egui::Ui, text: &str, col: Color32) {
     egui::Frame::none()
         .fill(CARD_HI)
-        .rounding(6.0)
         .inner_margin(egui::Margin::symmetric(8.0, 4.0))
         .show(ui, |ui| {
             ui.label(
@@ -5924,9 +5935,10 @@ impl App {
                 // Program running (CYCLE START): nothing can be changed, only viewed (message in the zone, #36).
                 let lock = self.streaming;
                 match self.screen {
-                    Screen::Edit => self.screen_edit(ui, &mut a),
+                    // the width these pages need for themselves (tool bar, keyboard)
+                    Screen::Edit => self.beside_cockpit(ui, 975.0, |s, ui| s.screen_edit(ui, &mut a)),
                     Screen::Memory => self.screen_memory(ui, &mut a),
-                    Screen::Mdi => self.screen_mdi(ui, &mut a),
+                    Screen::Mdi => self.beside_cockpit(ui, 1130.0, |s, ui| s.screen_mdi(ui, &mut a)),
                     Screen::Jog => self.screen_jog(ui, &mut a),
                     Screen::Offset => {
                         ui.add_enabled_ui(!lock, |ui| self.screen_offset(ui, &mut a));
@@ -6200,51 +6212,71 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(theme::FOND))
             .show(ctx, |ui| {
-                let h = ui.available_height();
-                ui.vertical_centered(|ui| {
-                    ui.add_space((h - 560.0).max(0.0) / 2.0);
+                let r = ui.max_rect();
+                let wide = r.width() >= 1100.0;
+                // the V of the logo, machined out of the background
+                let k = (r.height() * 0.9 / 190.0).min(r.width() * 0.52 / 250.0);
+                let x = if wide { 0.25 } else { 0.5 };
+                let at = pos2(
+                    r.left() + r.width() * x - 125.0 * k,
+                    r.top() + r.height() * 0.07,
+                );
+                metal::logo_v(ui.painter(), at, k, if wide { 0.42 } else { 0.12 });
+                // the four colors of vanadium, the ones of the machine states
+                let states = [
+                    theme::ETAT_MANUEL,
+                    theme::ETAT_RUN,
+                    theme::ETAT_IDLE,
+                    theme::ETAT_HOLD,
+                ];
+                let w = r.width() / states.len() as f32;
+                for (i, c) in states.into_iter().enumerate() {
+                    let at = pos2(r.left() + i as f32 * w, r.bottom() - 6.0);
+                    ui.painter()
+                        .rect_filled(Rect::from_min_size(at, vec2(w, 6.0)), 0.0, c);
+                }
+                let cw = 600.0_f32.min(r.width() - 32.0);
+                let cx = if wide { 0.76 } else { 0.5 };
+                let col = Rect::from_min_size(
+                    pos2(
+                        (r.left() + r.width() * cx - cw / 2.0).min(r.right() - cw - 16.0),
+                        r.top() + ((r.height() - 430.0) / 2.0).max(8.0),
+                    ),
+                    vec2(cw, r.height() - 16.0),
+                );
+                ui.allocate_new_ui(UiBuilder::new().max_rect(col), |ui| {
                     ui.add(
                         egui::Image::new(egui::include_image!(
-                            "../assets/vanadium-logo-sombre.png"
+                            "../assets/vanadium-bandeau-sombre.png"
                         ))
-                        .fit_to_exact_size(vec2(480.0, 480.0 * 660.0 / 1020.0)),
+                        .fit_to_exact_size(vec2(cw, cw * 200.0 / 1040.0)),
                     );
                     ui.horizontal(|ui| {
                         let ver = format!("Version {}", env!("CARGO_PKG_VERSION"));
-                        let w = ui.fonts(|f| {
-                            f.layout_no_wrap(
-                                format!("{ver}  BETA"),
-                                FontId::proportional(16.0),
-                                TEXT,
-                            )
-                            .size()
-                            .x
-                        });
-                        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                        ui.label(RichText::new(ver).size(16.0).color(theme::TEXTE_DOUX));
-                        ui.label(RichText::new("BETA").size(16.0).strong().color(tc::LAMP))
+                        ui.label(RichText::new(ver).size(17.0).color(theme::TEXTE_DOUX));
+                        ui.label(RichText::new("BETA").size(17.0).strong().color(tc::LAMP))
                             .on_hover_text(beta_hint());
                     });
                     ui.label(
                         RichText::new(beta_hint())
-                            .size(13.0)
+                            .size(14.0)
                             .color(theme::TEXTE_DOUX),
                     );
-                    ui.add_space(24.0);
-                    let w = 520.0;
-                    ui.horizontal(|ui| {
-                        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                        self.port_picker(ui, a);
-                    });
                     ui.add_space(14.0);
-                    if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
-                        .on_hover_text(tr(
-                            "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
-                        ))
-                        .clicked()
-                    {
-                        self.splash_done = true;
-                    }
+                    tc::card(ui, &t!("CONNEXION À LA MACHINE", "MACHINE CONNECTION"), |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| self.port_picker(ui, a));
+                        ui.add_space(8.0);
+                        if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
+                            .on_hover_text(tr(
+                                "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
+                            ))
+                            .clicked()
+                        {
+                            self.splash_done = true;
+                        }
+                    });
                     if let Some(e) = &self.conn_error {
                         ui.add_space(10.0);
                         ui.label(
@@ -6666,6 +6698,15 @@ impl App {
         }
     }
 
+    /// Letter of an axis; X of a lathe says if it is a diameter or a radius.
+    fn ax_name(&self, id: usize) -> String {
+        match (self.settings.lathe() && id == 0, self.dia()) {
+            (true, true) => "XØ".to_string(),
+            (true, false) => "XR".to_string(),
+            _ => LETTERS[id].to_string(),
+        }
+    }
+
     /// Machine position of an axis (mm, or degrees for A B C).
     fn ax_m(&self, id: usize) -> f64 {
         if id < 3 {
@@ -6757,7 +6798,6 @@ impl App {
     /// Only the axes present; A B C in degrees. One column, or two (X Y Z | A B C)
     /// at 5-6 axes when `max_h` is too small for one.
     fn positions_table(&mut self, ui: &mut egui::Ui, a: &mut Acts, edit_work: bool, max_h: f32) {
-        let (lathe, dia) = (self.settings.lathe(), self.dia());
         let free = self.can_move();
         let c = self.connected();
         let wcs = self.modal.wcs();
@@ -6849,18 +6889,13 @@ impl App {
                             let wpos = self.ax_w(i);
                             let (op_t, w_t, m_t) = (self.ax_fmt(i, op), self.ax_fmt(i, wpos), self.ax_fmt(i, mpos));
                             let letter = LETTERS[i];
-                            let name = match (lathe && i == 0, dia) {
-                                (true, true) => "XØ".to_string(),
-                                (true, false) => "XR".to_string(),
-                                _ => letter.to_string(),
-                            };
+                            let name = self.ax_name(i);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 cell(ui, LETTER_W, &mut |ui| {
                                     let side = (cell_h - 6.0).min(34.0);
                                     let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-                                    ui.painter().add(metal::key(r, 9.0, metal::shade(AXIS_COL[i], -0.45), false, false, false));
-                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, &name, metal::strong(ui.ctx(), side * 0.68), Color32::WHITE);
+                                    axis_tile(ui.painter(), r, &name, i);
                                     probes.push(Probe { name: format!("lettre {letter}"), rect: r, touch: false });
                                 });
                                 // OPERATOR: display only
@@ -7891,6 +7926,48 @@ impl App {
         ui.allocate_rect(rest, Sense::hover());
     }
 
+    /// A page with the operator's station on its right, if `need` points are left to it.
+    fn beside_cockpit(
+        &mut self,
+        ui: &mut egui::Ui,
+        need: f32,
+        page: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let r = ui.available_rect_before_wrap();
+        let w = (r.width() * 0.26).clamp(330.0, 440.0);
+        // MDI › PROGRAM CHECK has its own positions
+        let own = self.screen == Screen::Mdi && self.mdi_check;
+        if own || r.width() - w - 12.0 < need || r.height() < 300.0 {
+            return page(self, ui);
+        }
+        let (left, side) = r.split_left_right_at_x(r.right() - w);
+        self.cockpit(ui, side);
+        let left = left.with_max_x(left.right() - 12.0);
+        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| page(self, ui));
+    }
+
+    /// Positions in one row, for a page too narrow for the operator's station.
+    fn position_strip(&self, ui: &mut egui::Ui) {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+        let p = ui.painter();
+        p.add(tc::card_plate(r));
+        let axes = self.axes();
+        let w = (r.width() - 12.0) / axes.len() as f32;
+        let size = ((w - 48.0) / (9.0 * MONO_W)).clamp(12.0, 22.0);
+        for (n, ax) in axes.iter().enumerate() {
+            let x = r.left() + 8.0 + n as f32 * w;
+            let tile = Rect::from_center_size(pos2(x + 13.0, r.center().y), vec2(24.0, 24.0));
+            axis_tile(p, tile, &self.ax_name(ax.id), ax.id);
+            p.text(
+                pos2(x + w - 8.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                self.ax_fmt(ax.id, self.ax_w(ax.id)),
+                FontId::monospace(size),
+                Color32::WHITE,
+            );
+        }
+    }
+
     /// Operator's station beside the program: positions with the distance to go, real feed
     /// and spindle, tool and work offset. Painted only, nothing to touch.
     fn cockpit(&mut self, ui: &egui::Ui, r: Rect) {
@@ -7917,29 +7994,17 @@ impl App {
         // --- axes: the room left by the feed / spindle and the tool line
         let axes = self.axes();
         let (top, foot) = (r.top() + 24.0, 118.0);
-        let row = ((r.height() - 24.0 - foot) / axes.len() as f32).clamp(28.0, 124.0);
+        let row = ((r.height() - 24.0 - foot) / axes.len() as f32).clamp(28.0, 112.0);
         let size = (row * 0.62).min((r.width() - 60.0) / (9.0 * MONO_W)).min(60.0);
-        let mv = self.shown_running().then(|| self.active_move()).flatten();
+        // the block of the program in memory: unknown while MDI runs
+        let mem = self.streaming && !self.mdi_running;
+        let mv = mem.then(|| self.active_move()).flatten();
         for (n, ax) in axes.iter().enumerate() {
             let k = ax.id;
             let y = top + n as f32 * row;
             let chip = (row - 10.0).min(size.max(26.0) * 1.05);
             let tile = Rect::from_min_size(pos2(r.left(), y + 3.0), vec2(chip * 0.9, chip));
-            p.add(metal::key(
-                tile,
-                9.0,
-                metal::shade(AXIS_COL[k], -0.45),
-                false,
-                false,
-                false,
-            ));
-            p.text(
-                tile.center(),
-                Align2::CENTER_CENTER,
-                LETTERS[k],
-                metal::strong(ctx, chip * 0.7),
-                Color32::WHITE,
-            );
+            axis_tile(&p, tile, &self.ax_name(k), k);
             p.text(
                 pos2(r.right(), tile.center().y),
                 Align2::RIGHT_CENTER,
@@ -7984,7 +8049,38 @@ impl App {
         } else {
             self.restart_line
         };
-        let (prog_f, prog_s) = self.mem_info(line).map_or((0.0, 0.0), |i| (i.feed_mm, i.s));
+        let mdi = self.screen == Screen::Mdi;
+        let (prog_f, prog_s, next) = match self.mem_info(line) {
+            Some(i) if !mdi => (i.feed_mm, i.s, i.next_tool),
+            _ => (0.0, 0.0, None),
+        };
+        // --- what is left on a big screen: machine position, active codes, next tool
+        let mut y = top + axes.len() as f32 * row + 4.0;
+        let end = r.bottom() - foot;
+        let mut block = |title: &str, body: &str, col: Color32| {
+            let g = p.layout(body.to_string(), FontId::monospace(16.0), col, r.width());
+            let h = 26.0 + g.size().y + 10.0;
+            if y + h > end {
+                return;
+            }
+            label(pos2(r.left(), y + 12.0), Align2::LEFT_CENTER, title);
+            p.galley(pos2(r.left(), y + 24.0), g, col);
+            y += h;
+        };
+        let mach: Vec<String> = axes
+            .iter()
+            .map(|x| format!("{}{}", self.ax_name(x.id), self.ax_fmt(x.id, self.ax_m(x.id))))
+            .collect();
+        block("MACHINE", &mach.join("  "), theme::VIF);
+        // GRBL gives its modal codes at rest only: out of date while a program runs
+        if !self.streaming && !self.modal.words.is_empty() {
+            block(tr("CODES ACTIFS"), &self.modal.words.join(" "), TEXT);
+        }
+        if let Some(t) = next {
+            let d = self.tools.iter().find(|x| x.num == t);
+            let d = d.map_or(String::new(), |x| format!("  {}", x.desc));
+            block(&t!("PROCHAIN OUTIL", "NEXT TOOL"), &format!("T{t}{d}"), TEXT);
+        }
         let y = r.bottom() - foot + 6.0;
         p.line_segment(
             [pos2(r.left(), y), pos2(r.right(), y)],
@@ -8377,7 +8473,7 @@ impl App {
                         let painter = ui.painter();
                         let active = run && i == cur;
                         if active {
-                            painter.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 102));
+                            painter.rect_filled(rect, 0.0, Color32::from_rgb(0, 62, 102));
                             painter.rect_filled(
                                 Rect::from_min_size(
                                     rect.min + vec2(0.0, 3.0),
@@ -8387,7 +8483,7 @@ impl App {
                                 ACCENT,
                             );
                         } else if !run && i == restart {
-                            painter.rect_filled(rect, 5.0, Color32::from_rgb(78, 60, 16));
+                            painter.rect_filled(rect, 0.0, Color32::from_rgb(78, 60, 16));
                             painter.rect_filled(
                                 Rect::from_min_size(
                                     rect.min + vec2(0.0, 3.0),
@@ -8397,7 +8493,7 @@ impl App {
                                 tc::LAMP,
                             );
                         } else if resp.hovered() {
-                            painter.rect_filled(rect, 5.0, CARD);
+                            painter.rect_filled(rect, 0.0, CARD);
                         }
                         painter.text(
                             pos2(rect.left() + 56.0, rect.center().y),
@@ -8678,12 +8774,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     cell(ui, 40.0, &mut |ui| {
-                        ui.label(
-                            RichText::new(LETTERS[k].to_string())
-                                .size(fs)
-                                .strong()
-                                .color(AXIS_COL[k]),
-                        );
+                        let (r, _) = ui.allocate_exact_size(vec2(fs, fs), Sense::hover());
+                        axis_tile(ui.painter(), r, &self.ax_name(k), k);
                     });
                     cell(ui, cw, &mut |ui| {
                         ui.vertical(|ui| {
@@ -9050,13 +9142,7 @@ impl App {
         let mut g = *self.gfx_of(view);
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
-        painter.add(metal::plate(
-            rect,
-            16.0,
-            Color32::from_rgb(20, 30, 39),
-            Color32::from_rgb(6, 9, 12),
-            Stroke::new(1.0_f32, LINE),
-        ));
+        painter.add(tc::view_plate(rect));
         // Two fingers: zoom + pan. One finger / left click: rotate.
         let mt = ui.input(|i| i.multi_touch());
         if let Some(m) = mt.filter(|_| resp.contains_pointer() || resp.dragged()) {
@@ -10180,7 +10266,6 @@ impl App {
         ui.data_mut(|d| d.insert_temp(id, at));
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(10.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(10.0)
             .show(ui, |ui| {
@@ -10530,7 +10615,6 @@ impl App {
         let mut typed = false;
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(10.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(4.0)
             .show(ui, |ui| {
@@ -11178,10 +11262,15 @@ impl App {
                     ui.label(RichText::new(tr("(en cours)")).strong().color(theme::ETAT_RUN));
                 }
             });
-            let text_h = (left.height() * 0.5).max(180.0);
+            // the operator's station is not beside: the positions stay in sight
+            let strip = ui.ctx().screen_rect().right() - rest.right() < 200.0;
+            if strip {
+                self.position_strip(ui);
+            }
+            let text_h = (left.height() * 0.5 - if strip { 46.0 } else { 0.0 }).max(150.0);
             let font = FontId::monospace(19.0);
             let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| ui.fonts(|f| f.layout_job(tc::gcode_text_job(text, font.clone())));
-            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+            egui::Frame::none().fill(FIELD).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("mdi-text").max_height(text_h).min_scrolled_height(text_h).auto_shrink([false, false]).show(ui, |ui| {
                     let r = ui.add_enabled(
                         editable,
@@ -11295,7 +11384,7 @@ impl App {
                     self.mdi_hist.clear();
                 }
             });
-            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+            egui::Frame::none().fill(FIELD).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("mdi-hist").auto_shrink([false, false]).show(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                         if self.mdi_hist.is_empty() {
@@ -11367,7 +11456,6 @@ impl App {
     fn mdi_console(&self, ui: &mut egui::Ui) {
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(10.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(8.0)
             .show(ui, |ui| {
@@ -12557,7 +12645,7 @@ impl App {
                 MacroSel::Probe(k) => self.probe_steps(k),
                 MacroSel::User(n) => usermacro::lines(&self.user_draft(n).m.body).into_iter().map(Step::G).collect(),
             };
-            egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
+            egui::Frame::none().fill(FIELD).inner_margin(8.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("macro-steps").max_height((ui.available_height() - 20.0).max(80.0)).auto_shrink([false; 2]).show(ui, |ui| {
                     if steps.is_empty() {
                         ui.label(RichText::new(t!("(rien : seulement des commentaires)", "(nothing: comments only)")).color(DIM));
@@ -12591,7 +12679,7 @@ impl App {
                     ui.label(RichText::new(help).color(DIM));
                     let h = (ui.available_height() - 70.0).max(160.0);
                     let Some((text, saved)) = self.macros.get_mut(id) else { return };
-                    egui::Frame::none().fill(FIELD).rounding(6.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+                    egui::Frame::none().fill(FIELD).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
                         ui.add_enabled_ui(!run, |ui| {
                             ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(text).code_editor().font(FontId::monospace(15.0)).frame(false));
                         });
@@ -12707,7 +12795,6 @@ impl App {
         let h = (ui.available_height() - 110.0).max(140.0);
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(6.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(6.0)
             .show(ui, |ui| {
@@ -19025,6 +19112,17 @@ mod tests {
         app.send(Cmd::Disconnect);
     }
 
+    /// The operator's station says that X of a lathe is a diameter, as the JOG page does.
+    #[test]
+    fn nom_de_x_au_tour() {
+        let mut app = test_app();
+        assert_eq!(app.ax_name(0), "X");
+        app.settings.machine = Some(config::MachineType::Lathe);
+        let shown = app.ax_k(0);
+        assert_eq!(app.ax_name(0), if shown == 2.0 { "XØ" } else { "XR" });
+        assert_eq!(app.ax_name(2), "Z");
+    }
+
     /// Capture mode: one PNG of the interface, frame time measured.
     #[test]
     fn mode_capture_image() {
@@ -19275,6 +19373,34 @@ pub mod shots {
         take(&mut app, "jog", Screen::Jog, MachSub::Setting, Graphics)?;
         take(&mut app, "offset", Screen::Offset, MachSub::Setting, Graphics)?;
         take(&mut app, "outils", Screen::Tool, MachSub::Setting, Graphics)?;
+        take(&mut app, "edit", Screen::Edit, MachSub::Setting, Graphics)?;
+        take(&mut app, "mdi", Screen::Mdi, MachSub::Setting, Graphics)?;
+        take(&mut app, "vps", Screen::Vps, MachSub::Setting, Graphics)?;
+        take(&mut app, "listprog", Screen::ListProg, MachSub::Setting, Graphics)?;
+        for (name, sub) in [
+            ("mach-param", MachSub::Parameters),
+            ("mach-setting", MachSub::Setting),
+            ("mach-alarmes", MachSub::Alarms),
+            ("mach-current", MachSub::Current),
+            ("mach-macros", MachSub::Macros),
+            ("mach-calib", MachSub::Calibration),
+            ("mach-maint", MachSub::Maintenance),
+        ] {
+            take(&mut app, name, Screen::Machine, sub, Graphics)?;
+        }
+        for (name, m) in [
+            ("plasma", config::MachineType::Plasma),
+            ("tour", config::MachineType::Lathe),
+        ] {
+            app.settings.machine = Some(m);
+            take(&mut app, name, Screen::Memory, MachSub::Setting, Graphics)?;
+            take(&mut app, &format!("{name}-jog"), Screen::Jog, MachSub::Setting, Graphics)?;
+            take(&mut app, &format!("{name}-vps"), Screen::Vps, MachSub::Setting, Graphics)?;
+        }
+        app.settings.machine = Some(config::MachineType::Mill);
+        let mut start = App::build(config::Settings::default(), vec![]);
+        start.dry = true;
+        take(&mut start, "accueil", Screen::Memory, MachSub::Setting, Graphics)?;
         app.screen = Screen::Memory;
         app.cycle_start();
         let wait = |app: &mut App, s: u64| {
