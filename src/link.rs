@@ -490,6 +490,8 @@ impl Stream {
             return Ok(());
         }
         if let Some(p) = self.preamble.pop_front() {
+            // its Z are final (0 = not raised), but its G20 / G91 / G1 count for the program
+            let p = z_shift_line(p, 0.0, &mut self.z_state);
             for x in slow_rapid_line(
                 p,
                 self.slow_rapid,
@@ -2322,6 +2324,32 @@ mod tests {
         let v = drain(&mut s, false);
         assert!(v.iter().any(|(_, l)| l == "G1Z9.5F300"), "{v:?}");
         assert!(v.iter().any(|(_, l)| l == "G90G0Z15"), "{v:?}");
+    }
+
+    /// DRY RUN resumed after FEED HOLD + JOG in an inch program: the G20 is in the
+    /// preamble; the Z after it are raised by 10 mm, not 10 inches.
+    #[test]
+    fn dry_run_unites_du_preambule() {
+        let mut s = stream(&["G1Z0.6F10", "G91", "G1Z0.1"], 0, FEATURES);
+        s.preamble = ["G21", "G90", "G0Z5", "G20"].map(String::from).into();
+        s.z_shift = 10.0;
+        let v: Vec<String> = drain(&mut s, false).into_iter().map(|(_, l)| l).collect();
+        assert!(v.contains(&"G0Z5".into()), "preamble not raised: {v:?}");
+        let z = v
+            .iter()
+            .find_map(|l| {
+                l.strip_prefix("G1Z")?
+                    .strip_suffix("F10")?
+                    .parse::<f64>()
+                    .ok()
+            })
+            .expect("first cut");
+        assert!((z - (0.6 + 10.0 / 25.4)).abs() < 1e-3, "{v:?}");
+        // G91 at the end of the preamble: relative Z left alone
+        let mut s = stream(&["G1Z-1F10"], 0, FEATURES);
+        s.preamble = ["G21", "G91"].map(String::from).into();
+        s.z_shift = 10.0;
+        assert!(drain(&mut s, false).iter().any(|(_, l)| l == "G1Z-1F10"));
     }
 
     /// M6: native (controller tool change, sent as is) or emulated (pause and

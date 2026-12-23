@@ -209,6 +209,7 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 ## 25. Palpage, M6, fichiers et mise à jour / *Probing, M6, files and update*
 
 - [ ] `$13=1` (dans SETTING ou en MDI) : les positions affichées restent en mm, identiques à `$13=0`. Un palpage surface Z donne le même Z0 qu'en `$13=0`. Remettre `$13=0` après. *Inch reports turned into mm.*
+- [ ] En l'air, DRY RUN (10 mm) d'un programme en `G20` : FEED HOLD, jog, CYCLE START. Z reste 10 mm au-dessus du programme, il ne part pas vers le haut. *Inch DRY RUN resumed after a jog: still 10 mm up.*
 - [ ] PROBE, « Recul entre 2 touches » à -2 : le palpage est refusé avec le nom du réglage, rien ne bouge. *Negative back-off refused.*
 - [ ] En l'air, macro PROBE START avec une ligne fausse (ex. `G70`) suivie d'un mouvement : la routine s'arrête en FEED HOLD sur l'erreur, le mouvement d'après ne part pas, CYCLE START est refusé jusqu'au RESET. *Error in a routine: everything stops.*
 - [ ] Programme avec `T7 M6` (T7 absent de TOOL) : fenêtre « hors table ». Annuler arrête le programme ; OK fait le changement d'outil sans correction de longueur. *M6 to a tool not in the table asks.*
