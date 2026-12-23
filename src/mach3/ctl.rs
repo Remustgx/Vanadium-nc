@@ -146,6 +146,20 @@ struct Run {
     last: Instant,
 }
 
+/// The counters may have changed: the machine, at rest, is at `to`. Nothing moves until they
+/// are known again.
+struct Align {
+    to: [i32; AXES],
+    /// Last frame that may change them.
+    seq: u16,
+    /// Counters of the report before: two alike are asked for.
+    last: Option<[i32; AXES]>,
+    since: Instant,
+}
+
+/// Longest wait for steady counters.
+const ALIGN_MAX: Duration = Duration::from_secs(2);
+
 /// What a line asks for, in order. Those that need the machine at rest wait for it.
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
@@ -231,6 +245,10 @@ struct Ctl<B: Board> {
     plan: Planner,
     /// Steps sent so far, as the counters of the board will show them.
     cmd: [i32; AXES],
+    /// Machine position minus the counters of the board (steps). Some boards take the position
+    /// they are given, others ignore it and start again at 0 after a reset: neither is trusted.
+    shift: [i32; AXES],
+    align: Option<Align>,
     run: Option<Run>,
     /// First move waiting with no run open.
     queued: Option<Instant>,
@@ -288,6 +306,8 @@ impl<B: Board> Ctl<B> {
             edges: 0,
             plan: Planner::new([0.0; AXES]),
             cmd: [0; AXES],
+            shift: [0; AXES],
+            align: None,
             run: None,
             queued: None,
             hit: false,
@@ -332,10 +352,12 @@ impl<B: Board> Ctl<B> {
         self.send_pwm(0)?;
         self.short(Op::Outputs, 0)?;
         self.tx(positions_frame([0; AXES], 15))?;
+        self.align([0; AXES]);
         let end = Instant::now() + Duration::from_secs(1);
         while Instant::now() < end {
-            if let Some(r) = self.b.read(10)? {
-                if covers(r.ack, self.seq) {
+            if let Some(mut r) = self.b.read(10)? {
+                self.machine_steps(&mut r);
+                if self.align.is_none() {
                     self.st = r;
                     self.last_report = Instant::now();
                     self.rest_at_board();
@@ -419,12 +441,40 @@ impl<B: Board> Ctl<B> {
         self.outputs_off()
     }
 
-    /// Same frames as the Reset button of Mach3; the counters keep their value.
+    /// To call once the frames that may change the counters are sent, machine at rest.
+    fn align(&mut self, to: [i32; AXES]) {
+        self.align = Some(Align {
+            to,
+            seq: self.seq,
+            last: None,
+            since: Instant::now(),
+        });
+    }
+
+    /// Counters of a report turned into machine steps.
+    fn machine_steps(&mut self, r: &mut Report) {
+        if let Some(a) = self.align.as_mut().filter(|a| covers(r.ack, a.seq)) {
+            if a.last.replace(r.live) == Some(r.live) {
+                self.shift = std::array::from_fn(|k| a.to[k].wrapping_sub(r.live[k]));
+                self.align = None;
+            }
+        }
+        for k in 0..AXES {
+            r.live[k] = match &self.align {
+                Some(a) => a.to[k],
+                None => r.live[k].wrapping_add(self.shift[k]),
+            };
+            r.latch[k] = r.latch[k].wrapping_add(self.shift[k]);
+        }
+    }
+
+    /// Same frames as the Reset button of Mach3.
     fn arm(&mut self) -> io::Result<()> {
         self.short(Op::PreReset, 0)?;
         self.short(Op::ClearEStop, 0)?;
         self.tx(positions_frame(self.st.live, 15))?;
         self.tx(configure_frame(&self.p))?;
+        self.align(self.st.live);
         self.armed = true;
         Ok(())
     }
@@ -445,12 +495,17 @@ impl<B: Board> Ctl<B> {
         covers(self.st.ack, self.seq)
     }
 
+    /// Every frame taken, and the counters of the board known.
+    fn settled(&self) -> bool {
+        self.covered() && self.align.is_none()
+    }
+
     fn mm(&self, steps: [i32; AXES]) -> P {
         let spm = self.p.axes(100);
         std::array::from_fn(|k| steps[k] as f64 / spm[k])
     }
 
-    /// The machine is at rest: its counters are the position.
+    /// The machine is at rest: the last report is its position.
     fn rest_at_board(&mut self) {
         self.run = None;
         self.cmd = self.st.live;
@@ -461,7 +516,7 @@ impl<B: Board> Ctl<B> {
 
     /// Nothing moving, nothing left to run, the board ready for something else.
     fn at_rest(&self) -> bool {
-        self.run.is_none() && self.plan.is_empty() && self.halting.is_none() && self.covered()
+        self.run.is_none() && self.plan.is_empty() && self.halting.is_none() && self.settled()
     }
 
     /// Stops at once. `keep`: the board stays armed (Mach3's Stop), else e-stop.
@@ -503,8 +558,21 @@ impl<B: Board> Ctl<B> {
         if self.last_report.elapsed() > WATCHDOG {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        if self
+            .align
+            .as_ref()
+            .is_some_and(|a| a.since.elapsed() > ALIGN_MAX)
+        {
+            self.align = None;
+            self.say(&crate::t!(
+                "[MSG:Position de la carte pas stable : refais le homing]",
+                "[MSG:Position of the board not steady: home again]"
+            ));
+            self.homed = false;
+            self.fault(ALARM_BOARD, false)?;
+        }
         if let Some(seq) = self.halting {
-            if !covers(self.st.ack, seq) {
+            if !covers(self.st.ack, seq) || self.align.is_some() {
                 return Ok(());
             }
             self.halting = None;
@@ -527,7 +595,8 @@ impl<B: Board> Ctl<B> {
         self.pump()
     }
 
-    fn report_in(&mut self, r: Report) -> io::Result<()> {
+    fn report_in(&mut self, mut r: Report) -> io::Result<()> {
+        self.machine_steps(&mut r);
         let now = Instant::now();
         self.last_report = now;
         self.edges |= self.st.inputs ^ r.inputs;
@@ -651,7 +720,7 @@ impl<B: Board> Ctl<B> {
             {
                 return Ok(());
             }
-            if !self.covered() {
+            if !self.settled() {
                 return Ok(());
             }
             if !self.armed {
@@ -956,9 +1025,10 @@ impl<B: Board> Ctl<B> {
                 live[k] = (at * self.p.get(100 + k as u32)).round() as i32;
                 self.tx(positions_frame(live, 1 << k))?;
                 self.tx(configure_frame(&self.p))?;
+                self.align(live);
             }
             _ => {
-                // the new counters are in the report that covers those frames
+                // at rest again: the position set is in the last report
                 self.rest_at_board();
                 ax.remove(0);
                 next = 0;

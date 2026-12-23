@@ -81,6 +81,7 @@ The computer must stay awake during a program: turn sleep off.
 ## Limits
 
 - Axes X, Y, Z and A; motors in the order X, Y, Z, A. No homing of A.
+- Some boards keep the position they are given, others ignore it and start again from 0 after a RESET. VANADIUM NC follows the position itself in both cases. If the counters do not settle: ALARM 91, run ZERO RET again.
 - The exact reaction of the board to the limit switches is not confirmed.
 - Not the other Mach3 boards (Ethernet, parallel port, another plugin).
 - No plasma THC and no lathe threading with this board.

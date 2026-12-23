@@ -81,6 +81,7 @@ L'ordinateur doit rester éveillé pendant un programme : désactive la mise en 
 ## Limites
 
 - Axes X, Y, Z et A ; moteurs dans l'ordre X, Y, Z, A. Pas de homing de A.
+- Certaines cartes gardent la position qu'on leur donne, d'autres l'ignorent et repartent de 0 après un RESET. VANADIUM NC suit la position lui-même dans les deux cas. Si les compteurs ne se stabilisent pas : ALARM 91, refais ZERO RET.
 - La réaction exacte de la carte aux capteurs de limite n'est pas confirmée.
 - Pas les autres cartes Mach3 (Ethernet, port parallèle, autre plugin).
 - Pas de THC plasma ni de filetage au tour avec cette carte.
