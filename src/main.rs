@@ -18,6 +18,8 @@ mod gcode;
 mod help;
 mod keys;
 mod link;
+#[cfg(not(target_arch = "wasm32"))]
+mod mach3;
 mod port_access;
 mod protocol;
 mod report;

@@ -12,7 +12,9 @@ use crate::core::Capabilities;
 use crate::gcode::{self, Analysis};
 use crate::i18n::tr;
 use crate::keys;
-use crate::link::{self, Cmd, Event, Pause, Target, SIM_HAL_PORT, SIM_PORT, TCP_PORT};
+use crate::link::{
+    self, Cmd, Event, Pause, Target, MACH3_PORT, MACH3_SIM, SIM_HAL_PORT, SIM_PORT, TCP_PORT,
+};
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::report;
 use crate::routines::{self, PCtx, Routine, Step, Wait};
@@ -2923,7 +2925,7 @@ impl App {
         self.ports_t = Instant::now();
         self.boards = link::board_ports();
         let mut v: Vec<String> = self.boards.iter().map(|(p, _)| p.clone()).collect();
-        v.extend([TCP_PORT, SIM_PORT, SIM_HAL_PORT].map(String::from));
+        v.extend([TCP_PORT, SIM_PORT, SIM_HAL_PORT, MACH3_SIM].map(String::from));
         v.extend(link::SIM_FAMILY.iter().map(|(n, _)| n.to_string()));
         self.ports = v;
         let is_board = |p: &str| self.boards.iter().any(|(b, _)| b == p);
@@ -2961,6 +2963,8 @@ impl App {
                     .unwrap_or(crate::sim::SimKind::Mega5x),
             ),
             TCP_PORT => Target::Tcp(self.settings.tcp_addr.trim().to_string()),
+            MACH3_PORT => Target::Mach3(false),
+            MACH3_SIM => Target::Mach3(true),
             _ => Target::Serial(self.port.clone(), self.baud),
         };
         self.caps = Capabilities::default();
@@ -6190,7 +6194,7 @@ impl App {
                 }
                 if extras {
                     ui.separator();
-                    for p in [TCP_PORT, SIM_PORT, SIM_HAL_PORT]
+                    for p in [TCP_PORT, SIM_PORT, SIM_HAL_PORT, MACH3_SIM]
                         .into_iter()
                         .chain(link::SIM_FAMILY.iter().map(|(n, _)| *n))
                     {
@@ -13113,6 +13117,7 @@ impl App {
             TCP_PORT => Some(format!("tcp {}", self.settings.tcp_addr.trim())),
             p if p == SIM_PORT
                 || p == SIM_HAL_PORT
+                || p == MACH3_SIM
                 || link::SIM_FAMILY.iter().any(|(n, _)| *n == p) =>
             {
                 Some(format!("sim {p}"))

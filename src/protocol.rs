@@ -411,6 +411,8 @@ fn alarm_fr(n: u32) -> &'static str {
         7 => "Homing : porte de sécurité ouverte pendant le homing.",
         8 => "Homing : impossible de dégager l'interrupteur (augmenter $27).",
         9 => "Homing : interrupteur introuvable dans la course de recherche.",
+        90 => "Arrêt d'urgence de la carte Mach3.",
+        91 => "La carte Mach3 s'est arrêtée ou a perdu des pas : refais le homing.",
         10 => "Homing : second interrupteur introuvable (axe double).",
         _ => "",
     }

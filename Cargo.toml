@@ -21,6 +21,8 @@ cavalier_contours = "0.9.0"
 # desktop: serial ports, communication thread
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 serialport = "4"
+# Mach3 USB motion boards (HID)
+hidapi = "2.6"
 # default browser on Windows / macOS (ShellExecute, not explorer.exe), last resort on Linux
 webbrowser = "1"
 pollster = "0.4"
