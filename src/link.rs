@@ -519,6 +519,14 @@ impl Stream {
         self.tr.set_serial(n);
     }
 
+    /// DRY RUN of a plasma: the lines without their M3 / M4, the torch never lights.
+    fn no_torch(&self, l: String) -> String {
+        if !self.torch || self.z_shift == 0.0 || torch_word(&l) != Some(true) {
+            return l;
+        }
+        gcode::remove_m(&gcode::remove_m(&l, 3.0), 4.0)
+    }
+
     /// Fills `pending` with the next line(s) to send.
     /// Error: the next source line is impossible (nothing of it is sent).
     fn prepare(&mut self, sb: bool, opt: bool, bd: bool) -> Result<(), Problem> {
@@ -540,7 +548,7 @@ impl Stream {
         }
         if let Some(p) = self.preamble.pop_front() {
             // its Z are final (0 = not raised), but its G20 / G91 / G1 count for the program
-            let p = z_shift_line(p, 0.0, &mut self.z_state);
+            let p = z_shift_line(self.no_torch(p), 0.0, &mut self.z_state);
             for x in slow_rapid_line(
                 p,
                 self.slow_rapid,
@@ -555,7 +563,7 @@ impl Stream {
         while self.pending.is_empty() {
             // a) lines of the current expansion
             if let Some((pos, l)) = self.tr.next_line() {
-                let l = z_shift_line(l, self.z_shift, &mut self.z_state);
+                let l = z_shift_line(self.no_torch(l), self.z_shift, &mut self.z_state);
                 for x in slow_rapid_line(
                     l,
                     self.slow_rapid,
@@ -2596,6 +2604,30 @@ mod tests {
         }
         assert_eq!(sent[..3], ["G4P0.5", "G1X9F100", "M5"]);
         assert!(matches!(s.waiting, Some(Pause::Operator { next: 5 })));
+    }
+
+    /// DRY RUN of a plasma: no M3 / M4 sent, the rest is; a mill keeps its spindle.
+    #[test]
+    fn dry_run_plasma_sans_torche() {
+        for torch in [true, false] {
+            let mut s = stream(
+                &["G0X1Z5", "S1000M3", "M4", "G4P0.5", "G1Z1.5F100", "M5"],
+                0,
+                FEATURES,
+            );
+            s.preamble = ["G21", "S1000M3"].map(String::from).into();
+            (s.torch, s.z_shift) = (torch, 10.0);
+            let v: Vec<String> = drain(&mut s, false).into_iter().map(|(_, l)| l).collect();
+            assert_eq!(
+                v.iter().any(|l| torch_word(l) == Some(true)),
+                !torch,
+                "{v:?}"
+            );
+            assert!(
+                v.contains(&"G1Z11.5F100".into()) && v.contains(&"M5".into()),
+                "{v:?}"
+            );
+        }
     }
 
     /// M6: native (controller tool change, sent as is) or emulated (pause and

@@ -468,8 +468,10 @@ fn tab_rules(t: &Template, c: &Common) -> (f64, f64) {
 }
 
 /// Tabs wanted on contour i (#46): its own count, on closed OUTSIDE / INSIDE contours only.
-fn tab_count(d: &Imported, i: usize) -> u32 {
+/// None in plasma: the torch cannot lift over them.
+fn tab_count(c: &Common, d: &Imported, i: usize) -> u32 {
     match d.roles.get(i) {
+        _ if c.plasma.is_some() => 0,
         Some(Role::Outside | Role::Inside) => d.tabs.get(i).copied().unwrap_or(0),
         _ => 0,
     }
@@ -484,7 +486,7 @@ pub fn tab_points(t: &Template, c: &Common, d: &Imported) -> Vec<P> {
     let (keep, spacing) = tab_rules(t, c);
     let mut out = Vec::new();
     for (i, p) in placed(t, c, d).0.iter().enumerate() {
-        let tabs = tab_count(d, i);
+        let tabs = tab_count(c, d, i);
         if tabs == 0 || !p.is_closed() {
             continue;
         }
@@ -527,7 +529,7 @@ pub(super) fn body(
     else {
         return Ok(());
     };
-    let helix = descent == Descent::Helix;
+    let helix = descent == Descent::Helix && c.plasma.is_none();
     let Some(d) = d else {
         return Err(tr("ouvre un fichier DXF ou SVG (OPEN FILE…)").into());
     };
@@ -554,7 +556,13 @@ pub(super) fn body(
         );
     }
     let has = |want: Role| (0..cs.len()).any(|i| active(i) && role(i) == want);
-    let tabbed = (0..cs.len()).any(|i| active(i) && cs[i].is_closed() && tab_count(d, i) > 0);
+    if c.plasma.is_some() && has(Role::Pocket) {
+        return Err(t!(
+            "POCKET impossible en plasma : choisis INSIDE, OUTSIDE ou ON LINE",
+            "No POCKET with plasma: choose INSIDE, OUTSIDE or ON LINE"
+        ));
+    }
+    let tabbed = (0..cs.len()).any(|i| active(i) && cs[i].is_closed() && tab_count(c, d, i) > 0);
     if tabbed {
         pos(tab_w, tr("la largeur des attaches"))?;
         pos(tab_h, tr("la hauteur des attaches"))?;
@@ -707,7 +715,7 @@ pub(super) fn body(
             )
         };
         let nest = nest(i);
-        let tabs = tab_count(d, i);
+        let tabs = tab_count(c, d, i);
         let item = |role, loops, closed, depth| Item {
             n,
             nest,
@@ -898,6 +906,19 @@ pub(super) fn body(
         o.g0(None, None, Some(c.safe_z));
         o.g0(Some(start.0), Some(start.1), None);
         o.raw(format!("(CONTOUR {} {})", it.n, role_word(it.role)));
+        if let Some(p) = &c.plasma {
+            // one pass: pierce on the scrap, cut, torch off before Z goes up
+            torch_on(o, c, p);
+            for g in lead.iter().map(|l| l.0) {
+                write_path(o, c, &[g], p.cut_h, &vec![]);
+            }
+            write_path(o, c, &it.loops[0], p.cut_h, &vec![]);
+            for g in lead.iter().map(|l| l.1) {
+                write_path(o, c, &[g], p.cut_h, &vec![]);
+            }
+            o.raw("M5");
+            continue;
+        }
         let mut prev = 0.0;
         if it.role == Role::Pocket {
             for &z in &levels {

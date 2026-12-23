@@ -482,6 +482,11 @@ impl Sim {
                 s += &format!("|A:{a}");
             }
         }
+        if self.hal && self.build == "VANADIUM:PLASMA" {
+            // plasma plugin: arc voltage, then its letters
+            let on = matches!(self.spin, 3 | 4) && !self.spin_off;
+            s += if on { "|THC:118.5,ATER" } else { "|THC:0.0" };
+        }
         s.push('>');
         self.reports += 1;
         self.say(&s);

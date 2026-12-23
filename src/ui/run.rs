@@ -509,12 +509,6 @@ impl App {
     /// calls (read now: a macro can change after the load).
     pub(super) fn dry_block(&self) -> Option<String> {
         let p = self.prog.as_ref()?;
-        if self.settings.plasma() {
-            return Some(t!(
-                "DRY RUN pas encore fait pour le plasma : la torche s'allumerait",
-                "DRY RUN not made for plasma yet: the torch would light"
-            ));
-        }
         p.dry_no.clone().or_else(|| {
             p.clean.iter().enumerate().find_map(|(i, l)| {
                 let n = usermacro::number_of(&gcode::words(l))?;

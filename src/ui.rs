@@ -5498,6 +5498,20 @@ fn vsep(ui: &mut egui::Ui, h: f32) {
 }
 
 /// MEM screen tile: big value, gauge, detail lines.
+/// Torch height control of the board: arc voltage and what it does.
+fn thc_text(volts: f64, flags: &str) -> String {
+    let what = if flags.contains('R') {
+        t!("suit la tôle", "following the sheet")
+    } else if flags.contains(['V', 'H']) {
+        t!("bloqué", "locked")
+    } else if flags.contains('E') {
+        t!("prêt", "ready")
+    } else {
+        t!("arrêté", "off")
+    };
+    t!("THC : {volts:.1} V · {what}", "THC: {volts:.1} V · {what}")
+}
+
 fn tile(
     ui: &mut egui::Ui,
     title: &str,
@@ -8274,6 +8288,10 @@ impl App {
                 _ => " M5",
             };
             if plasma {
+                let mut lines = vec![(t!("{} programmé", "{} programmed", prog_dir.trim()), TEXT)];
+                if let Some((v, f)) = &self.st.thc {
+                    lines.push((thc_text(*v, f), if f.contains('R') { TEXT } else { DIM }));
+                }
                 tile(
                     &mut c[0],
                     &t!("TORCHE", "TORCH"),
@@ -8281,7 +8299,7 @@ impl App {
                     "",
                     if torch { AMBER } else { DIM },
                     None,
-                    &[(t!("{} programmé", "{} programmed", prog_dir.trim()), TEXT)],
+                    &lines,
                 );
             } else {
                 tile(
@@ -9209,9 +9227,22 @@ impl App {
         });
     }
 
-    /// TOOL page of a plasma machine (#40): one set of cut settings.
+    /// TOOL page of a plasma machine (#40): one set of cut settings, and which torch
+    /// height control the board can have.
     fn screen_cut(&mut self, ui: &mut egui::Ui) {
         let inch = self.settings.inch;
+        let hal = self.caps.firmware == crate::core::Firmware::GrblHal;
+        let thc = match &self.st.thc {
+            Some((v, f)) => thc_text(*v, f),
+            None if hal => t!(
+                "THC : pas annoncé par la carte. grblHAL peut le faire avec son module plasma (réglages Plasma, $350 et suivants, page SETTING).",
+                "THC: not reported by the board. grblHAL can do it with its plasma plugin (Plasma settings, $350 and up, SETTING page)."
+            ),
+            None => t!(
+                "THC externe : cette carte n'en a pas. Un boîtier THC séparé règle la hauteur, VANADIUM ne le voit pas. Il peut décaler le Z de la carte : refaire le zéro Z avant chaque programme.",
+                "External THC: this board has none. A separate THC box sets the height, VANADIUM does not see it. It can shift the board's Z: set the Z zero again before each program."
+            ),
+        };
         let c = &mut self.settings.cut;
         tc::section(ui, &t!("TOOL : RÉGLAGES DE COUPE", "TOOL: CUT SETTINGS"));
         ui.label(
@@ -9255,6 +9286,8 @@ impl App {
                 len_edit(ui, &l, &mut c.cut_h, inch);
                 ui.end_row();
             });
+        ui.add_space(8.0);
+        ui.label(RichText::new(thc).color(DIM));
     }
 
     fn screen_tools(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
@@ -13671,7 +13704,11 @@ impl App {
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
                 .show(ctx, |ui| {
-                    ui.label(tr("Le programme tourne normalement (broche, avances), tous les Z remontés de :"));
+                    ui.label(if self.settings.plasma() {
+                        t!("Le programme tourne torche ÉTEINTE, tous les Z remontés de :", "The program runs with the torch OFF, every Z raised by:")
+                    } else {
+                        tr("Le programme tourne normalement (broche, avances), tous les Z remontés de :").to_string()
+                    });
                     let spec = NumSpec::new(t!("Décalage Z au-dessus du zéro pièce", "Z offset above the work zero"), if inch { 3 } else { 1 })
                         .suffix(ulabel(inch))
                         .range(if inch { 0.001 } else { 0.1 }, if inch { 40.0 } else { 1000.0 })
@@ -16096,6 +16133,7 @@ mod tests {
             assert!(app.vps_tpls[app.vps_kind].for_plasma());
             // work zero in the middle of the travel, then the contour of the VPS page
             app.send(Cmd::Line("$X".into()));
+            app.send(Cmd::Line("$I=VANADIUM:PLASMA".into()));
             app.send(Cmd::Line("G10L2P1X-150Y-150Z-50".into()));
             app.vps_kind = 4;
             app.vps_c.z_top = None;
@@ -16107,7 +16145,20 @@ mod tests {
             };
             app.load_text("plasma.nc".into(), None, &text);
             assert!(app.blocked().is_none(), "{:?}", app.blocked());
-            assert!(app.dry_block().is_some());
+            // DRY RUN: the whole program, the torch never lights
+            assert!(app.dry_block().is_none());
+            app.homed = true;
+            assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"
+                && (a.st.wco[2] + 50.0).abs() < 1e-3));
+            app.screen = Screen::Memory;
+            app.start_dry(10.0);
+            assert!(pump(&mut app, &ctx, 5, |a| a.streaming), "{port}: dry");
+            let mut lit = false;
+            assert!(pump(&mut app, &ctx, 60, |a| {
+                lit |= a.st.spindle > 0.0 || a.torch_on();
+                !a.streaming && a.st.state == "Idle"
+            }));
+            assert!(!lit, "{port}: torch lit in DRY RUN");
             // RESTART: refused inside the cut (its preamble lights the torch), fine before
             let clean = &app.prog.as_ref().unwrap().clean;
             let m3 = clean.iter().position(|l| l.ends_with("M3")).unwrap();
@@ -16134,6 +16185,7 @@ mod tests {
                 !a.streaming && a.st.state == "Idle"
             });
             assert!(done && lit, "{port}: done {done}, torch seen {lit}");
+            assert_eq!(app.st.thc.is_some(), port == SIM_HAL_PORT);
             assert!(high <= app.settings.cut.pierce_h + 1e-3, "{port}: Z {high}");
             assert!(app.last_error.is_none());
             // FEED HOLD in the cut: torch out by itself, CYCLE START asks before lighting it
