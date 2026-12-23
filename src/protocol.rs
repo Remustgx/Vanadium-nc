@@ -42,6 +42,9 @@ pub struct Status {
     pub thc: Option<(f64, String)>,
     /// Spindle speed measured by an encoder (grblHAL).
     pub rpm_real: Option<f64>,
+    /// Mach3 USB board: raw inputs, inputs that changed since the last report, outputs,
+    /// spindle command (0-1000), state of the board, blocks waiting.
+    pub board: Option<[u32; 6]>,
 }
 
 impl Default for Status {
@@ -61,6 +64,7 @@ impl Default for Status {
             acc: String::new(),
             thc: None,
             rpm_real: None,
+            board: None,
         }
     }
 }
@@ -138,6 +142,7 @@ impl StatusParser {
         let mut saw_ov = false;
         let mut thc = None;
         let mut rpm_real = None;
+        let mut board = None;
 
         for p in parts {
             let Some((k, v)) = p.split_once(':') else {
@@ -165,6 +170,10 @@ impl StatusParser {
                     if vals.len() == 3 {
                         self.ov = [vals[0], vals[1], vals[2]];
                     }
+                }
+                "Bd" => {
+                    let l: Vec<u32> = v.split(',').filter_map(|s| s.parse().ok()).collect();
+                    board = l.try_into().ok();
                 }
                 "Pn" => pins = v.to_string(),
                 "A" => acc = Some(v.to_string()),
@@ -211,6 +220,7 @@ impl StatusParser {
             acc,
             thc,
             rpm_real,
+            board,
         })
     }
 }

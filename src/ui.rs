@@ -33,6 +33,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 mod atc;
+mod diag;
 mod help_win;
 mod lathe;
 mod listprog;
@@ -594,9 +595,10 @@ enum MachSub {
     Macros,
     Calibration,
     Maintenance,
+    Diagnostic,
 }
 
-const MACH_SUBS: [(MachSub, &str); 7] = [
+const MACH_SUBS: [(MachSub, &str); 8] = [
     (MachSub::Parameters, "PARAMETERS"),
     (MachSub::Setting, "SETTING"),
     (MachSub::Alarms, "ALARMS"),
@@ -604,6 +606,7 @@ const MACH_SUBS: [(MachSub, &str); 7] = [
     (MachSub::Macros, "MACROS"),
     (MachSub::Calibration, "CALIBRATION"),
     (MachSub::Maintenance, "MAINTENANCE"),
+    (MachSub::Diagnostic, "DIAGNOSTIC"),
 ];
 
 /// State of the CALIBRATION page.
@@ -2188,6 +2191,7 @@ pub struct App {
     mach3_tab: usize,
     /// GRBL parameters: the motors instead of the $$ list.
     grbl_motors: bool,
+    diag: diag::Diag,
     /// Motors: axis shown, length of the test move.
     motor: u32,
     motor_dist: f64,
@@ -2513,6 +2517,7 @@ impl App {
             mach3_open: false,
             mach3_tab: 0,
             grbl_motors: false,
+            diag: Default::default(),
             motor: 0,
             motor_dist: 100.0,
             motor_ramp: 150.0,
@@ -4106,6 +4111,7 @@ impl App {
     }
 
     fn on_event(&mut self, e: Event) {
+        self.diag_event(&e);
         match e {
             Event::Connected(n) => {
                 self.conn_error = None;
@@ -4761,6 +4767,7 @@ impl App {
                         );
                     }
                     self.send(Cmd::SoftReset);
+                    self.diag.test = None;
                     self.reset_sent = true;
                     self.placing = None;
                     // RESET clears the messages to read (#36); state messages stay while their state lasts
@@ -5892,6 +5899,7 @@ impl App {
         }
         self.poll_events();
         self.window_tick(ctx);
+        self.diag_tick(ctx);
         self.tick_routine();
         self.atc_tick();
 
@@ -6368,6 +6376,7 @@ impl App {
             || ["Run", "Jog", "Home", "Hold"]
                 .iter()
                 .any(|s| st.state.starts_with(s))
+            || self.diag.test.is_some()
             || st.acc.contains(['S', 'C']);
         // a board that stopped answering must not keep the window open
         if self.connected() && !self.silent && works {
@@ -6695,7 +6704,7 @@ impl App {
                     "",
                     self.mach_sub == sub,
                     badge,
-                    vec2(172.0, 40.0),
+                    vec2(160.0, 40.0),
                 )
                 .clicked()
                 {
@@ -6724,6 +6733,7 @@ impl App {
             }
             MachSub::Macros => self.screen_macros(ui),
             MachSub::Maintenance => self.screen_maintenance(ui, a),
+            MachSub::Diagnostic => self.screen_diag(ui),
             MachSub::Calibration => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_calibration(ui, a));
             }
@@ -19753,6 +19763,7 @@ pub mod shots {
             ("mach-macros", MachSub::Macros),
             ("mach-calib", MachSub::Calibration),
             ("mach-maint", MachSub::Maintenance),
+            ("mach-diag", MachSub::Diagnostic),
         ] {
             take(&mut app, name, Screen::Machine, sub, Graphics)?;
         }
@@ -19985,6 +19996,21 @@ pub mod shots {
             let mut app = sim_app_on(MACH3_SIM.into(), &ctx);
             app.port = MACH3_SIM.into();
             let mut raster = Raster::default();
+            app.send(Cmd::Line("$X".into()));
+            (app.screen, app.mach_sub) = (Screen::Machine, MachSub::Diagnostic);
+            app.diag_set(Some(diag::Test { on: 5, duty: 500 }));
+            let s = shot(
+                &mut app,
+                &ctx,
+                &mut raster,
+                1366.0,
+                768.0,
+                Screen::Machine,
+                MachSub::Diagnostic,
+            );
+            s.img
+                .save(dir.join("mach3-diag.png"))
+                .map_err(std::io::Error::other)?;
             for (name, w, h) in [("mach3-haut", 1366.0, 1700.0), ("mach3", 1366.0, 768.0)] {
                 app.mach3_sync();
                 app.mach3_edit.insert(100, 640.0);

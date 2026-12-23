@@ -513,3 +513,40 @@ fn s_curve_programme() {
         assert!(t > t0 && t < t0 * 1.35, "{t} {t0}");
     }
 }
+
+/// Outputs switched by hand: on, kept while asked for, off after 1 s of silence, at any
+/// other command, and refused while something runs or under the emergency stop.
+#[test]
+fn sorties_a_la_main() {
+    let mut c = new(prof());
+    // also before the homing: this is how a machine gets wired
+    assert_eq!(state(&mut c), "Alarm");
+    assert_eq!(all(&mut c, "$OUT=5,250\n").trim(), "ok");
+    assert_eq!((c.b.outputs, c.pwm), (5, 250));
+    for _ in 0..4 {
+        let t = Instant::now();
+        until(&mut c, |_| t.elapsed() > Duration::from_millis(400));
+        all(&mut c, "$OUT=5,250\n");
+    }
+    assert_eq!((c.b.outputs, c.pwm), (5, 250), "still asked for");
+    let t = Instant::now();
+    until(&mut c, |_| t.elapsed() > Duration::from_millis(1200));
+    assert_eq!((c.b.outputs, c.pwm), (0, 0), "nobody asks any more");
+    all(&mut c, "$OUT=1,0\n");
+    all(&mut c, "$X\n");
+    assert_eq!(c.b.outputs, 0, "another command");
+    all(&mut c, "M3S1000\n");
+    assert!(all(&mut c, "$OUT=2,0\n").contains("error:8"));
+    assert_eq!(c.b.outputs, 1, "the spindle stays as it was");
+    all(&mut c, "M5\n");
+    assert!(
+        all(&mut c, "$OUT=16,0\n$OUT=1,1001\n")
+            .matches("error:4")
+            .count()
+            == 2
+    );
+    all(&mut c, "$OUT=1,0\n");
+    c.b.estop = true;
+    until(&mut c, |c| c.b.outputs == 0);
+    assert!(all(&mut c, "$OUT=1,0\n").contains("error:9"));
+}
