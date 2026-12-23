@@ -2983,15 +2983,43 @@ impl App {
         }
         let inch = self.settings.inch;
         let mut v = Vec::new();
-        for k in 0..3 {
+        let active = self
+            .modal
+            .words
+            .iter()
+            .find(|w| wcs_index(w).is_some())
+            .cloned()
+            .unwrap_or_default();
+        for (b, k) in an.boxes.iter().flat_map(|b| (0..3).map(move |k| (b, k))) {
+            if b.min[k] > b.max[k] {
+                continue; // axis not moved in this work offset
+            }
+            let name = b.wcs.map_or(active.clone(), |g| {
+                if g % 10 == 0 {
+                    format!("G{}", g / 10)
+                } else {
+                    format!("G{}.{}", g / 10, g % 10)
+                }
+            });
+            // the active offset is in WCO (with G92 and the tool length): replaced by the
+            // one of this box; not read yet: the active one
+            let other = match (self.offsets.get(&active), self.offsets.get(&name)) {
+                (Some(a), Some(o)) => o[k] - a[k],
+                _ => 0.0,
+            };
             let dz = if k == 2 { dz_mm } else { 0.0 };
-            let lo = an.min[k] + self.st.wco[k] + dz;
-            let hi = an.max[k] + self.st.wco[k] + dz;
+            let lo = b.min[k] + self.st.wco[k] + other + dz;
+            let hi = b.max[k] + self.st.wco[k] + other + dz;
             if lo < self.settings.env_min[k] - 0.001 || hi > self.settings.env_max[k] + 0.001 {
+                let axis = if name == active {
+                    AXES[k].to_string()
+                } else {
+                    format!("{} ({name})", AXES[k])
+                };
                 v.push(t!(
                     "{} : programme de {} à {} (machine), course de {} à {}",
                     "{}: program from {} to {} (machine), travel from {} to {}",
-                    AXES[k],
+                    axis,
                     fmt_len(lo, inch),
                     fmt_len(hi, inch),
                     fmt_len(self.settings.env_min[k], inch),
@@ -14825,6 +14853,34 @@ mod tests {
             app.limit_check_dz(5.0).is_some_and(|w| w.contains('Z')),
             "Z max + 5 above the travel"
         );
+    }
+
+    /// Each work offset is checked with its own zero, whatever the active one.
+    #[test]
+    fn course_avec_g55() {
+        let prog = "G21 G90\nG54 G0 X10 Y10 Z5\nG55\nG0 X10 Y10\nG81 X20 Y10 Z-1 R5 F100\nG80\nM30";
+        let (mut app, _rx) = dry_app(prog);
+        app.settings.env_min = [-300.0, -300.0, -100.0];
+        app.settings.env_max = [0.0; 3];
+        app.offsets.insert("G54".into(), [-200.0, -200.0, -50.0]);
+        app.offsets.insert("G55".into(), [-100.0, -200.0, -50.0]);
+        for (active, wco) in [("G54", -200.0), ("G55", -100.0)] {
+            app.modal.words = vec!["G0".into(), active.into()];
+            app.st.wco = [wco, -200.0, -50.0];
+            assert_eq!(app.limit_check(), None, "{active} active: all inside");
+        }
+        // G55 too far right: seen from G54 too, and named
+        app.offsets.insert("G55".into(), [-15.0, -200.0, -50.0]);
+        app.modal.words = vec!["G54".into()];
+        app.st.wco = [-200.0, -200.0, -50.0];
+        let w = app.limit_check().expect("over the travel");
+        assert!(w.contains("X (G55)") && w.lines().count() == 1, "{w}");
+        // G54 never used by the program: its zero does not count
+        app.load_text("p.nc".into(), None, "G21 G90\nG55 G0 X10 Y10\nM30");
+        app.offsets.insert("G55".into(), [-100.0, -200.0, -50.0]);
+        app.offsets.insert("G54".into(), [0.0; 3]);
+        app.st.wco = [0.0; 3];
+        assert_eq!(app.limit_check(), None);
     }
 
     #[test]
