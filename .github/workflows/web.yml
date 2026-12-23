@@ -29,7 +29,12 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - name: Install trunk
-        run: curl -sSfL https://github.com/trunk-rs/trunk/releases/latest/download/trunk-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.cargo/bin trunk
+        # fixed version, checked: a new one means changing the checksum too
+        run: |
+          curl -sSfL -o trunk.tar.gz https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz
+          echo "26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f  trunk.tar.gz" | sha256sum -c
+          tar -xzf trunk.tar.gz -C ~/.cargo/bin trunk
+          rm trunk.tar.gz
       - name: Build
         run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
       - name: Attach to the release
