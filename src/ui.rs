@@ -6230,6 +6230,7 @@ impl App {
                     for p in [TCP_PORT, SIM_PORT, SIM_HAL_PORT, MACH3_SIM]
                         .into_iter()
                         .chain(link::SIM_FAMILY.iter().map(|(n, _)| *n))
+                        .filter(|p| !cfg!(target_arch = "wasm32") || *p != MACH3_SIM)
                     {
                         ui.selectable_value(
                             &mut self.port,
