@@ -329,7 +329,7 @@ fn slow_rapid_line(
                 200 => *inch = true,
                 210 => *inch = false,
                 // axis words of these codes are not a motion of the modal mode
-                100 | 280 | 281 | 300 | 301 | 920 | 921 | 922 | 923 => non_modal = true,
+                100 | 280 | 281 | 300 | 301 | 431 | 920 | 921 | 922 | 923 => non_modal = true,
                 _ => {}
             },
             'F' => *f = *v,
@@ -2322,6 +2322,17 @@ mod tests {
         let v = drain(&mut s, false);
         assert!(v.iter().any(|(_, l)| l == "G1Z9.5F300"), "{v:?}");
         assert!(v.iter().any(|(_, l)| l == "G90G0Z15"), "{v:?}");
+    }
+
+    /// RAPIDS 5 %: the Z of G43.1 (tool length, sent by RESTART) is not a rapid to slow down.
+    #[test]
+    fn rapides_5_pourcent_longueur_outil() {
+        let mut s = stream(&["G0X1"], 0, FEATURES);
+        s.preamble = ["G21", "G43.1Z12.5"].map(String::from).into();
+        s.slow_rapid = Some(150.0);
+        let v: Vec<String> = drain(&mut s, false).into_iter().map(|(_, l)| l).collect();
+        assert!(v.contains(&"G43.1Z12.5".into()), "{v:?}");
+        assert!(v.contains(&"G1X1F150".into()), "{v:?}");
     }
 
     /// M6: native (controller tool change, sent as is) or emulated (pause and

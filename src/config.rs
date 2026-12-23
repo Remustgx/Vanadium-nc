@@ -504,7 +504,7 @@ pub const UNREADABLE_TOOLS: &str = "tools-illisible.txt";
 
 /// Reads a text file even with a stray non-UTF-8 byte (edited with a Windows editor
 /// in another encoding): only that character is lost, not the whole file.
-fn read_lossy(p: &Path) -> Option<String> {
+pub fn read_lossy(p: &Path) -> Option<String> {
     std::fs::read(p)
         .ok()
         .map(|b| String::from_utf8_lossy(&b).into_owned())
@@ -540,13 +540,12 @@ pub fn save(s: &Settings, tools: &[Tool]) -> std::io::Result<()> {
 
 /// Macro edited by the user (~/.config/grbl-sender/macros/<name>.nc), or None.
 pub fn load_macro(name: &str) -> Option<String> {
-    std::fs::read_to_string(dir().join("macros").join(format!("{name}.nc"))).ok()
+    read_lossy(&dir().join("macros").join(format!("{name}.nc")))
 }
 
 pub fn save_macro(name: &str, text: &str) -> std::io::Result<()> {
     let d = dir().join("macros");
-    std::fs::create_dir_all(&d)?;
-    std::fs::write(d.join(format!("{name}.nc")), text)
+    crate::shop::atomic_write(&d.join(format!("{name}.nc")), text)
 }
 
 /// Custom macros M100-M199 (#19) found in the macros folder.
@@ -562,7 +561,7 @@ pub fn load_user_macros() -> std::collections::BTreeMap<u32, crate::core::userma
             continue;
         };
         if p.extension().is_some_and(|x| x == "nc") {
-            if let Ok(t) = std::fs::read_to_string(&p) {
+            if let Some(t) = read_lossy(&p) {
                 out.insert(n, from_file(n, &t));
             }
         }
