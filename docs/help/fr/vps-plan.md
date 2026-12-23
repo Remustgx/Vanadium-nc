@@ -50,7 +50,21 @@ Pour percer **au fond d'une poche**, mets **Départ (sous Z0)** à la profondeur
 | **enlève trop d'un coup** (plus de 2 × Ø) | baisse la **Passe en Z** |
 | **l'outil n'est plus dans la table** | remets-le dans [TOOL](ecran-tool.md), ou choisis-en un autre avec EDIT |
 
-La simulation ne connaît **pas** tes brides, ton étau, ni la longueur de ta fraise et de son porte-outil. Regarde-les toi-même. Le porte-outil est là pour voir : la sortie de l'outil est estimée, et un contact avec la pièce **ne donne pas** d'alerte.
+La simulation ne connaît **pas** tes brides ni ton étau. Regarde-les toi-même.
+
+## Les collisions du porte-outil
+
+1. Mesure ton outil monté : du **bout** jusqu'à l'**écrou** (la sortie), et la longueur des **goujures**.
+2. Écris-les dans [TOOL](ecran-tool.md), sous **DANS LE PORTE-OUTIL**.
+3. Choisis la grandeur **ER** dans le plan, puis **PLAY**.
+
+| Message | Quoi faire |
+|---|---|
+| ⚠ **COLLISION du porte-outil** (rouge) | l'écrou entre dans la matière. Sors l'outil de la longueur indiquée, ou prends un ER plus petit |
+| **la queue frotte** | la matière est plus haute que les goujures. Prends un outil à coupe plus longue |
+| **porte-outil non vérifié** | la sortie de cet outil manque dans TOOL |
+
+Pendant une collision, le porte-outil devient **rouge**. Seules la pièce et l'écrou sont comparés : garde une marge de quelques millimètres. Sans les longueurs, le dessin est une **estimation** et rien n'est vérifié.
 
 ## Le programme
 

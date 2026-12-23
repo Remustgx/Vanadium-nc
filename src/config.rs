@@ -375,6 +375,10 @@ pub struct Tool {
     pub dia_wear: f64,
     /// Length wear (mm), added to H for G43.1 (#32).
     pub h_wear: f64,
+    /// Length of the flutes, and how far the tool sticks out of the collet nut (mm);
+    /// 0: not given. For the simulation of the work plan.
+    pub cut_len: f64,
+    pub stick: f64,
 }
 
 impl Tool {
@@ -851,6 +855,8 @@ pub fn default_tools() -> Vec<Tool> {
             material: "Carbure".into(),
             dia_wear: 0.0,
             h_wear: 0.0,
+            cut_len: 0.0,
+            stick: 0.0,
         },
         Tool {
             num: 2,
@@ -861,6 +867,8 @@ pub fn default_tools() -> Vec<Tool> {
             material: "Carbure".into(),
             dia_wear: 0.0,
             h_wear: 0.0,
+            cut_len: 0.0,
+            stick: 0.0,
         },
         Tool {
             num: 3,
@@ -871,11 +879,14 @@ pub fn default_tools() -> Vec<Tool> {
             material: "HSS".into(),
             dia_wear: 0.0,
             h_wear: 0.0,
+            cut_len: 0.0,
+            stick: 0.0,
         },
     ]
 }
 
-/// One line per tool: `num;dia;h;teeth;material;dia_wear;h_wear;description`.
+/// One line per tool: `num;dia;h;teeth;material;dia_wear;h_wear;description`, then
+/// `vps;num;cut_len;stick` for the lengths given: older versions skip those lines.
 pub fn tools_to_text(tools: &[Tool]) -> String {
     let clean = |t: &str| t.replace([';', '\n'], " ");
     tools
@@ -893,13 +904,20 @@ pub fn tools_to_text(tools: &[Tool]) -> String {
                 clean(&t.desc)
             )
         })
+        .chain(
+            tools
+                .iter()
+                .filter(|t| t.cut_len > 0.0 || t.stick > 0.0)
+                .map(|t| format!("vps;{};{};{}\n", t.num, t.cut_len, t.stick)),
+        )
         .collect()
 }
 
 /// Also reads the formats without wear (`num;dia;h;teeth;material;description`, wear 0)
 /// and the old 4-field one (`num;dia;h;description`).
 pub fn tools_from_text(t: &str) -> Vec<Tool> {
-    t.lines()
+    let mut tools: Vec<Tool> = t
+        .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split(';').collect();
             let num = f.first()?.trim().parse().ok()?;
@@ -929,6 +947,8 @@ pub fn tools_from_text(t: &str) -> Vec<Tool> {
                     desc,
                     dia_wear,
                     h_wear,
+                    cut_len: 0.0,
+                    stick: 0.0,
                 }
             } else {
                 Tool {
@@ -940,10 +960,20 @@ pub fn tools_from_text(t: &str) -> Vec<Tool> {
                     desc: f.get(3..).map(|r| r.join(" ")).unwrap_or_default(),
                     dia_wear: 0.0,
                     h_wear: 0.0,
+                    cut_len: 0.0,
+                    stick: 0.0,
                 }
             })
         })
-        .collect()
+        .collect();
+    for l in t.lines().filter_map(|l| l.strip_prefix("vps;")) {
+        let v: Vec<f64> = l.split(';').filter_map(|v| v.trim().parse().ok()).collect();
+        let [num, cut, stick] = v[..] else { continue };
+        if let Some(t) = tools.iter_mut().find(|t| t.num as f64 == num) {
+            (t.cut_len, t.stick) = (cut.max(0.0), stick.max(0.0));
+        }
+    }
+    tools
 }
 
 /// Full text used to know whether to save again.
@@ -1189,6 +1219,14 @@ mod tests {
         let mut t = v[0].clone();
         t.dia_wear = -0.05;
         t.h_wear = 0.02;
+        let old = tools_to_text(&[t.clone()]);
+        (t.cut_len, t.stick) = (18.0, 32.5);
+        let new = tools_to_text(&[t.clone()]);
+        assert_eq!(
+            new,
+            format!("{old}vps;1;18;32.5\n"),
+            "the line of the tool is the same"
+        );
         assert_eq!(
             tools_from_text(&tools_to_text(&[t.clone()])),
             vec![t.clone()]

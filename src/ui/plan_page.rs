@@ -4,7 +4,9 @@
 
 use super::*;
 use crate::vps::plan::{holder, Er, Op, Output, Plan, ER};
-use crate::vps::sim::{Alert, Band, Block, Mark, Move, Shape, Sim, Turned};
+use crate::vps::sim::{
+    Alert, Band, Block, Hold, Mark, Move, Shape, Sim, Turned, NUT_BEVEL, NUT_FLAT,
+};
 use std::sync::Arc;
 
 /// Plan kept in the config folder between two sessions.
@@ -118,27 +120,51 @@ fn view(g: Gfx, b: &Block, size: Vec2, top: f32) -> impl Fn([f32; 3]) -> [f32; 3
     }
 }
 
-/// Holder of an operation, and how far its tool sticks out (mm): enough for the deepest
-/// operation of the same tool. shortcut: the TOOL table has no such length; ask for it when
-/// the holder has to be checked against the part.
-fn mount(p: &Plan, op: &Op) -> (Er, f32) {
+/// Holder of an operation, how far its tool sticks out and the length of its flutes (mm).
+/// What the TOOL table does not give is estimated, for the drawing only.
+fn mount(p: &Plan, tools: &[config::Tool], op: &Op) -> (Er, f32, f32) {
     let k = if p.inch { 25.4 } else { 1.0 };
     let d = (op.c.tool_dia * k) as f32;
-    let same = p.ops.iter().filter(|o| o.on && o.c.tool == op.c.tool);
-    let deep = same.map(|o| (o.c.depth * k) as f32).fold(0.0, f32::max);
+    let (cut, stick) = lengths(tools, op.c.tool);
+    let stick = stick.unwrap_or_else(|| {
+        let same = p.ops.iter().filter(|o| o.on && o.c.tool == op.c.tool);
+        let deep = same.map(|o| (o.c.depth * k) as f32).fold(0.0, f32::max);
+        let flutes = cut.unwrap_or(0.0);
+        (3.5 * d).min(60.0).max(deep.max(flutes) + 10.0).max(15.0)
+    });
     (
         holder(p.er, d),
-        (3.5 * d).min(60.0).max(deep + 10.0).max(15.0),
+        stick,
+        cut.unwrap_or(stick * 0.75).min(stick),
     )
 }
 
+/// Length of the flutes and stick-out given in the TOOL table (mm).
+fn lengths(tools: &[config::Tool], num: u32) -> (Option<f32>, Option<f32>) {
+    let Some(t) = tools.iter().find(|t| t.num == num) else {
+        return (None, None);
+    };
+    let given = |v: f64| (v > 0.0).then_some(v as f32);
+    (given(t.cut_len), given(t.stick))
+}
+
 /// The tool in its ER collet holder, from the tip up.
-fn turned(p: &Plan, op: &Op, shape: Shape, flutes: u32, at: [f32; 3]) -> Turned {
+/// `hit`: the holder is in the material, in red.
+fn turned(
+    (er, stick, cut_len): (Er, f32, f32),
+    op: &Op,
+    shape: Shape,
+    flutes: u32,
+    at: [f32; 3],
+    hit: bool,
+) -> Turned {
     const STEEL: [u8; 3] = [225, 231, 238];
     const SHANK: [u8; 3] = [190, 198, 208];
-    const NUT: [u8; 3] = [150, 163, 182];
-    const BODY: [u8; 3] = [226, 232, 240];
-    let (er, stick) = mount(p, op);
+    let (nut, body) = if hit {
+        ([225, 45, 45], [255, 90, 90])
+    } else {
+        ([150, 163, 182], [226, 232, 240])
+    };
     let mut bands = vec![];
     let mut last = [0.0f32, 0.0];
     let mut add = |to: [f32; 2], color, mark| {
@@ -167,21 +193,21 @@ fn turned(p: &Plan, op: &Op, shape: Shape, flutes: u32, at: [f32; 3]) -> Turned 
     }
     let mut top = low;
     if matches!(shape, Shape::Flat { .. }) {
-        top = (stick * 0.75).max(low);
+        top = cut_len.max(low);
         add([top, r], STEEL, cut);
     }
     // a tool wider than the collet has a thinner shank
     let shank = r.min(er.max / 2.0);
-    let stick = stick.max(top + 5.0);
+    let stick = stick.max(top);
     add([top, shank], SHANK, Mark::Plain);
     add([stick, shank], SHANK, Mark::Plain);
     let n = er.nut / 2.0;
-    add([stick, n * 0.72], NUT, Mark::Plain);
-    add([stick + er.high * 0.2, n], NUT, Mark::Plain);
-    add([stick + er.high, n], NUT, Mark::Slots(6));
-    add([stick + er.high, n * 0.84], NUT, Mark::Plain);
-    add([stick + er.high * 3.2, n * 0.84], BODY, Mark::Plain);
-    add([stick + er.high * 3.2, 0.0], BODY, Mark::Plain);
+    add([stick, n * NUT_FLAT], nut, Mark::Plain);
+    add([stick + er.high * NUT_BEVEL, n], nut, Mark::Plain);
+    add([stick + er.high, n], nut, Mark::Slots(6));
+    add([stick + er.high, n * 0.84], nut, Mark::Plain);
+    add([stick + er.high * 3.2, n * 0.84], body, Mark::Plain);
+    add([stick + er.high * 3.2, 0.0], body, Mark::Plain);
     Turned { at, bands }
 }
 
@@ -204,6 +230,18 @@ fn alert_text(a: &Alert, inch: bool) -> String {
         Alert::Deep(v) => t!(
             "enlève {} {u} d'un coup, plus de 2 × Ø de l'outil",
             "removes {} {u} in one pass, over 2 × the tool Ø",
+            n(*v)
+        ),
+        Alert::Holder(v, p) => t!(
+            "COLLISION du porte-outil, vers X{} Y{} : sors l'outil de {} {u} de plus",
+            "holder COLLISION near X{} Y{}: the tool must stick out {} {u} more",
+            n(p[0]),
+            n(p[1]),
+            n(*v)
+        ),
+        Alert::Shank(v) => t!(
+            "coupe {} {u} plus haut que les goujures : la queue frotte",
+            "material {} {u} above the flutes: the shank rubs",
             n(*v)
         ),
     }
@@ -356,13 +394,14 @@ impl App {
         let z_top = self.vps_z_top();
         let p = &self.plan.plan;
         let mut key = format!(
-            "{:?}|{}|{}|{}|{z_top:?}|{}|{}",
-            p.stock, p.wcs, p.safe_z, p.stops, self.settings.serial, self.settings.rapid
+            "{:?}|{}|{}|{}|{}|{z_top:?}|{}|{}",
+            p.stock, p.wcs, p.safe_z, p.stops, p.er, self.settings.serial, self.settings.rapid
         );
         for o in &p.ops {
             // the drawing by its address: an operation never changes its own
             let d = o.drawing.as_ref().map(Arc::as_ptr);
-            key += &format!("|{}{:?}{:?}{d:?}", o.on, o.t, o.c);
+            let l = lengths(&self.tools, o.c.tool);
+            key += &format!("|{}{:?}{:?}{d:?}{l:?}", o.on, o.t, o.c);
         }
         if self.plan.made.as_ref().is_some_and(|m| m.key == key) {
             return;
@@ -399,6 +438,28 @@ impl App {
                 Shape::Flat { r }
             }
         };
+        // only lengths that were given: an estimate must not raise nor hide a collision
+        let hold = |o: &Op| {
+            let (cut, stick) = lengths(&self.tools, o.c.tool);
+            let er = mount(p, &self.tools, o).0;
+            Hold {
+                cut: cut.unwrap_or(f32::INFINITY),
+                stick: stick.unwrap_or(f32::INFINITY),
+                nut: [er.nut / 2.0, er.high],
+            }
+        };
+        let mut blind: Vec<u32> = vec![];
+        for (o, notes) in p.ops.iter().zip(&mut out.notes) {
+            let known = lengths(&self.tools, o.c.tool).1.is_some();
+            if o.on && !known && !blind.contains(&o.c.tool) {
+                blind.push(o.c.tool);
+                notes.push(t!(
+                    "porte-outil non vérifié : donne la sortie de T{} dans TOOL",
+                    "holder not checked: give the stick-out of T{} in TOOL",
+                    o.c.tool
+                ));
+            }
+        }
         let s = &p.stock;
         let (x, y) = vps::rect_origin(s.anchor, s.x, s.y, s.len, s.wid);
         let [x, y, len, wid, thick] = [x, y, s.len, s.wid, s.thick].map(|v| (v * k) as f32);
@@ -438,6 +499,7 @@ impl App {
                 rapid: s.rapid,
                 op,
                 shape: shape(&p.ops[op]),
+                hold: hold(&p.ops[op]),
             });
         }
         // the first move of the program comes from an unknown place, above the part
@@ -695,7 +757,7 @@ impl App {
         let Some(m) = &self.plan.made else { return };
         let mut notes: Vec<(bool, String)> = vec![];
         for (op, al) in m.done.iter().flat_map(|s| &s.alerts) {
-            let bad = matches!(al, Alert::Rapid(_));
+            let bad = matches!(al, Alert::Rapid(_) | Alert::Holder(..));
             notes.push((bad, format!("{} · {}", op + 1, alert_text(al, inch))));
         }
         notes.sort_by_key(|n| !n.0);
@@ -893,7 +955,8 @@ impl App {
             let f = ((t - t0) / (m.ends[n] - t0).max(1e-6)).clamp(0.0, 1.0);
             let b: [f32; 3] = std::array::from_fn(|i| mv.a[i] + (mv.b[i] - mv.a[i]) * f);
             s.run(&[Move { b, ..*mv }]);
-            tip = Some((b, mv.shape, mv.op));
+            let hit = s.clash(&Move { a: b, b, ..*mv }).is_some();
+            tip = Some((b, mv.shape, mv.op, hit));
             &*s
         };
         let px = (size.x.min(1600.0) as usize, size.y.min(1200.0) as usize);
@@ -904,12 +967,15 @@ impl App {
         );
         // some room for the tool, the same all along so that the part never jumps
         let on = u.plan.ops.iter().filter(|o| o.on);
-        let top = on.map(|o| mount(&u.plan, o).1 * 0.6).fold(0.0, f32::max);
+        let top = on
+            .map(|o| mount(&u.plan, &self.tools, o).1 * 0.6)
+            .fold(0.0, f32::max);
         let proj = view(*g, &done.block, vec2(px.0 as f32, px.1 as f32), top);
-        let tool = tip.and_then(|(b, shape, k)| {
+        let tool = tip.and_then(|(b, shape, k, hit)| {
             let op = u.plan.ops.get(k)?;
             let t = self.tools.iter().find(|t| t.num == op.c.tool)?;
-            Some(turned(&u.plan, op, shape, t.flutes, b))
+            let m = mount(&u.plan, &self.tools, op);
+            Some(turned(m, op, shape, t.flutes, b, hit))
         });
         if u.tex.as_ref().is_none_or(|(k, _)| *k != key) {
             let rgb = sim.draw(px, [16, 20, 27], &op_color, tool.as_ref(), &proj);
@@ -938,10 +1004,16 @@ impl App {
             let q = proj(v);
             rect.min + vec2(q[0], q[1])
         };
-        if let Some((_, _, k)) = tip {
+        if let Some((_, _, k, hit)) = tip {
             let text = u.plan.ops.get(k).map_or(String::new(), |o| {
-                let er = mount(&u.plan, o).0.size;
-                format!("{} · {} · T{} · ER{er}", k + 1, tr(o.t.name()), o.c.tool)
+                let er = mount(&u.plan, &self.tools, o).0.size;
+                let end = if hit { " · COLLISION" } else { "" };
+                format!(
+                    "{} · {} · T{} · ER{er}{end}",
+                    k + 1,
+                    tr(o.t.name()),
+                    o.c.tool
+                )
             });
             p.text(
                 rect.left_bottom() + vec2(12.0, -8.0),
@@ -1014,7 +1086,7 @@ impl App {
             fmt_secs(m.total),
             m.out.lines.len()
         );
-        md += &t!("\n## Outils\n\n| N° | Outil | Ø ({u}) | Dents | Matière | Prêt |\n|---|---|---|---|---|---|\n", "\n## Tools\n\n| No. | Tool | Ø ({u}) | Flutes | Material | Ready |\n|---|---|---|---|---|---|\n");
+        md += &t!("\n## Outils\n\n| N° | Outil | Ø ({u}) | Dents | Matière | Sortie ({u}) | Prêt |\n|---|---|---|---|---|---|---|\n", "\n## Tools\n\n| No. | Tool | Ø ({u}) | Flutes | Material | Stick-out ({u}) | Ready |\n|---|---|---|---|---|---|---|\n");
         let mut seen = vec![];
         for num in &m.out.tools {
             let Some(t) = self.tools.iter().find(|t| t.num == *num) else {
@@ -1024,11 +1096,16 @@ impl App {
                 seen.push(*num);
                 let k = if self.vps_c.inch { 25.4 } else { 1.0 };
                 md += &format!(
-                    "| **T{num}** | {} | {} | {} | {} |  |\n",
+                    "| **T{num}** | {} | {} | {} | {} | {} |  |\n",
                     raw(&t.desc),
                     n(t.dia / k),
                     t.flutes,
-                    raw(tr(&t.material))
+                    raw(tr(&t.material)),
+                    if t.stick > 0.0 {
+                        n(t.stick / k)
+                    } else {
+                        "?".into()
+                    }
                 );
             }
         }
@@ -1251,6 +1328,40 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-1.5") && pdf.ends_with(b"%%EOF\n"));
         let txt = String::from_utf8_lossy(&pdf);
         assert!(txt.contains("/Width 1100") && !txt.contains("UseOutlines"));
+    }
+
+    /// The lengths of the TOOL table reach the simulation: too short, the program asks first.
+    #[test]
+    fn plan_collision_porte_outil() {
+        let mut app = super::super::tests::test_app();
+        app.tools = config::default_tools();
+        app.tools[2].dia = 3.0;
+        app.plan_demo();
+        let blind = |app: &App| {
+            let m = app.plan.made.as_ref().unwrap();
+            m.out
+                .notes
+                .iter()
+                .flatten()
+                .filter(|n| n.contains("TOOL"))
+                .count()
+        };
+        assert_eq!(blind(&app), 2, "one note per tool without a length");
+        let hits = |app: &App| {
+            let m = app.plan.made.as_ref().unwrap();
+            let all = m.done.as_ref().unwrap().alerts.clone();
+            let hit = |a: &(usize, Alert)| matches!(a.1, Alert::Holder(..));
+            all.iter()
+                .filter(|a| hit(a))
+                .map(|a| a.0)
+                .collect::<Vec<_>>()
+        };
+        assert!(hits(&app).is_empty());
+        for (stick, want) in [(30.0, vec![]), (12.0, vec![3])] {
+            app.tools.iter_mut().for_each(|t| t.stick = stick);
+            app.plan_make();
+            assert_eq!((hits(&app), blind(&app)), (want, 0), "{stick} mm out");
+        }
     }
 
     /// A damaged .vps file: said, the plan on screen stays.

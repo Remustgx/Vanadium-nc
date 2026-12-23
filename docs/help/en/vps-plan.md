@@ -50,7 +50,21 @@ To drill **the floor of a pocket**, set **Start (below Z0)** to the depth of the
 | **removes too much in one pass** (over 2 × Ø) | lower the **Z step-down** |
 | **the tool is no longer in the table** | put it back in [TOOL](ecran-tool.md), or pick another one with EDIT |
 
-The simulation does **not** know your clamps, your vise, nor the length of your cutter and its holder. Check them yourself. The holder is there to look at: how far the tool sticks out is an estimate, and touching the part gives **no** warning.
+The simulation does **not** know your clamps or your vise. Check them yourself.
+
+## Holder collisions
+
+1. Measure your mounted tool: from the **tip** to the **nut** (the stick-out), and the length of the **flutes**.
+2. Write them in [TOOL](ecran-tool.md), under **IN THE HOLDER**.
+3. Choose the **ER** size in the plan, then **PLAY**.
+
+| Message | What to do |
+|---|---|
+| ⚠ **holder COLLISION** (red) | the nut goes into the material. Let the tool stick out by the length shown, or take a smaller ER |
+| **the shank rubs** | the material is higher than the flutes. Take a tool with longer flutes |
+| **holder not checked** | the stick-out of this tool is missing in TOOL |
+
+During a collision the holder turns **red**. Only the part and the nut are compared: keep a margin of a few millimeters. Without the lengths, the drawing is an **estimate** and nothing is checked.
 
 ## The program
 

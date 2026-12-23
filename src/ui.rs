@@ -5664,6 +5664,8 @@ impl App {
                         material: "Carbure".into(),
                         dia_wear: 0.0,
                         h_wear: 0.0,
+                        cut_len: 0.0,
+                        stick: 0.0,
                     });
                 }
                 UiAct::RemoveTool(i) => {
@@ -10614,6 +10616,9 @@ impl App {
             }
             // ---- tool life
             ui.add_space(12.0);
+            ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+            ui.set_width(590.0);
             tc::section(ui, &t!("DURÉE DE VIE DES OUTILS", "TOOL LIFE"));
             ui.label(RichText::new(t!(
                 "Temps de coupe : broche en marche et avance en cours. Utilisations : chaque M6 vers l'outil. Avertissement à 90 %, à 100 % le M6 vers l'outil arrête le programme avec un choix.",
@@ -10653,6 +10658,34 @@ impl App {
                     }
                     ui.end_row();
                 }
+            });
+            });
+            ui.add_space(16.0);
+            // ---- lengths for the simulation of the work plan
+            ui.vertical(|ui| {
+                ui.set_width(400.0);
+                tc::section(ui, &t!("DANS LE PORTE-OUTIL (VPS SEULEMENT)", "IN THE HOLDER (VPS ONLY)"));
+                ui.label(RichText::new(t!(
+                    "Pour voir les collisions dans WORK PLAN. Mesure depuis le bout de l'outil ; 0 = pas vérifié.",
+                    "To see collisions in WORK PLAN. Measure from the tip of the tool; 0 = not checked."
+                ))
+                .color(DIM));
+                egui::Grid::new("tool-hold").striped(true).num_columns(3).spacing([10.0, 8.0]).show(ui, |ui| {
+                    for h in ["T", &t!("Goujures", "Flutes"), &t!("Sortie (jusqu'à l'écrou)", "Stick-out (to the nut)")] {
+                        ui.label(head(h));
+                    }
+                    ui.end_row();
+                    for t in &mut self.tools {
+                        let num = t.num;
+                        ui.label(RichText::new(format!("T{num}")).strong());
+                        len_edit(ui, &t!("T{num} : longueur des goujures (0 = pas vérifié)", "T{num}: length of the flutes (0 = not checked)"), &mut t.cut_len, inch);
+                        t.cut_len = t.cut_len.max(0.0);
+                        len_edit(ui, &t!("T{num} : sortie, du bout à l'écrou (0 = pas vérifié)", "T{num}: stick-out, from the tip to the nut (0 = not checked)"), &mut t.stick, inch);
+                        t.stick = t.stick.max(0.0);
+                        ui.end_row();
+                    }
+                });
+            });
             });
         });
     }
@@ -17117,6 +17150,8 @@ mod tests {
                 material: "Carbure".into(),
                 dia_wear: 0.0,
                 h_wear: 0.0,
+                cut_len: 0.0,
+                stick: 0.0,
             });
             app.homed = false;
             app.grbl.insert(22, s22);
@@ -19125,6 +19160,8 @@ mod tests {
             material: "Carbure".into(),
             dia_wear: 0.0,
             h_wear: 0.0,
+            cut_len: 0.0,
+            stick: 0.0,
         }];
         app.settings.current_tool = 1;
         app.load_text("g41.nc".into(), None, "G21 G90\nG0 X-10 Y-10 Z5\nG1 Z-1 F100\nG41 D1 G1 X0 Y-5\nY20\nX20\nG40 G1 X30 Y30\nG0 Z5\n");
@@ -19969,6 +20006,8 @@ pub mod shots {
             material: "Carbide".into(),
             dia_wear: 0.0,
             h_wear: 0.0,
+            cut_len: 20.0,
+            stick: 30.0,
         })
         .into();
         app.settings.current_tool = 1;

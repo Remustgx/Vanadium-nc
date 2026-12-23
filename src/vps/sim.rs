@@ -5,6 +5,8 @@
 //! the holder when the table gives it.
 
 /// Shape of the tool under its tip.
+use std::ops::Range;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     Flat {
@@ -42,7 +44,38 @@ pub struct Move {
     pub rapid: bool,
     pub op: usize,
     pub shape: Shape,
+    pub hold: Hold,
 }
+
+/// What is above the cutting edges: heights from the tip (mm), infinite when not known.
+#[derive(Clone, Copy, Debug)]
+pub struct Hold {
+    /// Length of the flutes.
+    pub cut: f32,
+    /// Bottom of the collet nut.
+    pub stick: f32,
+    /// Radius and height of the nut.
+    pub nut: [f32; 2],
+}
+
+impl Hold {
+    #[cfg(test)]
+    pub const NONE: Self = Self {
+        cut: f32::INFINITY,
+        stick: f32::INFINITY,
+        nut: [0.0; 2],
+    };
+
+    /// Height of the nut at `d` from the axis: flat, then a bevel (as drawn).
+    fn nut_at(&self, d: f32) -> f32 {
+        let t = (d / self.nut[0] - NUT_FLAT) / (1.0 - NUT_FLAT);
+        self.stick + t.clamp(0.0, 1.0) * NUT_BEVEL * self.nut[1]
+    }
+}
+
+/// Flat front of a collet nut (part of its radius) and height of its bevel (part of its height).
+pub const NUT_FLAT: f32 = 0.72;
+pub const NUT_BEVEL: f32 = 0.2;
 
 /// Block: lower-left corner, size, thickness (mm), its top at Z0.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,6 +95,10 @@ pub enum Alert {
     Under(f32),
     /// Removes this thickness in one pass, over twice the tool Ø.
     Deep(f32),
+    /// The holder goes into the material by this much (mm), near this X Y.
+    Holder(f32, [f32; 2]),
+    /// Material this much higher than the flutes: the shank rubs or pushes.
+    Shank(f32),
 }
 
 /// What is drawn on a band of a tool.
@@ -193,55 +230,106 @@ impl Sim {
 
     pub fn run(&mut self, moves: &[Move]) {
         for m in moves {
+            if matches!(m.shape, Shape::Flat { .. }) {
+                // the walls beside the tool count too
+                let near = m.shape.radius() + 1.5 * self.cell;
+                if let Some((v, _)) = self.above(m, near, m.hold.cut, |_| m.hold.cut) {
+                    self.note(m.op, Alert::Shank(v));
+                }
+            }
             self.cut(m);
+            if let Some((v, p)) = self.clash(m) {
+                self.note(m.op, Alert::Holder(v, p));
+            }
         }
+    }
+
+    /// Holder in the material during a move, once its tool has cut: by how much, and where.
+    pub fn clash(&self, m: &Move) -> Option<(f32, [f32; 2])> {
+        self.above(m, m.hold.nut[0], m.hold.stick, |d| m.hold.nut_at(d))
+    }
+
+    /// Highest material over a turned shape that follows the move: `floor` is its height
+    /// above the tip at a distance from the axis, `low` its lowest, `reach` its radius.
+    fn above(
+        &self,
+        m: &Move,
+        reach: f32,
+        low: f32,
+        floor: impl Fn(f32) -> f32,
+    ) -> Option<(f32, [f32; 2])> {
+        // nothing is higher than the top of the block (Z0): most moves stop here
+        if m.a[2].min(m.b[2]) + low >= 0.0 {
+            return None;
+        }
+        let mut worst = None;
+        let (xs, ys) = self.around(m, reach);
+        for j in ys {
+            for i in xs.clone() {
+                let ([x, y], d, z) = self.nearest(m, i, j);
+                // cut through: no material left
+                let h = self.height(i, j);
+                if d > reach || h <= -self.block.thick {
+                    continue;
+                }
+                let v = h - z - floor(d);
+                if v > worst.map_or(0.05, |(w, _)| w) {
+                    worst = Some((v, [x, y]));
+                }
+            }
+        }
+        worst
+    }
+
+    /// Cells within `r` of the box of a move.
+    fn around(&self, m: &Move, r: f32) -> (Range<usize>, Range<usize>) {
+        let lim = |k: usize, o: f32, n: usize| {
+            let to = |v: f32| (v - o) / self.cell - 0.5;
+            let a = to(m.a[k].min(m.b[k]) - r).ceil().max(0.0) as usize;
+            let b = (to(m.a[k].max(m.b[k]) + r).floor() + 1.0).clamp(0.0, n as f32) as usize;
+            a.min(b)..b
+        };
+        (lim(0, self.block.x, self.nx), lim(1, self.block.y, self.ny))
+    }
+
+    /// Point of the tool path nearest to a cell, its distance, height of the tip there.
+    fn nearest(&self, m: &Move, i: usize, j: usize) -> ([f32; 2], f32, f32) {
+        let x = self.block.x + (i as f32 + 0.5) * self.cell;
+        let y = self.block.y + (j as f32 + 0.5) * self.cell;
+        let (dx, dy) = (m.b[0] - m.a[0], m.b[1] - m.a[1]);
+        let l2 = dx * dx + dy * dy;
+        if l2 <= 1e-12 {
+            let d = (x - m.a[0]).hypot(y - m.a[1]);
+            return ([m.a[0], m.a[1]], d, m.a[2].min(m.b[2]));
+        }
+        let t = (((x - m.a[0]) * dx + (y - m.a[1]) * dy) / l2).clamp(0.0, 1.0);
+        let p = [m.a[0] + t * dx, m.a[1] + t * dy];
+        (
+            p,
+            (x - p[0]).hypot(y - p[1]),
+            m.a[2] + t * (m.b[2] - m.a[2]),
+        )
     }
 
     fn cut(&mut self, m: &Move) {
         let r = m.shape.radius();
-        let (dx, dy, dz) = (m.b[0] - m.a[0], m.b[1] - m.a[1], m.b[2] - m.a[2]);
-        let l2 = dx * dx + dy * dy;
+        let l2 = (m.b[0] - m.a[0]).powi(2) + (m.b[1] - m.a[1]).powi(2);
         let low = m.a[2].min(m.b[2]);
         if low > 0.0 {
             return;
         }
         let cell = self.cell;
-        let to = |v: f32, o: f32| (v - o) / cell - 0.5;
-        let lim = |lo: f32, hi: f32, o: f32, n: usize| {
-            let a = to(lo - r, o).ceil().max(0.0) as usize;
-            let b = (to(hi + r, o).floor() + 1.0).clamp(0.0, n as f32) as usize;
-            a.min(b)..b
-        };
-        let xs = lim(
-            m.a[0].min(m.b[0]),
-            m.a[0].max(m.b[0]),
-            self.block.x,
-            self.nx,
-        );
-        let ys = lim(
-            m.a[1].min(m.b[1]),
-            m.a[1].max(m.b[1]),
-            self.block.y,
-            self.ny,
-        );
+        let (xs, ys) = self.around(m, r);
         // a rapid may graze a wall: only what is clearly inside the tool counts
         let sure = (r - cell).max(0.0);
         let (mut deep, mut hit, mut touched) = (0.0f32, None, false);
         for j in ys {
-            let y = self.block.y + (j as f32 + 0.5) * cell;
             for i in xs.clone() {
-                let x = self.block.x + (i as f32 + 0.5) * cell;
-                let t = if l2 > 1e-12 {
-                    (((x - m.a[0]) * dx + (y - m.a[1]) * dy) / l2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let (px, py) = (m.a[0] + t * dx, m.a[1] + t * dy);
-                let d = (x - px).hypot(y - py);
+                let ([px, py], d, tip) = self.nearest(m, i, j);
                 if d > r {
                     continue;
                 }
-                let z = if l2 > 1e-12 { m.a[2] + t * dz } else { low } + m.shape.rise(d);
+                let z = tip + m.shape.rise(d);
                 let k = j * self.nx + i;
                 touched = true;
                 if self.h[k] > z + 1e-4 {
@@ -279,7 +367,9 @@ impl Sim {
         match (old, a) {
             (None, a) => self.alerts.push((op, a)),
             (Some((_, Alert::Under(v))), Alert::Under(n))
-            | (Some((_, Alert::Deep(v))), Alert::Deep(n)) => *v = v.max(n),
+            | (Some((_, Alert::Deep(v))), Alert::Deep(n))
+            | (Some((_, Alert::Shank(v))), Alert::Shank(n)) => *v = v.max(n),
+            (Some((_, Alert::Holder(v, p))), Alert::Holder(n, q)) if n > *v => (*v, *p) = (n, q),
             _ => {}
         }
     }
@@ -412,6 +502,7 @@ mod tests {
             rapid,
             op: 0,
             shape: Shape::Flat { r: 3.0 },
+            hold: Hold::NONE,
         }
     }
 
@@ -484,6 +575,64 @@ mod tests {
         // half the tool in 18 mm of material: too deep
         let bad = alerts(&[pass(10.0, -9.0), pass(10.0, -18.0), pass(13.0, -18.0)]);
         assert!(matches!(bad[..], [(0, Alert::Deep(_))]), "{bad:?}");
+    }
+
+    /// Ø6 tool, nut Ø20 x 10 mm: a slot across the block, 15 mm deep in passes of 5.
+    #[test]
+    fn collision_du_porte_outil() {
+        let block = Block {
+            thick: 20.0,
+            ..BLOCK
+        };
+        let run = |x: [f32; 2], stick: f32, cut: f32| {
+            let hold = Hold {
+                cut,
+                stick,
+                nut: [10.0, 10.0],
+            };
+            let pass = |z: f32| Move {
+                hold,
+                ..mv([x[0], 15.0, z], [x[1], 15.0, z], false)
+            };
+            let mut s = Sim::new(block, 300).unwrap();
+            s.run(&[pass(-5.0), pass(-10.0), pass(-15.0)]);
+            s.alerts
+        };
+        let inside = [10.0, 40.0];
+        assert_eq!(run(inside, 15.5, 15.5), [], "just above the block");
+        let hit = run(inside, 12.0, f32::INFINITY);
+        assert!(
+            matches!(hit[..], [(0, Alert::Holder(v, _))] if (v - 3.0).abs() < 0.01),
+            "3 mm too short: {hit:?}"
+        );
+        let rub = run(inside, 20.0, 11.0);
+        assert!(
+            matches!(rub[..], [(0, Alert::Shank(v))] if (v - 4.0).abs() < 0.01),
+            "walls 4 mm above the flutes: {rub:?}"
+        );
+        assert_eq!(run([-30.0, -11.0], 12.0, 11.0), [], "beside the block");
+        let edge = run([-30.0, -5.0], 12.0, 11.0);
+        assert!(matches!(edge[..], [(0, Alert::Holder(..))]), "{edge:?}");
+    }
+
+    /// In a hole already opened wide enough, the holder goes down without a collision.
+    #[test]
+    fn porte_outil_dans_une_poche() {
+        let hold = Hold {
+            cut: 5.0,
+            stick: 5.0,
+            nut: [6.0, 8.0],
+        };
+        let wide = Move {
+            shape: Shape::Flat { r: 9.0 },
+            ..mv([25.0, 15.0, -9.0], [25.0, 15.0, -9.0], false)
+        };
+        let down = Move {
+            hold,
+            ..mv([25.0, 15.0, 5.0], [25.0, 15.0, -9.5], false)
+        };
+        assert_eq!(sim(&[wide, down]).alerts, []);
+        assert!(!sim(&[down]).alerts.is_empty());
     }
 
     #[test]
@@ -562,6 +711,7 @@ mod tests {
             rapid: s.rapid,
             op: 0,
             shape,
+            hold: Hold::NONE,
         };
         s.run(&an.segs.iter().map(mv).collect::<Vec<_>>());
         s
