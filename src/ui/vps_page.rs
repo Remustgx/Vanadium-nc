@@ -1674,6 +1674,7 @@ pub(super) fn preview(
         FontId::proportional(11.5),
         DIM,
     );
+    g.home_button(ui, rect);
 }
 
 // ---------------------------------------------------------------------------
@@ -1794,7 +1795,24 @@ impl App {
         // Tool: diameter and description taken from the TOOL table
         if plasma {
             // #40: the kerf and the cut settings of the TOOL page
-            let (s, k) = (&self.settings.cut, if self.vps_c.inch { 25.4 } else { 1.0 });
+            ui.horizontal(|ui| {
+                ui.label(t!("Tôle (charte TOOL)", "Sheet (TOOL chart)"));
+                let s = &mut self.settings;
+                egui::ComboBox::from_id_salt("cut-row")
+                    .width(280.0)
+                    .selected_text(RichText::new(cut_label(s.cut(), s.inch)).strong())
+                    .show_ui(ui, |ui| {
+                        for (i, r) in s.chart.iter().enumerate() {
+                            let l = RichText::new(cut_label(r, s.inch)).size(17.0);
+                            ui.selectable_value(&mut s.cut_sel, i, l);
+                        }
+                    });
+            });
+            ui.add_space(6.0);
+            let (s, k) = (
+                &self.settings.cut().p,
+                if self.vps_c.inch { 25.4 } else { 1.0 },
+            );
             self.vps_c.tool_dia = s.kerf / k;
             self.vps_c.plasma = Some(vps::Plasma {
                 feed: s.feed / k,

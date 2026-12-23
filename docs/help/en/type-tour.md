@@ -17,6 +17,14 @@ The **LATHE** type is chosen at the first connection, or in MACHINE › SETTING.
 
 It needs **grblHAL with a spindle encoder**. The [VPS](ecran-vps.md) page writes the program: external or internal, diameter, lead, number of passes. It sends nothing to the machine. The codes are explained in [G32 / G33 / G76](g33.md).
 
+## Drilling
+
+VPS › **DRILLING**: a hole on the axis of the part, with pecks. It also works on GRBL 1.1, because the program only uses G0 and G1. X0 is the spindle axis, Z0 the drill point on the face. G81 and G83 are refused on a lathe.
+
+## Tools
+
+The [TOOL](ecran-tool.md) page has a table for the lathe: turning, boring, grooving, threading, drill. It is a reminder: no offset and no nose radius are applied. Set the X and Z zero again at each tool change.
+
 ## Not made for the lathe yet
 
 - **One tool per program**.

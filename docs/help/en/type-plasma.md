@@ -15,9 +15,11 @@ The **PLASMA** type is chosen at the first connection, or in MACHINE › SETTING
 
 ## Preparing a cut
 
-1. [TOOL](ecran-tool.md) page: kerf, feed, pierce height and delay, cut height. Use the values of the plasma unit's cut chart.
-2. [VPS](ecran-vps.md) page: open a DXF or SVG drawing. Holes are cut before the outline.
+1. [TOOL](ecran-tool.md) page: the **cut chart**, one line per material and thickness. Copy the values from the chart of your plasma unit. **+ LINE** copies the line in use. The current is a reminder: it is set on the unit.
+2. [VPS](ecran-vps.md) page: choose the **sheet** in the chart, then open a DXF or SVG drawing. Holes are cut before the outline.
 3. Set the Z zero on the sheet, then do a DRY RUN.
+
+⚠ A program already made keeps its values: if you change the sheet, make it again in VPS.
 
 ## Torch height (THC)
 

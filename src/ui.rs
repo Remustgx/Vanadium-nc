@@ -64,6 +64,38 @@ fn md_links(l: &str) -> String {
     out + rest
 }
 
+/// "Acier 3 mm · 45 A": line of the plasma cut chart, only what is filled in.
+fn cut_label(r: &config::CutRow, inch: bool) -> String {
+    let mut l = r.name.trim().to_string();
+    if r.thick > 0.0 {
+        let t = (r.thick / unit_f(inch) * 1000.0).round() / 1000.0;
+        l += &format!(" {t} {}", ulabel(inch));
+    }
+    if r.amps > 0.0 {
+        l += &format!(" · {} A", r.amps);
+    }
+    match l.trim() {
+        "" => t!("(épaisseur non indiquée)", "(thickness not given)"),
+        l => l.to_string(),
+    }
+}
+
+/// Machine type in use, right of the logo: never moves, the homing lamp comes after it.
+fn machine_badge(ui: &mut egui::Ui, m: config::MachineType) {
+    egui::Frame::none()
+        .fill(theme::ACIER)
+        .rounding(4.0)
+        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(m.name()).size(15.0).strong().color(TEXT));
+        })
+        .response
+        .on_hover_text(t!(
+            "Type de machine utilisé. Se change dans MACHINE › SETTING.",
+            "Machine type in use. Changed in MACHINE › SETTING."
+        ));
+}
+
 /// What BETA means (#44), shown under the logo and over the version.
 fn beta_hint() -> String {
     t!(
@@ -922,6 +954,42 @@ struct Gfx {
 }
 
 impl Gfx {
+    /// ISO view, the whole toolpath framed (a flat view keeps its angle).
+    fn home(&mut self) {
+        if !self.flat {
+            (self.yaw, self.pitch) = ((-35f32).to_radians(), 35f32.to_radians());
+        }
+        (self.zoom, self.pan, self.part) = (1.0, Vec2::ZERO, true);
+    }
+
+    /// RESET ISO in the corner of a view: called once it is drawn, takes no room in the page.
+    fn home_button(&mut self, ui: &mut egui::Ui, view: Rect) {
+        let size = vec2(108.0, 40.0);
+        let at = Rect::from_min_size(view.right_top() + vec2(-size.x - 8.0, 8.0), size);
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(at));
+        let (label, tip) = if self.flat {
+            (
+                "ZOOM ALL",
+                t!("Voir tout le parcours", "Show the whole toolpath"),
+            )
+        } else {
+            (
+                "RESET ISO",
+                t!(
+                    "Remet la vue ISO et cadre tout le parcours",
+                    "Back to the ISO view, the whole toolpath framed"
+                ),
+            )
+        };
+        if tc::btn(&mut ui, label, size, CARD_HI, true)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            self.home();
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Called every frame; leaving the plasma type gives the ISO view back.
     fn lock_top(&mut self, on: bool) {
         if on {
@@ -2201,6 +2269,9 @@ pub struct App {
     /// Operator pause (end of block) and pause asked but not reached yet.
     op_pause: Option<OpPause>,
     thread: lathe::ThreadForm,
+    drill: lathe::DrillForm,
+    /// VPS page of a lathe: DRILLING chosen, THREADING otherwise.
+    drilling: bool,
     /// Automatic changer (#15): M6 running, area checked once by the operator, ATC page.
     atc_run: Option<atc::AtcRun>,
     atc_seen: bool,
@@ -2479,6 +2550,8 @@ impl App {
             wheel_live: None,
             op_pause: None,
             thread: Default::default(),
+            drill: Default::default(),
+            drilling: false,
             atc_run: None,
             atc_seen: false,
             atc_page: false,
@@ -5927,6 +6000,9 @@ impl App {
         egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
             let row = ui.horizontal(|ui| {
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
+                if let Some(m) = self.settings.machine {
+                    machine_badge(ui, m);
+                }
                 self.home_lamp_button(ui, a);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -8440,7 +8516,7 @@ impl App {
             .unwrap_or(0.0);
 
         let plasma = self.settings.plasma();
-        let (torch, cut) = (self.torch_on(), self.settings.cut.clone());
+        let (torch, cut) = (self.torch_on(), self.settings.cut().clone());
         ui.columns(2, |c| {
             let prog_dir = match pdir {
                 3 => " M3",
@@ -8537,7 +8613,7 @@ impl App {
                 tile(
                     &mut c[0],
                     &t!("SAIGNÉE", "KERF"),
-                    &fmt_len(cut.kerf, inch),
+                    &fmt_len(cut.p.kerf, inch),
                     ulabel(inch),
                     Color32::from_rgb(225, 135, 255),
                     None,
@@ -8546,13 +8622,29 @@ impl App {
                             t!(
                                 "Perçage {} · {} s",
                                 "Pierce {} · {} s",
-                                fmt_len(cut.pierce_h, inch),
-                                cut.pierce_s
+                                fmt_len(cut.p.pierce_h, inch),
+                                cut.p.pierce_s
                             ),
                             TEXT,
                         ),
-                        (t!("Coupe {}", "Cut {}", fmt_len(cut.cut_h, inch)), DIM),
+                        (t!("Coupe {}", "Cut {}", fmt_len(cut.p.cut_h, inch)), DIM),
+                        (cut_label(&cut, inch), DIM),
                     ],
+                );
+            } else if self.settings.lathe() {
+                let t = self.settings.turn_tool();
+                let mut lines = vec![(lathe::tool_label(t, inch), TEXT)];
+                if !t.desc.trim().is_empty() {
+                    lines.push((t.desc.clone(), DIM));
+                }
+                tile(
+                    &mut c[0],
+                    tr("OUTIL"),
+                    &format!("T{}", t.num),
+                    "",
+                    Color32::from_rgb(225, 135, 255),
+                    None,
+                    &lines,
                 );
             } else {
                 let (desc, dia, h) = tool.clone().unwrap_or((String::new(), 0.0, 0.0));
@@ -8655,12 +8747,16 @@ impl App {
 
     // ---- Toolpath (GRAPHICS and MEM preview) ----------------------------------------------
 
+    fn gfx_of(&mut self, view: GView) -> &mut Gfx {
+        match view {
+            GView::Full => &mut self.gfx,
+            GView::Check => &mut self.mem_gfx,
+            GView::Mdi => &mut self.mdi_gfx,
+        }
+    }
+
     fn path_view(&mut self, ui: &mut egui::Ui, size: Vec2, view: GView) {
-        let mut g = match view {
-            GView::Full => self.gfx,
-            GView::Check => self.mem_gfx,
-            GView::Mdi => self.mdi_gfx,
-        };
+        let mut g = *self.gfx_of(view);
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
         painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
@@ -8690,11 +8786,7 @@ impl App {
             g.zoom = 1.0;
             g.pan = Vec2::ZERO;
         }
-        match view {
-            GView::Full => self.gfx = g,
-            GView::Check => self.mem_gfx = g,
-            GView::Mdi => self.mdi_gfx = g,
-        }
+        *self.gfx_of(view) = g;
         let mdi = view == GView::Mdi;
         let (an, name) = if mdi {
             (self.mdi_an.as_ref().map(|x| &x.1), "MDI".to_string())
@@ -8969,6 +9061,7 @@ impl App {
                 AMBER,
             );
         }
+        self.gfx_of(view).home_button(ui, rect);
     }
 
     // ---- Screens ---------------------------------------------------------------------------
@@ -9419,7 +9512,7 @@ impl App {
         });
     }
 
-    /// TOOL page of a plasma machine (#40): one set of cut settings, and which torch
+    /// TOOL page of a plasma machine (#40): the cut chart, and which torch
     /// height control the board can have.
     fn screen_cut(&mut self, ui: &mut egui::Ui) {
         let inch = self.settings.inch;
@@ -9435,49 +9528,144 @@ impl App {
                 "External THC: this board has none. A separate THC box sets the height, VANADIUM does not see it. It can shift the board's Z: set the Z zero again before each program."
             ),
         };
-        let c = &mut self.settings.cut;
-        tc::section(ui, &t!("TOOL : RÉGLAGES DE COUPE", "TOOL: CUT SETTINGS"));
+        tc::section(ui, &t!("TOOL : CHARTE DE COUPE", "TOOL: CUT CHART"));
         ui.label(
             RichText::new(t!(
-                "Utilisés par les contours VPS. Valeurs de départ à remplacer par celles de la table du poste plasma (épaisseur, courant, buse).",
-                "Used by the VPS contours. Starting values, to replace with those of the plasma unit's cut chart (thickness, current, nozzle)."
+                "Une ligne par matériau et épaisseur. La ligne UTILISÉE sert aux contours VPS. Recopie les valeurs de la charte de ton poste plasma : celles de départ ne conviennent pas à toutes les tôles.",
+                "One line per material and thickness. The line IN USE is for the VPS contours. Copy the values from the chart of your plasma unit: the starting ones do not suit every sheet."
             ))
             .color(DIM),
         );
         ui.add_space(8.0);
-        egui::Grid::new("cut")
-            .striped(true)
-            .num_columns(2)
-            .spacing([16.0, 10.0])
+        let (mut add, mut del) = (false, None);
+        let s = &mut self.settings;
+        egui::ScrollArea::both()
+            .auto_shrink([false, true])
+            .max_height((ui.available_height() - 60.0).max(120.0))
             .show(ui, |ui| {
-                let l = t!("Saignée (largeur de coupe)", "Kerf (width of the cut)");
-                ui.label(&l);
-                len_edit(ui, &l, &mut c.kerf, inch);
-                ui.end_row();
-                let l = t!("Vitesse de coupe", "Cutting feed");
-                ui.label(&l);
-                feed_edit(ui, &l, &mut c.feed, inch);
-                ui.end_row();
-                let l = t!("Hauteur de perçage", "Pierce height");
-                ui.label(&l);
-                len_edit(ui, &l, &mut c.pierce_h, inch);
-                ui.end_row();
-                let l = t!("Temps de perçage", "Pierce delay");
-                ui.label(&l);
-                tc::num_field(
+                egui::Grid::new("cut")
+                    .striped(true)
+                    .num_columns(10)
+                    .spacing([8.0, 8.0])
+                    .show(ui, |ui| {
+                        for h in [
+                            "",
+                            &t!("Matériau", "Material"),
+                            &t!("Épaisseur", "Thickness"),
+                            &t!("Courant", "Current"),
+                            &t!("Saignée", "Kerf"),
+                            &t!("Vitesse", "Feed"),
+                            &t!("H. perçage", "Pierce H"),
+                            &t!("T. perçage", "Pierce time"),
+                            &t!("H. coupe", "Cut H"),
+                            "",
+                        ] {
+                            ui.label(head(h));
+                        }
+                        ui.end_row();
+                        for (i, r) in s.chart.iter_mut().enumerate() {
+                            let on = i == s.cut_sel;
+                            let l = if on {
+                                t!("UTILISÉE", "IN USE")
+                            } else {
+                                t!("UTILISER", "USE")
+                            };
+                            tc::choice(ui, &mut s.cut_sel, i, &l, vec2(94.0, 42.0));
+                            ui.add_sized(
+                                [150.0, 40.0],
+                                egui::TextEdit::singleline(&mut r.name)
+                                    .hint_text(t!("ex. acier", "e.g. steel"))
+                                    .vertical_align(egui::Align::Center),
+                            );
+                            len_edit(
+                                ui,
+                                &t!("Épaisseur de la tôle", "Sheet thickness"),
+                                &mut r.thick,
+                                inch,
+                            );
+                            let l = t!(
+                                "Courant à régler sur le poste (aide-mémoire)",
+                                "Current to set on the plasma unit (reminder)"
+                            );
+                            tc::num_field(
+                                ui,
+                                &mut r.amps,
+                                &NumSpec::new(l, 0)
+                                    .suffix("A")
+                                    .range(0.0, 1000.0)
+                                    .width(80.0),
+                            );
+                            len_edit(
+                                ui,
+                                &t!("Saignée (largeur de coupe)", "Kerf (width of the cut)"),
+                                &mut r.p.kerf,
+                                inch,
+                            );
+                            feed_edit(
+                                ui,
+                                &t!("Vitesse de coupe", "Cutting feed"),
+                                &mut r.p.feed,
+                                inch,
+                            );
+                            len_edit(
+                                ui,
+                                &t!("Hauteur de perçage", "Pierce height"),
+                                &mut r.p.pierce_h,
+                                inch,
+                            );
+                            let l = t!("Temps de perçage", "Pierce delay");
+                            tc::num_field(
+                                ui,
+                                &mut r.p.pierce_s,
+                                &NumSpec::new(l, 2).suffix("s").range(0.0, 60.0).width(90.0),
+                            );
+                            len_edit(
+                                ui,
+                                &t!("Hauteur de coupe", "Cut height"),
+                                &mut r.p.cut_h,
+                                inch,
+                            );
+                            // never the line in use: another one would take its place unseen
+                            if tc::btn(
+                                ui,
+                                "🗑",
+                                vec2(44.0, 42.0),
+                                Color32::from_rgb(90, 40, 40),
+                                !on,
+                            )
+                            .on_hover_text(tr("Supprimer"))
+                            .on_disabled_hover_text(t!(
+                                "Ligne utilisée : choisis-en une autre avant de la supprimer",
+                                "Line in use: choose another one before deleting it"
+                            ))
+                            .clicked()
+                            {
+                                del = Some(i);
+                            }
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(4.0);
+                add = tc::btn(
                     ui,
-                    &mut c.pierce_s,
-                    &NumSpec::new(&l, 2)
-                        .suffix("s")
-                        .range(0.0, 60.0)
-                        .width(120.0),
-                );
-                ui.end_row();
-                let l = t!("Hauteur de coupe", "Cut height");
-                ui.label(&l);
-                len_edit(ui, &l, &mut c.cut_h, inch);
-                ui.end_row();
+                    &t!("+ LIGNE", "+ LINE"),
+                    vec2(200.0, 44.0),
+                    tc::ACCENT_BG,
+                    true,
+                )
+                .on_hover_text(t!(
+                    "Copie la ligne utilisée, à modifier ensuite",
+                    "Copies the line in use, to change afterwards"
+                ))
+                .clicked();
             });
+        if add {
+            s.chart.push(s.cut().clone());
+        }
+        if let Some(i) = del.filter(|i| *i != s.cut_sel) {
+            s.chart.remove(i);
+            s.cut_sel -= usize::from(i < s.cut_sel);
+        }
         ui.add_space(8.0);
         ui.label(RichText::new(thc).color(DIM));
     }
@@ -9485,6 +9673,10 @@ impl App {
     fn screen_tools(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         if self.settings.plasma() {
             self.screen_cut(ui);
+            return;
+        }
+        if self.settings.lathe() {
+            self.screen_turn_tools(ui);
             return;
         }
         if self.settings.atc_pockets > 0 || self.caps.firmware == crate::core::Firmware::FluidNc {
@@ -10149,7 +10341,7 @@ impl App {
         // plasma: no probe, toolpaths only
         let plasma = self.settings.plasma();
         if self.settings.lathe() {
-            self.screen_thread(ui, a);
+            self.screen_turning(ui, a);
             return;
         }
         ui.horizontal(|ui| {
@@ -16453,6 +16645,61 @@ mod tests {
         assert!(!app.caps.turning);
     }
 
+    /// RESET ISO wins over the view under it, and a drag of the view still turns it.
+    #[test]
+    fn bouton_reset_iso() {
+        for flat in [false, true] {
+            let ctx = egui::Context::default();
+            let mut g = Gfx {
+                yaw: 1.0,
+                pitch: 0.2,
+                zoom: 7.0,
+                pan: vec2(90.0, -40.0),
+                part: false,
+                flat,
+                side: false,
+            };
+            let mut t = 0.0;
+            let mut frame = |g: &mut Gfx, events: Vec<egui::Event>| {
+                let mut at = Rect::NOTHING;
+                t += 0.05;
+                let input = egui::RawInput {
+                    events,
+                    ..crate::capture::input(800.0, 600.0, t)
+                };
+                let _ = ctx.run(input, |c| {
+                    egui::CentralPanel::default().show(c, |ui| {
+                        let (resp, _) =
+                            ui.allocate_painter(vec2(600.0, 400.0), Sense::click_and_drag());
+                        if resp.dragged() {
+                            g.drag(resp.drag_delta());
+                        }
+                        let below = ui.cursor();
+                        g.home_button(ui, resp.rect);
+                        assert_eq!(ui.cursor(), below, "takes no room in the page");
+                        at = resp.rect;
+                    });
+                });
+                at
+            };
+            let view = frame(&mut g, vec![]);
+            let pos = view.right_top() + vec2(-60.0, 28.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&mut g, vec![egui::Event::PointerMoved(pos)]);
+            frame(&mut g, vec![press(true)]);
+            frame(&mut g, vec![press(false)]);
+            assert_eq!((g.zoom, g.pan, g.part), (1.0, Vec2::ZERO, true));
+            let iso = ((-35f32).to_radians(), 35f32.to_radians());
+            let want = if flat { (1.0, 0.2) } else { iso };
+            assert_eq!((g.yaw, g.pitch), want, "flat {flat}");
+        }
+    }
+
     /// #40, on both simulators: the type is asked at the connection (Escape = LATER, no
     /// RESET behind), then a plasma machine: no 3D, warm-up or milling
     /// template, and a VPS contour runs with the torch never on above the pierce height.
@@ -16485,7 +16732,11 @@ mod tests {
             app.shop.last_spindle = 0;
             assert!(!app.warmup_needed());
             app.vps_kind = 6; // DRILL GRID left from the mill
-            app.settings.cut.feed = 6000.0;
+                              // cut chart: the VPS contour follows the line in use
+            let mut thick = app.settings.cut().clone();
+            thick.p.feed = 6000.0;
+            app.settings.chart.push(thick);
+            app.settings.cut_sel = 1;
             for screen in MAIN_SCREENS.map(|s| s.0) {
                 app.screen = screen;
                 let _ = ctx.run(crate::capture::input(1400.0, 900.0, 0.2), |c| app.frame(c));
@@ -16504,6 +16755,7 @@ mod tests {
                 Some((_, Ok(g), _)) => g.text(),
                 other => panic!("{port}: {:?}", other.as_ref().map(|x| &x.1)),
             };
+            assert!(text.contains("F6000"), "{text}");
             app.load_text("plasma.nc".into(), None, &text);
             assert!(app.blocked().is_none(), "{:?}", app.blocked());
             // DRY RUN: the whole program, the torch never lights
@@ -16547,12 +16799,17 @@ mod tests {
             });
             assert!(done && lit, "{port}: done {done}, torch seen {lit}");
             assert_eq!(app.st.thc.is_some(), port == SIM_HAL_PORT);
-            assert!(high <= app.settings.cut.pierce_h + 1e-3, "{port}: Z {high}");
+            assert!(
+                high <= app.settings.cut().p.pierce_h + 1e-3,
+                "{port}: Z {high}"
+            );
             assert!(app.last_error.is_none());
             // FEED HOLD in the cut: torch out by itself, CYCLE START asks before lighting it
             app.start_file(0, vec![], 0);
             let cutting = |a: &App| {
-                a.st.state == "Run" && a.torch_on() && a.st.wpos[2] < a.settings.cut.cut_h + 0.01
+                a.st.state == "Run"
+                    && a.torch_on()
+                    && a.st.wpos[2] < a.settings.cut().p.cut_h + 0.01
             };
             assert!(pump(&mut app, &ctx, 20, cutting), "{port}: cutting");
             app.send(Cmd::Realtime(rt::FEED_HOLD));
@@ -18385,6 +18642,19 @@ pub mod shots {
             ]);
             for (name, screen, sub) in shots {
                 app.settings.machine = (name != "question").then_some(config::MachineType::Plasma);
+                if name == "question" {
+                    let r = |name: &str, thick, amps| config::CutRow {
+                        name: name.into(),
+                        thick,
+                        amps,
+                        ..Default::default()
+                    };
+                    app.settings.chart = vec![
+                        r("Acier", 3.0, 45.0),
+                        r("Aluminium", 6.35, 65.0),
+                        r("", 0.0, 0.0),
+                    ];
+                }
                 let s = shot(&mut app, &ctx, &mut raster, 1366.0, 768.0, screen, sub);
                 s.img
                     .save(dir.join(format!("plasma-{sim}-{name}.png")))
@@ -18449,10 +18719,13 @@ pub mod shots {
             let mut raster = Raster::default();
             let mut shots = SCREENS.to_vec();
             shots.extend([
+                ("tool", Screen::Tool, MachSub::Current),
                 ("vps", Screen::Vps, MachSub::Current),
+                ("vps-drill", Screen::Vps, MachSub::Current),
                 ("setting", Screen::Machine, MachSub::Setting),
             ]);
             for (name, screen, sub) in shots {
+                app.drilling = name == "vps-drill";
                 let s = shot(&mut app, &ctx, &mut raster, 1366.0, 768.0, screen, sub);
                 s.img
                     .save(dir.join(format!("tour-{name}.png")))

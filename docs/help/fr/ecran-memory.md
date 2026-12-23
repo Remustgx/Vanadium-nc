@@ -11,7 +11,7 @@ Le programme chargé, prêt à usiner. **CYCLE START** le lance seulement depuis
 ## Vues
 
 - **PROGRAM** : le texte, la ligne en cours suit. Le champ de recherche trouve un code (T6 ne trouve pas T60).
-- **GRAPHICS** : le parcours en 3D. TOP / FRONT / SIDE / ISO, − / +, PART (cadrer sur la pièce), FOLLOW (suivre l'outil).
+- **GRAPHICS** : le parcours en 3D. TOP / FRONT / SIDE / ISO, − / +, PART (cadrer sur la pièce), **RESET ISO** dans le coin (vue ISO et tout le parcours cadré), FOLLOW (suivre l'outil).
 - **PROGRAM CHECK** : avance réelle, vitesse, distance restante.
 
 ## Reprendre au milieu
