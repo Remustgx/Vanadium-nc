@@ -111,9 +111,8 @@ impl App {
                         "FEED HOLD : jog impossible ici ({why}). CYCLE START continue le programme ; refaire FEED HOLD plus loin.",
                         "FEED HOLD: no jog here ({why}). CYCLE START goes on with the program; FEED HOLD again further on."
                     );
-                    self.log(format!("[{m}]"));
                     self.hist("PAUSE", 0, m.clone());
-                    self.jog_note = Some((m, Instant::now()));
+                    self.show_refusal(m);
                 }
             }
             Ok((n, rest)) => {
@@ -293,8 +292,7 @@ impl App {
                     "Arrêt sur une erreur : les lignes suivantes sont encore dans la carte. RESET d'abord (puis RESTART pour un programme).",
                     "Stopped on an error: the next lines are still in the controller. RESET first (then RESTART for a program)."
                 );
-                self.log(format!("[{m}]"));
-                self.jog_note = Some((m, Instant::now()));
+                self.show_refusal(m);
                 return;
             }
             self.send(Cmd::Realtime(rt::CYCLE_START));
@@ -639,8 +637,8 @@ impl App {
                     "RESTART not possible at line {}: G41/G42 compensation done by the controller. Restart before the G41/G42.",
                     n + 1
                 );
-                self.log(format!("[{w}]"));
-                self.hist("RESTART", 0, w);
+                self.hist("RESTART", 0, w.clone());
+                self.show_refusal(w);
                 return;
             }
             if let Some(s) = gcode::path_start(&p.an, n) {

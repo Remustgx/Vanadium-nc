@@ -2140,7 +2140,7 @@ pub struct App {
     rot_sel: usize,
     /// Jog refused (rotary software stop), shown on the JOG card for a few seconds.
     jog_note: Option<(String, Instant)>,
-    /// CYCLE START refused (page other than MEMORY / MDI): message and when (#20).
+    /// Something refused or failed (#20): message of the top zone, until RESET or its button.
     start_note: Option<(String, Instant)>,
     report_note: Option<ReportNote>,
     /// Release notes of this version, shown once at its first start (#50).
@@ -2500,19 +2500,15 @@ impl App {
             });
             let (history, hist_lost) = crate::shop::hist_load(&dir);
             app.history = history;
-            for (lost, file) in [
+            let lost: Vec<PathBuf> = [
                 (shop_lost, crate::shop::SHOP_FILE),
                 (hist_lost, crate::shop::HIST_FILE),
-            ] {
-                if lost {
-                    let kept = crate::shop::unreadable_of(&dir.join(file));
-                    app.log(t!(
-                        "[⚠ {file} illisible : remis à zéro. L'ancien est gardé dans {}]",
-                        "[⚠ {file} unreadable: started again from zero. The old one is kept in {}]",
-                        kept.display()
-                    ));
-                }
-            }
+            ]
+            .iter()
+            .filter(|(lost, _)| *lost)
+            .map(|(_, f)| dir.join(f))
+            .collect();
+            app.show_unreadable(&lost);
             app.shop.maint_defaults(crate::shop::unix_now());
             let due = app.shop.maint_due(crate::shop::unix_now());
             if !due.is_empty() {
@@ -2640,6 +2636,30 @@ impl App {
             bd: self.bd,
             m6_native: self.settings.m6_native,
         });
+    }
+
+    /// Refusal or failure: in the console, and in the top zone whatever the page.
+    fn show_refusal(&mut self, m: String) {
+        self.log(format!("[{m}]"));
+        self.start_note = Some((m, Instant::now()));
+    }
+
+    /// Data files that could not be read at start-up: one message for all.
+    fn show_unreadable(&mut self, files: &[PathBuf]) {
+        let m: Vec<String> = files
+            .iter()
+            .map(|f| {
+                t!(
+                    "⚠ {} illisible : remis à zéro. L'ancien est gardé dans {}",
+                    "⚠ {} unreadable: started again from zero. The old one is kept in {}",
+                    f.file_name().unwrap_or_default().to_string_lossy(),
+                    crate::shop::unreadable_of(f).display()
+                )
+            })
+            .collect();
+        if !m.is_empty() {
+            self.show_refusal(m.join("  ·  "));
+        }
     }
 
     fn log(&mut self, s: impl Into<String>) {
@@ -3795,8 +3815,9 @@ impl App {
                         "[ZERO RETURN done: machine ready]"
                     ));
                 }
-                if s.state != "Hold" {
-                    self.hold_refused = false;
+                // "no jog here" is over with the hold
+                if s.state != "Hold" && std::mem::take(&mut self.hold_refused) {
+                    self.start_note = None;
                 }
                 self.st = s;
                 self.apply_guesses();
@@ -11357,7 +11378,7 @@ impl App {
                     });
                     let cur = saved.clone().unwrap_or_else(|| macro_default(id));
                     let dirty = *text != cur;
-                    let mut log = None;
+                    let (mut log, mut failed) = (None, None);
                     ui.horizontal(|ui| {
                         if tc::btn(ui, "SAVE", vec2(120.0, 44.0), if dirty { GREEN } else { CARD_HI }, dirty && !run).clicked() {
                             match config::save_macro(id, text) {
@@ -11365,7 +11386,7 @@ impl App {
                                     *saved = Some(text.clone());
                                     log = Some(t!("[Macro {title} enregistrée]", "[Macro {title} saved]"));
                                 }
-                                Err(e) => log = Some(t!("[Macro {title} : enregistrement impossible : {e}]", "[Macro {title}: cannot save: {e}]")),
+                                Err(e) => failed = Some(t!("Macro {title} : enregistrement impossible : {e}", "Macro {title}: cannot save: {e}")),
                             }
                         }
                         if tc::btn(ui, "CANCEL", vec2(120.0, 44.0), CARD_HI, dirty).clicked() {
@@ -11383,6 +11404,9 @@ impl App {
                     });
                     if let Some(l) = log {
                         self.log(l);
+                    }
+                    if let Some(m) = failed {
+                        self.show_refusal(m);
                     }
                 }
                 MacroSel::User(n) => self.user_macro_panel(ui, n, run),
@@ -13598,13 +13622,15 @@ mod tests {
                         app.console.back()
                     );
                     assert!(
-                        app.jog_note
-                            .as_ref()
-                            .is_some_and(|(m, _)| m.contains("cycle")),
-                        "{:?}",
-                        app.jog_note
+                        refusal(&app).contains("jog impossible ici"),
+                        "{}",
+                        refusal(&app)
                     );
                     app.cycle_start();
+                    assert!(
+                        pump(&mut app, &ctx, 5, |a| refusal(a).is_empty()),
+                        "message gone with the hold"
+                    );
                 } else {
                     assert!(
                         app.op_pause
@@ -14637,6 +14663,29 @@ mod tests {
             app.st.mpos[2] > -60.0,
             "CYCLE START refused: {:?}",
             app.st.mpos
+        );
+        assert!(refusal(&app).contains("RESET d'abord"), "{}", refusal(&app));
+    }
+
+    /// Message of a refusal in the top zone, on the page shown ("" = none).
+    fn refusal(app: &App) -> String {
+        app.notes()
+            .into_iter()
+            .find(|n| n.kind == NoteKind::StartRefused)
+            .map_or(String::new(), |n| n.text)
+    }
+
+    /// Counters and history both unreadable: both named in the top zone.
+    #[test]
+    fn fichiers_illisibles_affiches() {
+        let mut app = test_app();
+        app.show_unreadable(&[]);
+        assert_eq!(refusal(&app), "");
+        app.show_unreadable(&["d/atelier.txt".into(), "d/historique.csv".into()]);
+        let m = refusal(&app);
+        assert!(
+            m.contains("atelier-illisible.txt") && m.contains("historique-illisible.csv"),
+            "{m}"
         );
     }
 
@@ -15982,6 +16031,7 @@ mod tests {
             app.confirm.is_none(),
             "refused when the controller compensates"
         );
+        assert!(refusal(&app).contains("G41/G42"), "{}", refusal(&app));
         app.send(Cmd::Disconnect);
     }
 
