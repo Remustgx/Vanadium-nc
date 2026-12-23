@@ -46,12 +46,11 @@ fn main() -> eframe::Result<()> {
             .cloned()
             .unwrap_or_else(|| "captures".into());
         let dir_p = std::path::Path::new(&dir);
-        // `--capture DIR demo`: a few screens with a program running
-        let demo = args.get(i + 2).is_some_and(|a| a == "demo");
-        match if demo {
-            ui::shots::demo(dir_p)
-        } else {
-            ui::shots::run(dir_p)
+        // `--capture DIR demo`: a few screens with a program running; `tour`: images of the README
+        match match args.get(i + 2).map(String::as_str) {
+            Some("demo") => ui::shots::demo(dir_p),
+            Some("tour") => ui::shots::tour(dir_p),
+            _ => ui::shots::run(dir_p),
         } {
             Ok(r) => println!("{r}\nImages dans {dir}"),
             Err(e) => eprintln!("capture : {e}"),

@@ -1,0 +1,155 @@
+# Guide de référence
+
+[← VANADIUM NC](../README.fr.md) · [🇬🇧 English version](GUIDE.md)
+
+Le fonctionnement de chaque page, la compilation, le clavier et l'organisation du code.
+
+## Téléchargement
+Installeurs dans les [Releases](https://github.com/Remustgx/Vanadium-nc/releases), avec raccourci dans le menu et désinstallation :
+| Système | Installeur | Installation |
+|---|---|---|
+| **Windows** 10 / 11 | [`vanadium-nc-windows-x86_64-setup.exe`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-windows-x86_64-setup.exe) | double-clic ; sans droits administrateur ; raccourcis menu Démarrer et bureau ; désinstaller dans Paramètres › Applications |
+| **Ubuntu / Debian** (PC) | [`vanadium-nc_amd64.deb`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_amd64.deb) | `sudo apt install ./vanadium-nc_amd64.deb` (ou double-clic) ; menu des applications |
+| **Raspberry Pi** 4 / 5 (64 bits) | [`vanadium-nc_arm64.deb`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_arm64.deb) | `sudo apt install ./vanadium-nc_arm64.deb` |
+| **Linux**, tout système | [`VANADIUM_NC-x86_64.AppImage`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) / [`aarch64`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | un seul fichier : `chmod +x`, puis le lancer |
+| **macOS** 11+ | [`vanadium-nc-macos-universal.dmg`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | glisser VANADIUM NC dans Applications ; la 1re fois : clic droit › Ouvrir |
+
+Les archives sans installation (`.tar.gz`, `.zip`) restent disponibles, chacune avec un `INSTALL.txt`. Le programme n'est pas signé : Windows SmartScreen et macOS demandent une confirmation la première fois. **Aperçu web** (fonctions de base seulement, version antérieure, plus mis à jour) : [https://remustgx.github.io/Vanadium-nc/](https://remustgx.github.io/Vanadium-nc/). Télécharger et installer le programme pour la version à jour.
+
+**Mises à jour** : au démarrage, l'appli regarde la dernière release ; **UPDATE x.y.z** dans le bandeau (ou MACHINE > SETTING > UPDATES) télécharge le paquet de ton système, remplace le programme et redémarre (installé par `.deb` : installe le nouveau `.deb` après le mot de passe ; AppImage : remplace le fichier AppImage). Passe par `gh` s'il est connecté, sinon `curl`.
+
+## Installation (Ubuntu)
+```bash
+sudo apt install libudev-dev pkg-config      # requis par la crate serialport
+sudo usermod -aG dialout $USER               # accès au port série (se reconnecter ensuite)
+cargo run --release
+./install-desktop.sh                         # icône et nom « VANADIUM NC » dans le menu et le dock d'Ubuntu
+```
+Au lancement, l'écran de démarrage montre le logo, la version et le choix du port ; **CONTINUE OFFLINE** ouvre l'interface sans machine. Après CONNECT, un bouton **ZERO RET** clignote à côté du logo tant que le retour machine est requis (à la connexion, ou après une alarme qui fait perdre la position) : le toucher fait le homing (`$H`) ; il reste allumé pendant le homing et disparaît ensuite. Sans fins de course (`$22=0`) et en alarme, il devient **UNLOCK** (`$X`). SETTING l'allume ou l'éteint. La liste des ports ne montre que les cartes branchées en USB, avec leur nom (« Arduino Mega – GRBL · ttyACM0 », « CH340 – GRBL ? · ttyUSB0 »…), mise à jour toutes les 2 s ; une carte seule est choisie d'office (CONNECT reste à faire à la main). **MORE…** montre aussi le réseau et les simulateurs (toujours montrés s'il n'y a aucune carte). Pour essayer sans machine, choisis **SIMULATION** dans MORE…, puis **CONNECT**. Carte grblHAL réseau : port **NETWORK (TCP)** et son adresse (ex. `192.168.5.1:23`). Le simulateur démarre en alarme comme un vrai GRBL : fais ZERO RETURN ($H) ou $X.
+
+## Structure
+```
+src/
+├── main.rs      démarrage (titre, icône, chargeurs d'images)
+├── theme.rs     thème VANADIUM NC : couleurs, couleurs d'état
+├── core/        sans egui : caps.rs (capacités lues par $I), axes.rs (X Y Z + A B C), transport.rs (série, TCP prévu),
+│                translate.rs (traducteur, registre des fonctions étendues, vérification),
+│                cycles.rs (état modal, émulation des cycles de perçage),
+│                window.rs (tampon de réception selon les capacités)
+├── ui.rs        interface (pages, panneau, page JOG avec manivelle et GO TO)
+├── ui/vps_page.rs  page VPS « Toolpaths » : formulaire, schéma coté, aperçu
+├── ui/listprog.rs  page LIST PROG
+├── ui/run.rs       exécution du programme : départ, pause, FEED HOLD + JOG, RESTART, DRY RUN
+├── ui/routine_run.rs  routines et M6 du programme
+├── i18n.rs      langue des descriptions (table FR → EN)
+├── keys.rs      raccourcis clavier modifiables
+├── vps.rs       générateurs de parcours VPS (sans egui, testés)
+├── touch.rs     composants tactiles : pavé numérique, boutons, cartes, coloration G-code
+├── link.rs      fil série : tampon GRBL, envoi de programme, SB / M01 / / / M6
+├── sim.rs       simulateur GRBL (3 à 6 axes)
+├── capture.rs   mode capture : une image dessinée hors écran dans un PNG
+├── backup.rs    export / import des paramètres du logiciel (.vanadium)
+├── gcode.rs     analyse G-code : graphique, étendue, temps, reprise, vérification GRBL
+├── routines.rs  changement d'outil et palpage en 2 passes
+├── report.rs    tickets GitHub : bug / request, envoi de fichiers (gh ou formulaire pré-rempli)
+├── protocol.rs  messages GRBL, textes des alarmes et des erreurs
+└── config.rs    réglages et table d'outils (~/.config/grbl-sender/)
+assets/          logos, icônes et bandeaux VANADIUM NC (sombre, clair, mono)
+```
+
+## Pages
+Bouton **🐞 REPORT** dans le bandeau : un **BUG** ou une demande de fonction (**REQUEST**) part directement sur GitHub comme ticket (plus de liste locale). Titre, grande zone de texte, fichiers joints (captures et photos avec aperçu, tout fichier jusqu'à 25 Mo), 40 dernières lignes de la console au choix ; la version, le firmware vu au branchement et le système sont ajoutés automatiquement. **SEND** passe par `gh` (GitHub CLI connecté) : les fichiers vont dans la branche `attachments` du dépôt, au nom de l'adresse noreply du compte, et s'affichent dans le ticket. Sans droit d'écriture sur le dépôt, le texte part quand même et le ticket s'ouvre dans le navigateur pour y glisser les fichiers. **BROWSER FORM** ouvre le formulaire pré-rempli (`.github/ISSUE_TEMPLATE/bug_report.yml` ou `feature_request.yml`) sans `gh`. Le **temps estimé** suit le planificateur de GRBL : vitesses max ($110-$112), accélérations ($120-$122) et jonctions ($11) lues dans la carte (le moteur le plus lent d'un axe doublé limite l'axe). La **course machine** vient de $130-$132 et la **plage de la broche** de $30-$31 (SETTING : AUTO / MANUAL pour chacune) ; le graphique la dessine en pointillés et montre en rouge ce qui en sort. **MM / INCH** change l'affichage et envoie aussi `G21` / `G20` à la machine dès qu'elle est au repos (et à chaque connexion), jamais pendant un programme. Touches de mode en colonne à gauche (ou à droite : MACHINE > SETTING > Touches de mode), comme les touches de mode d’une commande industrielle (page active en acier, bordure vanadium). Le bandeau du haut montre le logo, la page active au centre, l'état machine (couleur selon Idle / Run / Hold / Alarm) et l'unité. Les boutons sont en anglais ; les descriptions en anglais (par défaut) ou en français (SETTING).
+
+| Page | Raccourci par défaut | Contenu |
+|---|---|---|
+| EDIT | Ctrl+1 | Éditeur du programme de MEMORY : numéros de ligne, couleurs, SAVE, SAVE AS, UNDO / REDO, FIND / REPLACE, aller à la ligne N, **CHECK** (ce que GRBL ne supporte pas). SAVE recharge le programme dans MEMORY. Lecture seule pendant qu'un programme roule. |
+| MEMORY | Ctrl+2 | Vues PROGRAM, GRAPHICS et PROGRAM CHECK (programme + graphique + distance to go), progression, temps restant, reprise à la ligne N |
+| MDI | Ctrl+3 | Petit programme exécuté par CYCLE START, historique, $$ $# $G $I $C, console, option GRAPHICS |
+| JOG | Ctrl+4 | **POSITIONS** X / Y / Z : **OPERATOR** (position libre d'affichage : ZERO ou SET d'une valeur tapée, rien ne change dans la machine), **WORK** (repère pièce actif, réglé dans la page OFFSET), **MACHINE** ; ZERO RET ($H), UNLOCK ($X), NEXT TOOL ; manivelle et pavé de jog (pas, axe, CONTINUOUS) ; **GO TO** aux 4 coins de la machine (BACK / FRONT, LEFT / RIGHT) ou à la limite d'un axe (X−, X+, Y−, Y+, Z−, Z+) en G53 G0, Z monte d'abord, arrêt à une marge dans la course (2 mm, SETTING) ; il faut un homing depuis la connexion ; Z− demande une confirmation |
+| OFFSET | Ctrl+5 | POSITIONS (OPERATOR ZERO / SET, WORK ZERO / SET avec G10 L20, MACHINE) ; G54 à G59 (G10 L2), PART ZERO SET (G10 L20), G28, G30, G92 |
+| TOOL | Ctrl+6 | Table d'outils (diamètre, dents, matériau, H) et TOOL OFFSET MEASURE |
+| VPS | Ctrl+7 | a) Probing (cycles de palpage en 2 passes). b) Toolpaths : gabarits qui génèrent du G-code pour GRBL (GENERATE TO MDI ; TO LIST PROG qui l'enregistre dans le dossier machine ; INSERT AT Ln (ligne du curseur) / INSERT BEFORE M30 qui l'ajoute au programme de MEMORY dans EDIT, sans son M30, puis SAVE) |
+| LIST PROG | Ctrl+8 | **Seule entrée des programmes.** Dossier de la machine (`~/grbl-programmes`) : NEW, COPY IN / COPY OUT (clé USB), LOAD MEMORY, OPEN EDIT, RENAME, DELETE |
+| MACHINE | Ctrl+9 | **CALIBRATION** : pas par mm moteur par moteur (axes à 1 ou 2 moteurs, comme gSender) et équerrage X/Y par 3 points (écart à corriger sur la largeur du portique). **MACROS** : M6, PROBE START, PROBE END et WARM-UP modifiables (réchauffement machine proposé au CYCLE START après quelques heures sans broche, ON/OFF dans SETTING ; paliers de broche par défaut, mouvements d'axes permis une fois le ZERO RET fait) ; macro M6 modifiable (variables {T} {H} {DESC} {TC_X} {TC_Y} {TC_Z} {SAFE_Z}, lignes SYNC / PROMPT / MSG, enregistrée dans `macros/m6.nc`) et aperçu des palpages. PARAMETERS : tous les `$` de la carte (axes 4-5 nommés par `$I`, réglages grblHAL) et vérification des valeurs (2 moteurs d'un axe différents, $21, $30...).  PARAMETERS ($$), SETTING (réglages du logiciel, langue, raccourcis), ALARMS, CURRENT COMMANDS |
+
+## VPS : parcours
+Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de coin), poche circulaire (entrée en hélice), contour rectangle et cercle (intérieur / extérieur), rainure A → B, perçage en grille (placé par un coin, un milieu de côté ou le centre de la grille de trous, comme la poche rectangulaire) et cercle de trous (simple, débourrage ou hélice).
+
+- Paramètres communs : outil choisi dans TOOL (diamètre repris automatiquement), broche, avance, plongée, profondeur totale, passe en Z, Z sécuritaire, repère G54 à G59, avalant / opposition, mm / po.
+- GRBL n'a ni G41/G42 ni cycles G81-G83 : tout est développé en G0/G1/G2/G3 et la compensation de rayon est calculée par le logiciel.
+- Programme : entête commentée, `T M6`, `S M3`, parcours, `M5`, `M30`. Z0 = dessus de la pièce.
+- Chaque gabarit montre un schéma coté et un aperçu du parcours ; « GENERATE TO MDI » (petit programme prêt pour CYCLE START dans MDI) ou « GENERATE + LOAD MEMORY ».
+
+## Smoothieware
+Smoothieware **n'est pas supporté**. Une Smoothieboard est reconnue (identifiant USB 1d50:6015, sa réponse à `version` ou son message `Smoothie`) : un message clair s'affiche et la connexion est fermée, rien d'autre n'est envoyé à la carte.
+
+## GRBL 1.1 et grblHAL
+Au branchement, `$I` remplit les **capacités** du contrôleur : firmware, nombre d'axes, taille du tampon de réception (128 sur GRBL 1.1, souvent 1024 sur grblHAL), M6 natif, table d'outils, cycles de perçage, synchro broche. Les décisions se prennent sur ces capacités, jamais sur la version. Le port **SIMULATION grblHAL** simule un grblHAL (tampon de 1024, M6 natif).
+
+Chaque ligne du programme est **traduite au moment de l'envoyer** : elle part telle quelle (natif) ou devient plusieurs lignes (émulé). Les émulations s'ajoutent dans le registre `FEATURES` de `core/translate.rs`.
+
+- **Vérification au chargement** (et à chaque connexion) : les lignes impossibles avec ce contrôleur (ex. « G76 : nécessite grblHAL avec synchro broche ») bloquent CYCLE START et RESTART. Un bandeau rouge les liste ; toucher une ligne l'ouvre dans EDIT, surlignée en rouge. EDIT se revérifie après chaque modification.
+- **COMMENT LINE** (EDIT) : `G76 …` devient `(G76 … — désactivé)`. **VIEW EMULATION** montre les lignes qui seraient envoyées pour la ligne sous le curseur, sans rien envoyer.
+- **Filet** : si une ligne impossible arrive en cours d'usinage (MDI par exemple), FEED HOLD et alarme avant de l'envoyer.
+- **Cycles de perçage** : sur GRBL 1.1, G73, G81, G82, G83, G85, G86 et G89 (plan G17) sont émulés en G0/G1/G4, un trou = une expansion visible dans SOUS-PROGRAMME. Cycle modal (lignes « X20 » jusqu'à G80 ou G0/G1/G2/G3), G98 (Z initial) / G99 (R), G91 avec L, dégagement G73/G83 de 0,25 mm (G21) ou 0,010 po (G20). Vérifié au chargement : Z sous R, Q > 0 (G73/G83), F défini, plan G17. G84 (taraudage), G87 et G88 restent bloqués. Sur grblHAL avec cycles natifs, les lignes partent telles quelles. La reprise sur une ligne de trou reconstruit le cycle et refait le trou au complet.
+- **SOUS-PROGRAMME** (MEMORY) : panneau à droite du programme quand la ligne en cours est émulée (ligne en cours surlignée, progression 5/40), native étendue (« exécuté par le contrôleur ») ou pendant un changement d'outil / palpage. SINGLE BLOCK : un CYCLE START = une ligne émulée. La reprise repart toujours au début d'une ligne du programme.
+
+## Axes rotatifs A, B, C
+Jusqu'à 6 axes : X, Y, Z (linéaires) et A, B, C (rotatifs autour de X, Y, Z). Les axes viennent des capacités (`[AXS:n:lettres]`, `[OPT:…,n,…]`), jamais codés en dur ; un 2e moteur d'axe (grbl-Mega-5X `XYZXY`, MPCNC) n'est pas un axe. Une machine 3 axes fonctionne exactement comme avant.
+- **Positions** (JOG, OFFSET) : seulement les axes présents ; A B C en **degrés**, jamais convertis avec G20. À 5-6 axes, deux colonnes (X Y Z | A B C) quand une seule ne tient pas ; hauteur des lignes et chiffres suivent la place restante.
+- **Jog** : boutons d'axe de la manivelle en grille (3 axes = 1 colonne, 6 axes = 2), pavé de jog avec A en 5e colonne (4 axes) ou une rangée [A][B][C] [−][+] (5-6 axes). Pas des rotatifs 0,1 / 1 / 10 / 45 / 90°. Boutons d'axe et de jog d'au moins **15 mm**, espacés de 3 mm (densité de l'écran dans SETTING, 3,87 px/mm par défaut : on ajoute des rangées plutôt que de rapetisser).
+- **Décalages** : G54 à G59 (et G59.1-3 sur grblHAL) avec tous les axes sur la même ligne ; un sélecteur d'axe en haut (X, Y, Z, A, B, C, XYZ, TOUS) et un seul bouton ZÉRO par ligne (G10 L20) au lieu d'un bouton par axe ; ZERO / SET de WORK pour chaque axe, G28 / G30 / G92 avec A B C.
+- **SETTING** : par axe rotatif, **CONTINUOUS** (affichage modulo 360°) ou **LIMITED** par butées logicielles (min / max, degrés machine) : un jog ou un tour de manivelle au-delà est refusé, avec la raison.
+- **Vérification** : un programme qui utilise A, B ou C alors que l'axe n'existe pas est **BLOQUÉ** avec la ligne et la raison (« Axe B absent sur ce contrôleur ») ; la même vérification arrête la ligne avant l'envoi. **G93** (temps inverse) part tel quel.
+- **Reprise** à la ligne N : A B C sont reconstruits aussi (positionnés au Z sûr, en G21, avant l'approche XY) ; le **retour de pause** remet A B C à leur angle de la pause.
+- **Aperçu** : pas encore de vraie cinématique 5 axes : la vue 3D montre les valeurs A B C de la ligne et l'avertissement « aperçu 3D sans rotation ».
+- **Simulateurs** : SIMULATION grblHAL 4 axes (XYZA), 5 axes (XYZAC) et 6 axes (XYZABC), avec `$I`, rapports d'état et `$#` réalistes.
+
+## Exporter / importer les paramètres
+MACHINE › SETTING › **EXPORT** écrit tous les paramètres du logiciel dans un seul fichier texte `vanadium-parametres-<date>.vanadium` (dossier des réglages), puis propose de le copier ailleurs (clé USB) : réglages et préférences (palpage, clavier, axes rotatifs, densité de l'écran), table d'outils, macros modifiées, données d'atelier (compteurs, usure, entretien) et les décalages G54 à G59.3 lus dans le contrôleur. **IMPORT** ouvre un fichier `.vanadium`, montre ce qu'il contient avec une case par partie, puis applique. Avant d'appliquer, les paramètres actuels sont copiés dans `avant-import-<date>.vanadium` (retour en arrière possible). Le port série, le dernier dossier et les dossiers qui n'existent pas sur cet ordinateur sont gardés. Les décalages sont écrits dans le contrôleur (G10 L2) seulement si la case est cochée et la machine connectée, à l'arrêt.
+
+## Mode capture
+`vanadium-nc --capture <dossier>` dessine chaque écran (JOG, OFFSET, CURRENT COMMANDS, MEMORY) en 3, 4, 5 et 6 axes, en 800x480, 1024x600, 1280x800 et 1920x1080, dans des fichiers PNG, hors écran (sans fenêtre ni carte graphique), branché sur les simulateurs. `rapport.txt` donne, pour chaque image, le contrôle de mise en page (dans la page, aucun bouton tactile sous 15 mm, 3 mm entre eux, aucun chevauchement) et le temps d'une image. Rien n'est écrit dans les réglages ni dans les données d'atelier. L'interface demande au moins 1260x740 : 800x480 et 1024x600 sont signalés, pas encore mis en page (ticket séparé).
+
+## Fonctions d'une commande industrielle
+| Fonction | Ici |
+|---|---|
+| SINGLE BLOCK | Une ligne à la fois ; CYCLE START pour la suivante (attend la fin du mouvement) |
+| OPTION STOP | M01 devient M0 quand c'est actif ; sinon il est ignoré |
+| BLOCK DELETE | Les lignes qui commencent par `/` sont sautées quand c'est actif |
+| NEXT TOOL / M6 | Arrêt de la broche, va à la position de changement, attend CYCLE START, applique H. Refusé sans ZERO RET si la macro bouge en G53 (confirmation si `$22=0`), comme RESTART |
+| PALPAGE | Surface Z, arête X±/Y±, coin extérieur, centre d'alésage, centre de bossage (2 touches : rapide puis lente) |
+| HANDLE JOG | Manivelle (tourner du doigt ou molette), pas .001 à 10 mm ou .0001 à 1 po ; jog CONTINU « homme mort » : bouge tant que le bouton est maintenu |
+| SPINDLE / COOLANT | FWD (M3), REV (M4), STOP (M5), M8, M7, M9 |
+| UNITÉS | Affichage en mm ou en pouces |
+
+## Corrections (overrides)
+AVANCE et BROCHE : −10 / 100 / +10 % (de 10 à 200 %, les limites de la carte, instantané). RAPIDES : 100 / 50 / 25 % par la carte, plus **5 %** fait par le logiciel : à partir des lignes pas encore envoyées, chaque rapide (G0, du programme ou envoyé directement comme les GO TO) part en G1 à 5 % de la vitesse max de l'axe le plus lent, puis `G0 F<avance du programme>` remet l'état du programme ; les rapides déjà dans la carte passent tout de suite à 25 % (son minimum) ; 25 / 50 / 100 l'arrêtent.
+
+## Écran tactile
+- Toucher un champ numérique ouvre un **pavé** (OK, ANNULER, + AJOUTER pour ajouter à la valeur actuelle). Une valeur ne change jamais par un glisser accidentel.
+- MDI : clavier G-code à l'écran (lettres, chiffres, retour à la ligne, effacer).
+- GRAPHIQUE : un doigt tourne, deux doigts zooment et déplacent, double-toucher recadre. Les vues 3D (MEMORY, PROGRAM CHECK, MDI, LIST PROG, VPS) montrent toute la course de la machine (boîte en pointillés) avec le parcours à sa vraie place ; **PART** zoome sur le parcours, **MACHINE** revient à toute la machine.
+- Tout l'affichage peut être agrandi ou réduit avec Ctrl + / Ctrl − si l'écran est petit.
+
+## Clavier (facultatif)
+Aucune touche F. Tous les raccourcis se modifient dans MACHINE → SETTING (2 combinaisons par action, conflits signalés, DEFAULTS pour revenir aux valeurs de départ) ; l'option SHOW / HIDE écrit ou non le raccourci sur les boutons.
+
+| Par défaut | Action |
+|---|---|
+| Ctrl + 1 à 9 | Onglets EDIT à MACHINE |
+| Espace | FEED HOLD |
+| Échap | RESET |
+| Flèches, Page Haut / Bas | Jog X Y, jog Z (par pas, ou continu si CONTINUOUS est actif) |
+| + / − | Pas de jog |
+| X / Y / Z | Axe de la manivelle |
+| C | CYCLE START |
+
+## Notes importantes
+- **GRBL n'a pas de table d'outils.** Le programme garde la table et envoie `G43.1 Z<H>`. Après un reset, GRBL efface la correction ; le programme la réapplique dès que la machine est au repos (Idle).
+- **Longueurs d'outils sans capteur :** descends chaque outil sur la même surface (cale ou papier), puis MESURE. Le premier outil mesuré sert de référence (H = 0). Fais le Z0 de la pièce avec un outil déjà mesuré.
+- **Palpage :** il faut un palpeur branché sur l'entrée « probe » de GRBL. Teste d'abord à la main que l'écran PALPAGE affiche « DÉCLENCHÉ » quand tu touches la bille.
+- **Vérification de course :** avant CYCLE START, l'étendue du programme est comparée à la course définie dans SETTING (ou lue dans $130-$132 en AUTO).
+- **Bloc en cours et distance restante :** GRBL ne dit pas quelle ligne il exécute (il a une quinzaine de blocs d'avance). Le programme la retrouve d'après la position de l'outil sur le parcours ; la distance restante est calculée jusqu'à la fin de ce bloc.
+- **Fin de programme :** elle est détectée quand la machine a vraiment fini de bouger, pas seulement quand la dernière ligne est envoyée.
+- Les mouvements sont envoyés en mm (G21) pour les commandes internes, puis G20 est remis si le programme est en pouces.

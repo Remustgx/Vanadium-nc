@@ -19782,6 +19782,119 @@ pub mod shots {
         ("memory", Screen::Memory, MachSub::Current),
     ];
 
+    /// `--capture DIR tour`: images of the README, in English. `run-NN.png` follow a program,
+    /// for the GIF (docs/screenshots/gif.sh).
+    pub fn tour(dir: &std::path::Path) -> std::io::Result<String> {
+        std::fs::create_dir_all(dir)?;
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        style_ctx(&ctx);
+        let mut raster = Raster::default();
+        let mut take = |app: &mut App, name: &str, screen, sub, view| -> std::io::Result<()> {
+            app.settings.english = true;
+            app.fw_msgs.clear();
+            app.tools = [
+                (1, "End mill 6 mm", 6.0, 0.0),
+                (2, "V-bit 60°", 6.0, -4.2),
+                (3, "Drill 3 mm", 3.0, 11.35),
+            ]
+            .map(|(num, desc, dia, h)| config::Tool {
+                num,
+                desc: desc.into(),
+                dia,
+                h,
+                flutes: 2,
+                material: "Carbide".into(),
+                dia_wear: 0.0,
+                h_wear: 0.0,
+            })
+            .into();
+            app.settings.current_tool = 1;
+            app.gfx.part = true;
+            let s = shot_view(app, &ctx, &mut raster, 1280.0, 720.0, screen, sub, view);
+            s.img
+                .save(dir.join(format!("{name}.png")))
+                .map_err(std::io::Error::other)
+        };
+        use MemView::{Check, Graphics};
+        let mut start = App::build(config::Settings::default(), vec![]);
+        start.dry = true;
+        take(
+            &mut start,
+            "start",
+            Screen::Memory,
+            MachSub::Setting,
+            Graphics,
+        )?;
+
+        let mut app = sim_app(3, &ctx);
+        // without the tool changes, which wait for the operator
+        let prog: Vec<&str> = include_str!("../assets/exemples/essai-vanadium.nc")
+            .lines()
+            .filter(|l| !l.contains("M6"))
+            .collect();
+        app.load_text("essai-vanadium.nc".into(), None, &prog.join("\n"));
+        app.homed = true;
+        for (name, screen) in [
+            ("jog", Screen::Jog),
+            ("edit", Screen::Edit),
+            ("offset", Screen::Offset),
+            ("tool", Screen::Tool),
+            ("mdi", Screen::Mdi),
+        ] {
+            take(&mut app, name, screen, MachSub::Setting, Graphics)?;
+        }
+        app.vps_tab = VpsTab::Paths;
+        take(&mut app, "vps", Screen::Vps, MachSub::Setting, Graphics)?;
+        app.screen = Screen::Memory;
+        app.cycle_start();
+        let wait = |app: &mut App, end: Instant| {
+            while Instant::now() < end {
+                app.poll_events();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let t0 = Instant::now();
+        for i in 0..40u32 {
+            wait(&mut app, t0 + Duration::from_millis(1200) * (i + 1));
+            let name = format!("run-{i:02}");
+            take(&mut app, &name, Screen::Memory, MachSub::Setting, Graphics)?;
+        }
+        take(&mut app, "check", Screen::Memory, MachSub::Setting, Check)?;
+
+        // a Mach3 USB board, outputs being tested
+        let mut app = sim_app_on(MACH3_SIM.into(), &ctx);
+        (app.screen, app.mach_sub) = (Screen::Machine, MachSub::Diagnostic);
+        app.diag_set(Some(diag::Test { on: 1, duty: 500 }));
+        let end = Instant::now() + Duration::from_millis(700);
+        while Instant::now() < end {
+            app.poll_events();
+            app.diag_tick(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        take(
+            &mut app,
+            "diagnostic",
+            Screen::Machine,
+            MachSub::Diagnostic,
+            Graphics,
+        )?;
+        app.diag_set(None);
+        app.mach3_tab = 0;
+        app.mach3_sync();
+        for (n, v) in [(100, 640.0), (110, 6000.0), (120, 200.0), (646, 300.0)] {
+            app.mach3_edit.insert(n, v);
+        }
+        take(
+            &mut app,
+            "motors",
+            Screen::Machine,
+            MachSub::Parameters,
+            Graphics,
+        )?;
+        Ok(String::new())
+    }
+
     /// Writes one PNG per (screen, axes, resolution) into `dir`, and `rapport.txt`
     /// (frame times, layout checks). Returns the report.
     /// `--capture DIR demo`: the main screens while a program runs (review of the look).
