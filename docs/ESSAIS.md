@@ -143,7 +143,7 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 ## 16. FEED HOLD + JOG (0.1.9) / *Jog during a FEED HOLD*
 
 - [ ] **À vide d'abord**, outil levé (DRY RUN). Programme en cours, FEED HOLD au milieu d'une **droite** : arrêt net, message « FEED HOLD : CYCLE START reprend… ». CYCLE START **sans** jog : reprend comme avant. *Plain hold unchanged.*
-- [ ] FEED HOLD, attendre l'arrêt complet, puis un jog (touche, bouton ou manivelle) : message « FEED HOLD + JOG : arrêt dans la ligne N », **pas d'alarme**, la position ne change pas, la broche et l'arrosage repartent. Le jog marche après une fraction de seconde. *First jog: buffer emptied, no alarm, spindle back.*
+- [ ] FEED HOLD, attendre l'arrêt complet, puis un jog (touche, bouton ou manivelle) : si la broche ou l'arrosage est en marche dans le programme, une fenêtre demande d'abord la confirmation. CANCEL : rien ne repart, CYCLE START reprend. CONFIRM : message « FEED HOLD + JOG : arrêt dans la ligne N », **pas d'alarme**, la position ne change pas, la broche et l'arrosage repartent. Le jog marche après une fraction de seconde. *First jog: asked first if the spindle or coolant restarts; then buffer emptied, no alarm, spindle back.*
 - [ ] Jogger Z+ et X, arrêter la broche (SPINDLE STOP), CYCLE START : la fenêtre montre Z sûr, XY, broche, descente, puis la fin du bloc. CONFIRM : l'outil revient **exactement** au point d'arrêt, la broche repart, le programme continue. *Back to the stop point, program goes on.*
 - [ ] Même chose au milieu d'un **arc** (G2/G3) : la fin de l'arc suit le même cercle. *Arc: same circle.*
 - [ ] FEED HOLD dans un **cycle de perçage** (G81…G89) ou un **G47** : le jog est refusé avec un message ; CYCLE START continue. *Refused in a cycle.*

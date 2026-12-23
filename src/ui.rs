@@ -1530,6 +1530,8 @@ enum ConfirmAct {
     SetHomePos(u32),
     /// Return from an operator pause (these lines), then resume the program.
     PauseReturn(Vec<String>),
+    /// First jog in a FEED HOLD: empties the controller, the spindle / coolant restart (#76).
+    HoldJog,
     /// FEED HOLD + JOG: preamble (return + rest of the cut block), then the program from `start`.
     HoldReturn {
         start: usize,
@@ -4917,6 +4919,12 @@ impl App {
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
                                 ConfirmAct::DeleteMany(v) => self.lp_delete_many(&v),
                                 ConfirmAct::Update => self.start_update_install(),
+                                ConfirmAct::HoldJog => {
+                                    // the hold may have ended while the window was open
+                                    if self.hold_jog_ready() {
+                                        self.hold_to_pause(true);
+                                    }
+                                }
                                 ConfirmAct::HoldReturn { start, pre, tool } => {
                                     self.hold_resume(start, pre, tool)
                                 }
@@ -13270,7 +13278,7 @@ impl App {
         ) || self.warmup_refusal().is_none();
         if let Some(cf) = &self.confirm {
             // Enter = CONFIRM, Escape = CANCEL; going on with a worn / missing tool or
-            // without homing needs a touch
+            // without homing, or restarting the spindle in a FEED HOLD, needs a touch
             let mut res: Option<bool> = match self.dlg_key(Dlg::Confirm) {
                 Some(true) => (warm_ok
                     && !matches!(
@@ -13278,6 +13286,7 @@ impl App {
                         ConfirmAct::WornTool { .. }
                             | ConfirmAct::MissingTool { .. }
                             | ConfirmAct::ToolChangeNoHome { .. }
+                            | ConfirmAct::HoldJog
                     ))
                 .then_some(true),
                 k => k,
@@ -13772,6 +13781,17 @@ mod tests {
                         "message gone with the hold"
                     );
                 } else {
+                    // #76: the spindle would restart: asked first, cancel leaves the hold
+                    for ok in [false, true] {
+                        act(&mut app, &ctx, UiAct::Jog(2, 1.0));
+                        let c = app.confirm.as_ref().expect("asked");
+                        assert!(matches!(c.action, ConfirmAct::HoldJog));
+                        assert!(c.text.contains("S10000M3") && c.text.contains("M8"));
+                        assert!(app.op_pause.is_none() && !app.hold_reset, "nothing sent");
+                        act(&mut app, &ctx, UiAct::Confirm(ok));
+                        assert_eq!(app.hold_reset, ok);
+                        assert!(ok || app.hold_jog_ready(), "still in FEED HOLD");
+                    }
                     assert!(
                         app.op_pause
                             .as_ref()
@@ -14928,6 +14948,37 @@ mod tests {
         app.st.mpos[2] = -40.0; // zero at the top: the whole clearance
         assert_eq!(first(&mut app, false, -40.0).0, "G53G0Z-35.000");
         app.send(Cmd::Disconnect);
+    }
+
+    /// #76: the hold ended (CYCLE START on the machine) while the window was open: CONFIRM
+    /// must not reset a running program. Spindle and coolant off: nothing to ask.
+    #[test]
+    fn feed_hold_jog_confirmation() {
+        let ctx = egui::Context::default();
+        for (prog, asks) in [
+            ("G21 G90\nS1000 M3\nG1 X50 F100\nM30", true),
+            ("G21 G90\nG1 X50 F100\nM30\n", false),
+        ] {
+            let mut app = test_app();
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.tx = Some(tx);
+            app.load_text("p.nc".into(), None, prog);
+            app.streaming = true;
+            app.exec_line = Some(if asks { 2 } else { 1 });
+            app.st.state = "Hold".into();
+            app.st.sub = "0".into();
+            app.st.wpos = [10.0, 0.0, 0.0];
+            let _ = rx.try_iter().count();
+            let reset = || rx.try_iter().any(|c| matches!(c, Cmd::SoftReset));
+            assert!(!app.jog_gate());
+            assert_eq!(app.confirm.is_some(), asks);
+            assert_eq!(reset(), !asks);
+            if asks {
+                app.st.state = "Run".into();
+                act(&mut app, &ctx, UiAct::Confirm(true));
+                assert!(!reset() && app.op_pause.is_none(), "program left alone");
+            }
+        }
     }
 
     /// M6 whose macro moves in machine coordinates, without homing: program stopped;
