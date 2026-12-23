@@ -19943,6 +19943,57 @@ pub mod shots {
         Ok(String::new())
     }
 
+    /// The sketch of every VPS template and of the common parameters (the page shows
+    /// those when their name is touched), in the current folder.
+    fn help_vps() -> std::io::Result<String> {
+        use vps_page::Param;
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        style_ctx(&ctx);
+        let mut raster = Raster::default();
+        let mut app = demo_app(&ctx);
+        app.vps_tab = VpsTab::Paths;
+        app.vps_show_sketch = true;
+        let dxf = std::path::PathBuf::from("essai-vanadium.dxf");
+        std::fs::write(&dxf, include_str!("../assets/exemples/essai-vanadium.dxf"))?;
+        let mut a = Acts::default();
+        a.ui.push(UiAct::DrawingFile(dxf));
+        app.apply(a, &ctx);
+        let names = [
+            "facing",
+            "rectpocket",
+            "circpocket",
+            "rectcontour",
+            "circcontour",
+            "slot",
+            "drillgrid",
+            "boltcircle",
+            "engrave",
+            "import",
+        ];
+        let mut shots: Vec<_> = (0..names.len()).map(|k| (names[k], k, None)).collect();
+        for (n, p) in [
+            ("p-depth", Param::Depth),
+            ("p-stepz", Param::StepZ),
+            ("p-safez", Param::SafeZ),
+            ("p-feed", Param::Feed),
+            ("p-plunge", Param::Plunge),
+            ("p-climb", Param::Climb),
+        ] {
+            shots.push((n, 1, Some(p)));
+        }
+        for (l, en) in [("fr", false), ("en", true)] {
+            app.settings.english = en;
+            for (name, kind, param) in &shots {
+                (app.vps_kind, app.vps_param) = (*kind, *param);
+                let what = (Screen::Vps, MachSub::Setting, MemView::Graphics);
+                let file = format!("{l}-vps-{name}.png").into();
+                page(&mut app, (&ctx, &mut raster), file, what)?;
+            }
+        }
+        Ok(String::new())
+    }
+
     /// `--capture DIR help`: screens of the HELP sheets, `fr-NAME.png` and `en-NAME.png`
     /// (docs/help/images.py adds the numbers).
     pub fn help(dir: &std::path::Path) -> std::io::Result<String> {
@@ -20005,7 +20056,7 @@ pub mod shots {
             demo_motors(&mut app, tab);
             take(&mut app, name, Screen::Machine, MachSub::Parameters)?;
         }
-        Ok(String::new())
+        help_vps()
     }
 
     /// Writes one PNG per (screen, axes, resolution) into `dir`, and `rapport.txt`

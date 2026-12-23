@@ -19,10 +19,39 @@ Program without writing G-code. Two tabs: **a) PROBING** (probe the part) and **
 
 Each cycle touches twice: fast, then slowly.
 
+### Where to place the probe
+
+| Cycle | Start |
+|---|---|
+| SURFACE Z | above the surface |
+| SINGLE EDGE | beside the wall, lower than the top. **X+** = the probe moves towards X+ |
+| OUTSIDE CORNER | above the part, near the chosen corner |
+| BORE | in the hole, roughly at the center, lower than the top |
+| BOSS | above the center, at the **Z clearance** height |
+
+The corner is chosen as seen from above: **FRONT LEFT**, **BACK RIGHT**…
+
+### Each parameter
+
+![The probing distances, seen from the side](../img/en-palpage-cotes.png)
+
+| Parameter | What it does |
+|---|---|
+| **Work offset to write** | where the zero found is saved, G54 to G59 |
+| **Stylus ball diameter** | half of it is taken off the X and Y measurement. Measure it well: an error here shifts the zero |
+| **Plate thickness (Z)** | the plate lying on the part. 0 if the probe touches the part |
+| 1. **Max probing distance** | nothing touched after this distance: the board stops with an alarm. Start closer than that |
+| **Fast / slow feed** | the first touch searches, the second one measures. The slow one gives the accuracy |
+| 2. **Back-off between 2 touches** | how far it moves away before touching again |
+| 3. **Z clearance** | the height above the part to go from one side to the other |
+| 4. **Side probing depth** | how far it goes below the top to touch a wall (CORNER, BOSS) |
+| 5. **XY clearance** | how far it moves away from the part before going down (CORNER, BOSS) |
+| **Approx. diameter (centers)** | the size of the hole or boss, roughly (BORE, BOSS) |
+
 ### Probing, step by step
 
 1. Check the indicator: touch the probe by hand, it must turn to **Probe TRIGGERED**, then back to **Probe clear**.
-2. Set the parameters (tip, plate, max distance, clearances) and place the probe as the text says.
+2. Set the parameters and place the probe as in the table.
 3. **RUN PROBE CYCLE**: only with the machine idle and no program running. The cycle starts **without asking again**.
 
 ## b) TOOLPATHS
@@ -39,9 +68,7 @@ Each cycle touches twice: fast, then slowly.
 
 None of these three buttons moves the machine.
 
-## IMPORT DXF/SVG
-
-**OPEN FILE…**, then check the units and the size. Each contour has a role: OUTSIDE, INSIDE, POCKET, ON LINE or IGNORE. An open contour only takes ON LINE or IGNORE. **Tabs** hold the part being cut out.
+Every template, dimension and parameter, in pictures: [VPS: the 10 templates](vps-parcours.md).
 
 ## Pitfalls
 

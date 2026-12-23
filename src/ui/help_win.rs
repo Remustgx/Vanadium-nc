@@ -170,6 +170,10 @@ impl App {
         if self.screen == Screen::Tool && self.settings.plasma() {
             return Some(("type-plasma", None));
         }
+        if self.screen == Screen::Vps && self.vps_tab == VpsTab::Paths {
+            let k = vps_page::KINDS[self.vps_kind.min(vps_page::KINDS.len() - 1)];
+            return Some(("vps-parcours", Some(help::anchor(k))));
+        }
         if self.screen != Screen::Machine {
             return None;
         }
@@ -573,6 +577,21 @@ mod tests {
                 }
             }
             assert_eq!(app.help.id, "diagnostic");
+            // VPS: the heading of the template shown
+            (app.screen, app.vps_tab) = (Screen::Vps, VpsTab::Paths);
+            for (k, name) in vps_page::KINDS.iter().enumerate() {
+                app.vps_kind = k;
+                app.help_here();
+                assert_eq!(app.help.id, "vps-parcours");
+                let blocks = help::parse(help::text(app.help.id, en).unwrap());
+                assert!(
+                    blocks
+                        .iter()
+                        .any(|b| matches!(b, Block::Heading(_, h) if h == name)),
+                    "{name}"
+                );
+            }
+            app.vps_tab = VpsTab::Probe;
         }
         app.settings.english = false;
         app.mach_sub = MachSub::Current;

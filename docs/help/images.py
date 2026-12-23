@@ -7,6 +7,7 @@
 import math
 import os
 import sys
+from multiprocessing import Pool
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -532,7 +533,161 @@ def calibration(d, t):
     d.text(670, 146, t("= 816.327 pas/mm", "= 816.327 steps/mm"), 19, GREEN, mono=True)
 
 
-DRAWINGS = {"etapes": (996, 184), "couleurs": (900, 330), "zeros": (960, 410), "zeropiece": (992, 386),
+def cotes(d, t):
+    """Reference point, stepover, corner radius."""
+    names = [t("Référence X Y", "X Y reference"), t("Pas latéral", "Stepover"), t("Rayon de coin", "Corner radius")]
+    for i in range(3):
+        x = 12 + i * 328
+        d.rect(x, 12, x + 312, 330, CARD, LINE)
+        d.num(x + 28, 40, i + 1, 14)
+        d.text(x + 52, 40, names[i], 19, TEXT, bold=True)
+    # the same X0 Y0, two references
+    for x, lab, cx, cy in ((36, t("au coin", "corner"), 0, 1), (184, t("au centre", "center"), 0.5, 0.5)):
+        px, py = x + 58, 190
+        x0, y0 = px - cx * 84, py - cy * 60
+        d.rect(x0, y0, x0 + 84, y0 + 60, "#0B4F78", BLUE, 2, 1)
+        d.line([(px - 24, py), (px + 24, py)], AMBER, 2)
+        d.line([(px, py - 24), (px, py + 24)], AMBER, 2)
+        d.circle(px, py, 6, AMBER)
+        d.text(px, 250, "X0 Y0", 16, AMBER, "mm", mono=True)
+        d.text(px, 276, lab, 17, TEXT, "mm")
+    # stepover: two passes side by side
+    for x, k, lab, c in ((360, 0.4, "40 %", GREEN), (510, 0.85, "85 %", AMBER)):
+        r = 30
+        d.circle(x + 40, 150, r, None, STEEL, 3)
+        d.circle(x + 40 + 2 * r * k, 150, r, None, c, 4)
+        d.line([(x + 40, 112), (x + 40, 212)], DIM, 2, 5)
+        d.line([(x + 40 + 2 * r * k, 112), (x + 40 + 2 * r * k, 212)], c, 2, 5)
+        d.arrow(x + 40, 206, x + 40 + 2 * r * k, 206, c, 3)
+        d.text(x + 62, 236, lab, 19, c, "mm", bold=True)
+        d.text(x + 62, 264, t("doux, long", "gentle, long") if k < 0.5 else t("rapide, dur", "fast, hard"), 16, TEXT, "mm")
+    d.text(496, 304, t("cercle = l'outil vu du dessus", "circle = the tool from above"), 14, DIM, "mm")
+    # inside corner: the round tool cannot reach the point
+    x, y, r = 700, 90, 44
+    d.rect(x, y, x + 250, y + 160, PART, None, 0, 1)
+    d.poly([(x + 36, y + 160), (x + 36, y + 36), (x + 250, y + 36), (x + 250, y + 160)], "#120E09")
+    d.poly([(x + 36, y + 36 + r), (x + 36, y + 36), (x + 36 + r, y + 36)], RED)
+    d.circle(x + 36 + r, y + 36 + r, r, "#120E09", STEEL, 3)
+    d.arrow(x + 180, y + 78, x + 50, y + 44, RED, 3)
+    d.text(x + 168, y + 100, t("reste ici", "left here"), 16, RED, "mm", bold=True)
+    d.text(824, 286, t("la fraise ronde laisse un\narrondi dans le coin", "a round cutter leaves a\nrounding in the corner"), 16, TEXT, "mm")
+
+
+def cotes_outil(d, t):
+    """Side of the tool on a contour, lead-in arc."""
+    names = ["OUTSIDE", "INSIDE", "ON LINE", t("Entrée (arc)", "Lead-in (arc)")]
+    subs = [t("la pièce reste\nà la cote", "the part stays\nat the size"), t("l'ouverture est\nà la cote", "the opening is\nat the size"),
+            t("le centre suit\nla ligne", "the center follows\nthe line"), t("entre en courbe,\nsans marque", "enters in a curve,\nleaves no mark")]
+    for i in range(4):
+        x = 12 + i * 246
+        c = x + 115
+        d.rect(x, 12, x + 230, 320, CARD, LINE)
+        d.text(c, 38, names[i], 19, AMBER, "mm", bold=True)
+        d.text(c, 284, subs[i], 16, TEXT, "mm")
+        if i == 3:
+            d.rect(x + 16, 176, x + 214, 246, PART, "#8B6B40", 2, 1)
+            d.line([(x + 24, 158), (x + 206, 158)], BLUE, 3)
+            d.arc(c - 0, 108, 50, 180, 270, GREEN, 4, True)
+            d.circle(c - 50, 108, 17, None, RED, 3)
+            d.head(x + 206, 158, 0, BLUE, 13)
+            continue
+        x0, y0, x1, y1 = x + 55, 90, x + 175, 210
+        if i == 1:
+            d.rect(x + 22, 62, x + 208, 240, PART, "#8B6B40", 2, 1)
+            d.rect(x0, y0, x1, y1, "#120E09", TEXT, 2, 1)
+        else:
+            d.rect(x0, y0, x1, y1, PART, TEXT, 2, 1)
+        k = (18, -18, 0)[i]
+        a, b, e, f = x0 - k, y0 - k, x1 + k, y1 + k
+        d.line([(a, b), (e, b), (e, f), (a, f), (a, b)], BLUE, 3, 6)
+        d.circle(c, f, 17, None, RED, 3)
+        d.circle(c, f, 3, RED)
+
+
+def attaches(d, t):
+    """Tabs seen from the side, both shapes."""
+    for i, (name, sl) in enumerate((("TRAPEZOID", 26), ("RECT", 0))):
+        x = 12 + i * 492
+        d.rect(x, 12, x + 476, 320, CARD, LINE)
+        d.text(x + 20, 40, name, 19, AMBER, bold=True)
+        d.text(x + 456, 40, t("vue de côté", "side view"), 14, DIM, "rm")
+        d.rect(x + 24, 90, x + 452, 230, PART, "#8B6B40", 2, 1)
+        a, b, top = x + 176, x + 300, 178
+        d.poly([(x + 24, 92), (x + 452, 92), (x + 452, 230), (b + sl, 230), (b, top), (a, top), (a - sl, 230), (x + 24, 230)], "#120E09")
+        d.line([(x + 40, 222), (a - sl - 6, 222), (a - 4, top - 8), (b + 4, top - 8), (b + sl + 6, 222), (x + 436, 222)], BLUE, 4)
+        d.head(x + 440, 222, 0, BLUE, 13)
+        d.text((a + b) / 2, 206, t("attache", "tab"), 17, TEXT, "mm", bold=True)
+        d.arrow(a, 252, b, 252, AMBER, 3, both=True)
+        d.text((a + b) / 2, 276, t("Largeur d'attache", "Tab width"), 17, AMBER, "mm", bold=True)
+        d.arrow(x + 384, top, x + 384, 230, GREEN, 3, both=True)
+        d.text(x + 384, 160, t("Hauteur d'attache", "Tab height"), 16, GREEN, "mm", bold=True)
+        d.text(x + 40, 112, t("matière enlevée", "material removed"), 15, DIM)
+        d.text(x + 40, 250, t("trajet de l'outil", "tool path"), 15, BLUE)
+
+
+def palpage_cotes(d, t):
+    """Probing distances, side view: approach on top, then a side."""
+    d.rect(300, 200, 760, 340, PART, "#8B6B40", 2, 1)
+    d.text(530, 300, t("PIÈCE", "PART"), 20, TEXT, "mm", bold=True)
+
+    def probe(x, y, c=RED):
+        d.line([(x, y - 78), (x, y)], STEEL, 5)
+        d.circle(x, y, 9, c)
+    probe(620, 100)
+    d.arrow(620, 114, 620, 196, BLUE, 3)
+    d.arrow(660, 100, 660, 198, BLUE, 3, both=True)
+    d.num(686, 150, 1, 14)
+    probe(420, 160)
+    d.arrow(446, 160, 446, 198, AMBER, 3, both=True)
+    d.num(470, 178, 2, 14)
+    probe(130, 280)
+    d.arrow(144, 280, 294, 280, BLUE, 3)
+    d.line([(100, 200), (300, 200)], DIM, 2, 6)
+    d.line([(100, 110), (420, 110)], DIM, 2, 6)
+    d.arrow(230, 112, 230, 198, GREEN, 3, both=True)
+    d.num(256, 154, 3, 14)
+    d.arrow(84, 200, 84, 280, VIOLET, 3, both=True)
+    d.num(56, 240, 4, 14)
+    d.line([(130, 292), (130, 356)], DIM, 2, 6)
+    d.line([(300, 342), (300, 356)], DIM, 2, 6)
+    d.arrow(130, 350, 300, 350, RED, 3, both=True)
+    d.num(215, 326, 5, 14)
+    rows = [t("Distance max", "Max distance"), t("Recul entre\n2 touches", "Back-off between\n2 touches"), t("Dégagement Z", "Z clearance"),
+            t("Profondeur\ndes côtés", "Side depth"), t("Dégagement XY", "XY clearance")]
+    for i, (r, c) in enumerate(zip(rows, (BLUE, AMBER, GREEN, VIOLET, RED))):
+        d.num(804, 50 + i * 66, i + 1, 14)
+        d.text(828, 50 + i * 66, r, 17, c, bold=True)
+
+
+def vps_trous(d, t):
+    """SIMPLE, PECK, HELIX."""
+    subs = [t("un seul coup", "one go"), t("par coups, vide\nles copeaux", "by pecks, clears\nthe chips"),
+            t("la fraise tourne : trou\nplus grand qu'elle", "the end mill turns: hole\nlarger than itself")]
+    for i, name in enumerate(("SIMPLE", "PECK", "HELIX")):
+        x = 12 + i * 328
+        c = x + 156
+        d.rect(x, 12, x + 312, 330, CARD, LINE)
+        d.text(c, 38, name, 19, AMBER, "mm", bold=True)
+        d.rect(x + 40, 130, x + 272, 256, PART, "#8B6B40", 2, 1)
+        w = 50 if i == 2 else 14
+        d.rect(c - w, 128, c + w, 236, "#120E09", None, 0, 1)
+        d.text(c, 294, subs[i], 16, TEXT, "mm")
+        if i == 0:
+            d.arrow(c, 76, c, 232, BLUE, 4)
+        elif i == 1:
+            for k, y in enumerate((164, 200, 232)):
+                d.arrow(c - 34 + k * 34, 92, c - 34 + k * 34, y, BLUE, 4, both=True)
+            d.arrow(c + 74, 132, c + 74, 164, GREEN, 3, both=True)
+            d.text(c + 84, 148, t("1 coup", "1 peck"), 15, GREEN)
+        else:
+            n = 160
+            d.line([(c + 34 * math.cos(k / n * 6 * math.pi), 100 + 126 * k / n + 17 * math.sin(k / n * 6 * math.pi)) for k in range(n + 1)], BLUE, 4)
+            d.arrow(c + 66, 142, c + 66, 184, GREEN, 3, both=True)
+            d.text(c + 74, 163, t("1 tour", "1 turn"), 15, GREEN)
+
+
+DRAWINGS = {"cotes": (992, 342), "cotes-outil": (992, 332), "attaches": (992, 332), "palpage-cotes": (992, 376), "vps-trous": (992, 342),
+            "etapes": (996, 184), "couleurs": (900, 330), "zeros": (960, 410), "zeropiece": (992, 386),
             "longueur": (960, 370), "dryrun": (930, 340), "arrets": (996, 380), "percage": (992, 460),
             "retour": (994, 344), "arc": (930, 400), "compensation": (992, 374), "absolu": (994, 354),
             "plans": (992, 344), "palpage": (992, 314), "rampes": (994, 364), "plasma": (940, 360),
@@ -575,16 +730,43 @@ def screen(src, lang, name):
     store(d.im.resize((w, round(d.im.height * w / d.im.width)), Image.LANCZOS), lang, name)
 
 
+VPS = ["facing", "rectpocket", "circpocket", "rectcontour", "circcontour", "slot", "drillgrid", "boltcircle", "engrave", "import"]
+PARAMS = ["feed", "plunge", "depth", "stepz", "safez", "climb"]
+
+
+def vps(src, lang):
+    """Form and sketch of each template; the sketches of six common parameters, numbered."""
+    def shot(n):
+        return Image.open(os.path.join(src, f"{lang}-vps-{n}.png")).convert("RGB")
+    for n in VPS:
+        im = shot(n).crop((126, 200, 1280, 562))
+        store(im.resize((1000, round(im.height * 1000 / im.width)), Image.LANCZOS), lang, "vps-" + n)
+    w, h = 496, 197
+    d = Draw(2 * w + 8, 3 * (h + 8) - 8)
+    for i, n in enumerate(PARAMS):
+        im = shot("p-" + n).crop((594, 261, 1272, 528))  # without its title, the same on all six
+        x, y = i % 2 * (w + 8), i // 2 * (h + 8)
+        d.im.paste(im.resize((w * S, h * S), Image.LANCZOS), (x * S, y * S))
+        d.num(x + 20, y + 20, i + 1, 14)
+    d.save(lang, "vps-params")
+
+
+def images(k):
+    lang = ("fr", "en")[k]
+    for name, size in DRAWINGS.items():
+        d = Draw(*size)
+        globals()[name.replace("-", "_")](d, lambda *tr: tr[k])
+        d.save(lang, name)
+    if len(sys.argv) > 1:
+        for name in SCREENS:
+            screen(sys.argv[1], lang, name)
+        vps(sys.argv[1], lang)
+
+
 def main():
     os.makedirs(os.path.join(HERE, "img"), exist_ok=True)
-    for k, lang in enumerate(("fr", "en")):
-        for name, size in DRAWINGS.items():
-            d = Draw(*size)
-            globals()[name](d, lambda *tr: tr[k])
-            d.save(lang, name)
-        if len(sys.argv) > 1:
-            for name in SCREENS:
-                screen(sys.argv[1], lang, name)
+    with Pool(2) as p:
+        p.map(images, (0, 1))
 
 
 if __name__ == "__main__":

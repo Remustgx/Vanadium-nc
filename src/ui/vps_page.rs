@@ -1326,7 +1326,7 @@ fn schematic(
                     m.p(x, y),
                     m.p(x + dx, y),
                     vec2(0.0, 24.0),
-                    &format!("Pas X {}", n(dx)),
+                    &t!("Pas X {}", "Spacing X {}", n(dx)),
                 );
             }
             if ny > 1 {
@@ -1335,7 +1335,7 @@ fn schematic(
                     m.p(x, y),
                     m.p(x, y + dy),
                     vec2(-24.0, 0.0),
-                    &format!("Pas Y {}", n(dy)),
+                    &t!("Pas Y {}", "Spacing Y {}", n(dy)),
                 );
             }
             label(
@@ -1704,7 +1704,7 @@ pub(super) fn preview(
 // Page
 // ---------------------------------------------------------------------------
 
-const KINDS: [&str; 10] = [
+pub(super) const KINDS: [&str; 10] = [
     "FACING",
     "RECT POCKET",
     "CIRC POCKET",
@@ -1974,8 +1974,8 @@ impl App {
                         row_len(ui, "Y", y, inch);
                         row_count(ui, tr("Trous en X"), nx, 200.0);
                         row_count(ui, tr("Trous en Y"), ny, 200.0);
-                        row_len(ui, "Pas en X", dx, inch);
-                        row_len(ui, "Pas en Y", dy, inch);
+                        row_len(ui, &t!("Pas en X", "Spacing in X"), dx, inch);
+                        row_len(ui, &t!("Pas en Y", "Spacing in Y"), dy, inch);
                         row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
                         if *mode == Drill::Helix {
                             row_pos(ui, tr("Ø du trou"), hole_dia, inch);

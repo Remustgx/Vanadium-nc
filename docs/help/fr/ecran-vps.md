@@ -19,10 +19,39 @@ Programmer sans écrire de G-code. Deux onglets : **a) PROBING** (palper la piè
 
 Chaque palpage touche deux fois : vite, puis lentement.
 
+### Où placer le palpeur
+
+| Palpage | Départ |
+|---|---|
+| SURFACE Z | au-dessus de la surface |
+| ARÊTE SIMPLE | à côté de la paroi, plus bas que le dessus. **X+** = le palpeur avance vers X+ |
+| COIN EXTÉRIEUR | au-dessus de la pièce, près du coin choisi |
+| BORE | dans le trou, à peu près au centre, plus bas que le dessus |
+| BOSS | au-dessus du centre, à la hauteur **Dégagement Z** |
+
+Le coin se choisit vu du dessus : **FRONT LEFT** = devant à gauche, **BACK RIGHT** = derrière à droite.
+
+### Chaque paramètre
+
+![Les distances du palpage, vues de côté](../img/fr-palpage-cotes.png)
+
+| Paramètre | Ce qu'il fait |
+|---|---|
+| **Repère à écrire** | où le zéro trouvé est enregistré, G54 à G59 |
+| **Diamètre de bille** | la moitié est retirée de la mesure en X et Y. Mesure-le bien : une erreur ici fausse le zéro |
+| **Épaisseur de plaque (Z)** | la plaque posée sur la pièce. 0 si le palpeur touche la pièce |
+| 1. **Distance max de palpage** | rien touché après cette distance : la carte s'arrête en alarme. Départ plus près que ça |
+| **Avance rapide / lente** | la première touche cherche, la deuxième mesure. La lente fait la précision |
+| 2. **Recul entre 2 touches** | de combien il s'éloigne avant de retoucher |
+| 3. **Dégagement Z** | la hauteur au-dessus de la pièce pour passer d'un côté à l'autre |
+| 4. **Profondeur des côtés** | de combien il descend sous le dessus pour toucher une paroi (COIN, BOSS) |
+| 5. **Dégagement XY** | de combien il s'écarte de la pièce avant de descendre (COIN, BOSS) |
+| **Diamètre approx. (centres)** | la taille du trou ou du bossage, à peu près (BORE, BOSS) |
+
 ### Palper, pas à pas
 
 1. Vérifie le témoin : touche le palpeur à la main, il doit passer à **Palpeur DÉCLENCHÉ**, puis revenir à **Palpeur libre**.
-2. Règle les paramètres (bille, plaque, distance max, dégagements) et place le palpeur comme l'indique le texte.
+2. Règle les paramètres et place le palpeur comme dans le tableau.
 3. **RUN PROBE CYCLE** : seulement machine au repos, sans programme en cours. Le cycle part **sans autre question**.
 
 ## b) TOOLPATHS
@@ -39,9 +68,7 @@ Chaque palpage touche deux fois : vite, puis lentement.
 
 Aucun de ces trois boutons ne fait bouger la machine.
 
-## IMPORT DXF/SVG
-
-**OPEN FILE…**, puis vérifie les unités et la taille. Chaque contour a un rôle : OUTSIDE, INSIDE, POCKET, ON LINE ou IGNORE. Un contour ouvert accepte seulement ON LINE ou IGNORE. Les **attaches** retiennent la pièce découpée.
+Chaque gabarit, chaque cote et chaque paramètre, en images : [VPS : les 10 gabarits](vps-parcours.md).
 
 ## Pièges
 
