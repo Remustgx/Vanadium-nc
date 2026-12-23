@@ -20,6 +20,7 @@ mod keys;
 mod link;
 #[cfg(not(target_arch = "wasm32"))]
 mod mach3;
+mod metal;
 mod port_access;
 mod protocol;
 mod report;
@@ -44,7 +45,14 @@ fn main() -> eframe::Result<()> {
             .get(i + 1)
             .cloned()
             .unwrap_or_else(|| "captures".into());
-        match ui::shots::run(std::path::Path::new(&dir)) {
+        let dir_p = std::path::Path::new(&dir);
+        // `--capture DIR demo`: a few screens with a program running
+        let demo = args.get(i + 2).is_some_and(|a| a == "demo");
+        match if demo {
+            ui::shots::demo(dir_p)
+        } else {
+            ui::shots::run(dir_p)
+        } {
             Ok(r) => println!("{r}\nImages dans {dir}"),
             Err(e) => eprintln!("capture : {e}"),
         }

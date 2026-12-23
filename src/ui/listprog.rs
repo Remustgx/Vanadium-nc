@@ -409,7 +409,7 @@ impl App {
         let mut pick: Option<String> = None;
         let mut load: Option<PathBuf> = None;
         ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
-            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+            egui::Frame::none().fill(FIELD).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 egui::Grid::new("lp-head").num_columns(3).min_col_width(80.0).show(ui, |ui| {
                     ui.label(head(tr("PROGRAMME")));
@@ -429,9 +429,9 @@ impl App {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
                         let p = ui.painter();
                         if sel {
-                            p.rect_filled(rect, 6.0, tc::ACCENT_BG);
+                            p.rect_filled(rect, 0.0, tc::ACCENT_BG);
                         } else if resp.hovered() {
-                            p.rect_filled(rect, 6.0, CARD);
+                            p.rect_filled(rect, 0.0, CARD);
                         }
                         let mut tags = String::new();
                         if mem_path.as_ref() == Some(&path) {
@@ -673,7 +673,6 @@ impl App {
             let w = ui.available_width();
             egui::Frame::none()
                 .fill(FIELD)
-                .rounding(10.0)
                 .stroke(Stroke::new(1.0_f32, LINE))
                 .inner_margin(8.0)
                 .show(ui, |ui| {

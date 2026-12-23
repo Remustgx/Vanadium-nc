@@ -268,6 +268,8 @@ pub struct Settings {
     pub show_keys: bool,
     /// Mode keys (EDIT, MEMORY...) in a column on the right instead of the left.
     pub nav_right: bool,
+    /// Window on the whole screen (F11), also at the next start.
+    pub fullscreen: bool,
     pub keys: KeyMap,
     /// POWER UP screen (homing) after each connection.
     pub power_up: bool,
@@ -343,6 +345,7 @@ impl Default for Settings {
             lathe_dia: true,
             show_keys: true,
             nav_right: false,
+            fullscreen: false,
             keys: KeyMap::default(),
             power_up: true,
             port: String::new(),
@@ -620,8 +623,13 @@ impl Settings {
             p.depth, p.out, p.plate, p.dia_est, p.wcs
         );
         s += &format!(
-            "prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\n",
-            self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right
+            "prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\nfullscreen={}\n",
+            self.prog_dir,
+            self.english,
+            self.show_keys,
+            self.goto_margin,
+            self.nav_right,
+            self.fullscreen
         );
         s += &format!(
             "handle_stop_ms={}\nm6_native={}\ndata_dir={}\n",
@@ -788,6 +796,7 @@ impl Settings {
             english: m.get("english").map(|v| *v != "false").unwrap_or(true),
             show_keys: m.get("show_keys").map(|v| *v == "true").unwrap_or(true),
             nav_right: m.get("nav_right").map(|v| *v == "true").unwrap_or(false),
+            fullscreen: m.get("fullscreen").is_some_and(|v| *v == "true"),
             keys: KeyMap::from_lines(|k| m.get(k).copied()),
             power_up: m.get("power_up").map(|v| *v != "false").unwrap_or(true),
             port: m.get("port").map(|v| v.to_string()).unwrap_or_default(),
@@ -1043,6 +1052,7 @@ mod tests {
         s.english = false;
         s.show_keys = false;
         s.nav_right = true;
+        s.fullscreen = true;
         s.dry_z = 12.5;
         s.serial = 42;
         s.seen_version = "0.1.8".into();

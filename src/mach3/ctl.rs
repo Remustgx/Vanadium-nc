@@ -18,6 +18,8 @@ const SLICE: f64 = SLICE_MS as f64 / 1000.0;
 /// The board really takes this long per slice.
 const REAL_SLICE: f64 = 0.00502;
 const WATCHDOG: Duration = Duration::from_millis(500);
+/// Outputs switched by hand go off when they are not asked for again in this time.
+const TEST_MAX: Duration = Duration::from_secs(1);
 /// A run is closed when nothing more came for this long.
 const REST: Duration = Duration::from_millis(50);
 /// Slices remembered to find where the board is in the run.
@@ -169,6 +171,8 @@ enum Act {
         started: bool,
     },
     Set(u32, f64),
+    /// Outputs and spindle command switched by hand (DIAGNOSTIC page).
+    Test(u8, u16),
     Alarm(u32),
 }
 
@@ -220,6 +224,10 @@ struct Ctl<B: Board> {
     armed: bool,
     outputs: u8,
     pwm: u16,
+    /// Outputs switched by hand, and when they were last asked for.
+    test: Option<(u8, u16, Instant)>,
+    /// Inputs that changed since the last status.
+    edges: u16,
     plan: Planner,
     /// Steps sent so far, as the counters of the board will show them.
     cmd: [i32; AXES],
@@ -276,6 +284,8 @@ impl<B: Board> Ctl<B> {
             armed: false,
             outputs: 0,
             pwm: 0,
+            test: None,
+            edges: 0,
             plan: Planner::new([0.0; AXES]),
             cmd: [0; AXES],
             run: None,
@@ -347,6 +357,11 @@ impl<B: Board> Ctl<B> {
 
     /// Spindle and coolant as asked, sent only when they change.
     fn apply_outputs(&mut self) -> io::Result<()> {
+        if let Some((out, duty, _)) = self.test {
+            self.outputs = out;
+            self.send_pwm(duty)?;
+            return self.short(Op::Outputs, out);
+        }
         let on = matches!(self.m.spin, 3 | 4) && !self.spin_off;
         let bit = |n: u32| match self.p.get(n) as u8 {
             0 => 0,
@@ -363,7 +378,7 @@ impl<B: Board> Ctl<B> {
         if self.m.mist {
             out |= bit(OUT_PIN + 3);
         }
-        let duty = if on && self.m.s > 0.0 {
+        let duty = if on && self.m.s > 0.0 && self.p.on(SPEED_OUT) {
             let max = self.p.get(30);
             let s = (self.m.s * self.ov[2] as f64 / 100.0).clamp(self.p.get(31).min(max), max);
             (s / max * 1000.0).round() as u16
@@ -383,7 +398,15 @@ impl<B: Board> Ctl<B> {
         Ok(())
     }
 
+    fn end_test(&mut self) -> io::Result<()> {
+        if self.test.take().is_some() {
+            self.outputs_off()?;
+        }
+        Ok(())
+    }
+
     fn outputs_off(&mut self) -> io::Result<()> {
+        self.test = None;
         (self.m.spin, self.m.flood, self.m.mist) = (5, false, false);
         self.outputs = 0;
         self.send_pwm(0)?;
@@ -495,6 +518,10 @@ impl<B: Board> Ctl<B> {
             self.plan.stop_at(self.pos);
             self.drop_jog = false;
         }
+        // nobody asks for the outputs any more: frozen or closed window
+        if self.test.is_some_and(|t| t.2.elapsed() > TEST_MAX) {
+            self.end_test()?;
+        }
         self.do_acts()?;
         self.plan.hold = self.hold || self.drop_jog;
         self.pump()
@@ -503,6 +530,7 @@ impl<B: Board> Ctl<B> {
     fn report_in(&mut self, r: Report) -> io::Result<()> {
         let now = Instant::now();
         self.last_report = now;
+        self.edges |= self.st.inputs ^ r.inputs;
         self.st = r;
         if self.halting.is_some() {
             return Ok(());
@@ -776,6 +804,17 @@ impl<B: Board> Ctl<B> {
                     (self.m.spin, self.m.s) = (d, s);
                     self.reports = self.reports / 10 * 10 + 5;
                     self.apply_outputs()?;
+                }
+                Act::Test(out, duty) => {
+                    if (out, duty) == (0, 0) {
+                        self.end_test()?;
+                    } else {
+                        if !self.armed {
+                            return self.arm();
+                        }
+                        self.test = Some((out, duty, Instant::now()));
+                        self.apply_outputs()?;
+                    }
                 }
                 Act::Coolant(f, m) => {
                     if (f || m) && !self.armed {
@@ -1139,6 +1178,15 @@ impl<B: Board> Ctl<B> {
         if !pn.is_empty() {
             s += &format!("|Pn:{pn}");
         }
+        s += &format!(
+            "|Bd:{},{},{},{},{},{}",
+            self.st.inputs,
+            std::mem::take(&mut self.edges),
+            self.outputs,
+            self.pwm,
+            self.st.state,
+            self.plan.len()
+        );
         if self.reports.is_multiple_of(10) {
             s += &format!("|WCO:{}", self.axes_text(self.wco));
         }
@@ -1179,6 +1227,14 @@ impl<B: Board> Ctl<B> {
         if l.is_empty() {
             return Ok(vec![]);
         }
+        // anything else than a question ends the output test
+        if self.test.is_some()
+            && !l.starts_with("$OUT")
+            && !matches!(l.as_str(), "$$" | "$#" | "$G" | "$I")
+        {
+            // errors of the USB link come back at the next frame
+            let _ = self.end_test();
+        }
         if l.starts_with('$') {
             return self.system(&l, raw.trim());
         }
@@ -1211,12 +1267,39 @@ impl<B: Board> Ctl<B> {
             return self.gcode(rest, true);
         }
         if l.starts_with("$I=") {
-            let t: String = raw[3..].chars().filter(|c| !c.is_control()).collect();
+            let t = raw.split_once('=').map_or("", |t| t.1);
+            let t: String = t.chars().filter(|c| !c.is_control()).collect();
             self.p.build = t.trim().to_string();
             self.save();
             return Ok(vec![]);
         }
         let idle = !self.busy();
+        // goes on with the test, never starts it again: once off, only the operator does
+        if l == "$OUT" {
+            self.test.as_mut().ok_or(8u32)?.2 = Instant::now();
+            return Ok(vec![]);
+        }
+        if let Some(v) = l.strip_prefix("$OUT=") {
+            let (out, duty) = v.split_once(',').ok_or(3u32)?;
+            let out = out.parse::<u8>().ok().filter(|v| *v < 16).ok_or(4u32)?;
+            let duty = duty
+                .parse::<u16>()
+                .ok()
+                .filter(|v| *v <= 1000)
+                .ok_or(4u32)?;
+            // never over a program, a jog or a spindle already on
+            let used = self.test.is_none() && (self.outputs != 0 || self.pwm != 0);
+            if !idle || self.check || self.hold || used {
+                return Err(8);
+            }
+            if self.estop() {
+                return Err(9);
+            }
+            return Ok(match self.test {
+                None if out == 0 && duty == 0 => vec![],
+                _ => vec![Act::Test(out, duty)],
+            });
+        }
         match l {
             "$H" => {
                 self.may_move()?;

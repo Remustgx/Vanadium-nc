@@ -2,50 +2,11 @@
 //! and Homing. The board keeps nothing: it is all in `machine.vcnc` on this computer, so
 //! the page works without the board too.
 
+use super::motors::{flag, mark, num, Map};
 use super::*;
 use crate::mach3::{
-    Profile, IN_ESTOP, IN_LIM_NEG, IN_LIM_POS, IN_LOW, IN_PIN, IN_PROBE, OUT_PIN, PULSE_KHZ,
-    SMOOTH, USE_A,
+    Profile, IN_ESTOP, IN_LIM_NEG, IN_LIM_POS, IN_LOW, IN_PIN, IN_PROBE, OUT_PIN, SPEED_OUT, USE_A,
 };
-
-type Map = BTreeMap<u32, f64>;
-
-fn num(ui: &mut egui::Ui, base: &Map, m: &mut Map, n: u32, what: &str, unit: &str, dec: usize) {
-    let now = m.get(&n).copied();
-    if let Some(v) = m.get_mut(&n) {
-        let s = NumSpec::new(format!("{what} (${n})"), dec).suffix(unit);
-        mark(ui, base.get(&n).copied(), now, |ui| {
-            tc::num_field(ui, v, &s.range(0.0, 1e6).width(150.0));
-        });
-    }
-}
-
-/// Frame around a value that is not saved yet, with the saved one in the tooltip.
-fn mark(ui: &mut egui::Ui, old: Option<f64>, now: Option<f64>, add: impl FnOnce(&mut egui::Ui)) {
-    let r = ui.scope(add).response;
-    if let (Some(o), Some(n)) = (old, now) {
-        if (o - n).abs() > 1e-9 {
-            ui.painter()
-                .rect_stroke(r.rect.expand(1.0), 4.0, egui::Stroke::new(2.0_f32, AMBER));
-            r.on_hover_text(t!("Enregistré : {o}", "Saved: {o}"));
-        }
-    }
-}
-
-/// Switch kept as 0 / 1, or as one bit of a mask.
-fn flag(ui: &mut egui::Ui, base: &Map, m: &mut Map, n: u32, bit: u32) {
-    let b = |v: Option<&f64>| v.map(|v| (*v as u32 & bit) as f64);
-    let (old, now) = (b(base.get(&n)), b(m.get(&n)));
-    if let Some(v) = m.get_mut(&n) {
-        let mut on = *v as u32 & bit != 0;
-        let txt = if on { tr("oui") } else { tr("non") };
-        mark(ui, old, now, |ui| {
-            if ui.checkbox(&mut on, txt).changed() {
-                *v = (*v as u32 & !bit | if on { bit } else { 0 }) as f64;
-            }
-        });
-    }
-}
 
 fn pin(ui: &mut egui::Ui, base: &Map, m: &mut Map, n: u32, name: &str, max: u32) {
     let now = m.get(&n).copied();
@@ -83,19 +44,32 @@ impl App {
         }
     }
 
+    /// At the connection: the setup page opens when this machine was never set up. The
+    /// simulator never counts as set up: its saved file is enough.
+    pub(super) fn mach3_first_setup(&mut self) {
+        let ready = Profile::load(&self.mach3_file).is_ok_and(|p| p.ready);
+        if !(ready || self.port == MACH3_SIM && self.mach3_file.exists()) {
+            (self.screen, self.mach_sub) = (Screen::Machine, MachSub::Parameters);
+        }
+    }
+
+    fn mach3_on(&self) -> bool {
+        self.connected() && self.mach3()
+    }
+
     /// The page follows the saved values: those of the board when it is connected, else
     /// those of the file. What was typed and not saved stays.
     pub(super) fn mach3_sync(&mut self) {
         let late = |t: &Instant| t.elapsed() > Duration::from_secs(1);
         if self.mach3_read.as_ref().is_none_or(|(t, _)| late(t)) {
             let p = Profile::load(&self.mach3_file);
-            if !self.connected() {
+            if !self.mach3_on() {
                 let p = p.clone().unwrap_or_default();
                 self.mach3_follow(p.all().collect());
             }
             self.mach3_read = Some((Instant::now(), p.map(|p| p.ready)));
         }
-        if self.connected() {
+        if self.mach3_on() {
             let known = Profile::default();
             let now = known
                 .all()
@@ -149,7 +123,7 @@ impl App {
                 return;
             }
         };
-        if self.connected() {
+        if self.mach3_on() {
             // the driver checks, uses and saves them; steps per mm always sent: they are
             // what allows the first move
             let mut l = self.mach3_changed();
@@ -269,6 +243,9 @@ impl App {
             {
                 a.ui.push(UiAct::OpenBrowser(BrowseFor::Machine));
             }
+            if !self.mach3() && tc::btn(ui, "GRBL $$", vec2(110.0, 42.0), CARD_HI, true).clicked() {
+                self.mach3_open = false;
+            }
             if tc::btn(ui, "EXPORT", vec2(110.0, 42.0), CARD_HI, true)
                 .on_hover_text(t!(
                     "Copier les réglages de cette page dans un fichier .vcnc (sauvegarde, autre ordinateur)",
@@ -317,6 +294,23 @@ impl App {
         for n in &self.mach3_notes {
             ui.label(RichText::new(format!("• {n}")).color(AMBER));
         }
+        ui.horizontal(|ui| {
+            for (n, t) in [
+                "MOTORS + S-CURVE",
+                "INPUTS",
+                "OUTPUTS + SPINDLE",
+                "HOMING + LIMITS",
+            ]
+            .iter()
+            .enumerate()
+            {
+                tc::choice(ui, &mut self.mach3_tab, n, t, vec2(190.0, 42.0));
+            }
+        });
+        let tab = self.mach3_tab;
+        if tab == 0 {
+            return self.motors_tab(ui);
+        }
         let pins = self.st.pins.clone();
         let base = &self.mach3_base;
         let m = &mut self.mach3_edit;
@@ -332,41 +326,7 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
-                tc::section(ui, &t!("AXES", "AXES"));
-                grid("m3axes", 8).show(ui, |ui| {
-                    head(
-                        ui,
-                        &[
-                            "",
-                            &t!("Pas par mm", "Steps per mm"),
-                            &t!("Vitesse max", "Max speed"),
-                            &t!("Accélération", "Acceleration"),
-                            &t!("Course", "Travel"),
-                            &t!("Sens inversé", "Reversed"),
-                            &t!("Pas actif bas", "Step active low"),
-                            &t!("Homing vers -", "Home to -"),
-                        ],
-                    );
-                    for k in 0..na {
-                        let (l, u) = (letter(k), if k < 3 { "mm" } else { "°" });
-                        ui.label(RichText::new(l).strong().size(18.0));
-                        num(ui, base, m, 100 + k, &t!("{l} : pas par mm", "{l}: steps per mm"), "", 4);
-                        num(ui, base, m, 110 + k, &t!("{l} : vitesse max", "{l}: max speed"), &format!("{u}/min"), 0);
-                        num(ui, base, m, 120 + k, &t!("{l} : accélération", "{l}: acceleration"), &format!("{u}/s²"), 1);
-                        num(ui, base, m, 130 + k, &t!("{l} : course", "{l}: travel"), u, 2);
-                        flag(ui, base, m, 3, 1 << k);
-                        flag(ui, base, m, 2, 1 << k);
-                        if k < 3 {
-                            flag(ui, base, m, 23, 1 << k);
-                        }
-                        ui.end_row();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(t!("Axe A (4e axe, en degrés)", "A axis (4th axis, degrees)"));
-                    flag(ui, base, m, USE_A, 1);
-                });
-                ui.add_space(8.0);
+                if tab == 1 {
                 tc::section(ui, &t!("ENTRÉES", "INPUTS"));
                 ui.label(
                     RichText::new(if !on {
@@ -411,7 +371,8 @@ impl App {
                         ui.end_row();
                     }
                 });
-                ui.add_space(8.0);
+                }
+                if tab == 2 {
                 tc::section(ui, &t!("SORTIES ET BROCHE", "OUTPUTS AND SPINDLE"));
                 grid("m3out", 2).show(ui, |ui| {
                     for (i, t) in [
@@ -427,6 +388,20 @@ impl App {
                         pin(ui, base, m, OUT_PIN + i as u32, "OUT", 4);
                         ui.end_row();
                     }
+                    ui.label(t!("Vitesse de la broche (borne AVI)", "Spindle speed (AVI terminal)"));
+                    let now = m.get(&SPEED_OUT).copied();
+                    if let Some(v) = m.get_mut(&SPEED_OUT) {
+                        mark(ui, base.get(&SPEED_OUT).copied(), now, |ui| {
+                            ui.horizontal(|ui| {
+                                tc::choice(ui, v, 1.0, "0-10 V / PWM", vec2(150.0, 40.0));
+                                tc::choice(ui, v, 0.0, "ON / OFF", vec2(110.0, 40.0));
+                            });
+                        });
+                    }
+                    ui.end_row();
+                    if now == Some(0.0) {
+                        return;
+                    }
                     let rpm = tr("tr/min");
                     for (n, t) in [
                         (30, t!("Vitesse de broche à 100 % (10 V)", "Spindle speed at 100 % (10 V)")),
@@ -437,7 +412,15 @@ impl App {
                         ui.end_row();
                     }
                 });
-                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(t!(
+                        "0-10 V et PWM sortent de la même borne AVI (commun : ACM) et reçoivent la même commande : c'est la carte qui décide du type de signal, pas VANADIUM. Avant de brancher le variateur, mesure AVI au multimètre : 0 V à l'arrêt, environ 5 V à la moitié de la vitesse, 10 V au maximum. ON / OFF : la broche démarre et s'arrête seulement, AVI reste à 0.",
+                        "0-10 V and PWM come out of the same AVI terminal (common: ACM) and get the same command: the board decides the kind of signal, not VANADIUM. Before wiring the drive, measure AVI with a multimeter: 0 V when stopped, about 5 V at half speed, 10 V at full speed. ON / OFF: the spindle only starts and stops, AVI stays at 0."
+                    ))
+                    .color(DIM),
+                );
+                }
+                if tab == 3 {
                 tc::section(ui, &t!("HOMING ET LIMITES", "HOMING AND LIMITS"));
                 let no: Vec<&str> = (0..3)
                     .filter(|k| m.get(&(IN_PIN + k)).is_none_or(|v| *v == 0.0))
@@ -446,22 +429,49 @@ impl App {
                 if !no.is_empty() {
                     ui.label(
                         RichText::new(t!(
-                            "Sans capteur de homing : {}. Pas de zéro machine ni de contrôle de la course sur ces axes : refais le zéro pièce après chaque mise sous tension. Quand tu ajoutes un capteur, choisis son entrée plus haut : le homing s'active tout seul.",
-                            "Without a homing switch: {}. No machine zero and no travel check on these axes: set the work zero again after each power-up. When you add a switch, choose its input above: homing turns on by itself.",
+                            "Sans capteur de homing : {}. Pas de zéro machine ni de contrôle de la course sur ces axes : refais le zéro pièce après chaque mise sous tension. Quand tu ajoutes un capteur, choisis son entrée dans l'onglet INPUTS : le homing s'active tout seul.",
+                            "Without a homing switch: {}. No machine zero and no travel check on these axes: set the work zero again after each power-up. When you add a switch, choose its input in the INPUTS tab: homing turns on by itself.",
                             no.join(" ")
                         ))
                         .color(AMBER),
                     );
                 }
+                grid("m3dir", 3).show(ui, |ui| {
+                    head(ui, &["", &t!("Le homing va vers", "Homing goes to"), &t!("Capteur", "Switch")]);
+                    for k in 0..3 {
+                        ui.label(RichText::new(letter(k)).strong().size(18.0));
+                        let bit = |v: &f64| (*v as u32 & (1 << k)) as f64;
+                        let (old, now) = (base.get(&23).map(bit), m.get(&23).map(bit));
+                        if let Some(v) = m.get_mut(&23) {
+                            mark(ui, old, now, |ui| {
+                                ui.horizontal(|ui| {
+                                    let mut minus = bit(v) != 0.0;
+                                    let l = letter(k);
+                                    if tc::choice(ui, &mut minus, true, &format!("{l} -"), vec2(80.0, 40.0))
+                                        | tc::choice(ui, &mut minus, false, &format!("{l} +"), vec2(80.0, 40.0))
+                                    {
+                                        *v = (*v as u32 & !(1 << k) | (minus as u32) << k) as f64;
+                                    }
+                                });
+                            });
+                        }
+                        ui.label(match m.get(&(IN_PIN + k)) {
+                            Some(p) if *p > 0.0 => format!("IN{p}"),
+                            _ => t!("aucun (onglet INPUTS)", "none (INPUTS tab)"),
+                        });
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new(t!(
+                    "Choisis le côté où se trouve le capteur. Premier homing : vitesse lente et main sur l'arrêt d'urgence. Si l'axe s'éloigne du capteur, coupe et change ce côté, ou le « Sens inversé » du moteur si le JOG va aussi à l'envers.",
+                    "Choose the side where the switch is. First homing: slow speed and a hand on the emergency stop. If the axis moves away from the switch, stop it and change this side, or \"Reversed\" of the motor if JOG also goes the wrong way."
+                )).color(DIM));
+                ui.add_space(8.0);
                 grid("m3home", 2).show(ui, |ui| {
                     for (n, t, u, dec) in [
                         (25, t!("Vitesse de recherche du capteur", "Switch search speed"), "mm/min", 0),
                         (24, t!("Vitesse lente de mesure", "Slow measuring speed"), "mm/min", 0),
                         (27, t!("Recul après le capteur", "Pull-off from the switch"), "mm", 3),
-                        (11, t!("Écart permis dans les coins", "Deviation allowed in corners"), "mm", 4),
-                        (12, t!("Écart permis dans les arcs", "Deviation allowed in arcs"), "mm", 4),
-                        (SMOOTH, t!("S-curve : temps d'adoucissement (0 = sans)", "S-curve: smoothing time (0 = off)"), "ms", 0),
-                        (PULSE_KHZ, t!("Fréquence maximum des pas", "Highest step rate"), "kHz", 0),
                     ] {
                         ui.label(&t);
                         num(ui, base, m, n, &t, u, dec);
@@ -476,6 +486,7 @@ impl App {
                         ui.end_row();
                     }
                 });
+                }
             });
     }
 

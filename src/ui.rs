@@ -18,10 +18,10 @@ use crate::link::{
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::report;
 use crate::routines::{self, PCtx, Routine, Step, Wait};
-use crate::theme;
 use crate::touch::{self as tc, NumSpec, ACCENT, CARD, CARD_HI, DIM, FIELD, LINE, TEXT};
 use crate::update;
 use crate::vps::{self, Anchor, Drill, FacePattern, Side, Template};
+use crate::{metal, theme};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder, Vec2,
 };
@@ -33,11 +33,13 @@ use std::time::Duration;
 use web_time::Instant;
 
 mod atc;
+mod diag;
 mod help_win;
 mod lathe;
 mod listprog;
 #[cfg(not(target_arch = "wasm32"))]
 mod mach3_page;
+mod motors;
 mod routine_run;
 mod run;
 mod vps_page;
@@ -48,7 +50,10 @@ const GREEN: Color32 = theme::CYCLE_START;
 const AMBER: Color32 = theme::FEED_HOLD;
 const RED: Color32 = theme::RESET;
 const GRAY: Color32 = Color32::from_rgb(68, 74, 84);
-const CYAN: Color32 = Color32::from_rgb(120, 220, 255);
+const CYAN: Color32 = theme::VIF;
+/// Toolpath: feed moves to do, and done.
+const FEED_TODO: Color32 = Color32::from_rgb(112, 178, 222);
+const FEED_DONE: Color32 = Color32::from_rgb(70, 214, 130);
 const MAX_CONSOLE: usize = 800;
 /// Markdown links `[text](url)` shown as their text only (release notes, #50).
 fn md_links(l: &str) -> String {
@@ -86,18 +91,25 @@ fn cut_label(r: &config::CutRow, inch: bool) -> String {
 
 /// Machine type in use, right of the logo: never moves, the homing lamp comes after it.
 fn machine_badge(ui: &mut egui::Ui, m: config::MachineType) {
-    egui::Frame::none()
-        .fill(theme::ACIER)
-        .rounding(4.0)
-        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(m.name()).size(15.0).strong().color(TEXT));
-        })
-        .response
-        .on_hover_text(t!(
-            "Type de machine utilisé. Se change dans MACHINE › SETTING.",
-            "Machine type in use. Changed in MACHINE › SETTING."
-        ));
+    let g = ui.painter().layout_no_wrap(
+        m.name().to_string(),
+        metal::strong(ui.ctx(), 16.0),
+        theme::VIF,
+    );
+    let (rect, r) = ui.allocate_exact_size(g.size() + vec2(24.0, 8.0), Sense::hover());
+    ui.painter().add(metal::plate(
+        rect,
+        12.0,
+        CARD_HI,
+        CARD,
+        Stroke::new(1.0_f32, theme::VANADIUM),
+    ));
+    ui.painter()
+        .galley(rect.center() - g.size() / 2.0, g, theme::VIF);
+    r.on_hover_text(t!(
+        "Type de machine utilisé. Se change dans MACHINE › SETTING.",
+        "Machine type in use. Changed in MACHINE › SETTING."
+    ));
 }
 
 /// What BETA means (#44), shown under the logo and over the version.
@@ -112,10 +124,11 @@ fn beta_hint() -> String {
 const UI_W: f32 = 1550.0;
 const UI_H: [f32; 2] = [740.0, 800.0];
 
-/// Zoom so the whole interface fits a window of `size` points (at zoom 1): never above 1 (#37).
+/// Zoom so the whole interface fills a window of `size` points (at zoom 1): smaller on a
+/// small screen (#37), bigger on a large one.
 fn fit_zoom(size: Vec2, axes: usize) -> f32 {
     let h = UI_H[usize::from(axes > 4)];
-    (size.x / UI_W).min(size.y / h).min(1.0)
+    (size.x / UI_W).min(size.y / h).min(3.0)
 }
 const AXES: [&str; 3] = ["X", "Y", "Z"];
 use crate::core::axes::{Axis, LETTERS};
@@ -128,6 +141,7 @@ use crate::core::axes::{Axis, LETTERS};
 pub fn style_ctx(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     theme::appliquer(ctx);
+    ctx.set_fonts(crate::metal::fonts());
     ctx.set_style(touch_style((*ctx.style()).clone()));
 }
 
@@ -288,13 +302,13 @@ pub fn pos_layout(n: usize, w: f32, h: f32, buttons_w: f32) -> PosLayout {
         return PosLayout {
             cols: 1,
             row_h: r,
-            font: font_for(1, r).clamp(15.0, 26.0),
+            font: font_for(1, r).clamp(15.0, 30.0),
         };
     }
     PosLayout {
         cols,
         row_h,
-        font: font.clamp(15.0, 26.0),
+        font: font.clamp(15.0, 30.0),
     }
 }
 
@@ -435,7 +449,6 @@ fn banner_frame(ui: &mut egui::Ui, fill: Color32, add: impl FnOnce(&mut egui::Ui
     egui::Frame::none()
         .fill(fill)
         .inner_margin(10.0)
-        .rounding(8.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -582,9 +595,10 @@ enum MachSub {
     Macros,
     Calibration,
     Maintenance,
+    Diagnostic,
 }
 
-const MACH_SUBS: [(MachSub, &str); 7] = [
+const MACH_SUBS: [(MachSub, &str); 8] = [
     (MachSub::Parameters, "PARAMETERS"),
     (MachSub::Setting, "SETTING"),
     (MachSub::Alarms, "ALARMS"),
@@ -592,6 +606,7 @@ const MACH_SUBS: [(MachSub, &str); 7] = [
     (MachSub::Macros, "MACROS"),
     (MachSub::Calibration, "CALIBRATION"),
     (MachSub::Maintenance, "MAINTENANCE"),
+    (MachSub::Diagnostic, "DIAGNOSTIC"),
 ];
 
 /// State of the CALIBRATION page.
@@ -1088,6 +1103,8 @@ struct PortAccess {
 struct UpdateState {
     started: bool,
     checking: Option<std::sync::mpsc::Receiver<Result<update::Latest, String>>>,
+    /// The operator accepted to lose the changes of EDIT.
+    edit_lost: bool,
     installing: Option<std::sync::mpsc::Receiver<update::Progress>>,
     /// Latest release seen on GitHub.
     latest: Option<update::Latest>,
@@ -1628,6 +1645,8 @@ fn replace_all_ci(s: &str, pat: &str, repl: &str) -> (String, usize) {
 }
 
 enum ConfirmAct {
+    /// Save the machine settings, then close the software.
+    Close,
     Start,
     /// Start this checked MDI program: clean lines, text for the history (travel exceeded, #72)
     StartMdi(Vec<String>, String),
@@ -2028,6 +2047,8 @@ enum UiAct {
     /// Warm-up proposal: skip it (noted); CYCLE START again starts the program.
     WarmupSkip,
     WriteGrbl,
+    Close,
+    Fullscreen,
     Mach3File(PathBuf),
     Mach3Save,
     Mach3Export,
@@ -2167,6 +2188,26 @@ pub struct App {
     port_access: Option<PortAccess>,
     /// What to check after the import of a Mach3 profile.
     mach3_notes: Vec<String>,
+    /// Mach3 page asked for without choosing the board as port, and its tab.
+    mach3_open: bool,
+    mach3_tab: usize,
+    /// GRBL parameters: the motors instead of the $$ list.
+    grbl_motors: bool,
+    diag: diag::Diag,
+    /// Motors: axis shown, length of the test move.
+    motor: u32,
+    motor_dist: f64,
+    /// Progressive ramp put back when S-CURVE is chosen again (ms).
+    motor_ramp: f64,
+    /// Full screen of the last time put back.
+    window_ready: bool,
+    /// Closing asked: waits for the board to take its settings.
+    closing: Option<Instant>,
+    /// Said that something would be lost: the next closing, soon after, goes through.
+    close_warned: Option<Instant>,
+    /// Mach3 setup page already proposed since the connection.
+    setup_shown: bool,
+    closed: bool,
     /// Mach3 USB board: its settings file, the values it had when last read, and those
     /// of the page.
     mach3_file: PathBuf,
@@ -2478,6 +2519,18 @@ impl App {
             upd: UpdateState::default(),
             port_access: None,
             mach3_notes: Vec::new(),
+            mach3_open: false,
+            mach3_tab: 0,
+            grbl_motors: false,
+            diag: Default::default(),
+            motor: 0,
+            motor_dist: 100.0,
+            motor_ramp: 150.0,
+            window_ready: false,
+            closing: None,
+            close_warned: None,
+            setup_shown: false,
+            closed: false,
             // the tests never see the machine of the user
             mach3_file: if cfg!(test) {
                 std::env::temp_dir()
@@ -3998,7 +4051,11 @@ impl App {
             add(L::Info, K::Report, n.text.clone());
         }
         for m in &self.fw_msgs {
-            add(L::Info, K::Firmware, format!("MSG : {m}"));
+            add(
+                L::Info,
+                K::Firmware,
+                format!("MSG : {}", m.replace("'|'", "' | '")),
+            );
         }
         // a routine waiting for the operator (insert the tool...) comes first: it is what to do now
         let prompt = self
@@ -4060,9 +4117,11 @@ impl App {
     }
 
     fn on_event(&mut self, e: Event) {
+        self.diag_event(&e);
         match e {
             Event::Connected(n) => {
                 self.conn_error = None;
+                self.setup_shown = false;
                 self.log(t!("[Connecté : {n}]", "[Connected: {n}]"));
                 self.conn_name = n;
             }
@@ -4080,6 +4139,11 @@ impl App {
                 self.caps = c;
                 self.identify_machine();
                 self.follow_lathe();
+                #[cfg(not(target_arch = "wasm32"))]
+                // once: a RESET also comes here
+                if self.mach3() && !std::mem::replace(&mut self.setup_shown, true) {
+                    self.mach3_first_setup();
+                }
                 self.send_opts();
                 self.grbl_ready = true;
                 self.units_pending = true; // screen unit = default mode of the machine
@@ -4217,7 +4281,7 @@ impl App {
                 Msg::Prb(p, ok) => self.last_prb = Some((p, ok)),
                 Msg::Text(t) => {
                     if let Some(m) = t.strip_prefix("MSG:") {
-                        self.hist("MSG", 0, m.to_string());
+                        self.hist("MSG", 0, m.replace("'|'", "' | '"));
                         // end of program: not a message to read
                         if m.trim() != "Pgm End" && !self.fw_msgs.iter().any(|x| x == m.trim()) {
                             self.fw_msgs.push(m.trim().to_string());
@@ -4687,6 +4751,7 @@ impl App {
         for u in a.ui {
             match u {
                 UiAct::Connect => self.connect(ctx),
+                UiAct::Disconnect if self.working() => self.say_working(),
                 UiAct::Disconnect => self.send(Cmd::Disconnect),
                 // what is sent now could start later, when the board wakes up
                 UiAct::CycleStart if self.silent => self.log(t!(
@@ -4711,6 +4776,7 @@ impl App {
                         );
                     }
                     self.send(Cmd::SoftReset);
+                    self.diag.test = None;
                     self.reset_sent = true;
                     self.placing = None;
                     // RESET clears the messages to read (#36); state messages stay while their state lasts
@@ -5167,6 +5233,17 @@ impl App {
                     if let Some(cf) = self.confirm.take() {
                         if ok {
                             match cf.action {
+                                ConfirmAct::Close => {
+                                    let grbl = self.unsaved().1;
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    if self.unsaved().0 > 0 {
+                                        self.mach3_save();
+                                    }
+                                    if grbl > 0 {
+                                        self.write_grbl();
+                                    }
+                                    self.closing = Some(Instant::now());
+                                }
                                 ConfirmAct::Start => {
                                     let t = self.settings.current_tool;
                                     self.start_file(0, vec![], t);
@@ -5394,17 +5471,27 @@ impl App {
                 UiAct::CheckUpdate => self.start_update_check(),
                 UiAct::AskUpdate => {
                     if let Some(l) = self.upd.available().cloned() {
-                        if self.streaming || self.routine.is_some() {
-                            self.log(t!(
-                                "[Mise à jour : attends la fin du programme]",
-                                "[Update: wait for the program to end]"
-                            ));
+                        if self.working() {
+                            self.say_working();
                         } else {
+                            let mut lost = String::new();
+                            if self.edit.dirty {
+                                lost += &t!(
+                                    "\n\n⚠ EDIT : le programme n'est pas enregistré, ses changements seront PERDUS.",
+                                    "\n\n⚠ EDIT: the program is not saved, its changes will be LOST."
+                                );
+                            }
+                            if self.unsaved() != (0, 0) {
+                                lost += &t!(
+                                    "\n\n⚠ MACHINE › PARAMETERS : des valeurs ne sont pas enregistrées, elles seront PERDUES.",
+                                    "\n\n⚠ MACHINE › PARAMETERS: some values are not saved, they will be LOST."
+                                );
+                            }
                             self.confirm = Some(Confirm {
                                 title: format!("UPDATE {}", l.version),
                                 text: t!(
-                                    "Installer VANADIUM NC {} (version actuelle {}) et redémarrer ?\n\nLa machine sera déconnectée ; les réglages sont gardés.",
-                                    "Install VANADIUM NC {} (current version {}) and restart?\n\nThe machine will be disconnected; settings are kept.",
+                                    "Installer VANADIUM NC {} (version actuelle {}) et redémarrer ?\n\nLa machine sera déconnectée ; les réglages sont gardés.{lost}",
+                                    "Install VANADIUM NC {} (current version {}) and restart?\n\nThe machine will be disconnected; settings are kept.{lost}",
                                     l.version,
                                     update::VERSION
                                 ),
@@ -5594,26 +5681,9 @@ impl App {
                 },
                 #[cfg(target_arch = "wasm32")]
                 UiAct::Mach3File(_) | UiAct::Mach3Save | UiAct::Mach3Export => {}
-                UiAct::WriteGrbl => {
-                    let changes: Vec<(u32, f64)> = self
-                        .grbl_edit
-                        .iter()
-                        .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
-                        .map(|(k, v)| (*k, *v))
-                        .collect();
-                    // homing first: GRBL refuses $20=1 without it
-                    let (first, rest): (Vec<_>, Vec<_>) =
-                        changes.iter().partition(|(k, v)| *k == 22 && *v != 0.0);
-                    for (k, v) in first.into_iter().chain(rest) {
-                        self.send(Cmd::Line(format!("${k}={}", fmt_param(v))));
-                    }
-                    self.send(Cmd::Hidden("$$".into()));
-                    self.log(t!(
-                        "[{} paramètre(s) machine écrit(s)]",
-                        "[{} machine parameter(s) written]",
-                        changes.len()
-                    ));
-                }
+                UiAct::Close => self.ask_close(),
+                UiAct::Fullscreen => self.fullscreen(ctx),
+                UiAct::WriteGrbl => self.write_grbl(),
                 UiAct::RevertGrbl => self.grbl_edit = self.grbl.clone(),
                 UiAct::ExportParams => {
                     match self.write_params(&config::dir(), "vanadium-parametres") {
@@ -5726,7 +5796,7 @@ const AXIS_COL: [Color32; 6] = [
 ];
 
 fn head(t: &str) -> RichText {
-    RichText::new(t).size(12.5).strong().color(DIM)
+    RichText::new(t).size(13.0).strong().color(DIM)
 }
 
 /// Small statistic: label above, value below.
@@ -5736,6 +5806,19 @@ fn stat(ui: &mut egui::Ui, label: &str, value: String, col: Color32) {
         ui.add(egui::Label::new(head(label)).extend());
         ui.add(egui::Label::new(RichText::new(value).monospace().size(18.0).color(col)).extend());
     });
+}
+
+/// Letter of an axis on a plate of its color.
+fn axis_tile(p: &egui::Painter, r: Rect, name: &str, axis: usize) {
+    let col = metal::shade(AXIS_COL[axis], -0.45);
+    p.add(metal::key(r, 9.0, col, false, false, false));
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        name,
+        metal::strong(p.ctx(), r.height() * 0.7),
+        Color32::WHITE,
+    );
 }
 
 fn vsep(ui: &mut egui::Ui, h: f32) {
@@ -5800,7 +5883,6 @@ fn tile(
 fn chip(ui: &mut egui::Ui, text: &str, col: Color32) {
     egui::Frame::none()
         .fill(CARD_HI)
-        .rounding(6.0)
         .inner_margin(egui::Margin::symmetric(8.0, 4.0))
         .show(ui, |ui| {
             ui.label(
@@ -5824,14 +5906,19 @@ impl App {
     pub fn frame(&mut self, ctx: &egui::Context) {
         crate::i18n::set_english(self.settings.english);
         // #37: a smaller window shrinks the whole interface instead of cutting it
-        let z = fit_zoom(
-            ctx.screen_rect().size() * ctx.zoom_factor(),
-            self.caps.axis_list().len(),
-        );
+        let size = ctx.screen_rect().size() * ctx.zoom_factor();
+        let z = if self.splash_done || self.connected() {
+            fit_zoom(size, self.caps.axis_list().len())
+        } else {
+            // the start screen has little to show: bigger
+            (size.x / 1000.0).min(size.y / 640.0).min(3.0)
+        };
         if (z - ctx.zoom_factor()).abs() > 0.002 {
             ctx.set_zoom_factor(z);
         }
         self.poll_events();
+        self.window_tick(ctx);
+        self.diag_tick(ctx);
         self.tick_routine();
         self.atc_tick();
 
@@ -5900,7 +5987,7 @@ impl App {
         if self.home_lamp().is_some() {
             ctx.request_repaint_after(Duration::from_millis(250)); // the lamp flashes
         }
-        self.top_bar(ctx, &mut a);
+        let bar_y = self.top_bar(ctx, &mut a);
         self.bottom_panel(ctx, &mut a);
         // after the bottom panel: the column of mode keys sits between the top bar and the panel
         self.nav_bar(ctx);
@@ -5912,9 +5999,14 @@ impl App {
                 // Program running (CYCLE START): nothing can be changed, only viewed (message in the zone, #36).
                 let lock = self.streaming;
                 match self.screen {
-                    Screen::Edit => self.screen_edit(ui, &mut a),
+                    // the width these pages need for themselves (tool bar, keyboard)
+                    Screen::Edit => {
+                        self.beside_cockpit(ui, 975.0, |s, ui| s.screen_edit(ui, &mut a))
+                    }
                     Screen::Memory => self.screen_memory(ui, &mut a),
-                    Screen::Mdi => self.screen_mdi(ui, &mut a),
+                    Screen::Mdi => {
+                        self.beside_cockpit(ui, 1130.0, |s, ui| s.screen_mdi(ui, &mut a))
+                    }
                     Screen::Jog => self.screen_jog(ui, &mut a),
                     Screen::Offset => {
                         ui.add_enabled_ui(!lock, |ui| self.screen_offset(ui, &mut a));
@@ -5929,6 +6021,16 @@ impl App {
                     Screen::Machine => self.screen_machine_tab(ui, &mut a),
                 }
             });
+        // over the panels: the state of the machine, read from the other end of the shop
+        let scr = ctx.screen_rect();
+        metal::state_line(
+            &ctx.layer_painter(egui::LayerId::background()),
+            bar_y - 2.0,
+            scr.left(),
+            scr.right(),
+            scr.left() + 28.0,
+            self.state_color(),
+        );
         self.windows(ctx, &mut a);
         tc::keypad_window(ctx);
         self.apply(a, ctx);
@@ -5979,28 +6081,34 @@ impl App {
         } else {
             state
         };
-        let col = if self.connected() && self.silent {
-            theme::ETAT_ALARME
-        } else if self.connected() {
-            theme::couleur_etat(&self.st.state)
-        } else {
-            theme::GRIS
-        };
+        let col = self.state_color();
         let (rect, _) = ui.allocate_exact_size(vec2(170.0, 36.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 3.0, col);
-        let txt = if col == theme::ETAT_HOLD {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
-        };
+        p.add(metal::plate(
+            rect,
+            18.0,
+            metal::shade(col, 0.12),
+            metal::shade(col, -0.12),
+            Stroke::new(1.0_f32, metal::shade(col, 0.35)),
+        ));
         p.text(
             rect.center(),
             Align2::CENTER_CENTER,
             state.to_uppercase(),
-            FontId::proportional(18.0),
-            txt,
+            metal::strong(ui.ctx(), 21.0),
+            metal::ink(col),
         );
+    }
+
+    /// Color of the machine state: the badge and the line under the top bar.
+    fn state_color(&self) -> Color32 {
+        if !self.connected() {
+            theme::GRIS
+        } else if self.silent {
+            theme::ETAT_ALARME
+        } else {
+            theme::couleur_etat(&self.st.state)
+        }
     }
 
     /// Name of the active page, shown in the middle of the top bar.
@@ -6063,12 +6171,17 @@ impl App {
         }
     }
 
-    fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) {
+    /// Returns the y of its bottom edge.
+    fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) -> f32 {
         let c = self.connected();
         let frame = egui::Frame::none()
             .fill(tc::PANEL)
             .inner_margin(egui::Margin::symmetric(10.0, 8.0));
-        egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
+        let bar = egui::TopBottomPanel::top("top").frame(frame).show_separator_line(false).show(ctx, |ui| {
+            // the font before `fonts`: both lock the context
+            let title_font = metal::strong(ui.ctx(), 26.0);
+            let title_w = ui.fonts(|f| f.layout_no_wrap(self.page_title().to_string(), title_font, TEXT).size().x);
+            let mut keys_left = f32::MAX;
             let row = ui.horizontal(|ui| {
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
                 if let Some(m) = self.settings.machine {
@@ -6077,6 +6190,8 @@ impl App {
                 self.home_lamp_button(ui, a);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    self.window_keys(ui, a);
+                    ui.add_space(8.0);
                     // display + machine mode (G20 / G21, sent as soon as it is idle)
                     if tc::choice(ui, &mut self.settings.inch, true, "INCH", vec2(74.0, 36.0)) | tc::choice(ui, &mut self.settings.inch, false, "MM", vec2(54.0, 36.0)) {
                         self.units_pending = true;
@@ -6112,13 +6227,12 @@ impl App {
                     {
                         self.report.open = !self.report.open;
                     }
+                    keys_left = ui.min_rect().left();
                     // version of the software, left of REPORT (#35), only if it stays clear
                     // of the page title drawn at the center of the bar
                     // BETA (#44): new software, not tested on every machine yet
                     let ver = format!("v{}", update::VERSION);
-                    let (title_w, ver_w) = ui.fonts(|f| {
-                        (f.layout_no_wrap(self.page_title().to_string(), FontId::proportional(24.0), TEXT).size().x, f.layout_no_wrap(format!("{ver} BETA"), FontId::proportional(14.0), DIM).size().x)
-                    });
+                    let ver_w = ui.fonts(|f| f.layout_no_wrap(format!("{ver} BETA"), FontId::proportional(14.0), DIM).size().x);
                     let title_right = ui.ctx().screen_rect().center().x + title_w / 2.0;
                     if ui.available_rect_before_wrap().right() - ver_w - 16.0 > title_right {
                         ui.label(RichText::new("BETA").size(14.0).strong().color(tc::LAMP)).on_hover_text(beta_hint());
@@ -6127,7 +6241,9 @@ impl App {
                 });
             });
             let r = row.response.rect;
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, self.page_title(), FontId::proportional(24.0), TEXT);
+            // a long title moves left of the keys
+            let x = r.center().x.min(keys_left - 14.0 - title_w / 2.0);
+            ui.painter().text(pos2(x, r.center().y), Align2::CENTER_CENTER, self.page_title(), metal::strong(ui.ctx(), 26.0), TEXT);
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let can_rw = c && !self.streaming && self.routine.is_none();
@@ -6162,6 +6278,222 @@ impl App {
                 self.notes_zone(ui);
             });
         });
+        bar.response.rect.bottom()
+    }
+
+    /// Close and full screen, right to left. The browser has its own.
+    fn window_keys(&self, ui: &mut egui::Ui, a: &mut Acts) {
+        if cfg!(target_arch = "wasm32") {
+            return;
+        }
+        for (icon, act, tip) in [
+            (
+                "CLOSE",
+                UiAct::Close,
+                t!(
+                    "Fermer VANADIUM : tous les réglages sont enregistrés",
+                    "Close VANADIUM: every setting is saved"
+                ),
+            ),
+            (
+                "FULL",
+                UiAct::Fullscreen,
+                t!("Plein écran (F11)", "Full screen (F11)"),
+            ),
+        ] {
+            let r = tc::btn(ui, "", vec2(46.0, 36.0), CARD_HI, true).on_hover_text(tip);
+            metal::icon(ui.painter(), icon, r.rect.center(), TEXT);
+            if r.clicked() {
+                a.ui.push(act);
+            }
+        }
+    }
+
+    fn fullscreen(&mut self, ctx: &egui::Context) {
+        // the window manager can also leave the full screen
+        let now = ctx.input(|i| i.viewport().fullscreen);
+        self.settings.fullscreen = !now.unwrap_or(self.settings.fullscreen);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.settings.fullscreen));
+    }
+
+    /// Full screen of the last time, F11, and the closing of the window (its own button too).
+    fn window_tick(&mut self, ctx: &egui::Context) {
+        if cfg!(target_arch = "wasm32") || self.dry {
+            return;
+        }
+        if !std::mem::replace(&mut self.window_ready, true) && self.settings.fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+        if self.key_capture.is_none() && ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.fullscreen(ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_close();
+        }
+        self.close_tick();
+        if self.closed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.closing.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// Machine settings typed and not saved: (Mach3, GRBL).
+    fn unsaved(&self) -> (usize, usize) {
+        #[cfg(target_arch = "wasm32")]
+        return (
+            0,
+            if self.connected() {
+                self.grbl_changed()
+            } else {
+                0
+            },
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let mach3 = self.mach3_changed().len();
+        // a Mach3 board also lists its settings as $n: counted once
+        #[cfg(not(target_arch = "wasm32"))]
+        let grbl = if self.mach3() { 0 } else { self.grbl_changed() };
+        #[cfg(not(target_arch = "wasm32"))]
+        (mach3, if self.connected() { grbl } else { 0 })
+    }
+
+    fn grbl_changed(&self) -> usize {
+        self.grbl_edit
+            .iter()
+            .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
+            .count()
+    }
+
+    fn write_grbl(&mut self) {
+        let changes: Vec<(u32, f64)> = self
+            .grbl_edit
+            .iter()
+            .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        // homing first: GRBL refuses $20=1 without it
+        let (first, rest): (Vec<_>, Vec<_>) =
+            changes.iter().partition(|(k, v)| *k == 22 && *v != 0.0);
+        for (k, v) in first.into_iter().chain(rest) {
+            self.send(Cmd::Line(format!("${k}={}", fmt_param(v))));
+        }
+        self.send(Cmd::Hidden("$$".into()));
+        self.log(t!(
+            "[{} paramètre(s) machine écrit(s)]",
+            "[{} machine parameter(s) written]",
+            changes.len()
+        ));
+    }
+
+    /// The machine moves or something is on: the board would go on without the software.
+    /// One that stopped answering must not keep the window open.
+    fn working(&self) -> bool {
+        let st = &self.st;
+        self.connected()
+            && !self.silent
+            && (self.streaming
+                || self.routine.is_some()
+                || ["Run", "Jog", "Home", "Hold"]
+                    .iter()
+                    .any(|s| st.state.starts_with(s))
+                || self.diag.test.is_some()
+                || st.acc.contains(['S', 'C', 'F', 'M']))
+    }
+
+    fn say_working(&mut self) {
+        self.show_refusal(t!(
+            "Refusé : la machine travaille, ou la broche ou l'arrosage est en marche. Arrête-les d'abord (RESET).",
+            "Refused: the machine is working, or the spindle or the coolant is on. Stop them first (RESET)."
+        ));
+    }
+
+    /// Close: refused while the machine works, asked when something is not saved.
+    fn ask_close(&mut self) {
+        if self.working() {
+            return self.say_working();
+        }
+        if self.confirm.is_some() || self.closing.is_some() {
+            return;
+        }
+        let (mach3, grbl) = self.unsaved();
+        let mut l = Vec::new();
+        if mach3 > 0 {
+            l.push(t!(
+                "- Machine Mach3 : {mach3} valeur(s) modifiée(s) seront ENREGISTRÉES",
+                "- Mach3 machine: {mach3} changed value(s) will be SAVED"
+            ));
+        }
+        if grbl > 0 {
+            l.push(t!(
+                "- Carte GRBL : {grbl} paramètre(s) modifié(s) seront ÉCRITS dans la carte",
+                "- GRBL board: {grbl} changed parameter(s) will be WRITTEN to the board"
+            ));
+        }
+        if self.edit.dirty {
+            l.push(t!(
+                "- EDIT : le programme n'est pas enregistré, ses changements seront PERDUS",
+                "- EDIT: the program is not saved, its changes will be LOST"
+            ));
+        }
+        if l.is_empty() {
+            self.closing = Some(Instant::now());
+        } else {
+            self.confirm = Some(Confirm {
+                title: t!("FERMER VANADIUM", "CLOSE VANADIUM"),
+                text: l.join("\n"),
+                action: ConfirmAct::Close,
+            });
+        }
+    }
+
+    /// First warning that something would be lost; a second closing within a minute knows.
+    fn close_first(&mut self) -> bool {
+        let old = self.close_warned.replace(Instant::now());
+        old.is_none_or(|t| t.elapsed() > Duration::from_secs(60))
+    }
+
+    /// Closes once the board has taken its settings and the files are written.
+    fn close_tick(&mut self) {
+        let Some(t) = self.closing else { return };
+        // started while waiting for the board
+        if self.working() {
+            self.closing = None;
+            return self.say_working();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.unsaved().0 > 0 {
+            self.mach3_sync();
+        }
+        let mut stay = None;
+        if self.unsaved() != (0, 0) {
+            if t.elapsed() < Duration::from_secs(4) {
+                return;
+            }
+            // said once: a board that refuses a value must not keep the window open for ever
+            if self.close_first() {
+                stay = Some(t!("Fermeture annulée : la machine n'a pas pris tous ses réglages (MACHINE › PARAMETERS). Fermer encore une fois : ils seront perdus.", "Close cancelled: the machine did not take all its settings (MACHINE › PARAMETERS). Close once more: they will be lost."));
+            }
+        }
+        if stay.is_none() {
+            self.save_settings();
+            (self.shop_dirty, self.hist_dirty) = (true, true);
+            self.shop_tick();
+            let lost = !cfg!(test) && config::snapshot(&self.settings, &self.tools) != self.saved;
+            // a full disk neither
+            if lost && self.close_first() {
+                stay = Some(t!("Réglages PAS enregistrés (disque plein ou protégé ?). Fermer encore une fois : ils seront perdus.", "Settings NOT saved (disk full or protected?). Close once more: they will be lost."));
+            }
+        }
+        self.closing = None;
+        match stay {
+            Some(m) => self.start_note = Some((m, Instant::now())),
+            None => {
+                self.send(Cmd::Disconnect);
+                self.closed = true;
+            }
+        }
     }
 
     /// Startup screen: logo, version, port choice and Connect.
@@ -6169,51 +6501,69 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(theme::FOND))
             .show(ctx, |ui| {
-                let h = ui.available_height();
-                ui.vertical_centered(|ui| {
-                    ui.add_space((h - 560.0).max(0.0) / 2.0);
-                    ui.add(
-                        egui::Image::new(egui::include_image!(
-                            "../assets/vanadium-logo-sombre.png"
-                        ))
-                        .fit_to_exact_size(vec2(480.0, 480.0 * 660.0 / 1020.0)),
-                    );
+                let r = ui.max_rect();
+                // the four colors of vanadium, the ones of the machine states
+                let states = [
+                    theme::ETAT_MANUEL,
+                    theme::ETAT_RUN,
+                    theme::ETAT_IDLE,
+                    theme::ETAT_HOLD,
+                ];
+                let w = r.width() / states.len() as f32;
+                for (i, c) in states.into_iter().enumerate() {
+                    let at = pos2(r.left() + i as f32 * w, r.bottom() - 6.0);
+                    ui.painter()
+                        .rect_filled(Rect::from_min_size(at, vec2(w, 6.0)), 0.0, c);
+                }
+                let corner =
+                    Rect::from_min_size(r.right_top() + vec2(-160.0, 8.0), vec2(150.0, 40.0));
+                ui.allocate_new_ui(
+                    UiBuilder::new()
+                        .max_rect(corner)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    |ui| self.window_keys(ui, a),
+                );
+                // the logo above the connection
+                let logo = vec2(240.0, 240.0 * 660.0 / 1020.0);
+                let cw = 600.0_f32.min(r.width() - 32.0);
+                let c = r.center();
+                let y = (c.y - 220.0).max(r.top() + 8.0);
+                let at = pos2(c.x - logo.x / 2.0, y);
+                let top = pos2(c.x - cw / 2.0, y + logo.y + 16.0);
+                egui::Image::new(egui::include_image!("../assets/vanadium-logo-sombre.png"))
+                    .paint_at(ui, Rect::from_min_size(at, logo));
+                let col = Rect::from_min_max(top, pos2(top.x + cw, r.bottom() - 8.0));
+                ui.allocate_new_ui(UiBuilder::new().max_rect(col), |ui| {
                     ui.horizontal(|ui| {
                         let ver = format!("Version {}", env!("CARGO_PKG_VERSION"));
-                        let w = ui.fonts(|f| {
-                            f.layout_no_wrap(
-                                format!("{ver}  BETA"),
-                                FontId::proportional(16.0),
-                                TEXT,
-                            )
-                            .size()
-                            .x
-                        });
-                        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                        ui.label(RichText::new(ver).size(16.0).color(theme::TEXTE_DOUX));
-                        ui.label(RichText::new("BETA").size(16.0).strong().color(tc::LAMP))
+                        ui.label(RichText::new(ver).size(17.0).color(theme::TEXTE_DOUX));
+                        ui.label(RichText::new("BETA").size(17.0).strong().color(tc::LAMP))
                             .on_hover_text(beta_hint());
                     });
                     ui.label(
                         RichText::new(beta_hint())
-                            .size(13.0)
+                            .size(14.0)
                             .color(theme::TEXTE_DOUX),
                     );
-                    ui.add_space(24.0);
-                    let w = 520.0;
-                    ui.horizontal(|ui| {
-                        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                        self.port_picker(ui, a);
-                    });
                     ui.add_space(14.0);
-                    if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
-                        .on_hover_text(tr(
-                            "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
-                        ))
-                        .clicked()
-                    {
-                        self.splash_done = true;
-                    }
+                    tc::card(
+                        ui,
+                        &t!("CONNEXION À LA MACHINE", "MACHINE CONNECTION"),
+                        |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| self.port_picker(ui, a));
+                            ui.add_space(8.0);
+                            if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
+                                .on_hover_text(tr(
+                                    "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
+                                ))
+                                .clicked()
+                            {
+                                self.splash_done = true;
+                            }
+                        },
+                    );
                     if let Some(e) = &self.conn_error {
                         ui.add_space(10.0);
                         ui.label(
@@ -6325,7 +6675,11 @@ impl App {
     fn nav_bar(&mut self, ctx: &egui::Context) {
         let frame = egui::Frame::none()
             .fill(tc::PANEL)
-            .inner_margin(egui::Margin::symmetric(8.0, 8.0));
+            // under the V of the state line
+            .inner_margin(egui::Margin {
+                top: 15.0,
+                ..egui::Margin::same(8.0)
+            });
         let panel = if self.settings.nav_right {
             egui::SidePanel::right("nav")
         } else {
@@ -6386,7 +6740,7 @@ impl App {
                     "",
                     self.mach_sub == sub,
                     badge,
-                    vec2(172.0, 40.0),
+                    vec2(160.0, 40.0),
                 )
                 .clicked()
                 {
@@ -6400,7 +6754,7 @@ impl App {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_yaml_params(ui, a));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            MachSub::Parameters if self.mach3() => {
+            MachSub::Parameters if self.mach3_page() => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_mach3(ui, a));
             }
             MachSub::Parameters => {
@@ -6415,6 +6769,7 @@ impl App {
             }
             MachSub::Macros => self.screen_macros(ui),
             MachSub::Maintenance => self.screen_maintenance(ui, a),
+            MachSub::Diagnostic => self.screen_diag(ui),
             MachSub::Calibration => {
                 ui.add_enabled_ui(!self.streaming, |ui| self.screen_calibration(ui, a));
             }
@@ -6634,6 +6989,15 @@ impl App {
         }
     }
 
+    /// Letter of an axis; X of a lathe says if it is a diameter or a radius.
+    fn ax_name(&self, id: usize) -> String {
+        match (self.settings.lathe() && id == 0, self.dia()) {
+            (true, true) => "XØ".to_string(),
+            (true, false) => "XR".to_string(),
+            _ => LETTERS[id].to_string(),
+        }
+    }
+
     /// Machine position of an axis (mm, or degrees for A B C).
     fn ax_m(&self, id: usize) -> f64 {
         if id < 3 {
@@ -6725,7 +7089,6 @@ impl App {
     /// Only the axes present; A B C in degrees. One column, or two (X Y Z | A B C)
     /// at 5-6 axes when `max_h` is too small for one.
     fn positions_table(&mut self, ui: &mut egui::Ui, a: &mut Acts, edit_work: bool, max_h: f32) {
-        let (lathe, dia) = (self.settings.lathe(), self.dia());
         let free = self.can_move();
         let c = self.connected();
         let wcs = self.modal.wcs();
@@ -6742,15 +7105,19 @@ impl App {
             .size()
             .x;
         // value drawn at the height of the buttons, digits centered on them
-        let val = |ui: &mut egui::Ui, text: String, probes: &mut Vec<Probe>, name: String| {
+        let val = |ui: &mut egui::Ui,
+                   text: String,
+                   probes: &mut Vec<Probe>,
+                   name: String,
+                   col: Color32| {
             let g = ui
                 .painter()
-                .layout_no_wrap(text, FontId::monospace(vsize), CYAN);
+                .layout_no_wrap(text, FontId::monospace(vsize), col);
             let (r, _) = ui.allocate_exact_size(vec2(val_w, bh), Sense::hover());
             // right-aligned; the font box keeps room under the digits: move them down a little
             let y = r.center().y - g.size().y / 2.0 + vsize * 0.06;
             let text_r = Rect::from_min_size(pos2(r.max.x - g.size().x, y), g.size());
-            ui.painter().galley(text_r.min, g, CYAN);
+            ui.painter().galley(text_r.min, g, col);
             probes.push(Probe {
                 name,
                 rect: text_r,
@@ -6817,22 +7184,20 @@ impl App {
                             let wpos = self.ax_w(i);
                             let (op_t, w_t, m_t) = (self.ax_fmt(i, op), self.ax_fmt(i, wpos), self.ax_fmt(i, mpos));
                             let letter = LETTERS[i];
-                            let name = match (lathe && i == 0, dia) {
-                                (true, true) => "XØ".to_string(),
-                                (true, false) => "XR".to_string(),
-                                _ => letter.to_string(),
-                            };
+                            let name = self.ax_name(i);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 cell(ui, LETTER_W, &mut |ui| {
-                                    let r = ui.label(RichText::new(name.clone()).size(vsize + 4.0).monospace().strong().color(AXIS_COL[i]));
-                                    probes.push(Probe { name: format!("lettre {letter}"), rect: r.rect, touch: false });
+                                    let side = (cell_h - 6.0).min(34.0);
+                                    let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                                    axis_tile(ui.painter(), r, &name, i);
+                                    probes.push(Probe { name: format!("lettre {letter}"), rect: r, touch: false });
                                 });
                                 // OPERATOR: display only
                                 let spec = NumSpec::new(format!("OPERATOR {letter}"), dec).suffix(unit);
                                 let op_zero = &mut self.op_zero[i];
                                 cell(ui, cw[0], &mut |ui| {
-                                    val(ui, op_t.clone(), &mut probes, format!("OPERATOR {letter}"));
+                                    val(ui, op_t.clone(), &mut probes, format!("OPERATOR {letter}"), theme::VANADIUM);
                                     if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, c).clicked() {
                                         *op_zero = mpos;
                                     }
@@ -6842,7 +7207,7 @@ impl App {
                                 });
                                 // WORK: G10 L20 in the active work offset (OFFSET page only)
                                 cell(ui, cw[1], &mut |ui| {
-                                    val(ui, w_t.clone(), &mut probes, format!("WORK {letter}"));
+                                    val(ui, w_t.clone(), &mut probes, format!("WORK {letter}"), Color32::WHITE);
                                     if edit_work {
                                         let spec = NumSpec::new(format!("WORK {letter} ({wcs})"), dec).suffix(unit);
                                         if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, free)
@@ -6860,7 +7225,7 @@ impl App {
                                 });
                                 // MACHINE: read-only
                                 cell(ui, cw[2], &mut |ui| {
-                                    val(ui, m_t.clone(), &mut probes, format!("MACHINE {letter}"));
+                                    val(ui, m_t.clone(), &mut probes, format!("MACHINE {letter}"), theme::VANADIUM);
                                 });
                             });
                         }
@@ -7218,13 +7583,18 @@ impl App {
                 } else {
                     CARD_HI
                 };
-                let r = ui.add_enabled(
-                    free || ax == 9,
-                    egui::Button::new(RichText::new(t).strong().size(19.0).color(TEXT))
-                        .fill(fill)
-                        .rounding(8.0)
-                        .min_size(size)
-                        .sense(Sense::click_and_drag()),
+                let font = metal::strong(ui.ctx(), 23.0);
+                let on = free || ax == 9;
+                let r = tc::key(
+                    ui,
+                    t,
+                    font,
+                    size,
+                    (fill, TEXT),
+                    on,
+                    12.0,
+                    false,
+                    Sense::click_and_drag(),
                 );
                 probes.push(Probe {
                     name: format!("jog {t}"),
@@ -7385,20 +7755,32 @@ impl App {
             ui.allocate_painter(vec2(ui.available_width(), side), Sense::click_and_drag());
         let c = resp.rect.center();
         let r = (resp.rect.width().min(resp.rect.height()) / 2.0 - 4.0).min(115.0);
-        painter.circle_filled(c, r + 3.0, Color32::from_rgb(20, 24, 30));
-        painter.circle_filled(c, r, Color32::from_rgb(48, 54, 64));
-        painter.circle_stroke(c, r, Stroke::new(2.0_f32, Color32::from_rgb(120, 130, 142)));
+        // machined wheel: rim, bevel lit from above, turned face
+        painter.circle_filled(c, r + 3.0, Color32::from_rgb(5, 8, 11));
+        painter.circle_filled(c, r, Color32::from_rgb(92, 108, 121));
+        painter.circle_filled(c + vec2(0.0, 1.5), r - 1.5, Color32::from_rgb(38, 48, 57));
         for i in 0..50 {
             let ang = i as f32 / 50.0 * TAU + self.h_angle;
             let d = vec2(ang.cos(), ang.sin());
-            let len = if i % 5 == 0 { 12.0 } else { 6.0 };
-            painter.line_segment(
-                [c + d * (r - 2.0), c + d * (r - len)],
-                Stroke::new(1.0_f32, Color32::LIGHT_GRAY),
-            );
+            let (len, st) = if i % 5 == 0 {
+                (13.0, Stroke::new(2.0_f32, theme::VIF))
+            } else {
+                (8.0, Stroke::new(1.0_f32, theme::VANADIUM))
+            };
+            painter.line_segment([c + d * (r - 4.0), c + d * (r - len)], st);
         }
-        let knob = c + vec2(self.h_angle.cos(), self.h_angle.sin()) * (r * 0.62);
-        painter.circle_filled(knob, 11.0, Color32::from_rgb(205, 205, 215));
+        painter.circle_filled(c, r * 0.80, Color32::from_rgb(24, 31, 38));
+        painter.circle_filled(c + vec2(0.0, -1.0), r * 0.78, Color32::from_rgb(50, 62, 73));
+        painter.circle_filled(c, r * 0.40, Color32::from_rgb(12, 17, 22));
+        painter.circle_stroke(c, r * 0.40, Stroke::new(1.5_f32, theme::ACIER));
+        let knob = c + vec2(self.h_angle.cos(), self.h_angle.sin()) * (r * 0.60);
+        painter.circle_filled(knob + vec2(0.0, 2.0), 12.5, Color32::from_rgb(20, 26, 32));
+        painter.circle_filled(knob, 11.5, Color32::from_rgb(140, 156, 168));
+        painter.circle_filled(
+            knob + vec2(0.0, -1.5),
+            8.5,
+            Color32::from_rgb(206, 216, 223),
+        );
         let col = if enabled {
             AXIS_COL[self.h_axis]
         } else {
@@ -7506,11 +7888,14 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
         self.notes_rect = rect;
         let p = ui.painter();
-        p.rect_filled(
+        let fill = notes.first().map_or(CARD, |n| note_fill(n.level));
+        p.add(metal::plate(
             rect,
-            6.0,
-            notes.first().map_or(CARD, |n| note_fill(n.level)),
-        );
+            9.0,
+            fill,
+            metal::shade(fill, -0.2),
+            Stroke::new(1.0_f32, metal::shade(fill, 0.2)),
+        ));
         if let Some(n) = notes.first() {
             let more = if notes.len() > 1 {
                 format!("+{}  ›", notes.len() - 1)
@@ -7822,7 +8207,14 @@ impl App {
             );
         }
 
-        let rest = ui.available_rect_before_wrap();
+        let mut rest = ui.available_rect_before_wrap();
+        // PROGRAM CHECK has its own positions
+        if self.mem_view != MemView::Check && rest.width() >= 1000.0 && rest.height() >= 300.0 {
+            let w = (rest.width() * 0.29).clamp(330.0, 460.0);
+            let side = Rect::from_min_max(pos2(rest.right() - w, rest.top()), rest.max);
+            rest.max.x = side.left() - 10.0;
+            self.cockpit(ui, side);
+        }
         match self.mem_view {
             MemView::Program => {
                 let (list_r, sub_r) = Self::split_sub(rest, self.sub_info().is_some());
@@ -7841,6 +8233,270 @@ impl App {
             MemView::Check => self.check_view(ui, rest),
         }
         ui.allocate_rect(rest, Sense::hover());
+    }
+
+    /// A page with the operator's station on its right, if `need` points are left to it.
+    fn beside_cockpit(
+        &mut self,
+        ui: &mut egui::Ui,
+        need: f32,
+        page: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) {
+        let r = ui.available_rect_before_wrap();
+        let w = (r.width() * 0.26).clamp(330.0, 440.0);
+        // MDI › PROGRAM CHECK has its own positions
+        let own = self.screen == Screen::Mdi && self.mdi_check;
+        if own || r.width() - w - 12.0 < need || r.height() < 300.0 {
+            return page(self, ui);
+        }
+        let (left, side) = r.split_left_right_at_x(r.right() - w);
+        self.cockpit(ui, side);
+        let left = left.with_max_x(left.right() - 12.0);
+        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| page(self, ui));
+    }
+
+    /// Positions in one row, for a page too narrow for the operator's station.
+    fn position_strip(&self, ui: &mut egui::Ui) {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+        let p = ui.painter();
+        p.add(tc::card_plate(r));
+        let axes = self.axes();
+        let w = (r.width() - 12.0) / axes.len() as f32;
+        let size = ((w - 48.0) / (9.0 * MONO_W)).clamp(12.0, 22.0);
+        for (n, ax) in axes.iter().enumerate() {
+            let x = r.left() + 8.0 + n as f32 * w;
+            let tile = Rect::from_center_size(pos2(x + 13.0, r.center().y), vec2(24.0, 24.0));
+            axis_tile(p, tile, &self.ax_name(ax.id), ax.id);
+            p.text(
+                pos2(x + w - 8.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                self.ax_fmt(ax.id, self.ax_w(ax.id)),
+                FontId::monospace(size),
+                Color32::WHITE,
+            );
+        }
+    }
+
+    /// Operator's station beside the program: positions with the distance to go, real feed
+    /// and spindle, tool and work offset. Painted only, nothing to touch.
+    fn cockpit(&mut self, ui: &egui::Ui, r: Rect) {
+        let p = ui.painter().with_clip_rect(r.expand(1.0));
+        let ctx = ui.ctx();
+        p.add(tc::card_plate(r));
+        let r = r.shrink2(vec2(14.0, 10.0));
+        let label = |at: egui::Pos2, al: Align2, t: &str| {
+            p.text(at, al, t, metal::strong(ctx, 14.0), DIM);
+        };
+        let strong = metal::strong(ctx, 17.0);
+        // --- title: work offset and unit
+        metal::title_mark(&p, r.left_top() + vec2(0.0, 9.0), 13.0);
+        label(
+            r.left_top() + vec2(26.0, 9.0),
+            Align2::LEFT_CENTER,
+            &format!("POSITION {}", self.modal.wcs()),
+        );
+        label(
+            r.right_top() + vec2(0.0, 9.0),
+            Align2::RIGHT_CENTER,
+            ulabel(self.settings.inch),
+        );
+        // --- axes: the room left by the feed / spindle and the tool line
+        let axes = self.axes();
+        let (top, foot) = (r.top() + 24.0, 118.0);
+        let row = ((r.height() - 24.0 - foot) / axes.len() as f32).clamp(28.0, 112.0);
+        let size = (row * 0.62)
+            .min((r.width() - 60.0) / (9.0 * MONO_W))
+            .min(60.0);
+        // the block of the program in memory: unknown while MDI runs
+        let mem = self.streaming && !self.mdi_running;
+        let mv = mem.then(|| self.active_move()).flatten();
+        for (n, ax) in axes.iter().enumerate() {
+            let k = ax.id;
+            let y = top + n as f32 * row;
+            let chip = (row - 10.0).min(size.max(26.0) * 1.05);
+            let tile = Rect::from_min_size(pos2(r.left(), y + 3.0), vec2(chip * 0.9, chip));
+            axis_tile(&p, tile, &self.ax_name(k), k);
+            p.text(
+                pos2(r.right(), tile.center().y),
+                Align2::RIGHT_CENTER,
+                self.ax_fmt(k, self.ax_w(k)),
+                FontId::monospace(size),
+                Color32::WHITE,
+            );
+            // distance to go (known for X Y Z), when the row has room for it
+            if row >= 56.0 {
+                let y = tile.bottom() + 9.0;
+                let (txt, frac) = match mv {
+                    Some((s, e)) if k < 3 => {
+                        let d = e[k] - self.prog_pos()[k];
+                        let len = (e[k] - s[k]).abs();
+                        let f = if len > 1e-6 {
+                            1.0 - (d.abs() / len).min(1.0)
+                        } else {
+                            1.0
+                        };
+                        (self.ax_fmt(k, d), f as f32)
+                    }
+                    _ => ("—".to_string(), 0.0),
+                };
+                p.text(
+                    pos2(r.right(), y),
+                    Align2::RIGHT_CENTER,
+                    txt,
+                    FontId::monospace(14.0),
+                    if frac > 0.0 && frac < 1.0 {
+                        tc::LAMP
+                    } else {
+                        DIM
+                    },
+                );
+                let g =
+                    Rect::from_min_max(pos2(r.left(), y - 3.0), pos2(r.right() - 110.0, y + 3.0));
+                metal::gauge(&p, g, frac, theme::VANADIUM, None);
+            }
+        }
+        // --- feed and spindle, side by side
+        let inch = self.settings.inch;
+        let line = if self.streaming {
+            self.active_line()
+        } else {
+            self.restart_line
+        };
+        let mdi = self.screen == Screen::Mdi;
+        let (prog_f, prog_s, next) = match self.mem_info(line) {
+            Some(i) if !mdi => (i.feed_mm, i.s, i.next_tool),
+            _ => (0.0, 0.0, None),
+        };
+        // --- what is left on a big screen: machine position, active codes, next tool
+        let mut y = top + axes.len() as f32 * row + 4.0;
+        let end = r.bottom() - foot;
+        let mut block = |title: &str, body: &str, col: Color32| {
+            let g = p.layout(body.to_string(), FontId::monospace(16.0), col, r.width());
+            let h = 26.0 + g.size().y + 10.0;
+            if y + h > end {
+                return;
+            }
+            label(pos2(r.left(), y + 12.0), Align2::LEFT_CENTER, title);
+            p.galley(pos2(r.left(), y + 24.0), g, col);
+            y += h;
+        };
+        let mach: Vec<String> = axes
+            .iter()
+            .map(|x| {
+                format!(
+                    "{}{}",
+                    self.ax_name(x.id),
+                    self.ax_fmt(x.id, self.ax_m(x.id))
+                )
+            })
+            .collect();
+        block("MACHINE", &mach.join("  "), theme::VIF);
+        // GRBL gives its modal codes at rest only: out of date while a program runs
+        if !self.streaming && !self.modal.words.is_empty() {
+            block(tr("CODES ACTIFS"), &self.modal.words.join(" "), TEXT);
+        }
+        if let Some(t) = next {
+            let d = self.tools.iter().find(|x| x.num == t);
+            let d = d.map_or(String::new(), |x| format!("  {}", x.desc));
+            block(
+                &t!("PROCHAIN OUTIL", "NEXT TOOL"),
+                &format!("T{t}{d}"),
+                TEXT,
+            );
+        }
+        let y = r.bottom() - foot + 6.0;
+        p.line_segment(
+            [pos2(r.left(), y), pos2(r.right(), y)],
+            Stroke::new(1.0_f32, LINE),
+        );
+        let half = (r.width() - 20.0) / 2.0;
+        let vmax = self
+            .kin()
+            .map(|k| k.vmax.iter().take(3).cloned().fold(0.0, f64::max))
+            .unwrap_or(self.settings.rapid)
+            .max(1.0);
+        let u = unit_f(inch);
+        let smax = self.settings.spindle_max.max(1.0);
+        let feed = if inch {
+            format!("{:.1}", self.st.feed / u)
+        } else {
+            format!("{:.0}", self.st.feed)
+        };
+        let (s_name, s_val, s_unit) = if self.settings.plasma() {
+            let on = if self.torch_on() { "ON" } else { "OFF" };
+            (t!("TORCHE", "TORCH"), on.to_string(), "")
+        } else {
+            let v = format!("{:.0}", self.st.spindle);
+            (tr("BROCHE").to_string(), v, tr("tr/min"))
+        };
+        let blocks = [
+            (
+                tr("AVANCE").to_string(),
+                feed,
+                if inch { tr("po/min") } else { "mm/min" },
+                self.st.feed / vmax,
+                prog_f / vmax,
+                self.st.feed > 0.0,
+                theme::VANADIUM,
+            ),
+            (
+                s_name,
+                s_val,
+                s_unit,
+                self.st.spindle / smax,
+                prog_s / smax,
+                self.st.spindle > 0.0,
+                theme::ETAT_RUN,
+            ),
+        ];
+        for (i, (name, val, unit, frac, mark, live, col)) in blocks.into_iter().enumerate() {
+            let x = r.left() + i as f32 * (half + 20.0);
+            label(pos2(x, y + 14.0), Align2::LEFT_CENTER, &name);
+            label(pos2(x + half, y + 14.0), Align2::RIGHT_CENTER, unit);
+            p.text(
+                pos2(x + half, y + 39.0),
+                Align2::RIGHT_CENTER,
+                val,
+                FontId::monospace(27.0),
+                if live { theme::VIF } else { DIM },
+            );
+            let g = Rect::from_min_size(pos2(x, y + 58.0), vec2(half, 9.0));
+            let mark = (mark > 0.0).then_some(mark as f32);
+            metal::gauge(&p, g, frac as f32, col, mark);
+        }
+        // --- tool, next tool, coolant
+        let y = r.bottom() - 12.0;
+        let t = self.settings.current_tool;
+        let desc = self
+            .tools
+            .iter()
+            .find(|x| x.num == t)
+            .map_or(String::new(), |x| format!("  {}", x.desc));
+        let (flood, mist) = (self.st.acc.contains('F'), self.st.acc.contains('M'));
+        let cool = match (flood, mist) {
+            (true, true) => "M7 M8",
+            (true, false) => "M8",
+            (false, true) => "M7",
+            _ => "M9",
+        };
+        let c = p.text(
+            pos2(r.right(), y),
+            Align2::RIGHT_CENTER,
+            cool,
+            strong.clone(),
+            if flood || mist { theme::VIF } else { DIM },
+        );
+        p.with_clip_rect(Rect::from_min_max(
+            r.min,
+            pos2(c.left() - 8.0, r.bottom() + 4.0),
+        ))
+        .text(
+            pos2(r.left(), y),
+            Align2::LEFT_CENTER,
+            format!("T{t}{desc}"),
+            strong,
+            TEXT,
+        );
     }
 
     /// PROGRAM CHECK view of MEMORY, or of MDI inside `in_mdi` (#72).
@@ -8063,7 +8719,6 @@ impl App {
         let miss = self.mem_miss;
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(10.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(6.0)
             .show(ui, |ui| {
@@ -8144,7 +8799,7 @@ impl App {
                         let painter = ui.painter();
                         let active = run && i == cur;
                         if active {
-                            painter.rect_filled(rect, 5.0, Color32::from_rgb(0, 62, 102));
+                            painter.rect_filled(rect, 0.0, Color32::from_rgb(0, 62, 102));
                             painter.rect_filled(
                                 Rect::from_min_size(
                                     rect.min + vec2(0.0, 3.0),
@@ -8154,7 +8809,7 @@ impl App {
                                 ACCENT,
                             );
                         } else if !run && i == restart {
-                            painter.rect_filled(rect, 5.0, Color32::from_rgb(78, 60, 16));
+                            painter.rect_filled(rect, 0.0, Color32::from_rgb(78, 60, 16));
                             painter.rect_filled(
                                 Rect::from_min_size(
                                     rect.min + vec2(0.0, 3.0),
@@ -8164,7 +8819,7 @@ impl App {
                                 tc::LAMP,
                             );
                         } else if resp.hovered() {
-                            painter.rect_filled(rect, 5.0, CARD);
+                            painter.rect_filled(rect, 0.0, CARD);
                         }
                         painter.text(
                             pos2(rect.left() + 56.0, rect.center().y),
@@ -8318,23 +8973,13 @@ impl App {
         } else if self.routine.is_some() {
             (tr("CHANGEMENT D'OUTIL"), tc::LAMP)
         } else {
-            (tr("EN COURS"), Color32::from_rgb(80, 170, 255))
+            (tr("EN COURS"), FEED_DONE)
         };
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                egui::Frame::none()
-                    .fill(tc::ACCENT_BG)
-                    .rounding(6.0)
-                    .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("MEMORY")
-                                .size(18.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                    });
+                let (m, _) = ui.allocate_exact_size(vec2(44.0, 32.0), Sense::hover());
+                metal::title_mark(ui.painter(), m.left_center(), 30.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     // EDIT = MEMORY: changes not written to the file yet
@@ -8387,16 +9032,8 @@ impl App {
                     },
                 );
             });
-            tc::bar(
-                ui,
-                frac,
-                10.0,
-                if run {
-                    ACCENT
-                } else {
-                    Color32::from_rgb(60, 170, 90)
-                },
-            );
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
+            metal::gauge(ui.painter(), bar, frac, FEED_DONE, None);
         });
     }
 
@@ -8463,12 +9100,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     cell(ui, 40.0, &mut |ui| {
-                        ui.label(
-                            RichText::new(LETTERS[k].to_string())
-                                .size(fs)
-                                .strong()
-                                .color(AXIS_COL[k]),
-                        );
+                        let (r, _) = ui.allocate_exact_size(vec2(fs, fs), Sense::hover());
+                        axis_tile(ui.painter(), r, &self.ax_name(k), k);
                     });
                     cell(ui, cw, &mut |ui| {
                         ui.vertical(|ui| {
@@ -8835,8 +9468,7 @@ impl App {
         let mut g = *self.gfx_of(view);
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
-        painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
-        painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+        painter.add(tc::view_plate(rect));
         // Two fingers: zoom + pan. One finger / left click: rotate.
         let mt = ui.input(|i| i.multi_touch());
         if let Some(m) = mt.filter(|_| resp.contains_pointer() || resp.dragged()) {
@@ -8953,6 +9585,26 @@ impl App {
                     ]
                 })
                 .collect();
+            // bed of the machine: a plate with its grid
+            let bed = |x: f32, y: f32| to_s([x, y, env_lo[2]]);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    bed(env_lo[0], env_lo[1]),
+                    bed(env_hi[0], env_lo[1]),
+                    bed(env_hi[0], env_hi[1]),
+                    bed(env_lo[0], env_hi[1]),
+                ],
+                theme::VANADIUM.gamma_multiply(0.10),
+                Stroke::NONE,
+            ));
+            let grid = Stroke::new(1.0_f32, theme::VANADIUM.gamma_multiply(0.16));
+            for i in 1..10 {
+                let f = i as f32 / 10.0;
+                let x = env_lo[0] + (env_hi[0] - env_lo[0]) * f;
+                let y = env_lo[1] + (env_hi[1] - env_lo[1]) * f;
+                painter.line_segment([bed(x, env_lo[1]), bed(x, env_hi[1])], grid);
+                painter.line_segment([bed(env_lo[0], y), bed(env_hi[0], y)], grid);
+            }
             let st = Stroke::new(1.0_f32, theme::VANADIUM.gamma_multiply(0.55));
             for i in 0..8usize {
                 for b in [1usize, 2, 4] {
@@ -9027,9 +9679,9 @@ impl App {
                 ));
             } else {
                 let col = if progress && s.line < done {
-                    Color32::from_rgb(60, 200, 90)
+                    FEED_DONE
                 } else {
-                    Color32::from_rgb(90, 170, 255)
+                    FEED_TODO
                 };
                 painter.line_segment([a, b], Stroke::new(1.5_f32, col));
             }
@@ -9149,8 +9801,8 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.colored_label(Color32::from_rgb(210, 160, 40), tr("— rapide"));
-            ui.colored_label(Color32::from_rgb(90, 170, 255), tr("— avance à faire"));
-            ui.colored_label(Color32::from_rgb(60, 200, 90), tr("— avance faite"));
+            ui.colored_label(FEED_TODO, tr("— avance à faire"));
+            ui.colored_label(FEED_DONE, tr("— avance faite"));
             ui.colored_label(Color32::WHITE, tr("— bloc en cours"));
             tc::dot(ui, theme::ETAT_ALARME);
             ui.colored_label(theme::ETAT_ALARME, tr("outil"));
@@ -9940,7 +10592,6 @@ impl App {
         ui.data_mut(|d| d.insert_temp(id, at));
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(10.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(10.0)
             .show(ui, |ui| {
@@ -10290,7 +10941,6 @@ impl App {
         let mut typed = false;
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(10.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(4.0)
             .show(ui, |ui| {
@@ -10938,10 +11588,15 @@ impl App {
                     ui.label(RichText::new(tr("(en cours)")).strong().color(theme::ETAT_RUN));
                 }
             });
-            let text_h = (left.height() * 0.5).max(180.0);
+            // the operator's station is not beside: the positions stay in sight
+            let strip = ui.ctx().screen_rect().right() - rest.right() < 200.0;
+            if strip {
+                self.position_strip(ui);
+            }
+            let text_h = (left.height() * 0.5 - if strip { 46.0 } else { 0.0 }).max(150.0);
             let font = FontId::monospace(19.0);
             let mut layouter = |ui: &egui::Ui, text: &str, _w: f32| ui.fonts(|f| f.layout_job(tc::gcode_text_job(text, font.clone())));
-            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+            egui::Frame::none().fill(FIELD).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("mdi-text").max_height(text_h).min_scrolled_height(text_h).auto_shrink([false, false]).show(ui, |ui| {
                     let r = ui.add_enabled(
                         editable,
@@ -11055,7 +11710,7 @@ impl App {
                     self.mdi_hist.clear();
                 }
             });
-            egui::Frame::none().fill(FIELD).rounding(10.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+            egui::Frame::none().fill(FIELD).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("mdi-hist").auto_shrink([false, false]).show(ui, |ui| {
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
                         if self.mdi_hist.is_empty() {
@@ -11127,7 +11782,6 @@ impl App {
     fn mdi_console(&self, ui: &mut egui::Ui) {
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(10.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(8.0)
             .show(ui, |ui| {
@@ -11813,13 +12467,31 @@ impl App {
         let can = self.connected()
             && !self.streaming
             && matches!(self.st.state.as_str(), "Idle" | "Alarm");
-        let changed: usize = self
-            .grbl_edit
-            .iter()
-            .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
-            .count();
+        let changed = self.grbl_changed();
         ui.horizontal(|ui| {
             tc::section(ui, tr("PARAMÈTRES MACHINE (GRBL $$)"));
+            if !cfg!(target_arch = "wasm32")
+                && !self.connected()
+                && tc::btn(ui, "MACH3 USB BOARD", vec2(180.0, 42.0), CARD_HI, true)
+                    .on_hover_text(t!(
+                        "Moteurs, entrées, sorties et broche d'une carte Mach3 USB",
+                        "Motors, inputs, outputs and spindle of a Mach3 USB board"
+                    ))
+                    .clicked()
+            {
+                self.mach3_open = true;
+            }
+            if !self.grbl.is_empty() {
+                tc::choice(
+                    ui,
+                    &mut self.grbl_motors,
+                    false,
+                    "GRBL $$",
+                    vec2(100.0, 42.0),
+                );
+                tc::choice(ui, &mut self.grbl_motors, true, "MOTORS", vec2(110.0, 42.0));
+                ui.separator();
+            }
             if tc::btn(ui, "READ", vec2(100.0, 42.0), CARD_HI, self.tx.is_some()).clicked() {
                 a.cmds.push(Cmd::Hidden("$$".into()));
             }
@@ -11862,6 +12534,9 @@ impl App {
             return;
         }
         ui.separator();
+        if self.grbl_motors {
+            return self.motors_tab(ui);
+        }
         self.switches_card(ui);
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
@@ -12317,7 +12992,7 @@ impl App {
                 MacroSel::Probe(k) => self.probe_steps(k),
                 MacroSel::User(n) => usermacro::lines(&self.user_draft(n).m.body).into_iter().map(Step::G).collect(),
             };
-            egui::Frame::none().fill(FIELD).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
+            egui::Frame::none().fill(FIELD).inner_margin(8.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("macro-steps").max_height((ui.available_height() - 20.0).max(80.0)).auto_shrink([false; 2]).show(ui, |ui| {
                     if steps.is_empty() {
                         ui.label(RichText::new(t!("(rien : seulement des commentaires)", "(nothing: comments only)")).color(DIM));
@@ -12351,7 +13026,7 @@ impl App {
                     ui.label(RichText::new(help).color(DIM));
                     let h = (ui.available_height() - 70.0).max(160.0);
                     let Some((text, saved)) = self.macros.get_mut(id) else { return };
-                    egui::Frame::none().fill(FIELD).rounding(6.0).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
+                    egui::Frame::none().fill(FIELD).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(6.0).show(ui, |ui| {
                         ui.add_enabled_ui(!run, |ui| {
                             ui.add_sized(vec2(ui.available_width(), h), egui::TextEdit::multiline(text).code_editor().font(FontId::monospace(15.0)).frame(false));
                         });
@@ -12467,7 +13142,6 @@ impl App {
         let h = (ui.available_height() - 110.0).max(140.0);
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(6.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(6.0)
             .show(ui, |ui| {
@@ -12912,12 +13586,13 @@ impl App {
         if cfg!(target_arch = "wasm32") {
             return;
         }
-        if self.streaming || self.routine.is_some() {
-            return;
+        if self.working() {
+            return self.say_working();
         }
         if self.connected() {
             self.send(Cmd::Disconnect);
         }
+        self.upd.edit_lost = self.edit.dirty;
         let (tx, rx) = std::sync::mpsc::channel();
         let job = l.clone();
         std::thread::spawn(move || {
@@ -13013,6 +13688,15 @@ impl App {
             }
         }
         match done {
+            // connected again, or a program written, during the download
+            Some(Ok(_)) if self.working() || self.edit.dirty && !self.upd.edit_lost => {
+                (self.upd.installing, self.upd.step) = (None, None);
+                self.upd.status = t!(
+                    "Mise à jour installée : enregistre ton travail, puis ferme et relance VANADIUM.",
+                    "Update installed: save your work, then close and start VANADIUM again."
+                );
+                self.show_refusal(self.upd.status.clone());
+            }
             Some(Ok(exe)) => {
                 self.upd.step = Some((
                     t!("✅ Installé : redémarrage…", "✅ Installed: restarting…"),
@@ -15330,6 +16014,78 @@ mod tests {
         app.send(Cmd::Disconnect);
     }
 
+    /// Closing: refused while a program runs, saves the Mach3 page, says what would be lost.
+    #[test]
+    fn fermer_enregistre_les_reglages() {
+        let ctx = egui::Context::default();
+        let dir = temp_dir("fermer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = test_app();
+        app.mach3_file = dir.join(config::MACHINE_FILE);
+        app.mach3_sync();
+        app.mach3_edit.insert(647, 0.0);
+        app.edit.dirty = true;
+        app.ask_close();
+        let c = app.confirm.as_ref().expect("asked");
+        assert!(
+            c.text.contains("1 valeur") && c.text.contains("PERDUS"),
+            "{}",
+            c.text
+        );
+        app.close_tick();
+        assert!(!app.closed);
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        app.close_tick();
+        assert!(app.closed, "{:?}", app.start_note);
+        let p = crate::mach3::Profile::load(&app.mach3_file).unwrap();
+        assert_eq!(p.get(647), 0.0);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut app = shots::sim_app(3, &ctx);
+        assert!(pump(&mut app, &ctx, 5, |a| a.grbl.contains_key(&132)));
+        app.streaming = true;
+        app.ask_close();
+        assert!(app.closing.is_none() && app.confirm.is_none() && app.start_note.is_some());
+        app.streaming = false;
+        app.st.acc = "F".into();
+        app.ask_close();
+        assert!(app.closing.is_none(), "coolant on");
+        app.st.acc.clear();
+        // a program started while the closing waits for the board
+        app.closing = Some(Instant::now());
+        app.streaming = true;
+        app.close_tick();
+        assert!(!app.closed && app.closing.is_none());
+        app.streaming = false;
+        // UPDATE says what would be lost
+        app.upd.latest = Some(update::Latest {
+            tag: "v99.0.0".into(),
+            version: "99.0.0".into(),
+            asset: None,
+            size: None,
+            notes: String::new(),
+        });
+        app.edit.dirty = true;
+        act(&mut app, &ctx, UiAct::AskUpdate);
+        let c = app.confirm.take().expect("update asked");
+        assert!(c.text.contains("PERDUS"), "{}", c.text);
+        app.edit.dirty = false;
+        // the warning is for one closing, not for the whole day
+        assert!(app.close_first() && !app.close_first());
+        app.close_warned = None;
+        // a GRBL parameter typed and not written: written to the board, then closed
+        let new = 1.0 - app.grbl[&21];
+        app.grbl_edit.insert(21, new);
+        app.ask_close();
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        app.close_tick();
+        assert!(!app.closed, "waits for the board");
+        // the simulator keeps no parameter: its answer is given here
+        app.on_event(Event::Setting(21, new));
+        app.close_tick();
+        assert!(app.closed, "{:?}", app.start_note);
+    }
+
     /// Settings of a Mach3 machine without the board: set, saved, exported, imported in
     /// another one, carried by the export of the whole software.
     #[test]
@@ -15346,12 +16102,24 @@ mod tests {
             Ok(false),
             "not set up yet"
         );
+        app.on_event(Event::Caps(Capabilities::default()));
+        assert!(app.screen == Screen::Machine && app.mach_sub == MachSub::Parameters);
+        // RESET: the board says who it is again, the page stays
+        app.mach_sub = MachSub::Diagnostic;
+        app.on_event(Event::Caps(Capabilities::default()));
+        assert!(app.mach_sub == MachSub::Diagnostic);
+        app.screen = Screen::Memory;
         assert!(app.params_bundle().machine.is_none());
         app.mach3_edit.insert(100, 640.0);
         app.mach3_edit.insert(646, 40.0);
         act(&mut app, &ctx, UiAct::Mach3Save);
         assert_eq!(app.mach3_read.as_ref().unwrap().1, Ok(true));
         assert!(app.mach3_changed().is_empty(), "{:?}", app.mach3_changed());
+        app.mach3_first_setup();
+        assert!(
+            app.screen == Screen::Memory,
+            "set up: the page does not open"
+        );
         let f = app.mach3_export(&dir).unwrap();
         assert_eq!(f.extension().unwrap(), "vcnc");
 
@@ -18462,7 +19230,8 @@ mod tests {
     #[test]
     fn zoom_suit_la_fenetre() {
         let z = |w, h, n| (fit_zoom(vec2(w, h), n) * 1000.0).round() / 1000.0;
-        assert_eq!(z(1920.0, 1080.0, 3), 1.0);
+        assert_eq!(z(1920.0, 1080.0, 3), 1.239);
+        assert_eq!(z(3840.0, 2160.0, 3), 2.477);
         assert_eq!(z(1366.0, 700.0, 3), 0.881); // Qosmio F60, Debian (#37)
         assert_eq!(z(1550.0, 740.0, 4), 1.0);
         assert_eq!(z(1550.0, 740.0, 5), 0.925);
@@ -18785,6 +19554,17 @@ mod tests {
         app.send(Cmd::Disconnect);
     }
 
+    /// The operator's station says that X of a lathe is a diameter, as the JOG page does.
+    #[test]
+    fn nom_de_x_au_tour() {
+        let mut app = test_app();
+        assert_eq!(app.ax_name(0), "X");
+        app.settings.machine = Some(config::MachineType::Lathe);
+        let shown = app.ax_k(0);
+        assert_eq!(app.ax_name(0), if shown == 2.0 { "XØ" } else { "XR" });
+        assert_eq!(app.ax_name(2), "Z");
+    }
+
     /// Capture mode: one PNG of the interface, frame time measured.
     #[test]
     fn mode_capture_image() {
@@ -18803,14 +19583,17 @@ mod tests {
             MachSub::Current,
         );
         assert_eq!(s.img.dimensions(), (1280, 800));
-        // not an empty image: the cyan digits of the positions are there
-        assert!(
-            s.img
-                .pixels()
-                .filter(|p| p.0[2] > 200 && p.0[1] > 180 && p.0[0] < 160)
-                .count()
-                > 500
-        );
+        // not an empty image: the white digits of WORK X are there
+        let k = 1280.0 / ctx.screen_rect().width();
+        let r = s.probes.iter().find(|p| p.name == "WORK X").unwrap().rect * k;
+        let white = s
+            .img
+            .enumerate_pixels()
+            .filter(|(x, y, p)| {
+                r.contains(pos2(*x as f32, *y as f32)) && p.0[..3].iter().all(|c| *c > 200)
+            })
+            .count();
+        assert!(white > 100, "{white}");
         assert!(s.frame < Duration::from_millis(50), "frame {:?}", s.frame);
         let dir = std::env::temp_dir().join(format!("vanadium-capture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -18946,9 +19729,23 @@ pub mod shots {
         screen: Screen,
         sub: MachSub,
     ) -> Shot {
+        shot_view(app, ctx, raster, w, h, screen, sub, MemView::Graphics)
+    }
+
+    #[allow(clippy::too_many_arguments)] // `shot` with the view of MEMORY
+    fn shot_view(
+        app: &mut App,
+        ctx: &egui::Context,
+        raster: &mut Raster,
+        w: f32,
+        h: f32,
+        screen: Screen,
+        sub: MachSub,
+        view: MemView,
+    ) -> Shot {
         app.screen = screen;
         app.mach_sub = sub;
-        app.mem_view = MemView::Graphics;
+        app.mem_view = view;
         let mut total = Duration::ZERO;
         let mut out = None;
         const N: u32 = 6;
@@ -18987,6 +19784,148 @@ pub mod shots {
 
     /// Writes one PNG per (screen, axes, resolution) into `dir`, and `rapport.txt`
     /// (frame times, layout checks). Returns the report.
+    /// `--capture DIR demo`: the main screens while a program runs (review of the look).
+    pub fn demo(dir: &std::path::Path) -> std::io::Result<String> {
+        std::fs::create_dir_all(dir)?;
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        style_ctx(&ctx);
+        let mut app = sim_app(3, &ctx);
+        // without the tool changes, which wait for the operator
+        let prog: Vec<&str> = include_str!("../assets/exemples/essai-vanadium.nc")
+            .lines()
+            .filter(|l| !l.contains("M6"))
+            .collect();
+        app.load_text("essai-vanadium.nc".into(), None, &prog.join("\n"));
+        app.homed = true;
+        let mut raster = Raster::default();
+        let mut report = String::new();
+        let mut take = |app: &mut App, name: &str, screen, sub, view| -> std::io::Result<()> {
+            for (w, h) in [(1024.0, 600.0), (1366.0, 700.0), (1920.0, 1080.0)] {
+                let s = shot_view(app, &ctx, &mut raster, w, h, screen, sub, view);
+                s.img
+                    .save(dir.join(format!("{name}_{}x{}.png", w as u32, h as u32)))
+                    .map_err(std::io::Error::other)?;
+                report += &format!("{name} {w}x{h} {:.2} ms\n", s.frame.as_secs_f64() * 1000.0);
+            }
+            Ok(())
+        };
+        use MemView::{Check, Graphics, Program};
+        take(&mut app, "pret", Screen::Memory, MachSub::Setting, Graphics)?;
+        take(&mut app, "jog", Screen::Jog, MachSub::Setting, Graphics)?;
+        take(
+            &mut app,
+            "offset",
+            Screen::Offset,
+            MachSub::Setting,
+            Graphics,
+        )?;
+        take(&mut app, "outils", Screen::Tool, MachSub::Setting, Graphics)?;
+        take(&mut app, "edit", Screen::Edit, MachSub::Setting, Graphics)?;
+        take(&mut app, "mdi", Screen::Mdi, MachSub::Setting, Graphics)?;
+        take(&mut app, "vps", Screen::Vps, MachSub::Setting, Graphics)?;
+        take(
+            &mut app,
+            "listprog",
+            Screen::ListProg,
+            MachSub::Setting,
+            Graphics,
+        )?;
+        for (name, sub) in [
+            ("mach-param", MachSub::Parameters),
+            ("mach-setting", MachSub::Setting),
+            ("mach-alarmes", MachSub::Alarms),
+            ("mach-current", MachSub::Current),
+            ("mach-macros", MachSub::Macros),
+            ("mach-calib", MachSub::Calibration),
+            ("mach-maint", MachSub::Maintenance),
+            ("mach-diag", MachSub::Diagnostic),
+        ] {
+            take(&mut app, name, Screen::Machine, sub, Graphics)?;
+        }
+        for (name, m) in [
+            ("plasma", config::MachineType::Plasma),
+            ("tour", config::MachineType::Lathe),
+        ] {
+            app.settings.machine = Some(m);
+            take(&mut app, name, Screen::Memory, MachSub::Setting, Graphics)?;
+            take(
+                &mut app,
+                &format!("{name}-jog"),
+                Screen::Jog,
+                MachSub::Setting,
+                Graphics,
+            )?;
+            take(
+                &mut app,
+                &format!("{name}-vps"),
+                Screen::Vps,
+                MachSub::Setting,
+                Graphics,
+            )?;
+        }
+        app.settings.machine = Some(config::MachineType::Mill);
+        app.grbl_motors = true;
+        take(
+            &mut app,
+            "mach-moteurs",
+            Screen::Machine,
+            MachSub::Parameters,
+            Graphics,
+        )?;
+        app.grbl_motors = false;
+        let mut start = App::build(config::Settings::default(), vec![]);
+        start.dry = true;
+        take(
+            &mut start,
+            "accueil",
+            Screen::Memory,
+            MachSub::Setting,
+            Graphics,
+        )?;
+        app.screen = Screen::Memory;
+        app.cycle_start();
+        let wait = |app: &mut App, s: u64| {
+            let end = Instant::now() + Duration::from_secs(s);
+            while Instant::now() < end {
+                app.poll_events();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut app, 14);
+        take(
+            &mut app,
+            "marche",
+            Screen::Memory,
+            MachSub::Setting,
+            Graphics,
+        )?;
+        take(
+            &mut app,
+            "marche_prog",
+            Screen::Memory,
+            MachSub::Setting,
+            Program,
+        )?;
+        take(
+            &mut app,
+            "marche_check",
+            Screen::Memory,
+            MachSub::Setting,
+            Check,
+        )?;
+        app.send(Cmd::Realtime(rt::FEED_HOLD));
+        wait(&mut app, 2);
+        take(
+            &mut app,
+            "pause",
+            Screen::Memory,
+            MachSub::Setting,
+            Graphics,
+        )?;
+        Ok(report)
+    }
+
     pub fn run(dir: &std::path::Path) -> std::io::Result<String> {
         std::fs::create_dir_all(dir)?;
         let mut report = String::from("VANADIUM NC : captures (écran x axes x résolution)\n\n");
@@ -19133,6 +20072,21 @@ pub mod shots {
             let mut app = sim_app_on(MACH3_SIM.into(), &ctx);
             app.port = MACH3_SIM.into();
             let mut raster = Raster::default();
+            app.send(Cmd::Line("$X".into()));
+            (app.screen, app.mach_sub) = (Screen::Machine, MachSub::Diagnostic);
+            app.diag_set(Some(diag::Test { on: 5, duty: 500 }));
+            let s = shot(
+                &mut app,
+                &ctx,
+                &mut raster,
+                1366.0,
+                768.0,
+                Screen::Machine,
+                MachSub::Diagnostic,
+            );
+            s.img
+                .save(dir.join("mach3-diag.png"))
+                .map_err(std::io::Error::other)?;
             for (name, w, h) in [("mach3-haut", 1366.0, 1700.0), ("mach3", 1366.0, 768.0)] {
                 app.mach3_sync();
                 app.mach3_edit.insert(100, 640.0);
@@ -19148,18 +20102,25 @@ pub mod shots {
                     }
                     app.splash_done = true;
                 }
-                let s = shot(
-                    &mut app,
-                    &ctx,
-                    &mut raster,
-                    w,
-                    h,
-                    Screen::Machine,
-                    MachSub::Parameters,
-                );
-                s.img
-                    .save(dir.join(format!("{name}.png")))
-                    .map_err(std::io::Error::other)?;
+                for tab in 0..4 {
+                    app.mach3_tab = tab;
+                    app.mach3_edit.insert(646, 300.0);
+                    app.mach3_edit.insert(120, 200.0);
+                    app.mach3_edit.insert(110, 6000.0);
+
+                    let s = shot(
+                        &mut app,
+                        &ctx,
+                        &mut raster,
+                        w,
+                        h,
+                        Screen::Machine,
+                        MachSub::Parameters,
+                    );
+                    s.img
+                        .save(dir.join(format!("{name}-{tab}.png")))
+                        .map_err(std::io::Error::other)?;
+                }
             }
             app.send(Cmd::Disconnect);
         }

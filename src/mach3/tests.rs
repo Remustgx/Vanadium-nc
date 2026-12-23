@@ -85,7 +85,7 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 /// Homing: alarm before, 0 minus the pull-off after, the same place every time.
 #[test]
 fn homing_repetable() {
-    for ms in [0.0, 60.0] {
+    for ms in [0.0, 60.0, 500.0] {
         homing_repetable_(ms);
     }
 }
@@ -146,11 +146,18 @@ fn programme_complet() {
     assert!(!ops[..on].contains(&4));
     assert!(c.b.log.iter().any(|f| f[1] == 14 && f[5..7] == [0xf4, 1]));
     assert_eq!((c.b.outputs, c.pwm), (0, 0));
+    // spindle with on / off only: the output switches, no speed is sent
+    all(&mut c, "$647=0\n");
+    let n = c.b.log.len();
+    all(&mut c, "S12000M3\nG1X1F3000\nM5\n");
+    let log = &c.b.log[n..];
+    assert!(log.iter().any(|f| f[1] == 3 && f[5] == 1));
+    assert!(!log.iter().any(|f| f[1] == 14 && f[5..7] != [0, 0]));
 }
 
 #[test]
 fn palpage_touche_ou_alarme() {
-    for ms in [0.0, 60.0] {
+    for ms in [0.0, 60.0, 500.0] {
         palpage_touche_ou_alarme_(ms);
     }
 }
@@ -183,7 +190,7 @@ fn palpage_touche_ou_alarme_(ms: f64) {
 
 #[test]
 fn hold_reprise_et_reset() {
-    for ms in [0.0, 60.0] {
+    for ms in [0.0, 60.0, 500.0] {
         hold_reprise_et_reset_(ms);
     }
 }
@@ -214,7 +221,7 @@ fn hold_reprise_et_reset_(ms: f64) {
 
 #[test]
 fn jog_annule() {
-    for ms in [0.0, 60.0] {
+    for ms in [0.0, 60.0, 500.0] {
         jog_annule_(ms);
     }
 }
@@ -505,4 +512,43 @@ fn s_curve_programme() {
         println!("{ms} ms : {t:.2} s ({t0:.2} s)");
         assert!(t > t0 && t < t0 * 1.35, "{t} {t0}");
     }
+}
+
+/// Outputs switched by hand: on, kept while asked for, off after 1 s of silence, at any
+/// other command, and refused while something runs or under the emergency stop.
+#[test]
+fn sorties_a_la_main() {
+    let mut c = new(prof());
+    // also before the homing: this is how a machine gets wired
+    assert_eq!(state(&mut c), "Alarm");
+    assert_eq!(all(&mut c, "$OUT=5,250\n").trim(), "ok");
+    assert_eq!((c.b.outputs, c.pwm), (5, 250));
+    for _ in 0..4 {
+        let t = Instant::now();
+        until(&mut c, |_| t.elapsed() > Duration::from_millis(400));
+        all(&mut c, "$OUT\n");
+    }
+    assert_eq!((c.b.outputs, c.pwm), (5, 250), "still asked for");
+    let t = Instant::now();
+    until(&mut c, |_| t.elapsed() > Duration::from_millis(1200));
+    assert_eq!((c.b.outputs, c.pwm), (0, 0), "nobody asks any more");
+    assert!(all(&mut c, "$OUT\n").contains("error:8"));
+    assert_eq!(c.b.outputs, 0, "asking late does not start it again");
+    all(&mut c, "$OUT=1,0\n");
+    all(&mut c, "$X\n");
+    assert_eq!(c.b.outputs, 0, "another command");
+    all(&mut c, "M3S1000\n");
+    assert!(all(&mut c, "$OUT=2,0\n").contains("error:8"));
+    assert_eq!(c.b.outputs, 1, "the spindle stays as it was");
+    all(&mut c, "M5\n");
+    assert!(
+        all(&mut c, "$OUT=16,0\n$OUT=1,1001\n")
+            .matches("error:4")
+            .count()
+            == 2
+    );
+    all(&mut c, "$OUT=1,0\n");
+    c.b.estop = true;
+    until(&mut c, |c| c.b.outputs == 0);
+    assert!(all(&mut c, "$OUT=1,0\n").contains("error:9"));
 }
