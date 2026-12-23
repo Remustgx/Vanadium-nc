@@ -140,7 +140,7 @@ fn vnum(v: f64, inch: bool) -> String {
     }
 }
 
-fn row_len(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
+pub(super) fn row_len(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     ui.label(label);
     let spec = NumSpec::new(label, if inch { 4 } else { 3 })
         .suffix(ulabel(inch))
@@ -149,7 +149,7 @@ fn row_len(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     ui.end_row();
 }
 
-fn row_pos(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
+pub(super) fn row_pos(ui: &mut egui::Ui, label: &str, v: &mut f64, inch: bool) {
     ui.label(label);
     pos_field(ui, label, v, inch);
     ui.end_row();
@@ -192,7 +192,100 @@ fn row_count(ui: &mut egui::Ui, label: &str, v: &mut u32, max: f64) {
     ui.end_row();
 }
 
-fn row_choice<T: PartialEq + Copy>(ui: &mut egui::Ui, label: &str, v: &mut T, opts: &[(T, &str)]) {
+/// What is done in the holes, and its own values.
+fn row_drill(
+    ui: &mut egui::Ui,
+    mode: &mut Drill,
+    hole_dia: &mut f64,
+    finish: &mut vps::HoleFinish,
+    c: &mut vps::Common,
+    inch: bool,
+) {
+    ui.label(tr("Perçage"));
+    ui.vertical(|ui| {
+        choice_field(
+            ui,
+            mode,
+            &[
+                (Drill::Simple, "SIMPLE"),
+                (Drill::Peck, "PECK"),
+                (Drill::Helix, "HELIX"),
+            ],
+        );
+        choice_field(
+            ui,
+            mode,
+            &[(Drill::Thread, "THREAD"), (Drill::Chamfer, "CHAMFER")],
+        );
+    });
+    ui.end_row();
+    match mode {
+        Drill::Simple | Drill::Peck => {}
+        Drill::Helix => {
+            row_pos(ui, tr("Ø du trou"), hole_dia, inch);
+            row_pos(ui, tr("Profondeur par tour"), &mut c.hole_pitch, inch);
+            row_finish(ui, finish, inch);
+        }
+        Drill::Thread => {
+            let d = t!("Ø du filet (M10 = 10)", "Thread Ø (M10 = 10)");
+            row_pos(ui, &d, hole_dia, inch);
+            let p = t!("Pas du filet", "Thread pitch");
+            row_pos(ui, &p, &mut c.thread.pitch, inch);
+            let n = t!("Passes (vers le Ø)", "Passes (out to the Ø)");
+            row_count(ui, &n, &mut c.thread.passes, 20.0);
+            row_choice(
+                ui,
+                &t!("Sens du filet", "Thread hand"),
+                &mut c.thread.left,
+                &[(false, "RIGHT"), (true, "LEFT")],
+            );
+        }
+        Drill::Chamfer => row_pos(ui, tr("Ø du trou"), hole_dia, inch),
+    }
+}
+
+/// Free hole positions: one row each, up to `MAX`.
+fn row_points(ui: &mut egui::Ui, pts: &mut Vec<(f64, f64)>, inch: bool) {
+    const MAX: usize = 200;
+    ui.label(t!("Positions", "Positions"));
+    ui.vertical(|ui| {
+        let mut del = None;
+        let one = pts.len() < 2;
+        for (i, p) in pts.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(
+                    RichText::new(format!("{:>3}", i + 1))
+                        .monospace()
+                        .color(VAL),
+                );
+                for (n, v) in [("X", &mut p.0), ("Y", &mut p.1)] {
+                    ui.label(n);
+                    let title = t!("Trou {} : {n}", "Hole {}: {n}", i + 1);
+                    let spec = NumSpec::new(title, if inch { 4 } else { 3 }).width(96.0);
+                    tc::num_field(ui, v, &spec);
+                }
+                if tc::btn(ui, "✕", vec2(44.0, 40.0), CARD_HI, !one).clicked() && !one {
+                    del = Some(i);
+                }
+            });
+        }
+        if let Some(i) = del {
+            pts.remove(i);
+        }
+        if tc::btn(ui, "+ HOLE", vec2(150.0, 40.0), CARD_HI, pts.len() < MAX).clicked() {
+            pts.push(pts.last().copied().unwrap_or((0.0, 0.0)));
+        }
+    });
+    ui.end_row();
+}
+
+pub(super) fn row_choice<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    label: &str,
+    v: &mut T,
+    opts: &[(T, &str)],
+) {
     ui.label(label);
     choice_field(ui, v, opts);
     ui.end_row();
@@ -303,8 +396,95 @@ fn row_lead(ui: &mut egui::Ui, c: &mut vps::Common, inch: bool, helix: bool) {
     }
 }
 
+/// Cutting data: the material gives starting values, APPLY puts them in the fields below;
+/// then what the present values do at the cutting edge.
+fn row_cutting(
+    ui: &mut egui::Ui,
+    mat: &mut Option<usize>,
+    c: &mut vps::Common,
+    tool: &Tool,
+    drill: bool,
+    rpm_max: f64,
+) {
+    use crate::vps::cutting::{advise, live, Material, MATERIALS};
+    let k = if c.inch { 25.4 } else { 1.0 };
+    let name = |m: &Material| if crate::i18n::en() { m.en } else { m.fr };
+    ui.label(t!("Matière", "Material"));
+    let cur = mat.map_or(t!("(choisir)", "(pick one)"), |i| {
+        name(&MATERIALS[i]).into()
+    });
+    egui::ComboBox::from_id_salt("vps-mat")
+        .width(250.0)
+        .selected_text(RichText::new(cur).size(15.0))
+        .show_ui(ui, |ui| {
+            for (i, m) in MATERIALS.iter().enumerate() {
+                ui.selectable_value(mat, Some(i), RichText::new(name(m)).size(17.0));
+            }
+        });
+    ui.end_row();
+    let carbide = !tool.material.to_uppercase().starts_with("HSS");
+    let cut = mat.and_then(|i| {
+        advise(
+            &MATERIALS[i],
+            tool.dia,
+            tool.flutes,
+            carbide,
+            drill,
+            rpm_max,
+        )
+    });
+    if let Some(a) = cut {
+        ui.label(t!("Valeurs de départ", "Starting values"));
+        ui.horizontal(|ui| {
+            if tc::btn(ui, "APPLY", vec2(80.0, 40.0), tc::ACCENT_BG, true)
+                .on_hover_text(t!(
+                    "Valeurs prudentes pour commencer : le fabricant de la fraise a le dernier mot.",
+                    "Careful values to start with: the maker of the cutter has the last word."
+                ))
+                .clicked()
+            {
+                (c.rpm, c.plunge) = (a.rpm, a.plunge / k);
+                (c.feed, c.finish.feed) = (a.feed / k, a.feed / k);
+                c.step_z = a.step_z / k;
+            }
+            let f = if drill { a.plunge } else { a.feed };
+            let txt = format!("S{}  F{}  Z {}", a.rpm, vnum(f / k, c.inch), vnum(a.step_z / k, c.inch));
+            let l = ui.label(RichText::new(txt).color(if a.capped { AMBER } else { CYAN }));
+            if a.capped {
+                l.on_hover_text(t!(
+                    "La broche ne tourne pas assez vite pour cette matière : l'avance est réduite d'autant.",
+                    "The spindle does not turn fast enough for this material: the feed is reduced to match."
+                ));
+            }
+        });
+        ui.end_row();
+    }
+    let f = if drill { c.plunge } else { c.feed };
+    let (vc, fz) = live(tool.dia, tool.flutes, c.rpm, f * k);
+    ui.label(t!("À l'arête de coupe", "At the cutting edge"));
+    ui.label(
+        RichText::new(if c.inch {
+            t!(
+                "{:.0} sfm · {:.4} po / dent",
+                "{:.0} sfm · {:.4} in / tooth",
+                vc * 3.2808,
+                fz / 25.4
+            )
+        } else {
+            t!(
+                "{:.0} m/min · {:.3} mm / dent",
+                "{:.0} m/min · {:.3} mm / tooth",
+                vc,
+                fz
+            )
+        })
+        .color(DIM),
+    );
+    ui.end_row();
+}
+
 /// X Y reference of a rectangle (#27): 9 buttons laid out like the rectangle.
-fn row_anchor(ui: &mut egui::Ui, v: &mut Anchor) {
+pub(super) fn row_anchor(ui: &mut egui::Ui, v: &mut Anchor) {
     ui.label(tr("Référence X Y"));
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
@@ -449,6 +629,59 @@ fn rrect(m: &Map, x0: f64, y0: f64, x1: f64, y1: f64) -> Rect {
 fn tool_mark(p: &egui::Painter, c: egui::Pos2, r: f32) {
     p.circle_filled(c, r.max(3.0), TOOLC.gamma_multiply(0.35));
     p.circle_stroke(c, r.max(3.0), Stroke::new(1.5_f32, TOOLC));
+}
+
+/// Section of a chamfered edge: the part on the left, the V cutter on it, the values.
+fn bevel_section(p: &egui::Painter, rect: Rect, c: &vps::Common) {
+    let b = &c.bevel;
+    let half = (b.angle / 2.0).to_radians() as f32;
+    let u = (rect.width().min(rect.height()) * 0.26).max(20.0); // width of the chamfer on screen
+    let h = (u / half.tan()).min(rect.height() * 0.3);
+    let edge = rect.center() + vec2(-u * 0.5, rect.height() * 0.08);
+    let part = vec![
+        pos2(rect.left(), edge.y),
+        edge - vec2(u, 0.0),
+        edge + vec2(0.0, h),
+        pos2(edge.x, rect.bottom() - 34.0),
+        pos2(rect.left(), rect.bottom() - 34.0),
+    ];
+    p.add(egui::Shape::convex_polygon(
+        part,
+        PART,
+        Stroke::new(1.5_f32, DIMC),
+    ));
+    let (a, z) = (edge - vec2(u, 0.0), edge + vec2(0.0, h));
+    p.line_segment([a, z], Stroke::new(3.0_f32, EDGE));
+    // the cutter, its flank along the chamfer, its tip a little lower
+    let tip = z + (z - a) * 0.35;
+    let up = a - (z - a) * 0.35;
+    let ax = tip.x + if b.tip > 0.0 { u * 0.2 } else { 0.0 };
+    let m = |q: egui::Pos2| pos2(2.0 * ax - q.x, q.y);
+    let v = vec![up, tip, m(tip), m(up)];
+    p.add(egui::Shape::convex_polygon(
+        v,
+        TOOLC.gamma_multiply(0.25),
+        Stroke::new(1.5_f32, TOOLC),
+    ));
+    dim(
+        p,
+        a,
+        pos2(edge.x, a.y),
+        vec2(0.0, -(a.y - up.y) - 14.0),
+        &t!("Chanfrein {}", "Chamfer {}", vnum(b.width, c.inch)),
+    );
+    p.text(
+        pos2(rect.center().x, rect.bottom() - 8.0),
+        Align2::CENTER_BOTTOM,
+        t!(
+            "fraise {}° · bout Ø {}",
+            "cutter {}° · tip Ø {}",
+            vnum(b.angle, false),
+            vnum(b.tip, c.inch)
+        ),
+        FontId::proportional(13.0),
+        TOOLC,
+    );
 }
 
 /// Common VPS parameter explained in the SKETCH box (#59).
@@ -1242,20 +1475,28 @@ fn schematic(
             );
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
         }
-        Template::Slot { ax, ay, bx, by, .. } => {
+        Template::Slot {
+            ax,
+            ay,
+            bx,
+            by,
+            wid,
+        } => {
+            // half-width of the slot
+            let half = r.max(wid / 2.0);
             let m = Map::fit(
                 rect,
-                [ax.min(bx) - r * 2.0, ay.min(by) - r * 2.0],
-                [ax.max(bx) + r * 2.0, ay.max(by) + r * 2.0],
+                [ax.min(bx) - half * 2.0, ay.min(by) - half * 2.0],
+                [ax.max(bx) + half * 2.0, ay.max(by) + half * 2.0],
                 pad,
             );
             let (a, b) = (m.p(ax, ay), m.p(bx, by));
             p.line_segment(
                 [a, b],
-                Stroke::new(m.len(c.tool_dia).max(4.0), CUT.gamma_multiply(0.85)),
+                Stroke::new(m.len(half * 2.0).max(4.0), CUT.gamma_multiply(0.85)),
             );
-            p.circle_filled(a, m.len(r).max(2.0), CUT.gamma_multiply(0.85));
-            p.circle_filled(b, m.len(r).max(2.0), CUT.gamma_multiply(0.85));
+            p.circle_filled(a, m.len(half).max(2.0), CUT.gamma_multiply(0.85));
+            p.circle_filled(b, m.len(half).max(2.0), CUT.gamma_multiply(0.85));
             p.line_segment([a, b], Stroke::new(1.0_f32, EDGE));
             cross(&p, a, &format!("A  X{} Y{}", n(ax), n(ay)));
             cross(&p, b, &format!("B  X{} Y{}", n(bx), n(by)));
@@ -1265,14 +1506,18 @@ fn schematic(
             } else {
                 vec2(0.0, -1.0)
             };
-            let w = m.len(r);
+            let w = m.len(half);
             let mid = a + d / 2.0;
             dim(&p, mid - nrm * w, mid + nrm * w, Vec2::ZERO, "");
             label(
                 &p,
                 mid + nrm * (w + 6.0),
                 Align2::CENTER_BOTTOM,
-                &t!("largeur = Ø outil {}", "width = tool Ø {}", n(c.tool_dia)),
+                &if wid > c.tool_dia {
+                    t!("Largeur {}", "Width {}", n(wid))
+                } else {
+                    t!("largeur = Ø outil {}", "width = tool Ø {}", n(c.tool_dia))
+                },
             );
         }
         Template::DrillGrid {
@@ -1442,7 +1687,186 @@ fn schematic(
         }
         Template::Engrave { .. } => {} // drawn below
         Template::Import { .. } => drawing_sketch(&p, rect, pad, t, c, d),
-        _ => {}
+        Template::RectBoss {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            around,
+            ..
+        } => {
+            let (x0, y0) = vps::rect_origin(anchor, x, y, len, wid);
+            let (x1, y1) = (x0 + len, y0 + wid);
+            let m = Map::fit(
+                rect,
+                [x0 - around, y0 - around],
+                [x1 + around, y1 + around],
+                pad,
+            );
+            let out = rrect(&m, x0 - around, y0 - around, x1 + around, y1 + around);
+            p.rect_filled(out, 2.0, CUT.gamma_multiply(0.7));
+            let boss = rrect(&m, x0, y0, x1, y1);
+            p.rect_filled(boss, m.len(corner_r), PART);
+            p.rect_stroke(boss, m.len(corner_r), Stroke::new(2.0_f32, EDGE));
+            tool_mark(&p, m.p(x1 + r, y0 + wid * 0.3), m.len(r));
+            dim(
+                &p,
+                m.p(x0, y0),
+                m.p(x1, y0),
+                vec2(0.0, m.len(around) + 24.0),
+                &t!("Longueur {}", "Length {}", n(len)),
+            );
+            dim(
+                &p,
+                m.p(x0, y0),
+                m.p(x0, y1),
+                vec2(-m.len(around) - 24.0, 0.0),
+                &t!("Largeur {}", "Width {}", n(wid)),
+            );
+            let mid = y0 + wid * 0.6;
+            dim(
+                &p,
+                m.p(x1, mid),
+                m.p(x1 + around, mid),
+                Vec2::ZERO,
+                &n(around),
+            );
+            let (fx, fy) = anchor.frac();
+            cross(
+                &p,
+                m.p(x0 + fx * len, y0 + fy * wid),
+                &format!("X{} Y{}", n(x), n(y)),
+            );
+        }
+        Template::CircBoss {
+            x, y, dia, around, ..
+        } => {
+            let (rb, ro) = (dia / 2.0, dia / 2.0 + around);
+            let m = Map::fit(rect, [x - ro, y - ro], [x + ro, y + ro], pad);
+            let cc = m.p(x, y);
+            p.circle_filled(cc, m.len(ro), CUT.gamma_multiply(0.7));
+            p.circle_filled(cc, m.len(rb), PART);
+            p.circle_stroke(cc, m.len(rb), Stroke::new(2.0_f32, EDGE));
+            let a = 0.6f64;
+            tool_mark(
+                &p,
+                m.p(x + (rb + r) * a.cos(), y + (rb + r) * a.sin()),
+                m.len(r),
+            );
+            dim(
+                &p,
+                m.p(x - rb, y),
+                m.p(x + rb, y),
+                vec2(0.0, m.len(ro) + 22.0),
+                &format!("Ø {}", n(dia)),
+            );
+            dim(&p, m.p(x - ro, y), m.p(x - rb, y), Vec2::ZERO, &n(around));
+            cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
+        }
+        Template::HoleList {
+            ref pts,
+            mode,
+            hole_dia,
+            ..
+        } => {
+            // no diameter of their own: the drill makes them
+            let rh = match mode {
+                Drill::Simple | Drill::Peck => r,
+                _ => hole_dia / 2.0,
+            };
+            let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for q in pts.iter().chain(&[(0.0, 0.0)]) {
+                lo = [lo[0].min(q.0 - rh), lo[1].min(q.1 - rh)];
+                hi = [hi[0].max(q.0 + rh), hi[1].max(q.1 + rh)];
+            }
+            let m = Map::fit(rect, lo, hi, pad);
+            let box_ = rrect(&m, lo[0], lo[1], hi[0], hi[1]);
+            p.rect_filled(box_.expand(14.0), 4.0, PART);
+            cross(&p, m.p(0.0, 0.0), "X0 Y0");
+            for (i, q) in pts.iter().enumerate() {
+                let (at, rr) = (m.p(q.0, q.1), m.len(rh).max(5.0));
+                p.circle_filled(at, rr, Color32::from_rgb(9, 12, 17));
+                p.circle_stroke(at, rr, Stroke::new(1.5_f32, EDGE));
+                label(
+                    &p,
+                    at + vec2(rr * 0.7 + 4.0, -rr * 0.7 - 2.0),
+                    Align2::LEFT_BOTTOM,
+                    &if pts.len() <= 12 {
+                        format!("{} · X{} Y{}", i + 1, n(q.0), n(q.1))
+                    } else {
+                        format!("{}", i + 1)
+                    },
+                );
+            }
+        }
+        Template::Chamfer {
+            circle,
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            dia,
+            side,
+        } => {
+            // the edge from above on the left, its section with the cutter on the right
+            let (l, s) = rect.split_left_right_at_fraction(0.56);
+            let w = c.bevel.width * if side == Side::Outside { -1.0 } else { 1.0 };
+            let fill = if side == Side::Outside {
+                PART
+            } else {
+                Color32::from_rgb(9, 12, 17)
+            };
+            let st = Stroke::new(2.0_f32, EDGE);
+            let thin = Stroke::new(1.0_f32, EDGE);
+            let pad = pad * 0.8;
+            if circle {
+                let ra = dia / 2.0;
+                let m = Map::fit(l, [x - ra, y - ra], [x + ra, y + ra], pad);
+                let cc = m.p(x, y);
+                p.circle(cc, m.len(ra), fill, st);
+                p.circle_stroke(cc, m.len((ra + w).max(0.0)), thin);
+                dim(
+                    &p,
+                    m.p(x - ra, y),
+                    m.p(x + ra, y),
+                    vec2(0.0, m.len(ra) + 22.0),
+                    &format!("Ø {}", n(dia)),
+                );
+                cross(&p, cc, &format!("X{} Y{}", n(x), n(y)));
+            } else {
+                let (x0, y0) = vps::rect_origin(anchor, x, y, len, wid);
+                let (x1, y1) = (x0 + len, y0 + wid);
+                let m = Map::fit(l, [x0, y0], [x1, y1], pad);
+                p.rect(rrect(&m, x0, y0, x1, y1), m.len(corner_r), fill, st);
+                let inner = rrect(&m, x0 - w, y0 - w, x1 + w, y1 + w);
+                p.rect_stroke(inner, m.len((corner_r + w).max(0.0)), thin);
+                dim(
+                    &p,
+                    m.p(x0, y0),
+                    m.p(x1, y0),
+                    vec2(0.0, 24.0),
+                    &t!("Longueur {}", "Length {}", n(len)),
+                );
+                dim(
+                    &p,
+                    m.p(x0, y0),
+                    m.p(x0, y1),
+                    vec2(-24.0, 0.0),
+                    &t!("Largeur {}", "Width {}", n(wid)),
+                );
+                let (fx, fy) = anchor.frac();
+                cross(
+                    &p,
+                    m.p(x0 + fx * len, y0 + fy * wid),
+                    &format!("X{} Y{}", n(x), n(y)),
+                );
+            }
+            bevel_section(&p, s.shrink(16.0), c);
+        }
     }
     let serial_no = serial;
     if let Template::Engrave {
@@ -1705,7 +2129,10 @@ pub(super) fn preview(
 // Page
 // ---------------------------------------------------------------------------
 
-pub(super) const KINDS: [&str; 10] = [
+/// Templates in the order of the buttons: shapes, holes, text, drawings.
+const ORDER: [usize; 14] = [0, 1, 2, 3, 4, 10, 11, 5, 13, 6, 7, 12, 8, 9];
+
+pub(super) const KINDS: [&str; 14] = [
     "FACING",
     "RECT POCKET",
     "CIRC POCKET",
@@ -1716,6 +2143,10 @@ pub(super) const KINDS: [&str; 10] = [
     "BOLT CIRCLE",
     "ENGRAVE",
     "IMPORT DXF/SVG",
+    "RECT BOSS",
+    "CIRC BOSS",
+    "HOLE LIST",
+    "CHAMFER",
 ];
 
 impl App {
@@ -1754,6 +2185,8 @@ impl App {
         }
         let k = if inch { 1.0 / 25.4 } else { 25.4 };
         self.vps_tpls = self.vps_tpls.iter().map(|t| t.scaled(k)).collect();
+        self.plan.plan = self.plan.plan.scaled(k, inch);
+        self.plan.made = None;
         self.vps_c = vps::Common {
             inch,
             ..self.vps_c.scaled(k)
@@ -1866,7 +2299,7 @@ impl App {
         // --- Template choice
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            // 10 templates on one row down to the 1260 px minimum: same width when there is
+            // 14 templates on one row down to the 1260 px minimum: same width when there is
             // room, else as wide as their text (narrower padding)
             ui.spacing_mut().button_padding.x = 5.0;
             let room = ui.available_width() - 6.0 * (KINDS.len() - 1) as f32;
@@ -1875,7 +2308,8 @@ impl App {
             } else {
                 0.0
             };
-            for (i, k) in KINDS.iter().enumerate() {
+            for i in ORDER {
+                let k = KINDS[i];
                 if plasma && !self.vps_tpls[i].for_plasma() {
                     continue;
                 }
@@ -1903,6 +2337,7 @@ impl App {
                 let inch = self.vps_c.inch;
                 let tools: Vec<(u32, String)> = self.tools.iter().map(|t| (t.num, format!("T{}  Ø{} {}  {}", t.num, fmt_len(t.dia, self.settings.inch), ulabel(self.settings.inch), t.desc))).collect();
                 let kind = self.vps_kind.min(self.vps_tpls.len() - 1);
+                let (table, mat, rpm_max) = (&self.tools, &mut self.vps_mat, self.settings.spindle_max);
                 let t = &mut self.vps_tpls[kind];
                 let c = &mut self.vps_c;
                 let next_serial = &mut self.settings.serial;
@@ -1930,6 +2365,7 @@ impl App {
                         row_pos(ui, tr("Longueur (X)"), len, inch);
                         row_pos(ui, tr("Largeur (Y)"), wid, inch);
                         row_pos(ui, tr("Rayon de coin"), corner_r, inch);
+                        row_choice(ui, tr("Entrée"), &mut c.helix_in, &[(true, "HELIX"), (false, "PLUNGE")]);
                         row_stepover(ui, stepover);
                     }
                     Template::CircPocket { x, y, dia, helix, stepover } => {
@@ -1966,7 +2402,10 @@ impl App {
                         row_len(ui, tr("Point B : X"), bx, inch);
                         row_len(ui, tr("Point B : Y"), by, inch);
                         ui.label(tr("Largeur"));
-                        ui.label(RichText::new(t!("= Ø de l'outil ({} {})", "= tool Ø ({} {})", vnum(c.tool_dia, inch), ulabel(inch))).color(DIM));
+                        ui.horizontal(|ui| {
+                            pos_field(ui, tr("Largeur"), wid, inch);
+                            ui.label(RichText::new(t!("0 = Ø de l'outil ({})", "0 = tool Ø ({})", vnum(c.tool_dia, inch))).color(DIM));
+                        });
                         ui.end_row();
                     }
                     Template::DrillGrid { anchor, x, y, nx, ny, dx, dy, mode, hole_dia, finish } => {
@@ -1977,12 +2416,7 @@ impl App {
                         row_count(ui, tr("Trous en Y"), ny, 200.0);
                         row_len(ui, &t!("Pas en X", "Spacing in X"), dx, inch);
                         row_len(ui, &t!("Pas en Y", "Spacing in Y"), dy, inch);
-                        row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
-                        if *mode == Drill::Helix {
-                            row_pos(ui, tr("Ø du trou"), hole_dia, inch);
-                            row_pos(ui, tr("Profondeur par tour"), &mut c.hole_pitch, inch);
-                            row_finish(ui, finish, inch);
-                        }
+                        row_drill(ui, mode, hole_dia, finish, c, inch);
                     }
                     Template::Engrave { anchor, x, y, text, serial, digits, height, angle } => {
                         row_anchor(ui, anchor);
@@ -2012,14 +2446,45 @@ impl App {
                         ui.label(tr("Angle du 1er trou"));
                         tc::num_field(ui, start_deg, &NumSpec::new(tr("Angle du 1er trou"), 2).suffix("°").range(-360.0, 360.0).width(150.0));
                         ui.end_row();
-                        row_choice(ui, tr("Perçage"), mode, &[(Drill::Simple, "SIMPLE"), (Drill::Peck, "PECK"), (Drill::Helix, "HELIX")]);
-                        if *mode == Drill::Helix {
-                            row_pos(ui, tr("Ø du trou"), hole_dia, inch);
-                            row_pos(ui, tr("Profondeur par tour"), &mut c.hole_pitch, inch);
-                            row_finish(ui, finish, inch);
+                        row_drill(ui, mode, hole_dia, finish, c, inch);
+                    }
+                    Template::RectBoss { anchor, x, y, len, wid, corner_r, around, stepover } => {
+                        row_anchor(ui, anchor);
+                        row_len(ui, "X", x, inch);
+                        row_len(ui, "Y", y, inch);
+                        row_pos(ui, tr("Longueur (X)"), len, inch);
+                        row_pos(ui, tr("Largeur (Y)"), wid, inch);
+                        row_pos(ui, tr("Rayon de coin"), corner_r, inch);
+                        row_pos(ui, &t!("Matière autour", "Material around"), around, inch);
+                        row_stepover(ui, stepover);
+                    }
+                    Template::CircBoss { x, y, dia, around, stepover } => {
+                        row_len(ui, tr("X du centre"), x, inch);
+                        row_len(ui, tr("Y du centre"), y, inch);
+                        row_pos(ui, tr("Diamètre"), dia, inch);
+                        row_pos(ui, &t!("Matière autour", "Material around"), around, inch);
+                        row_stepover(ui, stepover);
+                    }
+                    Template::HoleList { pts, mode, hole_dia, finish } => {
+                        row_drill(ui, mode, hole_dia, finish, c, inch);
+                        row_points(ui, pts, inch);
+                    }
+                    Template::Chamfer { circle, anchor, x, y, len, wid, corner_r, dia, side } => {
+                        row_choice(ui, &t!("Forme", "Shape"), circle, &[(false, "RECT"), (true, "CIRCLE")]);
+                        row_choice(ui, &t!("Arête", "Edge"), side, &[(Side::Outside, "OUTSIDE"), (Side::Inside, "INSIDE")]);
+                        if *circle {
+                            row_len(ui, tr("X du centre"), x, inch);
+                            row_len(ui, tr("Y du centre"), y, inch);
+                            row_pos(ui, tr("Diamètre"), dia, inch);
+                        } else {
+                            row_anchor(ui, anchor);
+                            row_len(ui, "X", x, inch);
+                            row_len(ui, "Y", y, inch);
+                            row_pos(ui, tr("Longueur (X)"), len, inch);
+                            row_pos(ui, tr("Largeur (Y)"), wid, inch);
+                            row_pos(ui, tr("Rayon de coin"), corner_r, inch);
                         }
                     }
-                    Template::RectBoss { .. } | Template::CircBoss { .. } | Template::HoleList { .. } | Template::Chamfer { .. } => {}
                     Template::Import { anchor, x, y, stepover, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent } => {
                         ui.label(tr("Dessin"));
                         ui.horizontal(|ui| {
@@ -2096,8 +2561,11 @@ impl App {
                 }
                 let drill = t.is_drill();
                 let engrave = matches!(t, Template::Engrave { .. });
+                let contour = matches!(t, Template::RectContour { .. } | Template::CircContour { .. });
                 // facing: only SPIRAL has a cutting direction to choose (#66)
-                let dir_matters = !matches!(t, Template::Face { pattern: FacePattern::ZigzagX | FacePattern::ZigzagY | FacePattern::OneWayX, .. } | Template::Slot { .. }) && !drill && !engrave;
+                let dir_matters = !matches!(t, Template::Face { pattern: FacePattern::ZigzagX | FacePattern::ZigzagY | FacePattern::OneWayX, .. } | Template::Slot { .. }) && !drill && !engrave || matches!(t, Template::Slot { wid, .. } if *wid > c.tool_dia);
+                let (bevel, thread) = (t.chamfers(), t.hole_mode() == Some(Drill::Thread));
+                let (can_finish, can_low) = (t.can_finish(), t.can_start_low());
 
                 ui.add_space(8.0);
                 tc::section(ui, tr("PARAMÈTRES COMMUNS"));
@@ -2120,6 +2588,9 @@ impl App {
                         ui.label(RichText::new(t!("{} {}  (repris de TOOL)", "{} {}  (from TOOL)", vnum(c.tool_dia, inch), ulabel(inch))).color(CYAN));
                         ui.end_row();
                     }
+                    if let Some(tool) = table.iter().find(|x| x.num == c.tool) {
+                        row_cutting(ui, mat, c, tool, drill, rpm_max);
+                    }
                     param_label(ui, tr("Vitesse de broche"), Param::Rpm, sel);
                     tc::num_field(ui, &mut c.rpm, &NumSpec::new(tr("Vitesse de broche"), 0).suffix(tr("tr/min")).range(1.0, 100000.0).width(150.0));
                     ui.end_row();
@@ -2132,16 +2603,49 @@ impl App {
                     param_label(ui, pl, Param::Plunge, sel);
                     feed_field(ui, pl, &mut c.plunge, inch);
                     ui.end_row();
-                    param_label(ui, tr("Profondeur totale"), Param::Depth, sel);
-                    pos_field(ui, tr("Profondeur totale"), &mut c.depth, inch);
-                    ui.end_row();
+                    if can_low {
+                        let l = t!("Départ (sous Z0)", "Start (below Z0)");
+                        ui.label(&l).on_hover_text(t!(
+                            "0 = le dessus de la pièce. Pour usiner au fond d'une poche déjà faite : sa profondeur.",
+                            "0 = the top of the part. To machine the floor of a pocket already cut: its depth."
+                        ));
+                        pos_field(ui, &l, &mut c.from, inch);
+                        ui.end_row();
+                    }
+                    if !bevel {
+                        param_label(ui, tr("Profondeur totale"), Param::Depth, sel);
+                        pos_field(ui, tr("Profondeur totale"), &mut c.depth, inch);
+                        ui.end_row();
+                    }
                     // engraving: one pass at the depth
-                    if !engrave {
+                    if !engrave && !bevel && !thread {
                         let sl = if drill { tr("Débourrage (par coup)") } else { tr("Passe en Z") };
                         param_label(ui, sl, Param::StepZ, sel);
                         pos_field(ui, sl, &mut c.step_z, inch);
                         ui.end_row();
                     }
+                    if bevel {
+                        row_pos(ui, &t!("Largeur du chanfrein", "Chamfer width"), &mut c.bevel.width, inch);
+                        let l = t!("Angle de la fraise", "Cutter angle");
+                        ui.label(&l);
+                        tc::num_field(ui, &mut c.bevel.angle, &NumSpec::new(&l, 1).suffix("°").range(10.0, 170.0).width(150.0));
+                        ui.end_row();
+                        row_pos(ui, &t!("Ø du bout (0 = pointue)", "Tip Ø (0 = sharp)"), &mut c.bevel.tip, inch);
+                    }
+                    if can_finish {
+                        row_choice(ui, &t!("Ébauche + finition", "Rough + finish"), &mut c.finish.on, &[(false, "OFF"), (true, "ON")]);
+                        if c.finish.on {
+                            row_pos(ui, &t!("Laissé sur les parois", "Left on the walls"), &mut c.finish.side, inch);
+                            if !contour {
+                                row_pos(ui, &t!("Laissé au fond", "Left on the floor"), &mut c.finish.floor, inch);
+                            }
+                            let l = tr("Avance de finition");
+                            ui.label(l);
+                            feed_field(ui, l, &mut c.finish.feed, inch);
+                            ui.end_row();
+                        }
+                    }
+                    row_choice(ui, &t!("Arrosage", "Coolant"), &mut c.coolant, &[(vps::Coolant::Off, "OFF"), (vps::Coolant::Mist, "MIST M7"), (vps::Coolant::Flood, "FLOOD M8")]);
                     }
                     param_label(ui, tr("Z sécuritaire"), Param::SafeZ, sel);
                     pos_field(ui, tr("Z sécuritaire"), &mut c.safe_z, inch);
@@ -2363,13 +2867,23 @@ impl App {
                 Ok(_) => {}
             }
             let ok = res.is_ok() && !run;
-            // the 3 buttons on one thin row, width from the column (nothing goes off screen)
-            let bw = ((ui.available_width() - 16.0) / 3.0).floor().max(100.0);
+            // the buttons on one thin row, width from the column (nothing goes off screen)
+            let nb = if plasma { 3.0 } else { 4.0 };
+            let bw = ((ui.available_width() - 8.0 * (nb - 1.0)) / nb).floor().max(100.0);
             let bs = vec2(bw, 44.0);
             let (title, name) = self.vps_names(kind);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if tc::big(ui, "ADD TO PROGRAM", bs, tc::ACCENT_BG, ok)
+                if !plasma {
+                    let (txt, tip) = match self.plan.edit {
+                        Some(k) => (format!("UPDATE OP {}", k + 1), t!("Remplacer l'opération {} du plan", "Replace operation {} of the plan", k + 1)),
+                        None => ("ADD TO PLAN".to_string(), t!("Ajouter cette opération au plan (onglet c) : plusieurs outils, un seul programme", "Add this operation to the plan (tab c): several tools, one program")),
+                    };
+                    if tc::btn(ui, &txt, bs, GREEN, res.is_ok()).on_hover_text(tip).clicked() && res.is_ok() {
+                        a.ui.push(UiAct::PlanPut);
+                    }
+                }
+                if tc::btn(ui, "ADD TO PROGRAM", bs, tc::ACCENT_BG, ok)
                     .on_hover_text(t!("Placer ce parcours dans le programme « {} » (EDIT = MEMORY) : flèches ou clic, ENTRÉE pour accepter", "Place this toolpath in the program “{}” (EDIT = MEMORY): arrows or click, ENTER to accept", self.edit.name))
                     .clicked()
                 {
@@ -2377,7 +2891,7 @@ impl App {
                         a.ui.push(UiAct::VpsPlace(super::PlaceIn::Edit, title.clone(), g.lines.clone()));
                     }
                 }
-                if tc::big(ui, "TO MDI", bs, tc::ACCENT_BG, ok)
+                if tc::btn(ui, "TO MDI", bs, tc::ACCENT_BG, ok)
                     .on_hover_text(t!("Remplacer le programme MDI par ce parcours (CYCLE START en MDI pour l'exécuter)", "Replace the MDI program with this toolpath (CYCLE START in MDI to run it)"))
                     .clicked()
                 {
@@ -2385,7 +2899,7 @@ impl App {
                         a.ui.push(UiAct::VpsPlace(super::PlaceIn::Mdi, title.clone(), g.lines.clone()));
                     }
                 }
-                if tc::big(ui, "TO LIST PROG", bs, GREEN, ok)
+                if tc::btn(ui, "TO LIST PROG", bs, tc::ACCENT_BG, ok)
                     .on_hover_text(t!("Enregistrer le programme dans le dossier machine (LIST PROG), puis le charger de là", "Save the program to the machine folder (LIST PROG), then load it from there"))
                     .clicked()
                 {

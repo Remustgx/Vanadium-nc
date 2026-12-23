@@ -1572,8 +1572,10 @@ fn validate(t: &Template, c: &Common) -> Result<(), String> {
     }
     pos(c.rpm, tr("la vitesse de broche"))?;
     pos(c.plunge, tr("l'avance de plongée"))?;
-    pos(c.depth, tr("la profondeur totale"))?;
-    pos(c.step_z, tr("la passe en Z"))?;
+    if !t.chamfers() {
+        pos(c.depth, tr("la profondeur totale"))?;
+        pos(c.step_z, tr("la passe en Z"))?;
+    }
     pos(c.safe_z, tr("le Z sécuritaire"))?;
     if !(c.from >= 0.0 && (c.from < c.depth || t.chamfers())) {
         return Err(t!(
@@ -1589,7 +1591,7 @@ fn validate(t: &Template, c: &Common) -> Result<(), String> {
             "this operation always starts from Z0: set the start depth to 0"
         ));
     }
-    if c.depth / c.step_z > 5000.0 {
+    if !t.chamfers() && c.depth / c.step_z > 5000.0 {
         return Err(t!(
             "la passe en Z est trop petite pour cette profondeur",
             "the Z step-down is too small for this depth"

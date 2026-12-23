@@ -175,11 +175,24 @@ struct Pdf {
     /// (sheet, heading) → page and height.
     dests: HashMap<(String, String), (usize, f32)>,
     id: String,
+    /// Images that are not in the HELP (setup sheet of a plan).
+    own: HashMap<String, Vec<u8>>,
     /// Characters the fonts do not have (the test wants none).
     missing: Vec<char>,
 }
 
 impl Pdf {
+    fn new() -> Self {
+        Self {
+            pages: vec![],
+            y: 0.0,
+            dests: HashMap::new(),
+            id: String::new(),
+            own: HashMap::new(),
+            missing: vec![],
+        }
+    }
+
     fn page(&mut self) -> &mut Page {
         self.pages.last_mut().unwrap()
     }
@@ -372,26 +385,33 @@ impl Pdf {
         self.y = self.y.max(top + h + 8.0);
     }
 
-    fn image_h(name: &str) -> f32 {
-        help::image(name).map_or(0.0, |p| {
+    fn png(&self, name: &str) -> Option<&[u8]> {
+        self.own.get(name).map(Vec::as_slice).or(help::image(name))
+    }
+
+    fn image_h(&self, name: &str) -> f32 {
+        self.png(name).map_or(0.0, |p| {
             let (w, h) = help::png_size(p);
             IMG_W * h as f32 / w as f32
         })
     }
 
     fn sheet(&mut self, id: &str, en: bool) {
+        self.blocks(id, &help::parse(help::text(id, en).unwrap_or_default()));
+    }
+
+    fn blocks(&mut self, id: &str, blocks: &[Block]) {
         self.new_page();
         self.id = id.to_string();
         self.dests
             .insert((id.into(), String::new()), (self.pages.len() - 1, 0.0));
-        let blocks = help::parse(help::text(id, en).unwrap_or_default());
         for (i, b) in blocks.iter().enumerate() {
             match b {
                 Block::Heading(l, h) => {
                     let size = [20.0, 14.0, 11.5][(*l as usize).clamp(1, 3) - 1];
                     // a heading stays with what follows
                     let next = match blocks.get(i + 1) {
-                        Some(Block::Image(_, n)) => Self::image_h(n),
+                        Some(Block::Image(_, n)) => self.image_h(n),
                         _ => 40.0,
                     };
                     self.need(size * 2.0 + next);
@@ -431,7 +451,7 @@ impl Pdf {
                 Block::Code(l, c) if l == "gcode" => self.example(c),
                 Block::Code(_, c) => self.code(c),
                 Block::Image(_, n) => {
-                    let h = Self::image_h(n);
+                    let h = self.image_h(n);
                     self.need(h);
                     let y = H - self.y - h;
                     let p = self.page();
@@ -514,17 +534,25 @@ fn png_object(png: &[u8]) -> (String, Vec<u8>) {
 }
 
 pub fn make(en: bool) -> Vec<u8> {
-    write_file(build(en), en)
+    let title = if en {
+        "VANADIUM NC - Help"
+    } else {
+        "VANADIUM NC - Aide"
+    };
+    write_file(build(en), &order(en), title, en)
+}
+
+/// Another document in the same style: Markdown with one image, `part.png`.
+pub fn sheet(md: &str, title: &str, png: Vec<u8>, en: bool) -> Vec<u8> {
+    let mut p = Pdf::new();
+    p.own.insert("part".into(), png);
+    p.blocks("sheet", &help::parse(md));
+    page_numbers(&mut p, 0);
+    write_file(p, &[], title, en)
 }
 
 fn build(en: bool) -> Pdf {
-    let mut p = Pdf {
-        pages: vec![],
-        y: 0.0,
-        dests: HashMap::new(),
-        id: String::new(),
-        missing: vec![],
-    };
+    let mut p = Pdf::new();
     let groups = order(en);
     // cover
     p.new_page();
@@ -593,7 +621,6 @@ fn build(en: bool) -> Pdf {
             p.sheet(id, en);
         }
     }
-    let n = p.pages.len();
     for (page, y, id) in toc {
         let t = (p.dests[&(id.to_string(), String::new())].0 + 1).to_string();
         let _ = writeln!(
@@ -603,7 +630,14 @@ fn build(en: bool) -> Pdf {
             H - y
         );
     }
-    for i in 1..n {
+    page_numbers(&mut p, 1);
+    p
+}
+
+/// Foot of the pages, from this one.
+fn page_numbers(p: &mut Pdf, from: usize) {
+    let n = p.pages.len();
+    for i in from..n {
         let t = format!(
             "VANADIUM NC {}   -   {} / {n}",
             env!("CARGO_PKG_VERSION"),
@@ -615,11 +649,10 @@ fn build(en: bool) -> Pdf {
             "BT /F1 8 Tf 0.42 0.47 0.53 rg {x:.1} 26 Td ({t}) Tj ET"
         );
     }
-    p
 }
 
-fn write_file(p: Pdf, en: bool) -> Vec<u8> {
-    let groups = order(en);
+/// `groups`: bookmarks of the HELP sheets (none: no outline).
+fn write_file(p: Pdf, groups: &[(String, Vec<&'static str>)], title: &str, en: bool) -> Vec<u8> {
     let n = p.pages.len();
     // objects: 1 catalog, 2 pages, 3-6 fonts, 7 outline root, then page + content,
     // then images, then bookmarks
@@ -632,7 +665,12 @@ fn write_file(p: Pdf, en: bool) -> Vec<u8> {
     let mut objs: Vec<(String, Option<Vec<u8>>)> = vec![];
     objs.push((
         format!(
-            "/Type /Catalog /Pages 2 0 R /Outlines 7 0 R /PageMode /UseOutlines /Lang ({})",
+            "/Type /Catalog /Pages 2 0 R{} /Lang ({})",
+            if groups.is_empty() {
+                ""
+            } else {
+                " /Outlines 7 0 R /PageMode /UseOutlines"
+            },
             if en { "en" } else { "fr" }
         ),
         None,
@@ -659,9 +697,9 @@ fn write_file(p: Pdf, en: bool) -> Vec<u8> {
     let total: usize = groups.iter().map(|g| 1 + g.1.len()).sum();
     let mut marks = vec![];
     let mut at = mark0;
-    let last_group = mark0 + total - 1 - groups.last().map_or(0, |g| g.1.len());
+    let last_group = (mark0 + total).saturating_sub(1) - groups.last().map_or(0, |g| g.1.len());
     let mut prev = None;
-    for (g, ids) in &groups {
+    for (g, ids) in groups {
         let next = at + 1 + ids.len();
         let mut d = format!(
             "/Title {} /Parent 7 0 R /Dest {} /First {} 0 R /Last {} 0 R /Count -{}",
@@ -697,10 +735,14 @@ fn write_file(p: Pdf, en: bool) -> Vec<u8> {
         at = next;
     }
     objs.push((
-        format!(
-            "/Type /Outlines /First {mark0} 0 R /Last {last_group} 0 R /Count {}",
-            groups.len()
-        ),
+        if groups.is_empty() {
+            "/Type /Outlines".into()
+        } else {
+            format!(
+                "/Type /Outlines /First {mark0} 0 R /Last {last_group} 0 R /Count {}",
+                groups.len()
+            )
+        },
         None,
     ));
     for (i, g) in p.pages.iter().enumerate() {
@@ -719,7 +761,7 @@ fn write_file(p: Pdf, en: bool) -> Vec<u8> {
         objs.push((String::new(), Some(g.ops.clone().into_bytes())));
     }
     for m in &names {
-        let (d, data) = png_object(help::image(m).unwrap_or_default());
+        let (d, data) = png_object(p.png(m).unwrap_or_default());
         objs.push((d, Some(data)));
     }
     objs.extend(marks);
@@ -739,11 +781,7 @@ fn write_file(p: Pdf, en: bool) -> Vec<u8> {
         }
     }
     let (start, size) = (out.len(), objs.len() + 1);
-    let title = utf16(if en {
-        "VANADIUM NC - Help"
-    } else {
-        "VANADIUM NC - Aide"
-    });
+    let title = utf16(title);
     out.extend(format!("xref\n0 {size}\n0000000000 65535 f \n{xref}trailer\n<< /Size {size} /Root 1 0 R /Info << /Title {title} >> >>\nstartxref\n{start}\n%%EOF\n").bytes());
     out
 }
@@ -775,7 +813,7 @@ mod tests {
                     );
                 }
             }
-            let f = write_file(p, en);
+            let f = write_file(p, &order(en), "x", en);
             let text = String::from_utf8_lossy(&f[f.len() - 40..]).to_string();
             let start: usize = text.lines().rev().nth(1).unwrap().parse().unwrap();
             let table = String::from_utf8_lossy(&f[start..]).to_string();
