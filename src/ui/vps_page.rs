@@ -1242,7 +1242,7 @@ fn schematic(
             );
             cross(&p, cc, &t!("centre X{} Y{}", "center X{} Y{}", n(x), n(y)));
         }
-        Template::Slot { ax, ay, bx, by } => {
+        Template::Slot { ax, ay, bx, by, .. } => {
             let m = Map::fit(
                 rect,
                 [ax.min(bx) - r * 2.0, ay.min(by) - r * 2.0],
@@ -1442,6 +1442,7 @@ fn schematic(
         }
         Template::Engrave { .. } => {} // drawn below
         Template::Import { .. } => drawing_sketch(&p, rect, pad, t, c, d),
+        _ => {}
     }
     let serial_no = serial;
     if let Template::Engrave {
@@ -1959,7 +1960,7 @@ impl App {
                             row_lead(ui, c, inch, false);
                         }
                     }
-                    Template::Slot { ax, ay, bx, by } => {
+                    Template::Slot { ax, ay, bx, by, wid } => {
                         row_len(ui, tr("Point A : X"), ax, inch);
                         row_len(ui, tr("Point A : Y"), ay, inch);
                         row_len(ui, tr("Point B : X"), bx, inch);
@@ -2018,6 +2019,7 @@ impl App {
                             row_finish(ui, finish, inch);
                         }
                     }
+                    Template::RectBoss { .. } | Template::CircBoss { .. } | Template::HoleList { .. } | Template::Chamfer { .. } => {}
                     Template::Import { anchor, x, y, stepover, tabs, tab_w, tab_h, tab_shape, on_line, on_line_depth, descent } => {
                         ui.label(tr("Dessin"));
                         ui.horizontal(|ui| {

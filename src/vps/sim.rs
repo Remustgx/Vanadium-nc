@@ -1,0 +1,711 @@
+//! Material removal: the block as a grid of heights, cut by every move of the program. Finds
+//! the rapids through the material and the cuts under the block, and draws the part.
+//!
+//! shortcut: three axes, tool without its holder (the TOOL table has no flute length); add
+//! the holder when the table gives it.
+
+/// Shape of the tool under its tip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    Flat {
+        r: f32,
+    },
+    /// Cone: flat tip radius, slope (radius per unit of height), largest radius.
+    Cone {
+        tip: f32,
+        slope: f32,
+        r: f32,
+    },
+}
+
+impl Shape {
+    fn radius(self) -> f32 {
+        match self {
+            Shape::Flat { r } | Shape::Cone { r, .. } => r,
+        }
+    }
+
+    /// Height of the tool above its tip at the distance `d` of its axis.
+    fn rise(self, d: f32) -> f32 {
+        match self {
+            Shape::Flat { .. } => 0.0,
+            Shape::Cone { tip, slope, .. } => (d - tip).max(0.0) / slope,
+        }
+    }
+}
+
+/// One straight move of an operation, in mm.
+#[derive(Clone, Copy, Debug)]
+pub struct Move {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub rapid: bool,
+    pub op: usize,
+    pub shape: Shape,
+}
+
+/// Block: lower-left corner, size, thickness (mm), its top at Z0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Block {
+    pub x: f32,
+    pub y: f32,
+    pub len: f32,
+    pub wid: f32,
+    pub thick: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Alert {
+    /// Rapid through the material, at this point.
+    Rapid([f32; 3]),
+    /// Goes under the block by this much.
+    Under(f32),
+    /// Removes this thickness in one pass, over twice the tool Ø.
+    Deep(f32),
+}
+
+/// Never cut by an operation.
+const RAW: u8 = u8::MAX;
+
+#[derive(Clone)]
+pub struct Sim {
+    pub nx: usize,
+    pub ny: usize,
+    pub cell: f32,
+    pub block: Block,
+    pub h: Vec<f32>,
+    /// Last operation that cut the cell.
+    by: Vec<u8>,
+    pub alerts: Vec<(usize, Alert)>,
+}
+
+impl Sim {
+    /// None when the block has no size.
+    pub fn new(block: Block, cells: usize) -> Option<Sim> {
+        let big = block.len.max(block.wid);
+        let ok = [block.len, block.wid, block.thick]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0);
+        if !ok || !(block.x.is_finite() && block.y.is_finite()) {
+            return None;
+        }
+        let cell = big / cells as f32;
+        let n = |v: f32| ((v / cell).round() as usize).max(2);
+        let (nx, ny) = (n(block.len), n(block.wid));
+        Some(Sim {
+            nx,
+            ny,
+            cell,
+            block,
+            h: vec![0.0; nx * ny],
+            by: vec![RAW; nx * ny],
+            alerts: vec![],
+        })
+    }
+
+    pub fn run(&mut self, moves: &[Move]) {
+        for m in moves {
+            self.cut(m);
+        }
+    }
+
+    fn cut(&mut self, m: &Move) {
+        let r = m.shape.radius();
+        let (dx, dy, dz) = (m.b[0] - m.a[0], m.b[1] - m.a[1], m.b[2] - m.a[2]);
+        let l2 = dx * dx + dy * dy;
+        let low = m.a[2].min(m.b[2]);
+        if low > 0.0 {
+            return;
+        }
+        let cell = self.cell;
+        let to = |v: f32, o: f32| (v - o) / cell - 0.5;
+        let lim = |lo: f32, hi: f32, o: f32, n: usize| {
+            let a = to(lo - r, o).ceil().max(0.0) as usize;
+            let b = (to(hi + r, o).floor() + 1.0).clamp(0.0, n as f32) as usize;
+            a.min(b)..b
+        };
+        let xs = lim(
+            m.a[0].min(m.b[0]),
+            m.a[0].max(m.b[0]),
+            self.block.x,
+            self.nx,
+        );
+        let ys = lim(
+            m.a[1].min(m.b[1]),
+            m.a[1].max(m.b[1]),
+            self.block.y,
+            self.ny,
+        );
+        // a rapid may graze a wall: only what is clearly inside the tool counts
+        let sure = (r - cell).max(0.0);
+        let (mut deep, mut hit, mut touched) = (0.0f32, None, false);
+        for j in ys {
+            let y = self.block.y + (j as f32 + 0.5) * cell;
+            for i in xs.clone() {
+                let x = self.block.x + (i as f32 + 0.5) * cell;
+                let t = if l2 > 1e-12 {
+                    (((x - m.a[0]) * dx + (y - m.a[1]) * dy) / l2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let (px, py) = (m.a[0] + t * dx, m.a[1] + t * dy);
+                let d = (x - px).hypot(y - py);
+                if d > r {
+                    continue;
+                }
+                let z = if l2 > 1e-12 { m.a[2] + t * dz } else { low } + m.shape.rise(d);
+                let k = j * self.nx + i;
+                touched = true;
+                if self.h[k] > z + 1e-4 {
+                    let cut = self.h[k] - z;
+                    if m.rapid && cut > 0.02 && d <= sure {
+                        hit.get_or_insert([px, py, z]);
+                    }
+                    deep = deep.max(cut);
+                    self.h[k] = z.max(-self.block.thick);
+                    self.by[k] = m.op.min(RAW as usize - 1) as u8;
+                }
+            }
+        }
+        let under = -self.block.thick - low;
+        if touched && under > 0.01 {
+            self.note(m.op, Alert::Under(under));
+        }
+        if let Some(p) = hit {
+            self.note(m.op, Alert::Rapid(p));
+        } else if matches!(m.shape, Shape::Flat { .. }) && l2 > 1e-6 && deep > 4.0 * r + 0.01 {
+            self.note(m.op, Alert::Deep(deep));
+        }
+    }
+
+    /// One alert of each kind per operation: the first rapid, the worst of the others.
+    fn note(&mut self, op: usize, a: Alert) {
+        let kind = std::mem::discriminant(&a);
+        let old = self
+            .alerts
+            .iter_mut()
+            .find(|(o, b)| *o == op && std::mem::discriminant(b) == kind);
+        match (old, a) {
+            (None, a) => self.alerts.push((op, a)),
+            (Some((_, Alert::Under(v))), Alert::Under(n))
+            | (Some((_, Alert::Deep(v))), Alert::Deep(n)) => *v = v.max(n),
+            _ => {}
+        }
+    }
+
+    fn height(&self, i: usize, j: usize) -> f32 {
+        self.h[j * self.nx + i]
+    }
+
+    /// Draws the part into a w × h image, RGB. `proj` gives the pixel and the distance from the
+    /// eye of a point (mm).
+    pub fn draw(
+        &self,
+        (w, h): (usize, usize),
+        back: [u8; 3],
+        colors: &dyn Fn(usize) -> [u8; 3],
+        proj: &dyn Fn([f32; 3]) -> [f32; 3],
+    ) -> Vec<u8> {
+        let mut img: Vec<u8> = back.iter().copied().cycle().take(w * h * 3).collect();
+        let mut far = vec![f32::MAX; w * h];
+        let (c, b) = (self.cell, &self.block);
+        let floor = -b.thick;
+        let at = |i: usize, j: usize| [b.x + (i as f32 + 0.5) * c, b.y + (j as f32 + 0.5) * c];
+        const STOCK: [u8; 3] = [150, 158, 168];
+        for j in 0..self.ny {
+            for i in 0..self.nx {
+                let z = self.height(i, j);
+                if z <= floor + 1e-4 {
+                    continue; // cut through: the background shows
+                }
+                let op = self.by[j * self.nx + i];
+                let base = if op == RAW {
+                    STOCK
+                } else {
+                    colors(op as usize)
+                };
+                let [x, y] = at(i, j);
+                let (e, half) = (c * 0.5, c * 0.5);
+                // flat top of the cell, then a wall down to each lower neighbor
+                let q = [
+                    [x - e, y - half, z],
+                    [x + e, y - half, z],
+                    [x + e, y + half, z],
+                    [x - e, y + half, z],
+                ];
+                quad(&mut img, &mut far, (w, h), q.map(proj), shade(base, 1.0));
+                let side = |di: i32, dj: i32| {
+                    let (a, b) = (i as i32 + di, j as i32 + dj);
+                    if a < 0 || b < 0 || a >= self.nx as i32 || b >= self.ny as i32 {
+                        floor
+                    } else {
+                        self.height(a as usize, b as usize)
+                    }
+                };
+                for (k, (di, dj, l)) in [(0, -1, 0.72), (1, 0, 0.55), (0, 1, 0.6), (-1, 0, 0.8)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let n = side(di, dj);
+                    if n < z - 1e-3 {
+                        let (p, r) = (q[k], q[(k + 1) % 4]);
+                        let wall = [p, r, [r[0], r[1], n], [p[0], p[1], n]];
+                        quad(&mut img, &mut far, (w, h), wall.map(proj), shade(base, l));
+                    }
+                }
+            }
+        }
+        img
+    }
+}
+
+fn shade(c: [u8; 3], l: f32) -> [u8; 3] {
+    c.map(|v| (v as f32 * l) as u8)
+}
+
+/// Fills a flat four-sided face, the nearest one wins.
+fn quad(img: &mut [u8], far: &mut [f32], (w, h): (usize, usize), p: [[f32; 3]; 4], col: [u8; 3]) {
+    for t in [[p[0], p[1], p[2]], [p[0], p[2], p[3]]] {
+        let area =
+            (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        let lo = |k: usize| t.iter().map(|v| v[k]).fold(f32::MAX, f32::min);
+        let hi = |k: usize| t.iter().map(|v| v[k]).fold(f32::MIN, f32::max);
+        let xs = (lo(0) - 0.5).ceil().max(0.0) as usize
+            ..(hi(0) + 0.5).floor().clamp(0.0, w as f32) as usize;
+        let ys = (lo(1) - 0.5).ceil().max(0.0) as usize
+            ..(hi(1) + 0.5).floor().clamp(0.0, h as f32) as usize;
+        for y in ys {
+            for x in xs.clone() {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let e = |a: [f32; 3], b: [f32; 3]| {
+                    ((b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])) / area
+                };
+                let (u, v, s) = (e(t[1], t[2]), e(t[2], t[0]), e(t[0], t[1]));
+                if u < -1e-3 || v < -1e-3 || s < -1e-3 {
+                    continue;
+                }
+                let z = u * t[0][2] + v * t[1][2] + s * t[2][2];
+                let k = y * w + x;
+                if z < far[k] {
+                    far[k] = z;
+                    img[k * 3..k * 3 + 3].copy_from_slice(&col);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLOCK: Block = Block {
+        x: 0.0,
+        y: 0.0,
+        len: 50.0,
+        wid: 30.0,
+        thick: 10.0,
+    };
+
+    fn mv(a: [f32; 3], b: [f32; 3], rapid: bool) -> Move {
+        Move {
+            a,
+            b,
+            rapid,
+            op: 0,
+            shape: Shape::Flat { r: 3.0 },
+        }
+    }
+
+    fn sim(m: &[Move]) -> Sim {
+        let mut s = Sim::new(BLOCK, 200).unwrap();
+        s.run(m);
+        s
+    }
+
+    #[test]
+    fn matiere_enlevee() {
+        let s = sim(&[
+            mv([10.0, 15.0, 5.0], [10.0, 15.0, 1.0], true),
+            mv([10.0, 15.0, 1.0], [10.0, 15.0, -2.0], false),
+            mv([10.0, 15.0, -2.0], [40.0, 15.0, -2.0], false),
+            mv([40.0, 15.0, -2.0], [40.0, 15.0, 5.0], true),
+        ]);
+        assert!(s.alerts.is_empty(), "{:?}", s.alerts);
+        // slot 30 long, 6 wide, round ends
+        let area = s.h.iter().filter(|h| **h < -1.9).count() as f32 * s.cell * s.cell;
+        assert!((area - (180.0 + 28.27)).abs() < 4.0, "{area}");
+        assert_eq!(
+            s.h.iter().filter(|h| **h < 0.0).count(),
+            s.h.iter().filter(|h| **h < -1.9).count()
+        );
+    }
+
+    #[test]
+    fn alertes_de_la_simulation() {
+        // rapid across the block, then back through the groove it left
+        let s = sim(&[mv([5.0, 15.0, -1.0], [45.0, 15.0, -1.0], true)]);
+        assert!(
+            matches!(s.alerts[..], [(0, Alert::Rapid(_))]),
+            "{:?}",
+            s.alerts
+        );
+        // rapid in the air, beside the block and in a groove already cut: nothing
+        let ok = [
+            mv([5.0, 15.0, -1.0], [45.0, 15.0, -1.0], false),
+            mv([45.0, 15.0, -1.0], [5.0, 15.0, -1.0], true),
+            mv([5.0, -4.0, -9.0], [45.0, -4.0, -9.0], true),
+            mv([0.0, 0.0, 2.0], [45.0, 20.0, 2.0], true),
+        ];
+        assert!(sim(&ok).alerts.is_empty(), "{:?}", sim(&ok).alerts);
+        let s = sim(&[mv([25.0, 15.0, 1.0], [25.0, 15.0, -11.5], false)]);
+        assert_eq!(s.alerts, [(0, Alert::Under(1.5))]);
+        let s = sim(&[mv([5.0, 15.0, -9.0], [45.0, 15.0, -9.0], false)]);
+        assert!(s.alerts.is_empty(), "9 mm: under twice the tool Ø");
+        let mut m = mv([5.0, 15.0, -9.0], [45.0, 15.0, -9.0], false);
+        m.shape = Shape::Flat { r: 1.5 };
+        assert_eq!(sim(&[m]).alerts, [(0, Alert::Deep(9.0))]);
+        assert!(Sim::new(Block { len: 0.0, ..BLOCK }, 200).is_none());
+    }
+
+    #[test]
+    fn dessin_de_la_piece() {
+        let s = sim(&[mv([25.0, 15.0, 0.0], [25.0, 15.0, -10.5], false)]);
+        let img = s.draw((50, 30), [1, 2, 3], &|_| [200, 0, 0], &|p| {
+            [p[0], 30.0 - p[1], -p[2]]
+        });
+        let px = |x: usize, y: usize| {
+            [
+                img[(y * 50 + x) * 3],
+                img[(y * 50 + x) * 3 + 1],
+                img[(y * 50 + x) * 3 + 2],
+            ]
+        };
+        assert_eq!(px(25, 15), [1, 2, 3], "through hole");
+        assert_eq!(px(5, 5), [150, 158, 168], "untouched block");
+    }
+
+    /// Material left by one operation in a 60 x 60 x 10 block around X0 Y0: (height of the
+    /// part at a point, alerts).
+    fn machined(t: &super::super::Template, c: &super::super::Common, shape: Shape) -> Sim {
+        let g = super::super::generate(t, c).unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+        let clean: Vec<String> = g
+            .lines
+            .iter()
+            .map(|l| crate::gcode::clean_line(l))
+            .collect();
+        let an = crate::gcode::analyze(&clean, 3000.0);
+        let b = Block {
+            x: -30.0,
+            y: -30.0,
+            len: 60.0,
+            wid: 60.0,
+            thick: 10.0,
+        };
+        let mut s = Sim::new(b, 300).unwrap();
+        let mv = |s: &crate::gcode::Seg| Move {
+            a: s.a,
+            b: s.b,
+            rapid: s.rapid,
+            op: 0,
+            shape,
+        };
+        s.run(&an.segs.iter().map(mv).collect::<Vec<_>>());
+        s
+    }
+
+    fn z(s: &Sim, x: f32, y: f32) -> f32 {
+        let i = |v: f32| ((v + 30.0) / s.cell) as usize;
+        s.height(i(x), i(y))
+    }
+
+    /// Every new shape, roughed and finished, climb and conventional: the size asked, the
+    /// depth asked, nothing left standing, no rapid in the material.
+    #[test]
+    fn formes_dans_la_matiere() {
+        use super::super::*;
+        let flat = Shape::Flat { r: 3.0 };
+        for (climb, on) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut c = Common {
+                z_top: None,
+                depth: 4.0,
+                step_z: 1.5,
+                climb,
+                helix_in: true,
+                ..Default::default()
+            };
+            c.finish.on = on;
+            let what = format!("climb {climb} finish {on}");
+            // boss 30 x 20 in the middle: whole up to its wall, all cleared around
+            let boss = Template::RectBoss {
+                anchor: Anchor::Center,
+                x: 0.0,
+                y: 0.0,
+                len: 30.0,
+                wid: 20.0,
+                corner_r: 2.0,
+                around: 20.0,
+                stepover: 60.0,
+            };
+            let s = machined(&boss, &c, flat);
+            assert!(s.alerts.is_empty(), "{what}: {:?}", s.alerts);
+            for (x, y) in [(14.7, 0.0), (0.0, 9.7), (-14.7, -7.0), (0.0, 0.0)] {
+                assert_eq!(z(&s, x, y), 0.0, "{what}: boss {x} {y}");
+            }
+            for j in 0..s.ny {
+                for i in 0..s.nx {
+                    let (x, y) = (
+                        -30.0 + (i as f32 + 0.5) * 0.2,
+                        -30.0 + (j as f32 + 0.5) * 0.2,
+                    );
+                    if x.abs() > 15.3 || y.abs() > 10.3 {
+                        assert!((s.height(i, j) + 4.0).abs() < 1e-3, "{what}: left {x} {y}");
+                    }
+                }
+            }
+            // round boss: the corners of the square block need the diagonal
+            let round = Template::CircBoss {
+                x: 0.0,
+                y: 0.0,
+                dia: 24.0,
+                around: 31.0,
+                stepover: 60.0,
+            };
+            let s = machined(&round, &c, flat);
+            assert!(s.alerts.is_empty(), "{what}: {:?}", s.alerts);
+            assert_eq!((z(&s, 11.7, 0.0), z(&s, 0.0, -11.7)), (0.0, 0.0));
+            for (x, y) in [(12.4, 0.0), (29.8, 29.8), (-29.8, 0.0), (0.0, 20.0)] {
+                assert!((z(&s, x, y) + 4.0).abs() < 1e-3, "{what}: round {x} {y}");
+            }
+            // pocket entered by a helix, then the same one deeper from its floor
+            let pocket = |len, wid| Template::RectPocket {
+                anchor: Anchor::Center,
+                x: 0.0,
+                y: 0.0,
+                len,
+                wid,
+                corner_r: 3.0,
+                stepover: 50.0,
+            };
+            for (len, wid) in [(40.0, 24.0), (24.0, 40.0), (30.0, 30.0)] {
+                let s = machined(&pocket(len, wid), &c, flat);
+                assert!(s.alerts.is_empty(), "{what} {len}: {:?}", s.alerts);
+                let (a, b) = (len as f32 / 2.0, wid as f32 / 2.0);
+                for (x, y) in [
+                    (0.0, 0.0),
+                    (a - 0.3, 0.0),
+                    (0.3 - a, 0.0),
+                    (0.0, b - 0.3),
+                    (a / 2.0, 0.3 - b),
+                ] {
+                    assert!((z(&s, x, y) + 4.0).abs() < 1e-3, "{what}: pocket {x} {y}");
+                }
+                assert_eq!((z(&s, a + 0.3, 0.0), z(&s, 0.0, b + 0.3)), (0.0, 0.0));
+            }
+            let circ = Template::CircPocket {
+                x: 0.0,
+                y: 0.0,
+                dia: 30.0,
+                helix: true,
+                stepover: 50.0,
+            };
+            let s = machined(&circ, &c, flat);
+            assert!(s.alerts.is_empty(), "{what}: {:?}", s.alerts);
+            assert!((z(&s, 14.7, 0.0) + 4.0).abs() < 1e-3 && z(&s, 15.3, 0.0) == 0.0);
+            // contours: the finishing enters in the groove of the roughing
+            for side in [Side::Outside, Side::Inside] {
+                let t = Template::RectContour {
+                    anchor: Anchor::Center,
+                    x: 0.0,
+                    y: 0.0,
+                    len: 36.0,
+                    wid: 28.0,
+                    corner_r: 4.0,
+                    side,
+                };
+                let s = machined(&t, &c, flat);
+                assert!(s.alerts.is_empty(), "{what} {side:?}: {:?}", s.alerts);
+                let q = if side == Side::Outside { 1.0 } else { -1.0 };
+                assert_eq!(z(&s, 18.0 - 0.3 * q, 0.0), 0.0, "{what} {side:?}");
+                assert!(
+                    (z(&s, 18.0 + 0.3 * q, 0.0) + 4.0).abs() < 1e-3,
+                    "{what} {side:?}"
+                );
+            }
+            // wide slot at an angle
+            let slot = Template::Slot {
+                ax: -12.0,
+                ay: -9.0,
+                bx: 12.0,
+                by: 9.0,
+                wid: 14.0,
+            };
+            let s = machined(&slot, &c, flat);
+            assert!(s.alerts.is_empty(), "{what}: {:?}", s.alerts);
+            // across the middle (normal -0.6, 0.8) and past the ends (0.8, 0.6)
+            for d in [0.0f32, 3.0, 6.0, 6.7, -6.7] {
+                assert!(
+                    (z(&s, -0.6 * d, 0.8 * d) + 4.0).abs() < 1e-3,
+                    "{what}: slot {d}"
+                );
+            }
+            assert_eq!((z(&s, -4.4, 5.8), z(&s, 4.4, -5.8)), (0.0, 0.0), "{what}");
+            assert!((z(&s, 12.0 + 5.3, 9.0 + 4.0) + 4.0).abs() < 1e-3 && z(&s, 18.0, 13.6) == 0.0);
+        }
+    }
+
+    /// Start depth: the rapid goes down to the floor of the pocket; on a whole block the
+    /// simulation sees it.
+    #[test]
+    fn depart_plus_bas() {
+        use super::super::*;
+        let hole = Template::HoleList {
+            pts: vec![(0.0, 0.0), (5.0, 5.0)],
+            mode: Drill::Peck,
+            hole_dia: 6.0,
+            finish: HoleFinish::default(),
+        };
+        let c = Common {
+            z_top: None,
+            depth: 8.0,
+            from: 4.0,
+            step_z: 1.0,
+            ..Default::default()
+        };
+        let s = machined(&hole, &c, Shape::Flat { r: 2.0 });
+        assert!(
+            matches!(s.alerts[..], [(0, Alert::Rapid(_))]),
+            "{:?}",
+            s.alerts
+        );
+        assert!((z(&s, 5.0, 5.0) + 8.0).abs() < 1e-3);
+        let zs = generate(&hole, &c).unwrap().text();
+        assert!(
+            zs.contains("Z-3\n"),
+            "rapid down to 1 mm above the floor: {zs}"
+        );
+        assert!(generate(&hole, &Common { from: 8.0, ..c }).is_err());
+    }
+
+    /// Chamfers: the width asked at the top, 45°, on an edge, a pocket and holes, by
+    /// plunging and by turning.
+    #[test]
+    fn chanfreins() {
+        use super::super::*;
+        let mut c = Common {
+            z_top: None,
+            tool_dia: 10.0,
+            ..Default::default()
+        };
+        c.bevel = Bevel {
+            width: 1.0,
+            angle: 90.0,
+            tip: 1.0,
+        };
+        let v = Shape::Cone {
+            tip: 0.5,
+            slope: 1.0,
+            r: 5.0,
+        };
+        let chamfer = |circle, side| Template::Chamfer {
+            circle,
+            anchor: Anchor::Center,
+            x: 0.0,
+            y: 0.0,
+            len: 40.0,
+            wid: 30.0,
+            corner_r: 5.0,
+            dia: 40.0,
+            side,
+        };
+        // height 0.5 mm inside the edge: half the chamfer
+        for (circle, side) in [
+            (false, Side::Outside),
+            (false, Side::Inside),
+            (true, Side::Outside),
+            (true, Side::Inside),
+        ] {
+            let s = machined(&chamfer(circle, side), &c, v);
+            let q = if side == Side::Outside { -1.0 } else { 1.0 };
+            let at = z(&s, 20.0 + 0.5 * q, 0.0);
+            assert!((at + 0.5).abs() < 0.15, "{circle} {side:?}: {at}");
+            assert_eq!(z(&s, 20.0 + 1.3 * q, 0.0), 0.0);
+        }
+        // hole Ø 6: plunged by a Ø 10 cutter; hole Ø 20: turned
+        for dia in [6.0, 20.0] {
+            let t = Template::HoleList {
+                pts: vec![(0.0, 0.0)],
+                mode: Drill::Chamfer,
+                hole_dia: dia,
+                finish: HoleFinish::default(),
+            };
+            let s = machined(&t, &c, v);
+            let at = z(&s, dia as f32 / 2.0 + 0.5, 0.0);
+            assert!((at + 0.5).abs() < 0.15, "Ø {dia}: {at}");
+            assert_eq!(z(&s, dia as f32 / 2.0 + 1.3, 0.0), 0.0);
+        }
+        c.bevel.width = 6.0;
+        assert!(
+            generate(&chamfer(false, Side::Outside), &c).is_err(),
+            "too wide"
+        );
+    }
+
+    /// Thread M20 x 2.5: right-hand (counterclockwise goes up), the tool on the major Ø, never
+    /// out of the hole wall, the feed slowed at the tool center.
+    #[test]
+    fn filetage_a_la_fraise() {
+        use super::super::*;
+        let t = Template::HoleList {
+            pts: vec![(0.0, 0.0)],
+            mode: Drill::Thread,
+            hole_dia: 20.0,
+            finish: HoleFinish::default(),
+        };
+        let mut c = Common {
+            z_top: None,
+            tool_dia: 10.0,
+            depth: 15.0,
+            feed: 400.0,
+            ..Default::default()
+        };
+        c.thread = Thread {
+            pitch: 2.5,
+            passes: 3,
+            left: false,
+        };
+        for (climb, left) in [(true, false), (true, true), (false, false), (false, true)] {
+            c.climb = climb;
+            c.thread.left = left;
+            let g = generate(&t, &c).unwrap();
+            let clean: Vec<String> = g
+                .lines
+                .iter()
+                .map(|l| crate::gcode::clean_line(l))
+                .collect();
+            let an = crate::gcode::analyze(&clean, 3000.0);
+            let (mut big, mut turn) = (0.0f32, 0.0f32);
+            for s in an.segs.iter().filter(|s| !s.rapid) {
+                big = big.max(s.b[0].hypot(s.b[1]));
+                let dz = s.b[2] - s.a[2];
+                let cross = s.a[0] * s.b[1] - s.a[1] * s.b[0];
+                if dz.abs() > 1e-4 && cross.abs() > 1e-3 {
+                    turn += (dz * cross).signum();
+                }
+            }
+            assert!(
+                (big - 5.0).abs() < 0.01,
+                "tool center at 20/2 - 10/2: {big}"
+            );
+            assert_eq!(turn > 0.0, !left, "climb {climb} left {left}");
+            assert!((an.min[2] + 15.0).abs() < 1e-3);
+            // last pass: 400 x 5 / 10
+            assert!(g.text().contains("F200"), "{}", g.text());
+        }
+        c.tool_dia = 17.5;
+        assert!(generate(&t, &c).is_err(), "bigger than the drilled hole");
+    }
+}

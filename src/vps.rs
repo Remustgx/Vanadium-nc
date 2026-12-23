@@ -13,9 +13,12 @@
 //!   is the opposite.
 
 use crate::i18n::tr;
-use std::f64::consts::TAU;
+use std::f64::consts::{SQRT_2, TAU};
 
+pub mod cutting;
 mod import;
+pub mod plan;
+pub mod sim;
 pub use import::{placed, tab_points};
 
 /// Parameters shared by all templates.
@@ -72,6 +75,80 @@ pub struct Common {
     pub helix_warn: bool,
     /// Plasma machine (#40): `tool_dia` is the kerf. None: mill.
     pub plasma: Option<Plasma>,
+    /// Depth already machined where the operation starts (a pocket floor), positive.
+    /// `depth` is still measured from Z0.
+    pub from: f64,
+    /// RECT POCKET: helix entry (true) or straight plunge.
+    pub helix_in: bool,
+    /// Roughing + finishing of the pockets, contours and bosses.
+    pub finish: Finish,
+    pub thread: Thread,
+    pub bevel: Bevel,
+    pub coolant: Coolant,
+}
+
+/// Finishing (Siemens and Fanuc: roughing, bottom finishing, side finishing): the roughing
+/// leaves `side` on the walls and `floor` at the bottom, removed at `feed`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Finish {
+    pub on: bool,
+    pub side: f64,
+    pub floor: f64,
+    pub feed: f64,
+}
+
+/// Thread milled in a hole (THREAD): `hole_dia` is the major Ø.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thread {
+    pub pitch: f64,
+    /// Radial passes.
+    pub passes: u32,
+    pub left: bool,
+}
+
+/// Chamfer: its width, seen from above, and the shape of the V cutter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bevel {
+    pub width: f64,
+    /// Included angle of the cutter (90° = 45° chamfer).
+    pub angle: f64,
+    /// Ø of its flat tip (0 = sharp).
+    pub tip: f64,
+}
+
+impl Bevel {
+    /// Slope of the cutter: radius gained per unit of height.
+    fn slope(&self) -> f64 {
+        (self.angle / 2.0).to_radians().tan()
+    }
+
+    /// (Depth of the tip, distance of the tool center to the edge) of a chamfer. The tip
+    /// goes `clear` below it: the very end of a V cutter does not cut.
+    fn place(&self, clear: f64) -> (f64, f64) {
+        (
+            self.width / self.slope() + clear,
+            self.tip / 2.0 + clear * self.slope(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Coolant {
+    Off,
+    Mist,
+    Flood,
+}
+
+impl Coolant {
+    pub const ALL: [Coolant; 3] = [Coolant::Off, Coolant::Mist, Coolant::Flood];
+
+    fn code(self) -> Option<&'static str> {
+        match self {
+            Coolant::Off => None,
+            Coolant::Mist => Some("M7"),
+            Coolant::Flood => Some("M8"),
+        }
+    }
 }
 
 impl Default for Common {
@@ -97,6 +174,25 @@ impl Default for Common {
             hole_pitch: 0.6,
             helix_warn: true,
             plasma: None,
+            from: 0.0,
+            helix_in: false,
+            finish: Finish {
+                on: false,
+                side: 0.2,
+                floor: 0.2,
+                feed: 600.0,
+            },
+            thread: Thread {
+                pitch: 1.0,
+                passes: 2,
+                left: false,
+            },
+            bevel: Bevel {
+                width: 0.5,
+                angle: 90.0,
+                tip: 0.0,
+            },
+            coolant: Coolant::Off,
         }
     }
 }
@@ -166,6 +262,10 @@ pub enum Drill {
     Peck,
     /// Each hole milled with a helix, Ø hole_dia larger than the tool (#25).
     Helix,
+    /// Thread milled in an already drilled hole.
+    Thread,
+    /// Edge of an already drilled hole chamfered.
+    Chamfer,
 }
 
 /// Finishing pass of a HELIX hole (#67): the helix leaves `stock` on the radius, then
@@ -256,8 +356,14 @@ pub enum Template {
         dia: f64,
         side: Side,
     },
-    /// Slot from point A to point B, width = tool diameter.
-    Slot { ax: f64, ay: f64, bx: f64, by: f64 },
+    /// Slot from point A to point B, as wide as the tool, or `wid` when it is wider.
+    Slot {
+        ax: f64,
+        ay: f64,
+        bx: f64,
+        by: f64,
+        wid: f64,
+    },
     /// Grid drilling: nx × ny holes spaced dx, dy; the `anchor` point of the box of
     /// the hole centers at (x, y) (#71).
     DrillGrid {
@@ -314,9 +420,351 @@ pub enum Template {
         on_line_depth: f64,
         descent: Descent,
     },
+    /// Rectangular boss: the material is removed around it, over `around`.
+    RectBoss {
+        anchor: Anchor,
+        x: f64,
+        y: f64,
+        len: f64,
+        wid: f64,
+        corner_r: f64,
+        around: f64,
+        stepover: f64,
+    },
+    /// Round boss, the material removed around it over `around`.
+    CircBoss {
+        x: f64,
+        y: f64,
+        dia: f64,
+        around: f64,
+        stepover: f64,
+    },
+    /// Holes at any positions.
+    HoleList {
+        pts: Vec<(f64, f64)>,
+        mode: Drill,
+        hole_dia: f64,
+        finish: HoleFinish,
+    },
+    /// Chamfer along the edge of a rectangle or a circle (`circle`: center x y, `dia`).
+    Chamfer {
+        circle: bool,
+        anchor: Anchor,
+        x: f64,
+        y: f64,
+        len: f64,
+        wid: f64,
+        corner_r: f64,
+        dia: f64,
+        /// OUTSIDE: edge of a part. INSIDE: edge of a pocket.
+        side: Side,
+    },
+}
+
+/// One value of a template or of the common parameters, for `visit`.
+pub enum Val<'a> {
+    /// Length or feed: converted between mm and inches.
+    Len(&'a mut f64),
+    Num(&'a mut f64),
+    Int(&'a mut u32),
+    On(&'a mut bool),
+    Text(&'a mut String),
+    Pts(&'a mut Vec<(f64, f64)>),
+}
+
+type Visit<'v> = dyn FnMut(&'static str, Val) + 'v;
+
+/// A choice, visited as its rank in `all`.
+fn pick<T: Copy + PartialEq>(f: &mut Visit, name: &'static str, v: &mut T, all: &[T]) {
+    let mut k = all.iter().position(|a| a == v).unwrap_or(0) as u32;
+    f(name, Val::Int(&mut k));
+    *v = all[(k as usize).min(all.len() - 1)];
+}
+
+const SIDES: [Side; 3] = [Side::Outside, Side::Inside, Side::OnLine];
+const DRILLS: [Drill; 5] = [
+    Drill::Simple,
+    Drill::Peck,
+    Drill::Helix,
+    Drill::Thread,
+    Drill::Chamfer,
+];
+
+fn visit_finish(f: &mut Visit, h: &mut HoleFinish) {
+    f("fin", Val::On(&mut h.on));
+    f("fin_stock", Val::Len(&mut h.stock));
+    f("fin_feed", Val::Len(&mut h.feed));
 }
 
 impl Template {
+    /// Every value, with its name: units, saving and reading a plan go through here.
+    pub fn visit(&mut self, f: &mut Visit) {
+        // point, size and corner radius of the rectangles, all the same way
+        fn rect(f: &mut Visit, a: &mut Anchor, v: [&mut f64; 4]) {
+            pick(f, "anchor", a, &Anchor::ALL);
+            for (n, v) in ["x", "y", "len", "wid"].into_iter().zip(v) {
+                f(n, Val::Len(v));
+            }
+        }
+        match self {
+            Template::Face {
+                anchor,
+                x,
+                y,
+                len,
+                wid,
+                stepover,
+                pattern,
+            } => {
+                rect(f, anchor, [x, y, len, wid]);
+                f("stepover", Val::Num(stepover));
+                pick(
+                    f,
+                    "pattern",
+                    pattern,
+                    &[
+                        FacePattern::ZigzagX,
+                        FacePattern::ZigzagY,
+                        FacePattern::OneWayX,
+                        FacePattern::Spiral,
+                    ],
+                );
+            }
+            Template::RectPocket {
+                anchor,
+                x,
+                y,
+                len,
+                wid,
+                corner_r,
+                stepover,
+            } => {
+                rect(f, anchor, [x, y, len, wid]);
+                f("corner_r", Val::Len(corner_r));
+                f("stepover", Val::Num(stepover));
+            }
+            Template::CircPocket {
+                x,
+                y,
+                dia,
+                helix,
+                stepover,
+            } => {
+                f("x", Val::Len(x));
+                f("y", Val::Len(y));
+                f("dia", Val::Len(dia));
+                f("helix", Val::On(helix));
+                f("stepover", Val::Num(stepover));
+            }
+            Template::RectContour {
+                anchor,
+                x,
+                y,
+                len,
+                wid,
+                corner_r,
+                side,
+            } => {
+                rect(f, anchor, [x, y, len, wid]);
+                f("corner_r", Val::Len(corner_r));
+                pick(f, "side", side, &SIDES);
+            }
+            Template::CircContour { x, y, dia, side } => {
+                f("x", Val::Len(x));
+                f("y", Val::Len(y));
+                f("dia", Val::Len(dia));
+                pick(f, "side", side, &SIDES);
+            }
+            Template::Slot {
+                ax,
+                ay,
+                bx,
+                by,
+                wid,
+            } => {
+                for (n, v) in [("ax", ax), ("ay", ay), ("bx", bx), ("by", by), ("wid", wid)] {
+                    f(n, Val::Len(v));
+                }
+            }
+            Template::DrillGrid {
+                anchor,
+                x,
+                y,
+                nx,
+                ny,
+                dx,
+                dy,
+                mode,
+                hole_dia,
+                finish,
+            } => {
+                rect(f, anchor, [x, y, dx, dy]);
+                f("nx", Val::Int(nx));
+                f("ny", Val::Int(ny));
+                pick(f, "mode", mode, &DRILLS);
+                f("hole_dia", Val::Len(hole_dia));
+                visit_finish(f, finish);
+            }
+            Template::BoltCircle {
+                x,
+                y,
+                dia,
+                n,
+                start_deg,
+                mode,
+                hole_dia,
+                finish,
+            } => {
+                f("x", Val::Len(x));
+                f("y", Val::Len(y));
+                f("dia", Val::Len(dia));
+                f("n", Val::Int(n));
+                f("start_deg", Val::Num(start_deg));
+                pick(f, "mode", mode, &DRILLS);
+                f("hole_dia", Val::Len(hole_dia));
+                visit_finish(f, finish);
+            }
+            Template::Engrave {
+                anchor,
+                x,
+                y,
+                text,
+                serial,
+                digits,
+                height,
+                angle,
+            } => {
+                pick(f, "anchor", anchor, &Anchor::ALL);
+                f("x", Val::Len(x));
+                f("y", Val::Len(y));
+                f("text", Val::Text(text));
+                f("serial", Val::On(serial));
+                f("digits", Val::Int(digits));
+                f("height", Val::Len(height));
+                f("angle", Val::Num(angle));
+            }
+            Template::Import {
+                anchor,
+                x,
+                y,
+                stepover,
+                tabs,
+                tab_w,
+                tab_h,
+                tab_shape,
+                on_line,
+                on_line_depth,
+                descent,
+            } => {
+                pick(f, "anchor", anchor, &Anchor::ALL);
+                f("x", Val::Len(x));
+                f("y", Val::Len(y));
+                f("stepover", Val::Num(stepover));
+                f("tabs", Val::Int(tabs));
+                f("tab_w", Val::Len(tab_w));
+                f("tab_h", Val::Len(tab_h));
+                pick(
+                    f,
+                    "tab_shape",
+                    tab_shape,
+                    &[TabShape::Trapezoid, TabShape::Rect],
+                );
+                f("on_line", Val::On(on_line));
+                f("on_line_depth", Val::Len(on_line_depth));
+                pick(f, "descent", descent, &[Descent::Passes, Descent::Helix]);
+            }
+            Template::RectBoss {
+                anchor,
+                x,
+                y,
+                len,
+                wid,
+                corner_r,
+                around,
+                stepover,
+            } => {
+                rect(f, anchor, [x, y, len, wid]);
+                f("corner_r", Val::Len(corner_r));
+                f("around", Val::Len(around));
+                f("stepover", Val::Num(stepover));
+            }
+            Template::CircBoss {
+                x,
+                y,
+                dia,
+                around,
+                stepover,
+            } => {
+                for (n, v) in [("x", x), ("y", y), ("dia", dia), ("around", around)] {
+                    f(n, Val::Len(v));
+                }
+                f("stepover", Val::Num(stepover));
+            }
+            Template::HoleList {
+                pts,
+                mode,
+                hole_dia,
+                finish,
+            } => {
+                f("pts", Val::Pts(pts));
+                pick(f, "mode", mode, &DRILLS);
+                f("hole_dia", Val::Len(hole_dia));
+                visit_finish(f, finish);
+            }
+            Template::Chamfer {
+                circle,
+                anchor,
+                x,
+                y,
+                len,
+                wid,
+                corner_r,
+                dia,
+                side,
+            } => {
+                f("circle", Val::On(circle));
+                rect(f, anchor, [x, y, len, wid]);
+                f("corner_r", Val::Len(corner_r));
+                f("dia", Val::Len(dia));
+                pick(f, "side", side, &SIDES[..2]);
+            }
+        }
+    }
+
+    /// Hole mode of the drilling templates.
+    pub fn hole_mode(&self) -> Option<Drill> {
+        match self {
+            Template::DrillGrid { mode, .. }
+            | Template::BoltCircle { mode, .. }
+            | Template::HoleList { mode, .. } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    /// V cutter: chamfer of an edge or of holes.
+    pub fn chamfers(&self) -> bool {
+        matches!(self, Template::Chamfer { .. }) || self.hole_mode() == Some(Drill::Chamfer)
+    }
+
+    /// Roughing and finishing make sense for this one.
+    pub fn can_finish(&self) -> bool {
+        match self {
+            Template::RectPocket { .. }
+            | Template::CircPocket { .. }
+            | Template::RectBoss { .. }
+            | Template::CircBoss { .. } => true,
+            Template::RectContour { side, .. } | Template::CircContour { side, .. } => {
+                *side != Side::OnLine
+            }
+            _ => false,
+        }
+    }
+
+    /// The engraving and the drawings start from Z0 only.
+    pub fn can_start_low(&self) -> bool {
+        !matches!(self, Template::Engrave { .. } | Template::Import { .. })
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Template::Face { .. } => "Surfaçage",
@@ -329,6 +777,10 @@ impl Template {
             Template::BoltCircle { .. } => "Cercle de trous",
             Template::Engrave { .. } => "Gravure",
             Template::Import { .. } => "Import DXF/SVG",
+            Template::RectBoss { .. } => "Bossage rectangle",
+            Template::CircBoss { .. } => "Bossage rond",
+            Template::HoleList { .. } => "Trous à positions libres",
+            Template::Chamfer { .. } => "Chanfrein",
         }
     }
 
@@ -345,17 +797,17 @@ impl Template {
             Template::BoltCircle { .. } => "vps-cercle-trous.nc",
             Template::Engrave { .. } => "vps-gravure.nc",
             Template::Import { .. } => "vps-import.nc",
+            Template::RectBoss { .. } => "vps-bossage-rect.nc",
+            Template::CircBoss { .. } => "vps-bossage-rond.nc",
+            Template::HoleList { .. } => "vps-trous.nc",
+            Template::Chamfer { .. } => "vps-chanfrein.nc",
         }
     }
 
     /// Holes drilled straight down (SIMPLE / PECK): no tool Ø, no cutting feed. HELIX
     /// holes are milled: tool Ø, cutting feed and direction apply (#68).
     pub fn is_drill(&self) -> bool {
-        matches!(
-            self,
-            Template::DrillGrid { mode, .. } | Template::BoltCircle { mode, .. }
-                if *mode != Drill::Helix
-        )
+        matches!(self.hole_mode(), Some(Drill::Simple | Drill::Peck))
     }
 
     /// Templates offered on a plasma machine (#40).
@@ -414,6 +866,7 @@ impl Template {
                 ay: 0.0,
                 bx: 50.0,
                 by: 0.0,
+                wid: 0.0,
             },
             Template::DrillGrid {
                 anchor: Anchor::LowerLeft,
@@ -460,89 +913,99 @@ impl Template {
                 on_line_depth: 0.5,
                 descent: Descent::Passes,
             },
+            Template::RectBoss {
+                anchor: Anchor::Center,
+                x: 0.0,
+                y: 0.0,
+                len: 40.0,
+                wid: 30.0,
+                corner_r: 3.0,
+                around: 10.0,
+                stepover: 50.0,
+            },
+            Template::CircBoss {
+                x: 0.0,
+                y: 0.0,
+                dia: 30.0,
+                around: 10.0,
+                stepover: 50.0,
+            },
+            Template::HoleList {
+                pts: vec![(10.0, 10.0), (40.0, 10.0), (25.0, 30.0)],
+                mode: Drill::Simple,
+                hole_dia: 10.0,
+                finish: HoleFinish::default(),
+            },
+            Template::Chamfer {
+                circle: false,
+                anchor: Anchor::LowerLeft,
+                x: 0.0,
+                y: 0.0,
+                len: 80.0,
+                wid: 50.0,
+                corner_r: 0.0,
+                dia: 40.0,
+                side: Side::Outside,
+            },
         ]
     }
 
     /// Converts all dimensions (mm ↔ inches).
     pub fn scaled(&self, k: f64) -> Template {
         let mut t = self.clone();
-        match &mut t {
-            Template::Face { x, y, len, wid, .. } => {
-                [x, y, len, wid].into_iter().for_each(|v| *v *= k)
-            }
-            Template::RectPocket {
-                x,
-                y,
-                len,
-                wid,
-                corner_r,
-                ..
-            }
-            | Template::RectContour {
-                x,
-                y,
-                len,
-                wid,
-                corner_r,
-                ..
-            } => [x, y, len, wid, corner_r].into_iter().for_each(|v| *v *= k),
-            Template::CircPocket { x, y, dia, .. } | Template::CircContour { x, y, dia, .. } => {
-                [x, y, dia].into_iter().for_each(|v| *v *= k)
-            }
-            Template::Slot { ax, ay, bx, by } => [ax, ay, bx, by].into_iter().for_each(|v| *v *= k),
-            Template::DrillGrid {
-                x,
-                y,
-                dx,
-                dy,
-                hole_dia,
-                finish,
-                ..
-            } => [x, y, dx, dy, hole_dia, &mut finish.stock, &mut finish.feed]
-                .into_iter()
-                .for_each(|v| *v *= k),
-            Template::BoltCircle {
-                x,
-                y,
-                dia,
-                hole_dia,
-                finish,
-                ..
-            } => [x, y, dia, hole_dia, &mut finish.stock, &mut finish.feed]
-                .into_iter()
-                .for_each(|v| *v *= k),
-            Template::Engrave { x, y, height, .. } => {
-                [x, y, height].into_iter().for_each(|v| *v *= k)
-            }
-            Template::Import {
-                x,
-                y,
-                tab_w,
-                tab_h,
-                on_line_depth,
-                ..
-            } => [x, y, tab_w, tab_h, on_line_depth]
-                .into_iter()
-                .for_each(|v| *v *= k),
-        }
+        t.visit(&mut |_, v| match v {
+            Val::Len(v) => *v *= k,
+            Val::Pts(p) => p.iter_mut().for_each(|p| *p = (p.0 * k, p.1 * k)),
+            _ => {}
+        });
         t
     }
 }
 
 impl Common {
+    /// Every value set by the operator, with its name (not what the machine or the TOOL
+    /// table gives: diameter, top of the machine, plasma).
+    pub fn visit(&mut self, f: &mut Visit) {
+        f("tool", Val::Int(&mut self.tool));
+        f("rpm", Val::Num(&mut self.rpm));
+        for (n, v) in [
+            ("feed", &mut self.feed),
+            ("plunge", &mut self.plunge),
+            ("depth", &mut self.depth),
+            ("step_z", &mut self.step_z),
+            ("safe_z", &mut self.safe_z),
+            ("lead_r", &mut self.lead_r),
+            ("lead_out", &mut self.lead_out),
+            ("hole_pitch", &mut self.hole_pitch),
+            ("from", &mut self.from),
+            ("rough_side", &mut self.finish.side),
+            ("rough_floor", &mut self.finish.floor),
+            ("rough_feed", &mut self.finish.feed),
+            ("pitch", &mut self.thread.pitch),
+            ("bevel", &mut self.bevel.width),
+            ("tip", &mut self.bevel.tip),
+        ] {
+            f(n, Val::Len(v));
+        }
+        f("angle_v", Val::Num(&mut self.bevel.angle));
+        f("passes", Val::Int(&mut self.thread.passes));
+        for (n, v) in [
+            ("climb", &mut self.climb),
+            ("lead", &mut self.lead),
+            ("helix_in", &mut self.helix_in),
+            ("rough", &mut self.finish.on),
+            ("left", &mut self.thread.left),
+        ] {
+            f(n, Val::On(v));
+        }
+        pick(f, "coolant", &mut self.coolant, &Coolant::ALL);
+    }
+
     /// Converts lengths and feeds (mm ↔ inches).
     pub fn scaled(&self, k: f64) -> Common {
-        Common {
+        let mut c = Common {
             tool_dia: self.tool_dia * k,
-            feed: self.feed * k,
-            plunge: self.plunge * k,
-            depth: self.depth * k,
-            step_z: self.step_z * k,
-            safe_z: self.safe_z * k,
             z_top: self.z_top.map(|z| z * k),
-            lead_r: self.lead_r * k,
-            lead_out: self.lead_out * k,
-            hole_pitch: self.hole_pitch * k,
             plasma: self.plasma.clone().map(|p| Plasma {
                 feed: p.feed * k,
                 pierce_h: p.pierce_h * k,
@@ -550,7 +1013,13 @@ impl Common {
                 ..p
             }),
             ..self.clone()
-        }
+        };
+        c.visit(&mut |_, v| {
+            if let Val::Len(v) = v {
+                *v *= k;
+            }
+        });
+        c
     }
 
     /// Radius of the lead-in / lead-out arcs (#55): the one set, otherwise the tool radius
@@ -1011,6 +1480,22 @@ fn rounded_rect(o: &mut Out, ax: f64, ay: f64, bx: f64, by: f64, rc: f64, ccw: b
     o.g1(Some(xm), Some(ay), None, f);
 }
 
+/// Helix of radius `rh` from the floor `prev` down to `z` (pitch: at most the Z step-down
+/// and a 3° slope), then one flat turn. Ends at (center + rh, center).
+fn helix_down(o: &mut Out, c: &Common, at: (f64, f64), rh: f64, prev: f64, z: f64) {
+    let (x, y) = at;
+    let pitch = c.step_z.min(TAU * rh * 3f64.to_radians().tan());
+    o.g0(Some(x + rh), Some(y), None);
+    o.g0(None, None, Some(prev + clearance(c)));
+    o.g1(None, None, Some(prev), c.plunge);
+    let turns = ((prev - z) / pitch - 1e-9).ceil().max(1.0) as usize;
+    for k in 1..=turns {
+        let zk = prev + (z - prev) * k as f64 / turns as f64;
+        full_circle(o, x, y, rh, c.climb, Some(zk), c.plunge);
+    }
+    full_circle(o, x, y, rh, c.climb, None, c.feed);
+}
+
 /// Full circle of radius r around (cx, cy), starting and ending at (cx + r, cy).
 fn full_circle(o: &mut Out, cx: f64, cy: f64, r: f64, ccw: bool, z: Option<f64>, f: f64) {
     o.arc(ccw, cx + r, cy, z, -r, 0.0, f);
@@ -1090,7 +1575,172 @@ fn validate(t: &Template, c: &Common) -> Result<(), String> {
     pos(c.depth, tr("la profondeur totale"))?;
     pos(c.step_z, tr("la passe en Z"))?;
     pos(c.safe_z, tr("le Z sécuritaire"))?;
+    if !(c.from >= 0.0 && (c.from < c.depth || t.chamfers())) {
+        return Err(t!(
+            "le départ ({}) doit être entre 0 et la profondeur totale ({})",
+            "the start depth ({}) must be between 0 and the total depth ({})",
+            c.from,
+            c.depth
+        ));
+    }
+    if c.from > 0.0 && !t.can_start_low() {
+        return Err(t!(
+            "cette opération part toujours de Z0 : mets le départ à 0",
+            "this operation always starts from Z0: set the start depth to 0"
+        ));
+    }
+    if c.depth / c.step_z > 5000.0 {
+        return Err(t!(
+            "la passe en Z est trop petite pour cette profondeur",
+            "the Z step-down is too small for this depth"
+        ));
+    }
+    if t.chamfers() {
+        pos(
+            c.bevel.width,
+            &t!("la largeur du chanfrein", "the chamfer width"),
+        )?;
+        if !(10.0..=170.0).contains(&c.bevel.angle) || !(c.bevel.tip >= 0.0) {
+            return Err(t!(
+                "fraise à chanfreiner : angle de 10 à 170°, bout de 0 ou plus",
+                "chamfer cutter: angle from 10 to 170°, tip of 0 or more"
+            ));
+        }
+        let (h, _) = c.bevel.place(tip_clear(c));
+        let wide = c.bevel.tip + 2.0 * h * c.bevel.slope();
+        if matches!(t, Template::Chamfer { .. }) && wide > c.tool_dia + 1e-6 {
+            return Err(t!(
+                "chanfrein trop large pour cette fraise : il faut Ø {:.2} au moins",
+                "chamfer too wide for this cutter: it needs Ø {:.2} at least",
+                wide
+            ));
+        }
+    }
+    if c.finish.on && t.can_finish() {
+        pos(
+            c.finish.side,
+            &t!("la surépaisseur des parois", "the wall stock"),
+        )?;
+        pos(c.finish.feed, tr("l'avance de finition"))?;
+        if !(c.finish.floor >= 0.0 && c.finish.floor < c.depth - c.from) {
+            return Err(t!(
+                "la surépaisseur du fond doit être plus petite que la profondeur",
+                "the floor stock must be smaller than the depth"
+            ));
+        }
+    }
     Ok(())
+}
+
+/// How far the tip of a V cutter goes below the chamfer (0.5 mm or 0.02 in).
+fn tip_clear(c: &Common) -> f64 {
+    if c.inch {
+        0.02
+    } else {
+        0.5
+    }
+}
+
+/// Roughing, floor finishing, wall finishing: the passes of one operation, each a plain
+/// template. The roughing sees a tool larger by the wall stock, so the walls keep it.
+fn phases(t: &Template, c: &Common) -> Vec<(Template, Common)> {
+    if !(c.finish.on && t.can_finish() && c.plasma.is_none()) {
+        return vec![(t.clone(), c.clone())];
+    }
+    let fin = c.finish;
+    let fat = c.tool_dia + 2.0 * fin.side;
+    let mut rough_t = t.clone();
+    if let Template::RectPocket { stepover, .. }
+    | Template::CircPocket { stepover, .. }
+    | Template::RectBoss { stepover, .. }
+    | Template::CircBoss { stepover, .. } = &mut rough_t
+    {
+        *stepover *= c.tool_dia / fat; // the same step in mm
+    }
+    let through = matches!(
+        t,
+        Template::RectContour { .. } | Template::CircContour { .. }
+    );
+    let floor = if through { 0.0 } else { fin.floor };
+    let rough = Common {
+        tool_dia: fat,
+        depth: c.depth - floor,
+        ..c.clone()
+    };
+    let mut v = vec![(rough_t.clone(), rough)];
+    if floor > 0.0 {
+        v.push((
+            rough_t,
+            Common {
+                tool_dia: fat,
+                from: c.depth - floor,
+                step_z: c.depth,
+                feed: fin.feed,
+                ..c.clone()
+            },
+        ));
+    }
+    let wall = match *t {
+        Template::RectPocket {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            ..
+        }
+        | Template::RectBoss {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            ..
+        } => Template::RectContour {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            side: if matches!(t, Template::RectPocket { .. }) {
+                Side::Inside
+            } else {
+                Side::Outside
+            },
+        },
+        Template::CircPocket { x, y, dia, .. } | Template::CircBoss { x, y, dia, .. } => {
+            Template::CircContour {
+                x,
+                y,
+                dia,
+                side: if matches!(t, Template::CircPocket { .. }) {
+                    Side::Inside
+                } else {
+                    Side::Outside
+                },
+            }
+        }
+        _ => t.clone(),
+    };
+    v.push((
+        wall,
+        Common {
+            step_z: c.depth,
+            feed: fin.feed,
+            lead: true,
+            // a contour: enter inside the groove of the roughing, no wider than it
+            lead_r: if through {
+                c.lead_radius().min(fin.side)
+            } else {
+                c.lead_r
+            },
+            ..c.clone()
+        },
+    ));
+    v
 }
 
 // ---------------------------------------------------------------------------
@@ -1133,17 +1783,150 @@ pub fn generate_with(
             &shadow
         }
     };
-    validate(t, c)?;
+    let (body, mut warn) = toolpath(t, c, drawing)?;
     let mut o = Out::new(c.inch);
-    let mut warn: Vec<String> = Vec::new();
-    let r = c.tool_dia / 2.0;
-    let levels = z_levels(c.depth, c.step_z);
     let u = if c.inch { "po" } else { "mm" };
-    let ccw_inside = c.climb;
 
-    // --- Toolpath body (written first, the header is added in front)
+    // --- Header
+    o.raw(format!("(VPS - {})", t.name()));
+    let desc = if c.tool_desc.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" {}", c.tool_desc.trim().replace(['(', ')'], ""))
+    };
+    if c.plasma.is_some() {
+        o.raw(format!("(PLASMA, saignee {} {u})", o.num(c.tool_dia)));
+    } else if t.is_drill() {
+        o.raw(format!("(T{}{desc})", c.tool));
+    } else {
+        o.raw(format!("(T{} D{} {u}{desc})", c.tool, o.num(c.tool_dia)));
+    }
+    if c.plasma.is_none() {
+        o.raw(format!(
+            "(Profondeur {}, passe {}, Z securitaire {} {u})",
+            o.num(c.depth),
+            o.num(c.step_z),
+            o.num(c.safe_z)
+        ));
+    }
+    if let Some(p) = &c.plasma {
+        o.raw(format!(
+            "(Percage a {} {u} pendant {} s, coupe a {} {u}, avance {} {u}/min)",
+            o.num(p.pierce_h),
+            o.num(p.pierce_s),
+            o.num(p.cut_h),
+            o.feed_num(c.feed)
+        ));
+    } else if t.is_drill() {
+        o.raw(format!(
+            "(Broche {} tr/min, avance de percage {} {u}/min)",
+            c.rpm.round(),
+            o.feed_num(c.plunge)
+        ));
+    } else {
+        o.raw(format!(
+            "(Broche {} tr/min, avance {}, plongee {} {u}/min, {})",
+            c.rpm.round(),
+            o.feed_num(c.feed),
+            o.feed_num(c.plunge),
+            if c.climb { "avalant" } else { "opposition" }
+        ));
+    }
+    o.raw("(Genere pour GRBL : G0 G1 G2 G3 seulement, compensation calculee)");
+    // top of the machine (#24): G53 only means something after a homing
+    let top = c.z_top.map(|z| format!("G53 G0 Z{}", o.num(z)));
+    if top.is_none() {
+        warn.push(tr("pas de homing : départ et fin au Z sécuritaire seulement, pas en haut de la machine (attention aux brides)").into());
+    } else {
+        o.raw("(Depart et fin en haut de la machine : G53, exige le homing)");
+    }
+    for w in &warn {
+        o.raw(format!("(Note : {})", w.replace(['(', ')'], "")));
+    }
+    o.raw(format!(
+        "G90 G94 G17 {}",
+        if c.inch { "G20" } else { "G21" }
+    ));
+    o.raw(format!("G{}", 53 + c.wcs));
+    if c.plasma.is_none() {
+        o.raw(format!("T{} M6", c.tool));
+        o.raw(format!("S{} M3", c.rpm.round()));
+        o.lines.extend(c.coolant.code().map(String::from));
+    }
+    let safe = format!("G0 Z{}", o.num(c.safe_z));
+    let mut body = body.lines.into_iter().peekable();
+    if let Some(t) = &top {
+        // up first, then X Y at the top, then down to the safe Z
+        o.raw(t.clone());
+        if let Some(xy) = body.next_if(|l| l.starts_with("G0") && !l.contains('Z')) {
+            o.raw(xy);
+        }
+    }
+    o.raw(safe.clone());
+    o.lines.extend(body);
+    o.raw(safe);
+    if let Some(t) = top {
+        o.raw(t);
+    }
+    if c.coolant != Coolant::Off {
+        o.raw("M9");
+    }
+    o.raw("M5");
+    o.raw("M30");
+    Ok(Generated {
+        lines: o.lines,
+        warnings: warn,
+    })
+}
+
+/// Moves of one operation, all its passes, starting and ending at the safe Z; no header.
+fn toolpath(
+    t: &Template,
+    c: &Common,
+    drawing: Option<&crate::drawing::Imported>,
+) -> Result<(Out, Vec<String>), String> {
+    validate(t, c)?;
+    let mut warn: Vec<String> = Vec::new();
     let mut body = Out::new(c.inch);
     body.pos = [f64::NAN, f64::NAN, c.safe_z];
+    let list = phases(t, c);
+    for (k, (t, c)) in list.iter().enumerate() {
+        if k > 0 {
+            body.g0(None, None, Some(c.safe_z));
+            body.raw(if k + 1 == list.len() {
+                "(FINITION DES PAROIS)"
+            } else {
+                "(FINITION DU FOND)"
+            });
+        }
+        // notes of the operation, said once
+        let mut w = Vec::new();
+        moves(&mut body, &mut w, t, c, drawing)?;
+        for n in w {
+            if !warn.contains(&n) {
+                warn.push(n);
+            }
+        }
+    }
+    Ok((body, warn))
+}
+
+/// Moves of one template, one pass set.
+fn moves(
+    body: &mut Out,
+    warn: &mut Vec<String>,
+    t: &Template,
+    c: &Common,
+    drawing: Option<&crate::drawing::Imported>,
+) -> Result<(), String> {
+    let o = Out::new(c.inch); // writes the numbers of the messages
+    let u = if c.inch { "po" } else { "mm" };
+    let r = c.tool_dia / 2.0;
+    let levels: Vec<f64> = z_levels(c.depth - c.from, c.step_z)
+        .into_iter()
+        .map(|z| z - c.from)
+        .collect();
+    let ccw_inside = c.climb;
     match *t {
         Template::Engrave {
             anchor,
@@ -1226,19 +2009,13 @@ pub fn generate_with(
             if matches!(pattern, FacePattern::ZigzagX | FacePattern::ZigzagY) {
                 warn.push(tr("zigzag : les passes alternent avalant et opposition").into());
             }
-            let mut prev = 0.0;
+            let mut prev = -c.from;
             for &z in &levels {
                 body.g0(None, None, Some(c.safe_z));
                 match pattern {
-                    FacePattern::ZigzagX => {
-                        passes(&mut body, c, true, xa, xb, &rows_y, false, prev, z)
-                    }
-                    FacePattern::ZigzagY => {
-                        passes(&mut body, c, false, ya, yb, &rows_x, false, prev, z)
-                    }
-                    FacePattern::OneWayX => {
-                        passes(&mut body, c, true, xa, xb, &rows_y, true, prev, z)
-                    }
+                    FacePattern::ZigzagX => passes(body, c, true, xa, xb, &rows_y, false, prev, z),
+                    FacePattern::ZigzagY => passes(body, c, false, ya, yb, &rows_x, false, prev, z),
+                    FacePattern::OneWayX => passes(body, c, true, xa, xb, &rows_y, true, prev, z),
                     FacePattern::Spiral => {
                         // outer ring close enough to the edges for the tool to reach the
                         // corners too (√2 × inset ≤ r)
@@ -1248,7 +2025,7 @@ pub fn generate_with(
                             ((fx + len - inset).max(lx), (fy + wid - inset).max(ly));
                         // enter from outside the part, then rings closing in
                         body.g0(Some(xa), Some(ly), None);
-                        plunge_to(&mut body, c, prev, z);
+                        plunge_to(body, c, prev, z);
                         body.g1(Some(lx), Some(ly), None, c.feed);
                         loop {
                             // material inside the ring: climb (M3) = clockwise (#66)
@@ -1274,9 +2051,9 @@ pub fn generate_with(
                             r[1..r.len().saturating_sub(1).max(1)].to_vec()
                         };
                         if hx - lx >= hy - ly {
-                            fill(&mut body, c, true, lx, hx, &inner(ly, hy));
+                            fill(body, c, true, lx, hx, &inner(ly, hy));
                         } else {
-                            fill(&mut body, c, false, ly, hy, &inner(lx, hx));
+                            fill(body, c, false, ly, hy, &inner(lx, hx));
                         }
                     }
                 }
@@ -1320,9 +2097,19 @@ pub fn generate_with(
                     o.num(r)
                 ));
             }
-            warn.push(
-                tr("entrée en plongée au centre : il faut une fraise qui coupe au centre").into(),
-            );
+            // helix entry: as wide as the middle of the pocket allows, half the tool at most
+            let rh = if c.helix_in {
+                (half - r).min(0.5 * r)
+            } else {
+                0.0
+            };
+            let helix = rh > 0.1 * r;
+            if !helix {
+                warn.push(
+                    tr("entrée en plongée au centre : il faut une fraise qui coupe au centre")
+                        .into(),
+                );
+            }
             let (x0, y0) = rect_origin(anchor, x, y, len, wid);
             // Rings from the center to the wall: offsets from half to r.
             let mut offs: Vec<f64> = Vec::new();
@@ -1350,14 +2137,20 @@ pub fn generate_with(
             };
             let (ax, ay, bx, _, _) = ring(offs[0]);
             let start = ((ax + bx) / 2.0, ay);
-            let mut prev = 0.0;
+            let mut prev = -c.from;
             for &z in &levels {
                 body.g0(None, None, Some(c.safe_z));
-                body.g0(Some(start.0), Some(start.1), None);
-                plunge_to(&mut body, c, prev, z);
+                if helix {
+                    // around the start point, which is inside the pocket by half - r
+                    helix_down(body, c, start, rh, prev, z);
+                    body.g1(Some(start.0), Some(start.1), None, c.feed);
+                } else {
+                    body.g0(Some(start.0), Some(start.1), None);
+                    plunge_to(body, c, prev, z);
+                }
                 for &d in &offs {
                     let (ax, ay, bx, by, rc) = ring(d);
-                    rounded_rect(&mut body, ax, ay, bx, by, rc, ccw_inside, c.feed);
+                    rounded_rect(body, ax, ay, bx, by, rc, ccw_inside, c.feed);
                 }
                 prev = z;
             }
@@ -1390,23 +2183,13 @@ pub fn generate_with(
             }
             radii.reverse();
             if helix {
-                // Helix pitch: at most the Z step-down and a 3° slope.
-                let pitch = c.step_z.min(TAU * rh * 3f64.to_radians().tan());
-                let mut prev = 0.0;
+                let mut prev = -c.from;
                 for &z in &levels {
                     body.g0(None, None, Some(c.safe_z));
-                    body.g0(Some(x + rh), Some(y), None);
-                    body.g0(None, None, Some(prev + clearance(c)));
-                    body.g1(None, None, Some(prev), c.plunge);
-                    let turns = ((prev - z) / pitch - 1e-9).ceil().max(1.0) as usize;
-                    for k in 1..=turns {
-                        let zk = prev + (z - prev) * k as f64 / turns as f64;
-                        full_circle(&mut body, x, y, rh, ccw_inside, Some(zk), c.plunge);
-                    }
-                    full_circle(&mut body, x, y, rh, ccw_inside, None, c.feed);
+                    helix_down(body, c, (x, y), rh, prev, z);
                     for &rr in &radii {
                         body.g1(Some(x + rr), Some(y), None, c.feed);
-                        full_circle(&mut body, x, y, rr, ccw_inside, None, c.feed);
+                        full_circle(body, x, y, rr, ccw_inside, None, c.feed);
                     }
                     prev = z;
                 }
@@ -1415,14 +2198,14 @@ pub fn generate_with(
                     tr("entrée en plongée au centre : il faut une fraise qui coupe au centre")
                         .into(),
                 );
-                let mut prev = 0.0;
+                let mut prev = -c.from;
                 for &z in &levels {
                     body.g0(None, None, Some(c.safe_z));
                     body.g0(Some(x), Some(y), None);
-                    plunge_to(&mut body, c, prev, z);
+                    plunge_to(body, c, prev, z);
                     for &rr in &radii {
                         body.g1(Some(x + rr), Some(y), None, c.feed);
-                        full_circle(&mut body, x, y, rr, ccw_inside, None, c.feed);
+                        full_circle(body, x, y, rr, ccw_inside, None, c.feed);
                     }
                     prev = z;
                 }
@@ -1495,8 +2278,8 @@ pub fn generate_with(
             } else {
                 (0.0, -1.0)
             };
-            let lead = lead_for(c, side, Lead { s, t, n, rho: 0.0 }, room, &o, &mut warn);
-            contour_passes(&mut body, c, &levels, s, lead, |b| {
+            let lead = lead_for(c, side, Lead { s, t, n, rho: 0.0 }, room, &o, warn);
+            contour_passes(body, c, &levels, s, lead, |b| {
                 rounded_rect(b, ax, ay, bx, by, rc, ccw, c.feed)
             });
         }
@@ -1530,24 +2313,65 @@ pub fn generate_with(
                 (1.0, 0.0)
             };
             let room = if side == Side::Inside { rp } else { f64::MAX };
-            let lead = lead_for(c, side, Lead { s, t, n, rho: 0.0 }, room, &o, &mut warn);
-            contour_passes(&mut body, c, &levels, s, lead, |b| {
+            let lead = lead_for(c, side, Lead { s, t, n, rho: 0.0 }, room, &o, warn);
+            contour_passes(body, c, &levels, s, lead, |b| {
                 full_circle(b, x, y, rp, ccw, None, c.feed)
             });
         }
-        Template::Slot { ax, ay, bx, by } => {
-            if ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt() < 1e-6 {
+        Template::Slot {
+            ax,
+            ay,
+            bx,
+            by,
+            wid,
+        } => {
+            let len = (bx - ax).hypot(by - ay);
+            if len < 1e-6 {
                 return Err(tr("les points A et B sont identiques").into());
+            }
+            if wid > 1e-9 && wid < c.tool_dia - 1e-6 {
+                return Err(t!(
+                    "rainure plus étroite que l'outil : {} < Ø {} (0 = largeur de l'outil)",
+                    "slot narrower than the tool: {} < Ø {} (0 = tool width)",
+                    o.num(wid),
+                    o.num(c.tool_dia)
+                ));
             }
             warn.push(
                 tr("rainure pleine largeur : avance à réduire si l'outil travaille trop").into(),
             );
+            // half-widths of the turns around the middle line, 40 % of the tool apart
+            let side = (wid / 2.0 - r).max(0.0);
+            let turns = (side / (0.4 * c.tool_dia) - 1e-9).ceil().max(0.0) as usize;
+            let (ux, uy) = ((bx - ax) / len, (by - ay) / len);
             body.g0(Some(ax), Some(ay), None);
-            let mut prev = 0.0;
+            let mut prev = -c.from;
             for (k, &z) in levels.iter().enumerate() {
-                plunge_to(&mut body, c, prev, z);
-                let (tx, ty) = if k % 2 == 0 { (bx, by) } else { (ax, ay) };
-                body.g1(Some(tx), Some(ty), None, c.feed);
+                plunge_to(body, c, prev, z);
+                let (from, to) = if turns > 0 || k % 2 == 0 {
+                    ((ax, ay), (bx, by))
+                } else {
+                    ((bx, by), (ax, ay))
+                };
+                body.g1(Some(to.0), Some(to.1), None, c.feed);
+                if turns > 0 {
+                    // back along the middle, already cut
+                    body.g1(Some(from.0), Some(from.1), None, c.feed);
+                }
+                for n in 1..=turns {
+                    let h = side * n as f64 / turns as f64;
+                    // counterclockwise when climbing: B side first on the right of A → B
+                    let q = if ccw_inside { h } else { -h };
+                    let (nx, ny) = (uy * q, -ux * q);
+                    body.g1(Some(ax + nx), Some(ay + ny), None, c.feed);
+                    body.g1(Some(bx + nx), Some(by + ny), None, c.feed);
+                    body.arc(ccw_inside, bx - nx, by - ny, None, -nx, -ny, c.feed);
+                    body.g1(Some(ax - nx), Some(ay - ny), None, c.feed);
+                    body.arc(ccw_inside, ax + nx, ay + ny, None, nx, ny, c.feed);
+                }
+                if turns > 0 {
+                    body.g1(Some(ax), Some(ay), None, c.feed);
+                }
                 prev = z;
             }
         }
@@ -1579,7 +2403,7 @@ pub fn generate_with(
                     pts.push((x + ii as f64 * dx, y + j as f64 * dy));
                 }
             }
-            holes(&mut body, &mut warn, c, &pts, mode, hole_dia, finish)?;
+            holes(body, warn, c, &pts, mode, hole_dia, finish)?;
         }
         Template::BoltCircle {
             x,
@@ -1601,97 +2425,237 @@ pub fn generate_with(
                     (x + dia / 2.0 * a.cos(), y + dia / 2.0 * a.sin())
                 })
                 .collect();
-            holes(&mut body, &mut warn, c, &pts, mode, hole_dia, finish)?;
+            holes(body, warn, c, &pts, mode, hole_dia, finish)?;
         }
-        Template::Import { .. } => import::body(&mut body, &mut warn, t, c, drawing)?,
+        Template::Import { .. } => import::body(body, warn, t, c, drawing)?,
+        Template::RectBoss {
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            around,
+            stepover,
+        } => {
+            pos(len, tr("la longueur"))?;
+            pos(wid, tr("la largeur"))?;
+            pos(around, &t!("la matière autour", "the material around"))?;
+            let step = step_from_stepover(c.tool_dia, stepover)?;
+            let half = len.min(wid) / 2.0;
+            if !(0.0..=half + 1e-9).contains(&corner_r) {
+                return Err(t!(
+                    "le rayon de coin doit être entre 0 et {} {u}",
+                    "the corner radius must be between 0 and {} {u}",
+                    o.num(half)
+                ));
+            }
+            let (x0, y0) = rect_origin(anchor, x, y, len, wid);
+            // the corner of the stock is the farthest from the boss
+            let far = SQRT_2 * (around + corner_r) - corner_r;
+            let offs = boss_offsets(r, far, step);
+            let air = y0 - around - r - clearance(c);
+            let xm = x0 + len / 2.0;
+            let mut prev = -c.from;
+            for &z in &levels {
+                // down in the air, beside the stock
+                body.g0(None, None, Some(c.safe_z));
+                body.g0(Some(xm), Some(air.min(y0 - offs[0])), None);
+                plunge_to(body, c, prev, z);
+                for &d in &offs {
+                    let (bx, by) = (x0 + len + d, y0 + wid + d);
+                    rounded_rect(body, x0 - d, y0 - d, bx, by, corner_r + d, !c.climb, c.feed);
+                }
+                prev = z;
+            }
+        }
+        Template::CircBoss {
+            x,
+            y,
+            dia,
+            around,
+            stepover,
+        } => {
+            pos(dia, tr("le diamètre"))?;
+            pos(around, &t!("la matière autour", "the material around"))?;
+            let step = step_from_stepover(c.tool_dia, stepover)?;
+            let offs = boss_offsets(r, around, step);
+            let air = dia / 2.0 + (around + r + clearance(c)).max(offs[0]);
+            let mut prev = -c.from;
+            for &z in &levels {
+                body.g0(None, None, Some(c.safe_z));
+                body.g0(Some(x + air), Some(y), None);
+                plunge_to(body, c, prev, z);
+                for &d in &offs {
+                    body.g1(Some(x + dia / 2.0 + d), Some(y), None, c.feed);
+                    full_circle(body, x, y, dia / 2.0 + d, !c.climb, None, c.feed);
+                }
+                prev = z;
+            }
+        }
+        Template::HoleList {
+            ref pts,
+            mode,
+            hole_dia,
+            finish,
+        } => {
+            if pts.is_empty() {
+                return Err(tr("il faut au moins 1 trou").into());
+            }
+            holes(body, warn, c, pts, mode, hole_dia, finish)?;
+        }
+        Template::Chamfer {
+            circle,
+            anchor,
+            x,
+            y,
+            len,
+            wid,
+            corner_r,
+            dia,
+            side,
+        } => {
+            // the contour of a tool as large as the cutter where the edge meets it
+            let (h, off) = c.bevel.place(tip_clear(c));
+            let shape = if circle {
+                Template::CircContour { x, y, dia, side }
+            } else {
+                Template::RectContour {
+                    anchor,
+                    x,
+                    y,
+                    len,
+                    wid,
+                    corner_r,
+                    side,
+                }
+            };
+            let cut = Common {
+                tool_dia: 2.0 * off,
+                depth: c.from + h,
+                step_z: h,
+                lead: false,
+                ..c.clone()
+            };
+            moves(body, warn, &shape, &cut, None)?;
+        }
     }
+    Ok(())
+}
 
-    // --- Header
-    o.raw(format!("(VPS - {})", t.name()));
-    let desc = if c.tool_desc.trim().is_empty() {
-        String::new()
+/// Distances of the turns around a boss, from the outside to its wall: the outermost one
+/// reaches `far`.
+fn boss_offsets(r: f64, far: f64, step: f64) -> Vec<f64> {
+    let mut v = vec![r];
+    while v[v.len() - 1] + r < far - 1e-9 {
+        v.push(v[v.len() - 1] + step);
+    }
+    v.reverse();
+    v
+}
+
+/// Chamfer of the edge of holes: straight down when the cutter is wide enough, else around.
+fn bevel_holes(o: &mut Out, c: &Common, pts: &[(f64, f64)], hole_dia: f64) -> Result<(), String> {
+    pos(hole_dia, tr("le diamètre"))?;
+    let b = &c.bevel;
+    let top = hole_dia / 2.0 + b.width;
+    let plunge = c.tool_dia / 2.0 >= top - 1e-9;
+    let (h, off) = if plunge {
+        ((top - b.tip / 2.0) / b.slope(), 0.0)
     } else {
-        format!(" {}", c.tool_desc.trim().replace(['(', ')'], ""))
+        b.place(tip_clear(c))
     };
-    if c.plasma.is_some() {
-        o.raw(format!("(PLASMA, saignee {} {u})", o.num(c.tool_dia)));
-    } else if t.is_drill() {
-        o.raw(format!("(T{}{desc})", c.tool));
-    } else {
-        o.raw(format!("(T{} D{} {u}{desc})", c.tool, o.num(c.tool_dia)));
-    }
-    if c.plasma.is_none() {
-        o.raw(format!(
-            "(Profondeur {}, passe {}, Z securitaire {} {u})",
-            o.num(c.depth),
-            o.num(c.step_z),
-            o.num(c.safe_z)
+    if h <= 0.0 || (!plunge && off > hole_dia / 2.0 - 1e-6) {
+        return Err(t!(
+            "le bout de la fraise est trop gros pour ce trou",
+            "the tip of the cutter is too big for this hole"
         ));
     }
-    if let Some(p) = &c.plasma {
-        o.raw(format!(
-            "(Percage a {} {u} pendant {} s, coupe a {} {u}, avance {} {u}/min)",
-            o.num(p.pierce_h),
-            o.num(p.pierce_s),
-            o.num(p.cut_h),
-            o.feed_num(c.feed)
-        ));
-    } else if t.is_drill() {
-        o.raw(format!(
-            "(Broche {} tr/min, avance de percage {} {u}/min)",
-            c.rpm.round(),
-            o.feed_num(c.plunge)
-        ));
-    } else {
-        o.raw(format!(
-            "(Broche {} tr/min, avance {}, plongee {} {u}/min, {})",
-            c.rpm.round(),
-            o.feed_num(c.feed),
-            o.feed_num(c.plunge),
-            if c.climb { "avalant" } else { "opposition" }
+    if !plunge && b.tip + 2.0 * h * b.slope() > c.tool_dia + 1e-6 {
+        return Err(t!(
+            "chanfrein trop large pour cette fraise",
+            "chamfer too wide for this cutter"
         ));
     }
-    o.raw("(Genere pour GRBL : G0 G1 G2 G3 seulement, compensation calculee)");
-    // top of the machine (#24): G53 only means something after a homing
-    let top = c.z_top.map(|z| format!("G53 G0 Z{}", o.num(z)));
-    if top.is_none() {
-        warn.push(tr("pas de homing : départ et fin au Z sécuritaire seulement, pas en haut de la machine (attention aux brides)").into());
-    } else {
-        o.raw("(Depart et fin en haut de la machine : G53, exige le homing)");
-    }
-    for w in &warn {
-        o.raw(format!("(Note : {})", w.replace(['(', ')'], "")));
-    }
-    o.raw(format!(
-        "G90 G94 G17 {}",
-        if c.inch { "G20" } else { "G21" }
-    ));
-    o.raw(format!("G{}", 53 + c.wcs));
-    if c.plasma.is_none() {
-        o.raw(format!("T{} M6", c.tool));
-        o.raw(format!("S{} M3", c.rpm.round()));
-    }
-    let safe = format!("G0 Z{}", o.num(c.safe_z));
-    let mut body = body.lines.into_iter().peekable();
-    if let Some(t) = &top {
-        // up first, then X Y at the top, then down to the safe Z
-        o.raw(t.clone());
-        if let Some(xy) = body.next_if(|l| l.starts_with("G0") && !l.contains('Z')) {
-            o.raw(xy);
+    for &(x, y) in pts {
+        let rh = hole_dia / 2.0 - off;
+        o.g0(None, None, Some(c.safe_z));
+        o.g0(Some(x), Some(y), None);
+        o.g0(None, None, Some(clearance(c) - c.from));
+        o.g1(None, None, Some(-c.from - h), c.plunge);
+        if !plunge {
+            o.g1(Some(x + rh), Some(y), None, c.feed);
+            full_circle(o, x, y, rh, c.climb, None, c.feed);
+            o.g1(Some(x), Some(y), None, c.feed);
         }
     }
-    o.raw(safe.clone());
-    o.lines.extend(body);
-    o.raw(safe);
-    if let Some(t) = top {
-        o.raw(t);
+    Ok(())
+}
+
+/// Threads milled in drilled holes, one turn per pitch from the bottom up (climb, right-hand
+/// thread) or from the top down. `major`: outer Ø of the thread. The feed is slowed down:
+/// F is the speed of the cutting edge, the tool center runs on a smaller circle.
+fn thread_holes(
+    o: &mut Out,
+    warn: &mut Vec<String>,
+    c: &Common,
+    pts: &[(f64, f64)],
+    major: f64,
+) -> Result<(), String> {
+    let p = c.thread.pitch;
+    pos(p, &t!("le pas du filet", "the thread pitch"))?;
+    pos(major, &t!("le diamètre du filet", "the thread diameter"))?;
+    if !(1..=20).contains(&c.thread.passes) {
+        return Err(t!("filetage : de 1 à 20 passes", "thread: 1 to 20 passes"));
     }
-    o.raw("M5");
-    o.raw("M30");
-    Ok(Generated {
-        lines: o.lines,
-        warnings: warn,
-    })
+    // ISO 60° thread: internal height 0.5413 × pitch
+    let height = 0.541_266 * p;
+    let minor = major - 2.0 * height;
+    if c.tool_dia >= minor - 1e-6 {
+        return Err(t!(
+            "fraise à fileter trop grosse : Ø {} ≥ trou percé Ø {}",
+            "thread mill too big: Ø {} ≥ drilled hole Ø {}",
+            o.num(c.tool_dia),
+            o.num(minor)
+        ));
+    }
+    if (c.depth - c.from) / p > 1000.0 {
+        return Err(t!("pas du filet trop petit", "thread pitch too small"));
+    }
+    warn.push(t!(
+        "filetage : le trou doit déjà être percé à Ø {}, plus profond que le filet",
+        "thread: the hole must already be drilled to Ø {}, deeper than the thread",
+        o.num(minor)
+    ));
+    // climb cuts counterclockwise in a hole; a right-hand thread rises that way
+    let ccw = c.climb;
+    let up = ccw != c.thread.left;
+    let (low, high) = (-c.depth, p / 2.0 - c.from);
+    let turns = ((high - low) / p - 1e-9).ceil().max(1.0) as usize;
+    let (first, dz) = if up {
+        (low, p)
+    } else {
+        (low + turns as f64 * p, -p)
+    };
+    for &(x, y) in pts {
+        o.g0(None, None, Some(c.safe_z));
+        o.g0(Some(x), Some(y), None);
+        for k in 1..=c.thread.passes {
+            // each pass removes the same section of the V
+            let left = height * (1.0 - (k as f64 / c.thread.passes as f64).sqrt());
+            let rp = major / 2.0 - left - c.tool_dia / 2.0;
+            let f = c.feed * rp / (rp + c.tool_dia / 2.0);
+            o.g0(None, None, Some(clearance(c) - c.from));
+            // in the middle of the drilled hole: nothing to cut on the way down
+            o.g1(None, None, Some(first), c.feed);
+            o.arc(ccw, x + rp, y, None, rp / 2.0, 0.0, f);
+            for n in 1..=turns {
+                full_circle(o, x, y, rp, ccw, Some(first + dz * n as f64), f);
+            }
+            o.arc(ccw, x, y, None, -rp / 2.0, 0.0, f);
+        }
+    }
+    Ok(())
 }
 
 /// The holes of a drilling template, drilled or milled with a helix.
@@ -1704,9 +2668,14 @@ fn holes(
     hole_dia: f64,
     finish: HoleFinish,
 ) -> Result<(), String> {
-    if mode != Drill::Helix {
-        drill(o, c, pts, mode == Drill::Peck);
-        return Ok(());
+    match mode {
+        Drill::Helix => {}
+        Drill::Thread => return thread_holes(o, warn, c, pts, hole_dia),
+        Drill::Chamfer => return bevel_holes(o, c, pts, hole_dia),
+        Drill::Simple | Drill::Peck => {
+            drill(o, c, pts, mode == Drill::Peck);
+            return Ok(());
+        }
     }
     // helix: the tool center turns on rh around each hole
     let rh = hole_dia / 2.0 - c.tool_dia / 2.0;
@@ -1746,12 +2715,13 @@ fn holes(
             if c.inch { "po" } else { "mm" }
         ));
     }
-    let turns = ((c.depth / pitch) - 1e-9).ceil().max(1.0) as usize;
+    let deep = c.depth - c.from;
+    let turns = ((deep / pitch) - 1e-9).ceil().max(1.0) as usize;
     for &(x, y) in pts {
         o.g0(None, None, Some(c.safe_z));
         o.g0(Some(x + rh), Some(y), None);
-        o.g0(None, None, Some(clearance(c)));
-        o.g1(None, None, Some(0.0), c.plunge);
+        o.g0(None, None, Some(clearance(c) - c.from));
+        o.g1(None, None, Some(-c.from), c.plunge);
         for k in 1..=turns {
             full_circle(
                 o,
@@ -1759,7 +2729,7 @@ fn holes(
                 y,
                 rh,
                 c.climb,
-                Some(-c.depth * k as f64 / turns as f64),
+                Some(-c.from - deep * k as f64 / turns as f64),
                 c.feed,
             );
         }
@@ -1780,9 +2750,10 @@ fn holes(
 
 /// Drilling expanded into G0/G1 (no G81/G83); peck with full retract.
 fn drill(o: &mut Out, c: &Common, pts: &[(f64, f64)], peck: bool) {
-    let rp = clearance(c);
+    let rp = clearance(c) - c.from;
     let pecks = if peck {
-        z_levels(c.depth, c.step_z)
+        let down = z_levels(c.depth - c.from, c.step_z).into_iter();
+        down.map(|z| z - c.from).collect()
     } else {
         vec![-c.depth]
     };
@@ -1790,10 +2761,10 @@ fn drill(o: &mut Out, c: &Common, pts: &[(f64, f64)], peck: bool) {
         o.g0(None, None, Some(c.safe_z));
         o.g0(Some(x), Some(y), None);
         o.g0(None, None, Some(rp));
-        let mut done = 0.0;
+        let mut done = -c.from;
         for &z in &pecks {
-            if done < 0.0 {
-                o.g0(None, None, Some(done + rp));
+            if done < -c.from {
+                o.g0(None, None, Some(done + clearance(c)));
             }
             o.g1(None, None, Some(z), c.plunge);
             o.g0(None, None, Some(rp));
@@ -2027,7 +2998,9 @@ mod tests {
                 issues
             );
             let an = gcode::analyze(&clean(&g), 3000.0);
-            assert!(close(an.min[2], -3.0), "{} : Z min {}", t.name(), an.min[2]);
+            // chamfer 0.5 wide at 45°, the tip 0.5 below it
+            let low = if t.chamfers() { -1.0 } else { -3.0 };
+            assert!(close(an.min[2], low), "{} : Z min {}", t.name(), an.min[2]);
             assert!(close(an.max[2], 5.0), "{} : Z max {}", t.name(), an.max[2]);
         }
     }
@@ -2687,6 +3660,7 @@ mod tests {
             ay: 0.0,
             bx: 50.0,
             by: 10.0,
+            wid: 0.0,
         };
         let g = generate(&t, &common()).unwrap();
         let ends: Vec<&String> = g
@@ -2700,7 +3674,8 @@ mod tests {
                 ax: 1.0,
                 ay: 1.0,
                 bx: 1.0,
-                by: 1.0
+                by: 1.0,
+                wid: 0.0,
             },
             &common()
         )
