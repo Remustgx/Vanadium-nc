@@ -623,7 +623,27 @@ impl App {
         self.hist("PAUSE", 0, m);
     }
 
+    pub(super) fn home_rule(&self) -> HomeSet {
+        super::home_rule(self.homed, self.grbl.get(&22).copied())
+    }
+
+    /// The RESTART preamble goes to the safe Z in machine coordinates: refused (and said)
+    /// without homing.
+    pub(super) fn restart_refused(&mut self) -> bool {
+        let HomeSet::Blocked(w) = self.home_rule() else {
+            return false;
+        };
+        let m = t!("RESTART refusé : {w}", "RESTART refused: {w}");
+        self.log(format!("[{m}]"));
+        self.hist("RESTART", 0, m.clone());
+        self.start_note = Some((m, Instant::now()));
+        true
+    }
+
     pub(super) fn prepare_restart(&mut self) {
+        if self.restart_refused() {
+            return;
+        }
         let Some(p) = &self.prog else { return };
         if p.clean.is_empty() {
             return;
@@ -670,6 +690,12 @@ impl App {
         }
         if !sc.abs {
             text += tr("\n⚠ Mode incrémental (G91) actif à cet endroit : reprise risquée.");
+        }
+        if let HomeSet::Warn(w) = self.home_rule() {
+            text += &t!(
+                "\n⚠ {w} : G53 G0 Z peut descendre au lieu de monter.",
+                "\n⚠ {w}: G53 G0 Z can go down instead of up."
+            );
         }
         let tool = sc.tool;
         self.confirm = Some(Confirm {

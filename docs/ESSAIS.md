@@ -212,6 +212,8 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] PROBE, « Recul entre 2 touches » à -2 : le palpage est refusé avec le nom du réglage, rien ne bouge. *Negative back-off refused.*
 - [ ] En l'air, macro PROBE START avec une ligne fausse (ex. `G70`) suivie d'un mouvement : la routine s'arrête en FEED HOLD sur l'erreur, le mouvement d'après ne part pas, CYCLE START est refusé jusqu'au RESET. *Error in a routine: everything stops.*
 - [ ] Programme avec `T7 M6` (T7 absent de TOOL) : fenêtre « hors table ». Annuler arrête le programme ; OK fait le changement d'outil sans correction de longueur. *M6 to a tool not in the table asks.*
+- [ ] En l'air, sans homing (UNLOCK au lieu de ZERO RET, `$22=1`) : RESTART est refusé ; un programme avec `T2 M6` s'arrête au M6 et Z ne bouge pas ; NEXT TOOL est refusé. Après ZERO RET, les trois marchent. *RESTART and M6 refused without homing.*
+- [ ] En l'air, avec `$22=0` : RESTART affiche un avertissement, M6 demande une confirmation avant de bouger. Annuler arrête le programme. *Homing disabled: asked first.*
 - [ ] IMPORT d'un fichier `.vanadium` ancien : l'outil en broche et le numéro de série G47 ne reculent pas. *Import keeps the spindle tool and the serial.*
 - [ ] Copie de tools.txt, puis y écrire n'importe quoi et relancer : message « Table d'outils illisible », l'ancienne est dans tools-illisible.txt. Remettre la copie. *Unreadable tool table kept aside.*
 - [ ] Mise à jour depuis le logiciel : elle se fait comme avant ; le dossier de téléchargement est ~/.config/grbl-sender/update. *Update still works.*
