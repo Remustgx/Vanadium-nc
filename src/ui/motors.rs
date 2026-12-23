@@ -264,8 +264,8 @@ impl App {
                         (2, t!("Pas actif bas", "Step active low")),
                         (23, t!("Homing vers -", "Home to -")),
                     ] {
-                        // homing of A by a Mach3 board: not offered
-                        if m.contains_key(&n) && !(mach3 && n == 23 && k == 3) {
+                        // Mach3: the homing direction is in the HOMING tab
+                        if m.contains_key(&n) && !(mach3 && n == 23) {
                             ui.label(t);
                             flag(ui, &base, &mut m, n, 1 << k);
                             ui.end_row();

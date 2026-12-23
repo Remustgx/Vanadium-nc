@@ -428,6 +428,37 @@ impl App {
                         .color(AMBER),
                     );
                 }
+                grid("m3dir", 3).show(ui, |ui| {
+                    head(ui, &["", &t!("Le homing va vers", "Homing goes to"), &t!("Capteur", "Switch")]);
+                    for k in 0..3 {
+                        ui.label(RichText::new(letter(k)).strong().size(18.0));
+                        let bit = |v: &f64| (*v as u32 & (1 << k)) as f64;
+                        let (old, now) = (base.get(&23).map(bit), m.get(&23).map(bit));
+                        if let Some(v) = m.get_mut(&23) {
+                            mark(ui, old, now, |ui| {
+                                ui.horizontal(|ui| {
+                                    let mut minus = bit(v) != 0.0;
+                                    let l = letter(k);
+                                    if tc::choice(ui, &mut minus, true, &format!("{l} -"), vec2(80.0, 40.0))
+                                        | tc::choice(ui, &mut minus, false, &format!("{l} +"), vec2(80.0, 40.0))
+                                    {
+                                        *v = (*v as u32 & !(1 << k) | (minus as u32) << k) as f64;
+                                    }
+                                });
+                            });
+                        }
+                        ui.label(match m.get(&(IN_PIN + k)) {
+                            Some(p) if *p > 0.0 => format!("IN{p}"),
+                            _ => t!("aucun (onglet INPUTS)", "none (INPUTS tab)"),
+                        });
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new(t!(
+                    "Choisis le côté où se trouve le capteur. Premier homing : vitesse lente et main sur l'arrêt d'urgence. Si l'axe s'éloigne du capteur, coupe et change ce côté, ou le « Sens inversé » du moteur si le JOG va aussi à l'envers.",
+                    "Choose the side where the switch is. First homing: slow speed and a hand on the emergency stop. If the axis moves away from the switch, stop it and change this side, or \"Reversed\" of the motor if JOG also goes the wrong way."
+                )).color(DIM));
+                ui.add_space(8.0);
                 grid("m3home", 2).show(ui, |ui| {
                     for (n, t, u, dec) in [
                         (25, t!("Vitesse de recherche du capteur", "Switch search speed"), "mm/min", 0),
