@@ -129,11 +129,67 @@ impl Default for CutParams {
     }
 }
 
+/// One line of the plasma cut chart: a material and a thickness.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CutRow {
+    pub name: String,
+    /// Sheet thickness, mm. 0: not filled in yet.
+    pub thick: f64,
+    /// Current to set on the plasma unit, a reminder only. 0: not filled in.
+    pub amps: f64,
+    pub p: CutParams,
+}
+
+impl CutRow {
+    fn to_text(&self) -> String {
+        let p = &self.p;
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            self.name.replace(['|', ';', '\n', '\r'], " ").trim(),
+            self.thick,
+            self.amps,
+            p.kerf,
+            p.feed,
+            p.pierce_h,
+            p.pierce_s,
+            p.cut_h
+        )
+    }
+
+    /// None: damaged line. A cut value of 0 or less is refused by the generator: default.
+    fn from_text(t: &str) -> Option<Self> {
+        let (name, rest) = t.split_once('|')?;
+        let v: Vec<f64> = rest
+            .split('|')
+            .map(|x| x.trim().parse().ok().filter(|v: &f64| v.is_finite()))
+            .collect::<Option<_>>()?;
+        let [thick, amps, kerf, feed, pierce_h, pierce_s, cut_h] = v[..] else {
+            return None;
+        };
+        let d = CutParams::default();
+        let pos = |v: f64, def: f64| if v > 0.0 { v } else { def };
+        Some(Self {
+            name: name.trim().into(),
+            thick: thick.max(0.0),
+            amps: amps.max(0.0),
+            p: CutParams {
+                kerf: pos(kerf, d.kerf),
+                feed: pos(feed, d.feed),
+                pierce_h: pos(pierce_h, d.pierce_h),
+                pierce_s: pierce_s.max(0.0),
+                cut_h: pos(cut_h, d.cut_h),
+            },
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// None: never answered (asked at the connection), the interface is the mill's.
     pub machine: Option<MachineType>,
-    pub cut: CutParams,
+    /// Plasma cut chart, never empty, and its line in use.
+    pub chart: Vec<CutRow>,
+    pub cut_sel: usize,
     pub inch: bool,
     pub jog_feed: f64,
     /// GO TO (JOG page): stop this far (mm) inside the machine travel.
@@ -227,7 +283,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             machine: None,
-            cut: CutParams::default(),
+            chart: vec![CutRow::default()],
+            cut_sel: 0,
             inch: false,
             jog_feed: 1000.0,
             goto_margin: 2.0,
@@ -349,6 +406,11 @@ impl Settings {
         self.machine == Some(MachineType::Lathe)
     }
 
+    /// Line of the cut chart in use.
+    pub fn cut(&self) -> &CutRow {
+        &self.chart[self.cut_sel.min(self.chart.len() - 1)]
+    }
+
     pub fn plasma(&self) -> bool {
         self.machine == Some(MachineType::Plasma)
     }
@@ -393,9 +455,8 @@ impl Settings {
             "serial={}\nseen_version={}\nvps_helix_warn={}\n",
             self.serial, self.seen_version, self.vps_helix_warn
         );
-        let c = &self.cut;
         s += &format!(
-            "atc_pockets={}\natc_empty={}\natc_board_h={}\natc_h={}\natc_timeout={}\natc_unknown={}\nlathe_dia={}\nmachine_type={}\ncut_kerf={}\ncut_feed={}\ncut_pierce_h={}\ncut_pierce_s={}\ncut_h={}\n",
+            "atc_pockets={}\natc_empty={}\natc_board_h={}\natc_h={}\natc_timeout={}\natc_unknown={}\nlathe_dia={}\nmachine_type={}\ncut_sel={}\ncut_chart={}\n",
             self.atc_pockets,
             self.atc_empty
                 .iter()
@@ -408,11 +469,12 @@ impl Settings {
             self.atc_unknown,
             self.lathe_dia,
             self.machine.map_or("", MachineType::id),
-            c.kerf,
-            c.feed,
-            c.pierce_h,
-            c.pierce_s,
-            c.cut_h
+            self.cut_sel,
+            self.chart
+                .iter()
+                .map(CutRow::to_text)
+                .collect::<Vec<_>>()
+                .join(";")
         );
         s += &self.keys.to_text();
         s
@@ -428,17 +490,28 @@ impl Settings {
         let f = |k: &str, def: f64| m.get(k).and_then(|v| v.parse().ok()).unwrap_or(def);
         let v3 = |k: &str, def: [f64; 3]| m.get(k).and_then(|v| p3(v)).unwrap_or(def);
         let dp = ProbeParams::default();
-        // a cut value of 0 or less is refused by the generator: back to the default
-        let cut = |k: &str, def: f64| Some(f(k, def)).filter(|v| *v > 0.0).unwrap_or(def);
+        let mut chart: Vec<CutRow> = m.get("cut_chart").map_or(vec![], |v| {
+            v.split(';').filter_map(CutRow::from_text).collect()
+        });
+        if chart.is_empty() {
+            // 0.2.0: one set of cut settings, it becomes the first line
+            let p = CutParams::default();
+            chart.extend(CutRow::from_text(&format!(
+                "|0|0|{}|{}|{}|{}|{}",
+                f("cut_kerf", p.kerf),
+                f("cut_feed", p.feed),
+                f("cut_pierce_h", p.pierce_h),
+                f("cut_pierce_s", p.pierce_s),
+                f("cut_h", p.cut_h)
+            )));
+        }
+        if chart.is_empty() {
+            chart.push(CutRow::default());
+        }
         Self {
             machine: m.get("machine_type").and_then(|v| MachineType::from_id(v)),
-            cut: CutParams {
-                kerf: cut("cut_kerf", d.cut.kerf),
-                feed: cut("cut_feed", d.cut.feed),
-                pierce_h: cut("cut_pierce_h", d.cut.pierce_h),
-                pierce_s: f("cut_pierce_s", d.cut.pierce_s).max(0.0),
-                cut_h: cut("cut_h", d.cut.cut_h),
-            },
+            cut_sel: (f("cut_sel", 0.0).max(0.0) as usize).min(chart.len() - 1),
+            chart,
             inch: m.get("inch").map(|v| *v == "true").unwrap_or(d.inch),
             jog_feed: f("jog_feed", d.jog_feed),
             goto_margin: f("goto_margin", d.goto_margin),
@@ -766,8 +839,15 @@ mod tests {
         s.warmup_on = false;
         s.vps_helix_warn = false;
         s.machine = Some(MachineType::Plasma);
-        s.cut.kerf = 1.2;
-        s.cut.pierce_s = 0.0;
+        s.chart[0].p.kerf = 1.2;
+        s.chart[0].p.pierce_s = 0.0;
+        s.chart.push(CutRow {
+            name: "Acier = doux".into(),
+            thick: 6.35,
+            amps: 45.0,
+            p: CutParams::default(),
+        });
+        s.cut_sel = 1;
         s.keys.set(
             crate::keys::Action::CycleStart,
             0,
@@ -810,7 +890,30 @@ mod tests {
         let s = Settings::from_text("machine_type=lathe\ncut_kerf=0\n");
         assert_eq!(s.machine, Some(MachineType::Lathe));
         assert!(!s.plasma(), "lathe: mill interface for now (#16)");
-        assert_eq!(s.cut, CutParams::default());
+        assert_eq!(s.cut().p, CutParams::default());
+    }
+
+    /// The single set of 0.2.0 becomes the first line; a damaged file never empties the chart.
+    #[test]
+    fn charte_de_coupe() {
+        let s = Settings::from_text("cut_kerf=1.1\ncut_feed=900\ncut_pierce_s=0\n");
+        assert_eq!((s.chart.len(), s.cut_sel), (1, 0));
+        let p = &s.cut().p;
+        assert_eq!((p.kerf, p.feed, p.pierce_s), (1.1, 900.0, 0.0));
+        assert_eq!(p.cut_h, CutParams::default().cut_h);
+
+        let t =
+            "cut_sel=9\ncut_chart=Acier|3|45|1.5|2500|3.8|0.5|1.5;abîmé|3;Alu|6|45|0|NaN|1|1|1\n";
+        let s = Settings::from_text(t);
+        assert_eq!(s.chart.len(), 1, "damaged lines dropped");
+        assert_eq!((s.cut_sel, s.cut().thick), (0, 3.0));
+        for t in ["cut_chart=\n", "cut_chart=;;\n", "cut_kerf=inf\n"] {
+            assert_eq!(Settings::from_text(t).chart, [CutRow::default()], "{t}");
+        }
+        // a name can't break the file
+        let mut s = Settings::default();
+        s.chart[0].name = "a|b;c\nd".into();
+        assert_eq!(Settings::from_text(&s.to_text()).chart[0].name, "a b c d");
     }
 
     #[test]
