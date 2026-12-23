@@ -3,6 +3,9 @@
 use super::*;
 use crate::core::lathe;
 
+/// Axes of a lathe, in the order of the measures.
+const XZ: [&str; 2] = ["X", "Z"];
+
 /// Threading assistant: lengths in mm, X in diameter.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ThreadForm {
@@ -303,14 +306,314 @@ impl App {
                 "The board is in diameter (G7), VANADIUM sets it back to radius: try again"
             ));
         }
-        let t = lathe::tools(&self.prog.as_ref()?.raw);
-        (t.len() > 1).then(|| {
-            t!(
+        let p = self.prog.as_ref()?;
+        let t = lathe::tools(&p.raw);
+        if t.len() > 1 {
+            return Some(t!(
                 "TOUR : un seul outil par programme pour l'instant (ici {}). Faire un programme par outil.",
                 "LATHE: one tool per program for now (here {}). Make one program per tool.",
                 t.iter().map(|n| format!("T{n}")).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        // measured tools: the work zero must be the one of the tool in place
+        let z = self.settings.turn_zero.as_ref()?;
+        if self.mdi_running {
+            return None;
+        }
+        let cur = self.settings.turn_tool().num;
+        if let Some(n) = t.first().filter(|n| **n != cur) {
+            return Some(t!(
+                "Le programme demande T{n}, mais T{cur} est en place dans TOOL",
+                "The program asks for T{n}, but T{cur} is in place in TOOL"
+            ));
+        }
+        let mut used: Vec<String> = p
+            .clean
+            .iter()
+            .flat_map(|l| gcode::words(l))
+            .filter(|(c, _)| *c == 'G')
+            .map(|(_, v)| format!("G{v}"))
+            .filter(|w| wcs_index(w).is_some())
+            .collect();
+        if used.is_empty() {
+            used.push(self.modal.wcs());
+        }
+        if let Some(w) = used.iter().find(|w| wcs_index(w) != Some(z.wcs)) {
+            let own = wcs_name(z.wcs);
+            return Some(t!(
+                "Le zéro des outils mesurés est dans {own}, le programme utilise {w}. Mets {own}, ou CLEAR MEASURES dans TOOL",
+                "The zero of the measured tools is in {own}, the program uses {w}. Use {own}, or CLEAR MEASURES in TOOL"
+            ));
+        }
+        let bad: Vec<&str> = (0..2).filter(|k| z.num[*k] != cur).map(|k| XZ[k]).collect();
+        (!bad.is_empty()).then(|| {
+            let bad = bad.join(", ");
+            t!(
+                "Zéro {bad} pas fait pour T{cur} : mesure l'outil dans TOOL, ou refais le zéro",
+                "{bad} zero not set for T{cur}: measure the tool in TOOL, or set the zero again"
             )
         })
+    }
+
+    /// Row of the active work offset, X (radius) and Z, when the zero can be moved: machine
+    /// homed and stopped, and nothing else (G92, G43.1) between the row and the position.
+    fn turn_row(&self) -> Result<(usize, [f64; 2]), String> {
+        if !self.wcs_auto_ok() {
+            return Err(t!(
+                "machine connectée, à l'arrêt et sans alarme nécessaire",
+                "the machine must be connected, stopped and without alarm"
+            ));
+        }
+        if !matches!(self.home_rule(), HomeSet::Ok) {
+            return Err(t!(
+                "homing (ZERO RET) nécessaire : la mesure est une position machine",
+                "homing (ZERO RET) needed: the measure is a machine position"
+            ));
+        }
+        let name = self.modal.wcs();
+        let (Some(n), Some(v)) = (wcs_index(&name), self.offsets.get(&name)) else {
+            return Err(t!(
+                "décalages pas encore lus, réessaye",
+                "offsets not read yet, try again"
+            ));
+        };
+        if let Some(z) = self.settings.turn_zero.as_ref().filter(|z| z.wcs != n) {
+            return Err(t!(
+                "les outils sont mesurés dans {}, et {name} est actif",
+                "the tools are measured in {}, and {name} is active",
+                wcs_name(z.wcs)
+            ));
+        }
+        if [0, 2]
+            .iter()
+            .any(|k| (self.st.wco[*k] - v[*k]).abs() > 0.005)
+        {
+            self.send(Cmd::Hidden("$#".into()));
+            return Err(t!(
+                "position pas à jour, réessaye. Si ça reste : un G92 ou un G43.1 est actif (G92.1 et G49 les effacent)",
+                "position not up to date, try again. If it stays: a G92 or a G43.1 is active (G92.1 and G49 clear them)"
+            ));
+        }
+        Ok((n, [v[0], v[2]]))
+    }
+
+    fn turn_write(&mut self, n: usize, v: [f64; 2]) {
+        let l = format!("G10L2P{}X{:.4}Z{:.4}", n + 1, v[0], v[1]);
+        self.send_mm(l.clone());
+        self.send(Cmd::Hidden("$#".into()));
+        // known at once: a second change must not start from the old row
+        for (k, v) in [(0, v[0]), (2, v[1])] {
+            self.wcs_edit[n][k] = v;
+            if let Some(o) = self.offsets.get_mut(&wcs_name(n)) {
+                o[k] = v;
+            }
+        }
+        self.log(format!("[{} : {l}]", wcs_name(n)));
+    }
+
+    /// Offsets read from the board: a zero set by hand is the one of the tool in place.
+    pub(super) fn turn_track(&mut self, name: &str, v: [f64; 3]) {
+        let t = self.settings.turn_tool().clone();
+        let lathe = self.settings.lathe();
+        let Some(z) = &mut self.settings.turn_zero else {
+            return;
+        };
+        if !lathe || wcs_index(name) != Some(z.wcs) {
+            return;
+        }
+        for (k, v) in [v[0], v[2]].into_iter().enumerate() {
+            // the board rounds
+            if (v - z.val[k]).abs() > 0.005 {
+                (z.val[k], z.num[k], z.geo[k]) = (v, t.num, t.geo[k]);
+            }
+        }
+    }
+
+    /// Lathe tool `i` put in place: the work zero moves by the difference of the measures.
+    pub(super) fn turn_use(&mut self, i: usize) {
+        let Some(t) = self.settings.turn_tools.get(i).cloned() else {
+            return;
+        };
+        let Some(mut z) = self.settings.turn_zero.clone() else {
+            self.settings.turn_sel = i;
+            return;
+        };
+        let old = z.val;
+        for k in 0..2 {
+            if let (Some(a), Some(b)) = (z.geo[k], t.geo[k]) {
+                z.val[k] += b - a;
+                (z.num[k], z.geo[k]) = (t.num, t.geo[k]);
+            }
+        }
+        if z.val != old {
+            match self.turn_row() {
+                Ok((n, _)) => self.turn_write(n, z.val),
+                Err(w) => {
+                    self.show_refusal(t!(
+                        "T{} pas mis en place : {w}",
+                        "T{} not put in place: {w}",
+                        t.num
+                    ));
+                    return;
+                }
+            }
+        }
+        self.settings.turn_sel = i;
+        self.settings.turn_zero = Some(z);
+        if let Some(w) = self.turn_missing() {
+            self.show_refusal(w);
+        }
+    }
+
+    /// Axes whose work zero is not the one of the tool in place.
+    fn turn_missing(&self) -> Option<String> {
+        let (z, n) = (
+            self.settings.turn_zero.as_ref()?,
+            self.settings.turn_tool().num,
+        );
+        let l: Vec<&str> = (0..2).filter(|k| z.num[*k] != n).map(|k| XZ[k]).collect();
+        (!l.is_empty()).then(|| {
+            let l = l.join(", ");
+            t!(
+                "T{n} : {l} à mesurer (ou zéro à refaire) avant de lancer un programme",
+                "T{n}: {l} to measure (or zero to set) before starting a program"
+            )
+        })
+    }
+
+    /// The tool in place touches the part: a diameter (`k` 0) or a face at Z `at` (`k` 1),
+    /// mm. Its zero is set there. X0 is the spindle axis, so X stands alone; Z is linked to
+    /// the other tools by the zero of a tool already measured.
+    pub(super) fn turn_measure(&mut self, k: usize, at: f64) {
+        let t = self.settings.turn_tool().clone();
+        let refuse = |s: &mut Self, w: String| {
+            s.show_refusal(t!(
+                "MESURE {} de T{} refusée : {w}",
+                "{} MEASURE of T{} refused: {w}",
+                XZ[k],
+                t.num
+            ));
+        };
+        // a drill is measured centred on the axis: 0
+        if k == 0 && (at < 0.0 || (at == 0.0 && t.kind != config::TurnKind::Drill)) {
+            let w = t!("tape le diamètre mesuré", "type the measured diameter");
+            return refuse(self, w);
+        }
+        let (n, row) = match self.turn_row() {
+            Ok(r) => r,
+            Err(w) => return refuse(self, w),
+        };
+        let new = match k {
+            0 => self.st.mpos[0] - at / 2.0,
+            _ => self.st.mpos[2] - at,
+        };
+        let mut z = self.settings.turn_zero.clone().unwrap_or(config::TurnZero {
+            wcs: n,
+            val: row,
+            num: [t.num; 2],
+            geo: [None; 2],
+        });
+        let others = self
+            .settings
+            .turn_tools
+            .iter()
+            .enumerate()
+            .any(|(i, o)| i != self.settings.turn_sel && o.geo[1].is_some());
+        let geo = match z.geo[1] {
+            _ if k == 0 => new,
+            Some(g) => g + new - z.val[1],
+            None if others => {
+                let w = t!(
+                    "fais d'abord le zéro Z avec un outil déjà mesuré",
+                    "set the Z zero first with a tool already measured"
+                );
+                return refuse(self, w);
+            }
+            None => new,
+        };
+        z.val[k] = new;
+        (z.num[k], z.geo[k]) = (t.num, Some(geo));
+        let i = self
+            .settings
+            .turn_sel
+            .min(self.settings.turn_tools.len() - 1);
+        self.settings.turn_tools[i].geo[k] = Some(geo);
+        self.turn_write(n, z.val);
+        self.settings.turn_zero = Some(z);
+        self.turn_touch[k] = 0.0;
+        self.log(t!("[T{} : {} mesuré]", "[T{}: {} measured]", t.num, XZ[k]));
+    }
+
+    pub(super) fn turn_clear(&mut self) {
+        self.settings.turn_zero = None;
+        for t in &mut self.settings.turn_tools {
+            t.geo = [None; 2];
+        }
+    }
+
+    /// Measure of the tool in place, under the table.
+    fn measure_card(&mut self, ui: &mut egui::Ui) {
+        let inch = self.settings.inch;
+        let t = self.settings.turn_tool().clone();
+        let drill = t.kind == config::TurnKind::Drill;
+        let ok = self.connected() && !self.streaming;
+        tc::section(
+            ui,
+            &t!("MESURE DE T{} (EN PLACE)", "MEASURE T{} (IN PLACE)", t.num),
+        );
+        let mut go = None;
+        egui::Grid::new("turn-measure")
+            .num_columns(4)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                let rows = [
+                    (
+                        if drill { t!("Diamètre (0 = centré)", "Diameter (0 = centred)") } else { t!("Diamètre mesuré", "Measured diameter") },
+                        "MEASURE X",
+                        if drill {
+                            t!("Foret sur l'axe de la broche : laisse 0.", "Drill on the spindle axis: leave 0.")
+                        } else {
+                            t!("Fais une passe, recule en Z seulement, arrête la broche, mesure et tape le diamètre.", "Take a cut, back off in Z only, stop the spindle, measure and type the diameter.")
+                        },
+                    ),
+                    (
+                        t!("Z de la face touchée", "Z of the touched face"),
+                        "MEASURE Z",
+                        t!("Touche la face de la pièce et laisse 0, ou tape le Z de l'épaulement touché.", "Touch the face of the part and leave 0, or type the Z of the shoulder touched."),
+                    ),
+                ];
+                for (k, (l, b, tip)) in rows.into_iter().enumerate() {
+                    ui.label(&l);
+                    len_edit(ui, &l, &mut self.turn_touch[k], inch);
+                    if tc::btn(ui, b, vec2(120.0, 42.0), Color32::from_rgb(30, 80, 110), ok).clicked() {
+                        go = Some(k);
+                    }
+                    ui.label(RichText::new(tip).color(DIM));
+                    ui.end_row();
+                }
+            });
+        if let Some(w) = self.turn_missing() {
+            ui.label(RichText::new(format!("⚠ {w}")).color(AMBER));
+        }
+        if let Some(k) = go {
+            self.turn_measure(k, self.turn_touch[k]);
+        }
+        if self.settings.turn_zero.is_some()
+            && tc::btn(
+                ui,
+                "CLEAR MEASURES",
+                vec2(200.0, 42.0),
+                CARD_HI,
+                !self.streaming,
+            )
+            .on_hover_text(t!(
+                "Oublie la mesure de tous les outils. Le zéro pièce ne change pas.",
+                "Forgets the measure of every tool. The work zero does not change."
+            ))
+            .clicked()
+        {
+            self.turn_clear();
+        }
     }
 
     /// Lathe: a restart only from in front of the part, where the way in X is free.
@@ -398,20 +701,21 @@ impl App {
         tc::section(ui, &t!("TOOL : OUTILS DE TOUR", "TOOL: LATHE TOOLS"));
         ui.label(
             RichText::new(t!(
-                "Aide-mémoire de tes outils. VANADIUM n'applique ni correcteur ni rayon de bec : refais le zéro X et Z à chaque changement d'outil.",
-                "A reminder of your tools. VANADIUM applies no offset and no nose radius: set the X and Z zero again at each tool change."
+                "Mesure chaque outil une fois : UTILISER déplace ensuite le zéro pièce. L'outil doit toujours revenir à la même place dans son porte-outil. Un outil pas mesuré : refais le zéro X et Z. Le rayon de bec n'est pas compensé.",
+                "Measure each tool once: USE then moves the work zero. The tool must always come back to the same place in its holder. A tool not measured: set the X and Z zero again. The nose radius is not compensated."
             ))
-            .color(AMBER),
+            .color(DIM),
         );
         ui.add_space(8.0);
-        let (mut add, mut del) = (false, None);
+        let (mut add, mut del, mut pick) = (false, None, self.settings.turn_sel);
         let s = &mut self.settings;
         egui::ScrollArea::both()
-            .auto_shrink([false; 2])
+            .auto_shrink([false, true])
+            .max_height((ui.available_height() - 210.0).max(120.0))
             .show(ui, |ui| {
                 egui::Grid::new("turn-tools")
                     .striped(true)
-                    .num_columns(7)
+                    .num_columns(8)
                     .spacing([10.0, 8.0])
                     .show(ui, |ui| {
                         for h in [
@@ -421,6 +725,7 @@ impl App {
                             &t!("Cote", "Size"),
                             tr("Matériau"),
                             tr("Description"),
+                            &t!("Mesuré", "Measured"),
                             "",
                         ] {
                             ui.label(head(h));
@@ -433,7 +738,8 @@ impl App {
                             } else {
                                 t!("UTILISER", "USE")
                             };
-                            tc::choice(ui, &mut s.turn_sel, i, &l, vec2(94.0, 42.0));
+                            tc::choice(ui, &mut pick, i, &l, vec2(94.0, 42.0));
+                            let num = t.num;
                             tc::int_field(
                                 ui,
                                 &mut t.num,
@@ -441,6 +747,12 @@ impl App {
                                     .range(1.0, 99.0)
                                     .width(56.0),
                             );
+                            // the zero stays the one of the renumbered tool
+                            if let Some(z) = s.turn_zero.as_mut().filter(|_| on) {
+                                for n in z.num.iter_mut().filter(|n| **n == num) {
+                                    *n = t.num;
+                                }
+                            }
                             egui::ComboBox::from_id_salt(("turn-kind", i))
                                 .width(190.0)
                                 .selected_text(RichText::new(t.kind.name()).size(15.0))
@@ -488,6 +800,15 @@ impl App {
                                 egui::TextEdit::singleline(&mut t.desc)
                                     .vertical_align(egui::Align::Center),
                             );
+                            let l: Vec<&str> = (0..2)
+                                .filter(|k| t.geo[*k].is_some())
+                                .map(|k| XZ[k])
+                                .collect();
+                            ui.label(if l.is_empty() {
+                                "—".into()
+                            } else {
+                                l.join(" ")
+                            });
                             if tc::btn(
                                 ui,
                                 "🗑",
@@ -517,7 +838,11 @@ impl App {
         if let Some(i) = del.filter(|i| *i != s.turn_sel) {
             s.turn_tools.remove(i);
             s.turn_sel -= usize::from(i < s.turn_sel);
+        } else if pick != s.turn_sel {
+            self.turn_use(pick);
         }
+        ui.add_space(8.0);
+        self.measure_card(ui);
     }
 
     fn drill_form(&mut self, ui: &mut egui::Ui) {
