@@ -1,4 +1,4 @@
-<!-- mots: vps gabarit assistant palpage probing toolpaths poche surfacage contour rainure percage gravure dxf svg import attaches plan work simulation -->
+<!-- mots: vps gabarit assistant palpage probing toolpaths poche surfacage contour rainure percage gravure dxf svg import attaches plan work simulation collision porte-outil er -->
 # Écran VPS
 
 Programmer sans écrire de G-code. Trois onglets : **a) PROBING** (palper la pièce), **b) TOOLPATHS** (un usinage à la fois) et **c) WORK PLAN** (toute la pièce, avec plusieurs outils).
@@ -76,6 +76,10 @@ Chaque gabarit, chaque cote et chaque paramètre, en images : [VPS : les 14 gaba
 ![L'onglet WORK PLAN](../img/fr-vps-plan.png)
 
 Les opérations d'une pièce, dans l'ordre, avec leurs outils : la pièce se dessine à droite et **un seul programme** en sort. Chaque bouton est expliqué dans [WORK PLAN](vps-plan.md).
+
+![PLAY : l'outil translucide dans son porte-outil ER](../img/fr-vps-plan-sim.png)
+
+**PLAY** montre l'outil enlever la matière. Avec les longueurs de l'outil dans [TOOL](ecran-tool.md), la simulation avertit aussi quand le **porte-outil** touche la pièce : [collisions](vps-plan.md#les-collisions-du-porte-outil).
 
 ## Pièges
 

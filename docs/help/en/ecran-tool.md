@@ -1,4 +1,4 @@
-<!-- words: tool table length H diameter wear teeth life measure reference -->
+<!-- words: tool table length H diameter wear teeth life measure reference collision holder er collet flutes stick-out shank -->
 # TOOL screen
 
 The tool table: how big each tool is.

@@ -28,19 +28,21 @@
 |---|---|
 | ![Page MEMORY pendant un programme](docs/screenshots/run.png) | ![Page VPS avec une poche](docs/screenshots/vps.png) |
 | Parcours suivi en direct, distance restante, temps restant, reprise à une ligne | Poches, contours, surfaçage, perçage, gravure, import DXF / SVG, cycles de palpage |
+| **Voir la pièce avant de la couper** | **Donner les longueurs des outils** |
+| ![Plan d'usinage avec la simulation 3D et le porte-outil](docs/screenshots/plan.png) | ![Page TOOL](docs/screenshots/tool.png) |
+| Plusieurs opérations et outils, un seul programme, simulation 3D avec porte-outil ER et alerte de collision | Longueur des goujures et sortie de l'outil, pour vérifier le porte-outil |
 | **Régler les moteurs** | **Trouver un problème de câblage** |
 | ![Page des moteurs avec ses courbes](docs/screenshots/motors.png) | ![Page DIAGNOSTIC](docs/screenshots/diagnostic.png) |
 | Pas/mm, vitesse, accélération, avec les courbes et le maximum de la carte quand il est connu | Entrées en direct, sorties activées à la main, état de la carte |
 
 <details>
-<summary><b>Les autres pages</b> : démarrage, JOG, EDIT, MDI, OFFSET, TOOL, PROGRAM CHECK</summary>
+<summary><b>Les autres pages</b> : démarrage, JOG, EDIT, MDI, OFFSET, PROGRAM CHECK</summary>
 
 ![Démarrage](docs/screenshots/start.png)
 ![JOG](docs/screenshots/jog.png)
 ![EDIT](docs/screenshots/edit.png)
 ![MDI](docs/screenshots/mdi.png)
 ![OFFSET](docs/screenshots/offset.png)
-![TOOL](docs/screenshots/tool.png)
 ![PROGRAM CHECK](docs/screenshots/check.png)
 </details>
 
@@ -56,7 +58,7 @@ Aussi dedans : table d'outils et macro M6, durée de vie des outils, jusqu'à 6 
 | 🐧 PC Linux (Ubuntu, Debian) | [vanadium-nc_amd64.deb](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_amd64.deb) · [AppImage](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-x86_64.tar.gz) |
 | 🍓 Raspberry Pi 4 / 5 (système 64 bits) | [vanadium-nc_arm64.deb](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_arm64.deb) · [AppImage](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-linux-arm64-raspberry-pi.tar.gz) |
 | 🍎 macOS (Apple Silicon et Intel) | [vanadium-nc-macos-universal.dmg](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | [.tar.gz](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.tar.gz) |
-| 🌐 Aperçu web (fonctions de base, version antérieure) | [▶ ouvrir dans le navigateur](https://remustgx.github.io/Vanadium-nc/) | — |
+| 🌐 Aperçu web (simulateurs seulement, sans fichiers) | [▶ ouvrir dans le navigateur](https://remustgx.github.io/Vanadium-nc/) | — |
 
 Toutes les versions : [Releases](https://github.com/Remustgx/Vanadium-nc/releases). Le programme n'est pas signé : Windows et macOS demandent une confirmation la première fois. Détails d'installation et compilation : [guide](docs/GUIDE.fr.md#téléchargement).
 

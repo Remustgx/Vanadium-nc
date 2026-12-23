@@ -77,6 +77,10 @@ Every template, dimension and parameter, in pictures: [VPS: the 14 templates](vp
 
 The operations of a part, in order, with their tools: the part is drawn on the right and **one program** comes out. Every button is explained in [WORK PLAN](vps-plan.md).
 
+![PLAY: the see-through tool in its ER holder](../img/en-vps-plan-sim.png)
+
+**PLAY** shows the tool removing the material. With the lengths of the tool in [TOOL](ecran-tool.md), the simulation also warns when the **holder** touches the part: [collisions](vps-plan.md#holder-collisions).
+
 ## Pitfalls
 
 - **Z0 = top of the part** for every toolpath.

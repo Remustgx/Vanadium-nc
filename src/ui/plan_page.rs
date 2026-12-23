@@ -827,13 +827,15 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let s = row(4.0);
-            if tc::btn(ui, "OPEN PLAN", s, CARD_HI, true)
+            // no files in a browser
+            let files = !cfg!(target_arch = "wasm32");
+            if tc::btn(ui, "OPEN PLAN", s, CARD_HI, files)
                 .on_hover_text(t!("Ouvrir un plan .vps", "Open a .vps plan"))
                 .clicked()
             {
                 a.ui.push(UiAct::OpenBrowser(BrowseFor::PlanOpen));
             }
-            if tc::btn(ui, "SAVE PLAN", s, CARD_HI, has)
+            if tc::btn(ui, "SAVE PLAN", s, CARD_HI, has && files)
                 .on_hover_text(t!(
                     "Enregistrer le plan (.vps), pour le rouvrir et le changer",
                     "Save the plan (.vps), to open and change it later"
@@ -853,7 +855,7 @@ impl App {
                     action: ConfirmAct::PlanNew,
                 });
             }
-            if tc::btn(ui, "SETUP SHEET", s, CARD_HI, ok)
+            if tc::btn(ui, "SETUP SHEET", s, CARD_HI, ok && files)
                 .on_hover_text(t!(
                     "Fiche de réglage en PDF : pièce, brut, outils, opérations, durées",
                     "Setup sheet as a PDF: part, stock, tools, operations, times"
@@ -875,10 +877,10 @@ impl App {
             let (name, text) = (format!("{}.nc", self.plan.name), m.out.text());
             if crash {
                 self.confirm = Some(Confirm {
-                    title: t!("Rapide dans la matière", "Rapid through the material"),
+                    title: t!("Collision dans la simulation", "Collision in the simulation"),
                     text: t!(
-                        "La simulation montre un déplacement rapide dans la matière :\n\n{}\n\nCréer le programme quand même ?",
-                        "The simulation shows a rapid move through the material:\n\n{}\n\nCreate the program anyway?",
+                        "La simulation montre un danger pour la machine :\n\n{}\n\nCréer le programme quand même ?",
+                        "The simulation shows a danger for the machine:\n\n{}\n\nCreate the program anyway?",
                         notes[0].1
                     ),
                     action: ConfirmAct::PlanOut(name, text),

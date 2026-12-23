@@ -298,6 +298,15 @@ Bêta, essayé seulement avec le simulateur. Fiche d'aide : « Carte Mach3 USB (
 - [ ] S-curve à 0, 20 puis 50 ms, même programme à vide : moins de chocs ou de vibrations ? Même position à la fin ? *S-curve at 0, 20, 50 ms: fewer shocks, same end position?*
 - [ ] Broche : vitesse à 100 % et 50 %, arrosage, brouillard sur les bonnes sorties. *Spindle, flood and mist outputs.*
 
+## 30. Plan d'usinage et porte-outil / *Work plan and tool holder*
+
+Essayé seulement par calcul et simulation. **Premier passage outil levé, sans pièce.** *Checked by simulation only. First run with the tool up, no part.*
+
+- [ ] VPS › WORK PLAN : deux opérations, deux outils → PROGRAM TO LIST PROG → **à vide** : ordre juste, M6 au bon moment, broche arrêtée et outil en haut avant le changement. *Right order, M6 at the right time, spindle stopped and tool up before the change.*
+- [ ] Même plan dans une chute : les cotes mesurées sont celles du plan, avec et sans finition. *In scrap: measured sizes match, with and without finishing.*
+- [ ] TOOL › DANS LE PORTE-OUTIL : mesurer la sortie, comparer la marge de la simulation avec la vraie, machine arrêtée. *Compare the clearance of the simulation with the real one, machine stopped.*
+- [ ] Filetage à la fraise et chanfrein : essayer d'abord dans une chute, avec la pièce qui va avec. *Thread milling and chamfer: scrap first.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

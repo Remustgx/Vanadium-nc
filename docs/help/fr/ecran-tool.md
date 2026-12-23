@@ -1,4 +1,4 @@
-<!-- mots: tool outil table longueur H diametre usure wear dents duree de vie measure reference mesurer -->
+<!-- mots: tool outil table longueur H diametre usure wear dents duree de vie measure reference mesurer collision porte-outil er goujures sortie queue -->
 # Écran TOOL
 
 La table d'outils : combien mesure chaque outil.

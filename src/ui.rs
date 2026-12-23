@@ -3282,6 +3282,12 @@ impl App {
 
     /// Writes a VPS program under a free name in the machine folder: part.nc, part-2.nc, ...
     fn vps_to_list_prog(&mut self, name: &str, text: &str) {
+        if cfg!(target_arch = "wasm32") {
+            // no folder in a browser: straight to MEMORY, to try it on the simulator
+            self.load_text(name.to_string(), None, text);
+            self.screen = Screen::Memory;
+            return;
+        }
         let dir = PathBuf::from(&self.settings.prog_dir);
         let (stem, ext) = name
             .rsplit_once('.')

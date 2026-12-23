@@ -1,4 +1,4 @@
-<!-- mots: vps plan work operations brut simulation fiche reglage setup sheet plusieurs outils m1 option stop vps fichier -->
+<!-- mots: vps plan work operations brut simulation fiche reglage setup sheet plusieurs outils m1 option stop vps fichier collision porte-outil er goujures sortie queue -->
 # WORK PLAN : toute la pièce, un seul programme
 
 Une vraie pièce demande plusieurs usinages : aplanir, vider, percer, casser les arêtes. Le **plan** les garde dans l'ordre, montre la pièce finie et écrit **un seul programme** avec les changements d'outil.

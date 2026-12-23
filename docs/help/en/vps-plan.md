@@ -1,4 +1,4 @@
-<!-- words: vps work plan operations stock simulation setup sheet several tools m1 option stop vps file -->
+<!-- words: vps work plan operations stock simulation setup sheet several tools m1 option stop vps file collision holder er collet flutes stick-out shank -->
 # WORK PLAN: the whole part, one program
 
 A real part needs several operations: facing, clearing, drilling, breaking the edges. The **plan** keeps them in order, shows the finished part and writes **one program** with the tool changes.
