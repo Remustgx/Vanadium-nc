@@ -167,6 +167,18 @@ pub struct Settings {
     pub parts: u64,
     pub last_dir: String,
     pub current_tool: u32,
+    /// Automatic changer (#15): number of pockets, 0 = none.
+    pub atc_pockets: u32,
+    /// Empty pockets.
+    pub atc_empty: Vec<u32>,
+    /// Lengths: Some(true) = measured by the macro of the board, Some(false) = table.
+    pub atc_board_h: Option<bool>,
+    /// Length measured by the board for the tool in the spindle.
+    pub atc_h: Option<f64>,
+    /// Maximum time of a change (s).
+    pub atc_timeout: f64,
+    /// Change interrupted: the tool in the spindle is not known.
+    pub atc_unknown: bool,
     /// M6 left to the controller when it has its own tool change (grblHAL TC);
     /// off: VANADIUM pauses the program and runs its tool change.
     pub m6_native: bool,
@@ -240,6 +252,12 @@ impl Default for Settings {
             parts: 0,
             last_dir: home().to_string_lossy().to_string(),
             current_tool: 0,
+            atc_pockets: 0,
+            atc_empty: vec![],
+            atc_board_h: None,
+            atc_h: None,
+            atc_timeout: 180.0,
+            atc_unknown: false,
             m6_native: false,
             warmup_on: true,
             warmup_after_h: 4.0,
@@ -377,7 +395,17 @@ impl Settings {
         );
         let c = &self.cut;
         s += &format!(
-            "lathe_dia={}\nmachine_type={}\ncut_kerf={}\ncut_feed={}\ncut_pierce_h={}\ncut_pierce_s={}\ncut_h={}\n",
+            "atc_pockets={}\natc_empty={}\natc_board_h={}\natc_h={}\natc_timeout={}\natc_unknown={}\nlathe_dia={}\nmachine_type={}\ncut_kerf={}\ncut_feed={}\ncut_pierce_h={}\ncut_pierce_s={}\ncut_h={}\n",
+            self.atc_pockets,
+            self.atc_empty
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            self.atc_board_h.map_or(String::new(), |v| v.to_string()),
+            self.atc_h.map_or(String::new(), |v| v.to_string()),
+            self.atc_timeout,
+            self.atc_unknown,
             self.lathe_dia,
             self.machine.map_or("", MachineType::id),
             c.kerf,
@@ -447,6 +475,14 @@ impl Settings {
                 .get("last_dir")
                 .map(|v| v.to_string())
                 .unwrap_or(d.last_dir),
+            atc_pockets: f("atc_pockets", 0.0).clamp(0.0, 32.0) as u32,
+            atc_empty: m.get("atc_empty").map_or(vec![], |v| {
+                v.split(',').filter_map(|x| x.trim().parse().ok()).collect()
+            }),
+            atc_board_h: m.get("atc_board_h").and_then(|v| v.parse().ok()),
+            atc_h: m.get("atc_h").and_then(|v| v.parse().ok()),
+            atc_timeout: f("atc_timeout", d.atc_timeout).clamp(10.0, 900.0),
+            atc_unknown: m.get("atc_unknown").is_some_and(|v| *v == "true"),
             current_tool: m
                 .get("current_tool")
                 .and_then(|v| v.parse().ok())

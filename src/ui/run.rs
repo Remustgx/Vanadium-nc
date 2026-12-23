@@ -235,7 +235,10 @@ impl App {
             self.log(format!("[{w}]"));
             return;
         }
-        if let Some(w) = self.lathe_block() {
+        if let Some(w) = self
+            .lathe_block()
+            .or_else(|| self.atc_block().filter(|_| !self.mdi_running))
+        {
             self.hist("PROGRAMME", 0, w.clone());
             self.show_refusal(w);
             return;

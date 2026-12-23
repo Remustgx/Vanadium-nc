@@ -766,6 +766,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     let (mut sb, mut opt, mut bd) = (false, false, false);
     // plasma: when the torch was switched off in this hold, and the last report says it is on
     let (mut torch, mut lit) = (false, false);
+    // M6 of the board waited for; board busy: nothing sent before this time
+    let (mut m6_wait, mut busy) = (false, None::<Instant>);
     let mut torch_cut: Option<Instant> = None;
     let mut rxb: Vec<u8> = Vec::new();
     let mut buf = [0u8; 1024];
@@ -1012,6 +1014,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     out!(&[protocol::rt::SOFT_RESET]);
                     wheel.reset();
                     cancel_wait = None;
+                    (m6_wait, busy) = (false, None);
                     manual.clear();
                     in_flight.clear();
                     if stream.take().is_some() {
@@ -1071,6 +1074,12 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
         // 3) Fill the GRBL buffer (not while the board is starting, nor before a
         // deferred jog cancel: a line sent now could be lost by the cancel)
         while greeted && cancel_wait.is_none() {
+            // M6 done by the board (FluidNC macro): what follows it would be refused
+            // (error:120) or run in the middle of the change
+            if m6_wait && !in_flight.is_empty() || busy.is_some_and(|t| Instant::now() < t) {
+                break;
+            }
+            m6_wait = false;
             let from_manual = !manual.is_empty();
             let front = if from_manual {
                 manual.front().cloned()
@@ -1111,6 +1120,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             }
             out!(format!("{line}\n").as_bytes());
             in_flight.push(kind, n);
+            m6_wait = kind == Kind::Manual && gcode::has_m(&line, 6.0);
             homing |= line.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("$H"));
             quiet = Instant::now();
             if kind == Kind::Manual {
@@ -1264,6 +1274,11 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                             }
                         }
                     }
+                    // FluidNC, macro still running: asked again
+                    Some(Kind::Sync(id)) if code == Some(120) => {
+                        busy = Some(Instant::now() + Duration::from_millis(200));
+                        manual.push_front((Kind::Sync(id), SYNC.to_string()));
+                    }
                     Some(Kind::Sync(id)) => emit(Event::Synced(id)),
                     Some(Kind::StreamSync) => {
                         if let Some(s) = stream.as_mut() {
@@ -1343,6 +1358,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             } else if let Some(code) = line.strip_prefix("ALARM:") {
                 let n = code.trim().parse().unwrap_or(0);
                 emit(Event::Alarm(n));
+                // the macro of the M6 is dropped too: UNLOCK must go through
+                m6_wait = false;
                 emit(Event::Rx(line.clone()));
                 if stream.take().is_some() {
                     emit(Event::FileEnd {
