@@ -87,6 +87,6 @@ The computer must stay awake during a program: turn sleep off.
 
 Mach3 is a trademark of its owner. VANADIUM NC is not affiliated with Mach3 nor endorsed by it: the name only tells which boards work.
 
-The protocol of the board comes from the free project GRBL2MACH (`github.com/manuprendlair/GRBL2MACH`).
+The board protocol comes from the free project GRBL2MACH (`github.com/manuprendlair/GRBL2MACH`). The notes of the free project BreakoutCNC (`github.com/rolanddd-hu/BreakoutCNC`) are used to compare. Thank you to their authors.
 
 See also: [MACHINE](ecran-machine.md), [Alarms](alarmes.md), [Safety](securite.md).

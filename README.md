@@ -92,4 +92,9 @@ Each "it works" report adds a row to this table.
 - [Test checklist](docs/ESSAIS.md) (in French).
 - A bug or an idea: **REPORT** button in the program, or [Issues](https://github.com/Remustgx/Vanadium-nc/issues).
 
-GPL-3.0-or-later, see [LICENSE](LICENSE). Protocol of the Mach3 USB board documented by [GRBL2MACH](https://github.com/manuprendlair/GRBL2MACH).
+GPL-3.0-or-later, see [LICENSE](LICENSE).
+
+The support of the Mach3 USB board is inspired by two free projects, thank you to their authors:
+
+- [GRBL2MACH](https://github.com/manuprendlair/GRBL2MACH) (GPL-3.0-or-later): the USB protocol and the way to drive the board come from it, rewritten in Rust.
+- [BreakoutCNC](https://github.com/rolanddd-hu/BreakoutCNC) (GPL-3.0): its notes and bench measurements on the same board, used to cross-check. No code was copied.

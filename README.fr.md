@@ -92,4 +92,9 @@ Chaque rapport « ça fonctionne » ajoute une ligne à ce tableau.
 - [Liste des essais](docs/ESSAIS.md).
 - Un bug ou une idée : bouton **REPORT** dans le programme, ou les [Issues](https://github.com/Remustgx/Vanadium-nc/issues).
 
-GPL-3.0-or-later, voir [LICENSE](LICENSE). Protocole de la carte Mach3 USB documenté par [GRBL2MACH](https://github.com/manuprendlair/GRBL2MACH).
+GPL-3.0-or-later, voir [LICENSE](LICENSE).
+
+La prise en charge de la carte USB Mach3 est inspirée de deux projets libres, merci à leurs auteurs :
+
+- [GRBL2MACH](https://github.com/manuprendlair/GRBL2MACH) (GPL-3.0-or-later) : le protocole USB et la façon de piloter la carte en viennent, réécrits en Rust.
+- [BreakoutCNC](https://github.com/rolanddd-hu/BreakoutCNC) (GPL-3.0) : ses notes et ses mesures sur la même carte, pour comparer. Aucun code n'a été copié.
