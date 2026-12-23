@@ -64,6 +64,94 @@ pub enum Alert {
     Deep(f32),
 }
 
+/// What is drawn on a band of a tool.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mark {
+    Plain,
+    /// Flutes of a cutter, 30° helix.
+    Flutes(u32),
+    /// Wrench slots of a nut.
+    Slots(u32),
+}
+
+/// Slice of a turned shape: height above the tip and radius at both ends (mm).
+#[derive(Clone, Copy)]
+pub struct Band {
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    pub color: [u8; 3],
+    pub mark: Mark,
+}
+
+/// Tool and holder, seen through: the tip, then the bands from the tip up.
+pub struct Turned {
+    pub at: [f32; 3],
+    pub bands: Vec<Band>,
+}
+
+impl Turned {
+    fn draw(
+        &self,
+        img: &mut [u8],
+        far: &[f32],
+        size: (usize, usize),
+        proj: &dyn Fn([f32; 3]) -> [f32; 3],
+    ) {
+        const N: usize = 48;
+        let mut layer = vec![0u8; img.len()];
+        let mut near = vec![f32::MAX; far.len()];
+        for b in &self.bands {
+            let long = b.to[0] - b.from[0];
+            // the flutes turn: thin slices
+            let cuts = match b.mark {
+                Mark::Flutes(_) => (long / (b.to[1] * 0.2).max(0.2)).clamp(1.0, 60.0) as usize,
+                _ => 1,
+            };
+            for j in 0..cuts {
+                let end = |k: usize| {
+                    let t = k as f32 / cuts as f32;
+                    [b.from[0] + long * t, b.from[1] + (b.to[1] - b.from[1]) * t]
+                };
+                let (lo, hi) = (end(j), end(j + 1));
+                for i in 0..N {
+                    let ang = |k: usize| k as f32 / N as f32 * std::f32::consts::TAU;
+                    let p = |[z, r]: [f32; 2], k: usize| {
+                        proj([
+                            self.at[0] + r * ang(k).cos(),
+                            self.at[1] + r * ang(k).sin(),
+                            self.at[2] + z,
+                        ])
+                    };
+                    let a = (ang(i) + ang(i + 1)) / 2.0;
+                    // light from the front left; a flat ring gets the same everywhere
+                    let side = long / long.hypot(b.to[1] - b.from[1]).max(1e-6);
+                    let face = (a - 4.1).cos().max(0.0);
+                    let mut l =
+                        0.5 + side * (0.3 * face + 0.2 * face.powi(12)) + (1.0 - side) * 0.2;
+                    let turn = |n: u32, z: f32| {
+                        let twist = z * 0.577 / b.to[1].max(0.1);
+                        ((a - twist) * n as f32 / std::f32::consts::TAU).rem_euclid(1.0)
+                    };
+                    match b.mark {
+                        Mark::Flutes(n) if turn(n, lo[0]) < 0.42 => l *= 0.5,
+                        Mark::Slots(n) if turn(n, 0.0) < 0.22 => l *= 0.6,
+                        _ => {}
+                    }
+                    let q = [p(lo, i), p(lo, i + 1), p(hi, i + 1), p(hi, i)];
+                    quad(&mut layer, &mut near, size, q, shade(b.color, l));
+                }
+            }
+        }
+        for (k, z) in near.iter().enumerate().filter(|(_, z)| **z < f32::MAX) {
+            // in the material: a ghost only
+            let a = if *z < far[k] { 0.74 } else { 0.22 };
+            for c in k * 3..k * 3 + 3 {
+                img[c] = (img[c] as f32 * (1.0 - a) + layer[c] as f32 * a) as u8;
+            }
+        }
+    }
+}
+
 /// Never cut by an operation.
 const RAW: u8 = u8::MAX;
 
@@ -161,7 +249,10 @@ impl Sim {
                     if m.rapid && cut > 0.02 && d <= sure {
                         hit.get_or_insert([px, py, z]);
                     }
-                    deep = deep.max(cut);
+                    // a thin finishing pass on a high wall is not a deep cut
+                    if d <= r * 0.5 {
+                        deep = deep.max(cut);
+                    }
                     self.h[k] = z.max(-self.block.thick);
                     self.by[k] = m.op.min(RAW as usize - 1) as u8;
                 }
@@ -204,6 +295,7 @@ impl Sim {
         (w, h): (usize, usize),
         back: [u8; 3],
         colors: &dyn Fn(usize) -> [u8; 3],
+        tool: Option<&Turned>,
         proj: &dyn Fn([f32; 3]) -> [f32; 3],
     ) -> Vec<u8> {
         let mut img: Vec<u8> = back.iter().copied().cycle().take(w * h * 3).collect();
@@ -254,6 +346,9 @@ impl Sim {
                     }
                 }
             }
+        }
+        if let Some(t) = tool {
+            t.draw(&mut img, &far, (w, h), proj);
         }
         img
     }
@@ -372,9 +467,29 @@ mod tests {
     }
 
     #[test]
+    fn finition_haute_sans_alerte() {
+        let block = Block {
+            thick: 20.0,
+            ..BLOCK
+        };
+        let pass = |y: f32, z: f32| mv([0.0, y, z], [50.0, y, z], false);
+        let alerts = |m: &[Move]| {
+            let mut s = Sim::new(block, 300).unwrap();
+            s.run(m);
+            s.alerts
+        };
+        // Ø6: two roughing passes, then 0.4 mm on the whole 18 mm wall
+        let ok = [pass(10.0, -9.0), pass(10.0, -18.0), pass(10.4, -18.0)];
+        assert_eq!(alerts(&ok), []);
+        // half the tool in 18 mm of material: too deep
+        let bad = alerts(&[pass(10.0, -9.0), pass(10.0, -18.0), pass(13.0, -18.0)]);
+        assert!(matches!(bad[..], [(0, Alert::Deep(_))]), "{bad:?}");
+    }
+
+    #[test]
     fn dessin_de_la_piece() {
         let s = sim(&[mv([25.0, 15.0, 0.0], [25.0, 15.0, -10.5], false)]);
-        let img = s.draw((50, 30), [1, 2, 3], &|_| [200, 0, 0], &|p| {
+        let img = s.draw((50, 30), [1, 2, 3], &|_| [200, 0, 0], None, &|p| {
             [p[0], 30.0 - p[1], -p[2]]
         });
         let px = |x: usize, y: usize| {
@@ -386,6 +501,41 @@ mod tests {
         };
         assert_eq!(px(25, 15), [1, 2, 3], "through hole");
         assert_eq!(px(5, 5), [150, 158, 168], "untouched block");
+    }
+
+    /// The tool lets the part show through, less so inside the material, and never hides
+    /// what is beside it.
+    #[test]
+    fn outil_translucide() {
+        let s = sim(&[]);
+        let t = |z: f32| Turned {
+            at: [25.0, 15.0, z],
+            bands: vec![
+                Band {
+                    from: [0.0, 0.0],
+                    to: [0.0, 5.0],
+                    color: [255, 255, 255],
+                    mark: Mark::Plain,
+                },
+                Band {
+                    from: [0.0, 5.0],
+                    to: [4.0, 5.0],
+                    color: [255, 255, 255],
+                    mark: Mark::Flutes(2),
+                },
+            ],
+        };
+        let red = |t: Option<&Turned>, x: usize| {
+            let img = s.draw((50, 30), [0; 3], &|_| [0; 3], t, &|p| {
+                [p[0], 30.0 - p[1], -p[2]]
+            });
+            img[(15 * 50 + x) * 3] as i32
+        };
+        let part = red(None, 25);
+        let (above, inside) = (red(Some(&t(5.0)), 25), red(Some(&t(-8.0)), 25));
+        assert!(above != part && inside != part);
+        assert!((above - part).abs() > (inside - part).abs());
+        assert_eq!(red(Some(&t(5.0)), 5), part, "beside the tool");
     }
 
     /// Material left by one operation in a 60 x 60 x 10 block around X0 Y0: (height of the

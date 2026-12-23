@@ -14,6 +14,10 @@ A real part needs several operations: facing, clearing, drilling, breaking the e
 7. **OPEN PLAN**, **SAVE PLAN**, **NEW PLAN**, **SETUP SHEET**.
 8. **PROGRAM TO LIST PROG**: the complete program.
 
+![The material being removed, the tool in its holder](../img/en-vps-plan-sim.png)
+
+During PLAY, the tool is **see-through**: you see the cut behind it. It is drawn in its **ER collet holder**, with the real size of the nut. **Tool holder (simulation)**, under SHARED BY THE WHOLE PLAN, goes from **ER8** to **ER40**; **AUTO** takes the smallest one that holds the tool.
+
 ## Your first plan
 
 1. In **b) TOOLPATHS**, set a first operation, for example FACING.
@@ -46,7 +50,7 @@ To drill **the floor of a pocket**, set **Start (below Z0)** to the depth of the
 | **removes too much in one pass** (over 2 × Ø) | lower the **Z step-down** |
 | **the tool is no longer in the table** | put it back in [TOOL](ecran-tool.md), or pick another one with EDIT |
 
-The simulation does **not** know your clamps, your vise, nor the length of your cutter and its holder. Check them yourself.
+The simulation does **not** know your clamps, your vise, nor the length of your cutter and its holder. Check them yourself. The holder is there to look at: how far the tool sticks out is an estimate, and touching the part gives **no** warning.
 
 ## The program
 

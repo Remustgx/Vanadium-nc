@@ -69,6 +69,7 @@ const IMAGES: &[(&str, &[u8])] = images!(
     "vps-import",
     "vps-params",
     "vps-plan",
+    "vps-plan-sim",
     "vps-rectboss",
     "vps-rectcontour",
     "vps-rectpocket",

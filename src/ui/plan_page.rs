@@ -3,8 +3,8 @@
 //! The program itself is written by `crate::vps::plan`, the material by `crate::vps::sim`.
 
 use super::*;
-use crate::vps::plan::{Op, Output, Plan};
-use crate::vps::sim::{Alert, Block, Move, Shape, Sim};
+use crate::vps::plan::{holder, Er, Op, Output, Plan, ER};
+use crate::vps::sim::{Alert, Band, Block, Mark, Move, Shape, Sim, Turned};
 use std::sync::Arc;
 
 /// Plan kept in the config folder between two sessions.
@@ -92,8 +92,9 @@ fn iso() -> Gfx {
 }
 
 /// Projection that fits the block in `size`: pixel and distance from the eye.
-fn view(g: Gfx, b: &Block, size: Vec2) -> impl Fn([f32; 3]) -> [f32; 3] {
-    let corners = box_corners([b.x, b.y, -b.thick], [b.x + b.len, b.y + b.wid, 0.0]);
+/// `top`: height above the block that must be seen too.
+fn view(g: Gfx, b: &Block, size: Vec2, top: f32) -> impl Fn([f32; 3]) -> [f32; 3] {
+    let corners = box_corners([b.x, b.y, -b.thick], [b.x + b.len, b.y + b.wid, top]);
     let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
     for c in corners {
         let (x, y) = g.proj(c);
@@ -115,6 +116,73 @@ fn view(g: Gfx, b: &Block, size: Vec2) -> impl Fn([f32; 3]) -> [f32; 3] {
             cp * (sy * v[0] + cy * v[1]) - sp * v[2],
         ]
     }
+}
+
+/// Holder of an operation, and how far its tool sticks out (mm): enough for the deepest
+/// operation of the same tool. shortcut: the TOOL table has no such length; ask for it when
+/// the holder has to be checked against the part.
+fn mount(p: &Plan, op: &Op) -> (Er, f32) {
+    let k = if p.inch { 25.4 } else { 1.0 };
+    let d = (op.c.tool_dia * k) as f32;
+    let same = p.ops.iter().filter(|o| o.on && o.c.tool == op.c.tool);
+    let deep = same.map(|o| (o.c.depth * k) as f32).fold(0.0, f32::max);
+    (
+        holder(p.er, d),
+        (3.5 * d).min(60.0).max(deep + 10.0).max(15.0),
+    )
+}
+
+/// The tool in its ER collet holder, from the tip up.
+fn turned(p: &Plan, op: &Op, shape: Shape, flutes: u32, at: [f32; 3]) -> Turned {
+    const STEEL: [u8; 3] = [225, 231, 238];
+    const SHANK: [u8; 3] = [190, 198, 208];
+    const NUT: [u8; 3] = [150, 163, 182];
+    const BODY: [u8; 3] = [226, 232, 240];
+    let (er, stick) = mount(p, op);
+    let mut bands = vec![];
+    let mut last = [0.0f32, 0.0];
+    let mut add = |to: [f32; 2], color, mark| {
+        bands.push(Band {
+            from: last,
+            to,
+            color,
+            mark,
+        });
+        last = to;
+    };
+    let cut = Mark::Flutes(flutes.clamp(1, 8));
+    let (r, low) = match shape {
+        Shape::Flat { r } if op.t.is_drill() => (r, r * 0.6), // 118° point
+        Shape::Flat { r } => {
+            add([0.0, r], STEEL, Mark::Plain);
+            (r, 0.0)
+        }
+        Shape::Cone { tip, slope, r } => {
+            add([0.0, tip], STEEL, Mark::Plain);
+            (r, (r - tip) / slope)
+        }
+    };
+    if low > 0.0 {
+        add([low, r], STEEL, cut);
+    }
+    let mut top = low;
+    if matches!(shape, Shape::Flat { .. }) {
+        top = (stick * 0.75).max(low);
+        add([top, r], STEEL, cut);
+    }
+    // a tool wider than the collet has a thinner shank
+    let shank = r.min(er.max / 2.0);
+    let stick = stick.max(top + 5.0);
+    add([top, shank], SHANK, Mark::Plain);
+    add([stick, shank], SHANK, Mark::Plain);
+    let n = er.nut / 2.0;
+    add([stick, n * 0.72], NUT, Mark::Plain);
+    add([stick + er.high * 0.2, n], NUT, Mark::Plain);
+    add([stick + er.high, n], NUT, Mark::Slots(6));
+    add([stick + er.high, n * 0.84], NUT, Mark::Plain);
+    add([stick + er.high * 3.2, n * 0.84], BODY, Mark::Plain);
+    add([stick + er.high * 3.2, 0.0], BODY, Mark::Plain);
+    Turned { at, bands }
 }
 
 fn alert_text(a: &Alert, inch: bool) -> String {
@@ -587,6 +655,29 @@ impl App {
                     &mut p.stops,
                     &[(true, "ON"), (false, "OFF")],
                 );
+                ui.label(t!("Porte-outil (simulation)", "Tool holder (simulation)"))
+                    .on_hover_text(t!(
+                        "AUTO : le plus petit ER qui serre l'outil",
+                        "AUTO: the smallest ER that holds the tool"
+                    ));
+                ui.vertical(|ui| {
+                    let sizes: Vec<u32> =
+                        [0].into_iter().chain(ER.iter().map(|e| e.size)).collect();
+                    for row in sizes.chunks(4) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for n in row {
+                                let l = if *n == 0 {
+                                    "AUTO".to_string()
+                                } else {
+                                    format!("ER{n}")
+                                };
+                                tc::choice(ui, &mut p.er, *n, &l, vec2(82.0, 40.0));
+                            }
+                        });
+                    }
+                });
+                ui.end_row();
             });
         ui.label(
             RichText::new(t!(
@@ -807,10 +898,21 @@ impl App {
         };
         let px = (size.x.min(1600.0) as usize, size.y.min(1200.0) as usize);
         let g = &u.gfx;
-        let key = format!("{px:?}{t}{}{}{}{:?}", g.yaw, g.pitch, g.zoom, g.pan);
-        let proj = view(*g, &done.block, vec2(px.0 as f32, px.1 as f32));
+        let key = format!(
+            "{px:?}{t}{}{}{}{}{:?}",
+            u.plan.er, g.yaw, g.pitch, g.zoom, g.pan
+        );
+        // some room for the tool, the same all along so that the part never jumps
+        let on = u.plan.ops.iter().filter(|o| o.on);
+        let top = on.map(|o| mount(&u.plan, o).1 * 0.6).fold(0.0, f32::max);
+        let proj = view(*g, &done.block, vec2(px.0 as f32, px.1 as f32), top);
+        let tool = tip.and_then(|(b, shape, k)| {
+            let op = u.plan.ops.get(k)?;
+            let t = self.tools.iter().find(|t| t.num == op.c.tool)?;
+            Some(turned(&u.plan, op, shape, t.flutes, b))
+        });
         if u.tex.as_ref().is_none_or(|(k, _)| *k != key) {
-            let rgb = sim.draw(px, [16, 20, 27], &op_color, &proj);
+            let rgb = sim.draw(px, [16, 20, 27], &op_color, tool.as_ref(), &proj);
             let img = egui::ColorImage::from_rgb([px.0, px.1], &rgb);
             match &mut u.tex {
                 Some((k, h)) => {
@@ -836,34 +938,15 @@ impl App {
             let q = proj(v);
             rect.min + vec2(q[0], q[1])
         };
-        // the tool: its outline from the tip up
-        if let Some((b, shape, op)) = tip {
-            let (r0, r1, h) = match shape {
-                Shape::Flat { r } => (r, r, 0.0),
-                Shape::Cone { tip, slope, r } => (tip, r, (r - tip) / slope),
-            };
-            let ring = |r: f32, z: f32| -> Vec<egui::Pos2> {
-                let q = |k: usize| k as f32 / 24.0 * std::f32::consts::TAU;
-                (0..=24)
-                    .map(|k| at([b[0] + r * q(k).cos(), b[1] + r * q(k).sin(), b[2] + z]))
-                    .collect()
-            };
-            let long = h + (r1 * 6.0).max(12.0);
-            let st = Stroke::new(1.5_f32, Color32::WHITE);
-            let (low, mid, top) = (ring(r0, 0.0), ring(r1, h), ring(r1, long));
-            for k in (0..24).step_by(3) {
-                let f = Stroke::new(1.0_f32, Color32::WHITE.gamma_multiply(0.35));
-                p.line_segment([low[k], mid[k]], f);
-                p.line_segment([mid[k], top[k]], f);
-            }
-            for r in [low, mid, top] {
-                p.add(egui::Shape::line(r, st));
-            }
-            let name = u.plan.ops.get(op).map_or("", |o| tr(o.t.name()));
+        if let Some((_, _, k)) = tip {
+            let text = u.plan.ops.get(k).map_or(String::new(), |o| {
+                let er = mount(&u.plan, o).0.size;
+                format!("{} · {} · T{} · ER{er}", k + 1, tr(o.t.name()), o.c.tool)
+            });
             p.text(
                 rect.left_bottom() + vec2(12.0, -8.0),
                 Align2::LEFT_BOTTOM,
-                format!("{} · {name}", op + 1),
+                text,
                 FontId::proportional(15.0),
                 TEXT,
             );
@@ -978,8 +1061,8 @@ impl App {
         if let Some(s) = &m.done {
             let g = iso();
             let (w, h) = (1100usize, 620usize);
-            let proj = view(g, &s.block, vec2(w as f32, h as f32));
-            let rgb = s.draw((w, h), [255, 255, 255], &op_color, &proj);
+            let proj = view(g, &s.block, vec2(w as f32, h as f32), 0.0);
+            let rgb = s.draw((w, h), [255, 255, 255], &op_color, None, &proj);
             image::RgbImage::from_raw(w as u32, h as u32, rgb)?
                 .write_to(&mut png, image::ImageFormat::Png)
                 .ok()?;

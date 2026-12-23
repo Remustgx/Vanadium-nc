@@ -769,6 +769,8 @@ def vps(src, lang):
     for n in VPS:
         im = shot(n).crop((126, 200, 1280, 562))
         store(im.resize((1000, round(im.height * 1000 / im.width)), Image.LANCZOS), lang, "vps-" + n)
+    im = shot("plan-sim").crop((606, 158, 1274, 480))
+    store(im.resize((1000, round(im.height * 1000 / im.width)), Image.LANCZOS), lang, "vps-plan-sim")
     w, h = 496, 197
     d = Draw(2 * w + 8, 3 * (h + 8) - 8)
     for i, n in enumerate(PARAMS):

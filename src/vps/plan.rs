@@ -27,6 +27,47 @@ pub struct Op {
     pub drawing: Option<Arc<Imported>>,
 }
 
+/// ER collet holder: size, nut Ø and height, largest shank (mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Er {
+    pub size: u32,
+    pub nut: f32,
+    pub high: f32,
+    pub max: f32,
+}
+
+/// Nuts of the REGO-FIX catalogue (inventor of the system): MS for ER 8, Hi-Q for the others.
+pub const ER: [Er; 7] = [
+    er(8, 12.0, 10.8, 5.0),
+    er(11, 19.0, 11.3, 7.0),
+    er(16, 28.0, 17.5, 10.0),
+    er(20, 34.0, 19.0, 13.0),
+    er(25, 42.0, 20.0, 16.0),
+    er(32, 50.0, 22.5, 20.0),
+    er(40, 63.0, 25.5, 26.0),
+];
+
+const fn er(size: u32, nut: f32, high: f32, max: f32) -> Er {
+    Er {
+        size,
+        nut,
+        high,
+        max,
+    }
+}
+
+/// Holder of size `size`; 0: the smallest that takes a shank of Ø `dia`, else the largest.
+pub fn holder(size: u32, dia: f32) -> Er {
+    let fits = |e: &&Er| {
+        if size == 0 {
+            dia <= e.max
+        } else {
+            e.size == size
+        }
+    };
+    *ER.iter().find(fits).unwrap_or(&ER[ER.len() - 1])
+}
+
 /// What all the operations share, like the header of a ShopMill program.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -36,6 +77,8 @@ pub struct Plan {
     pub inch: bool,
     /// Optional stop (M1) after each tool.
     pub stops: bool,
+    /// ER collet holder drawn in the simulation (8 to 40; 0: the smallest that takes the tool).
+    pub er: u32,
     pub ops: Vec<Op>,
 }
 
@@ -54,6 +97,7 @@ impl Default for Plan {
             safe_z: 5.0,
             inch: false,
             stops: true,
+            er: 0,
             ops: vec![],
         }
     }
@@ -238,11 +282,12 @@ impl Plan {
         let (s, b) = (&self.stock, |v: bool| v as u8);
         let anchor = Anchor::ALL.iter().position(|a| *a == s.anchor).unwrap_or(0);
         let mut t = format!(
-            "VANADIUM VPS 1\ninch={}\nwcs={}\nsafe_z={}\nstops={}\nstock={anchor},{},{},{},{},{}\n",
+            "VANADIUM VPS 1\ninch={}\nwcs={}\nsafe_z={}\nstops={}\ner={}\nstock={anchor},{},{},{},{},{}\n",
             b(self.inch),
             self.wcs,
             self.safe_z,
             b(self.stops),
+            self.er,
             s.x,
             s.y,
             s.len,
@@ -324,6 +369,9 @@ impl Plan {
             match (k, n.as_slice()) {
                 ("inch", [v]) => p.inch = *v != 0.0,
                 ("stops", [v]) => p.stops = *v != 0.0,
+                ("er", [v]) if *v == 0.0 || ER.iter().any(|e| e.size as f64 == *v) => {
+                    p.er = *v as u32
+                }
                 ("wcs", [v]) if (1.0..=6.0).contains(v) => p.wcs = *v as usize,
                 ("safe_z", [v]) => p.safe_z = *v,
                 ("stock", [a, x, y, len, wid, thick]) => {
@@ -336,7 +384,7 @@ impl Plan {
                         thick: *thick,
                     }
                 }
-                ("inch" | "stops" | "wcs" | "safe_z" | "stock", _) => return Err(bad(i)),
+                ("inch" | "er" | "stops" | "wcs" | "safe_z" | "stock", _) => return Err(bad(i)),
                 _ => {}
             }
         }
@@ -554,6 +602,7 @@ mod tests {
         p.ops[2].c.finish.on = true;
         p.ops[2].c.coolant = Coolant::Flood;
         p.stock.thick = 12.7;
+        p.er = 25;
         let d = crate::drawing::load(
             "carre.svg",
             crate::drawing::tests::SQUARE_HOLE_SVG.as_bytes(),
@@ -575,10 +624,32 @@ mod tests {
         same.ops.iter_mut().for_each(|o| o.c.tool_dia = 4.0);
         assert_eq!(same.generate(None).lines, p.generate(None).lines);
         assert!(Plan::load("G0 X0").is_err());
+        assert!(Plan::load(&txt.replace("er=25", "er=26")).is_err());
+        assert_eq!(
+            Plan::load(&txt.replace("er=25\n", "")).unwrap().er,
+            0,
+            "older file"
+        );
         for wrong in ["nan", "inf", "abc", ""] {
             assert!(Plan::load(&txt.replace("c.depth=3", &format!("c.depth={wrong}"))).is_err());
         }
         assert!(Plan::load(&txt.replace("[poche-rect]", "[autre]")).is_err());
+    }
+
+    #[test]
+    fn porte_outil_er() {
+        for (size, dia, want) in [
+            (0, 3.0, 8),
+            (0, 6.0, 11),
+            (0, 12.7, 20),
+            (0, 50.0, 40),
+            (32, 6.0, 32),
+        ] {
+            assert_eq!(holder(size, dia).size, want, "ER{size} Ø{dia}");
+        }
+        assert!(ER
+            .windows(2)
+            .all(|w| w[0].nut < w[1].nut && w[0].max < w[1].max));
     }
 
     #[test]

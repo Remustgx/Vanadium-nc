@@ -14,6 +14,10 @@ Une vraie pièce demande plusieurs usinages : aplanir, vider, percer, casser les
 7. **OPEN PLAN**, **SAVE PLAN**, **NEW PLAN**, **SETUP SHEET**.
 8. **PROGRAM TO LIST PROG** : le programme complet.
 
+![La matière s'enlève, l'outil dans son porte-outil](../img/fr-vps-plan-sim.png)
+
+Pendant PLAY, l'outil est **translucide** : tu vois la coupe à travers. Il est dessiné dans son **porte-outil ER**, à la vraie taille de l'écrou. **Porte-outil (simulation)**, dans COMMUN À TOUT LE PLAN, va de **ER8** à **ER40** ; **AUTO** prend le plus petit qui serre l'outil.
+
 ## Ton premier plan
 
 1. Dans **b) TOOLPATHS**, règle un premier usinage, par exemple FACING.
@@ -46,7 +50,7 @@ Pour percer **au fond d'une poche**, mets **Départ (sous Z0)** à la profondeur
 | **enlève trop d'un coup** (plus de 2 × Ø) | baisse la **Passe en Z** |
 | **l'outil n'est plus dans la table** | remets-le dans [TOOL](ecran-tool.md), ou choisis-en un autre avec EDIT |
 
-La simulation ne connaît **pas** tes brides, ton étau, ni la longueur de ta fraise et de son porte-outil. Regarde-les toi-même.
+La simulation ne connaît **pas** tes brides, ton étau, ni la longueur de ta fraise et de son porte-outil. Regarde-les toi-même. Le porte-outil est là pour voir : la sortie de l'outil est estimée, et un contact avec la pièce **ne donne pas** d'alerte.
 
 ## Le programme
 
