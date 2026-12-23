@@ -7,6 +7,8 @@ The **LATHE** type is chosen at the first connection, or in MACHINE › SETTING.
 
 ## X in diameter
 
+![X20 means diameter 20](../img/en-tour.png)
+
 - A program is read **in diameter**: `G0 X20` goes to diameter 20. After `G8` it is read in radius.
 - VANADIUM converts it when loading: the board always stays in radius.
 - Positions and jog steps are in diameter (XØ). SETTING can show them in radius (XR).

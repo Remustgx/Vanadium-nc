@@ -2,6 +2,7 @@
 //! realtime codes and alarm / error texts.
 
 use crate::core::axes::{parse_n, AxisMap};
+use crate::core::caps::Firmware;
 use crate::i18n::tr;
 /// GRBL 1.1 realtime commands (a single byte, outside the buffer).
 pub mod rt {
@@ -399,8 +400,101 @@ pub fn alarm_keeps_position(n: u32) -> bool {
     matches!(n, 2 | 4 | 5)
 }
 
+/// Alarms from 10 on: each firmware has its own list.
+fn alarm_board(n: u32, fw: Firmware) -> Option<String> {
+    Some(match (fw, n) {
+        (Firmware::GrblHal, 10) => crate::t!(
+            "Arrêt d'urgence actif : relâche le bouton, puis RESET.",
+            "Emergency stop active: release the button, then RESET."
+        ),
+        (Firmware::GrblHal, 11) => crate::t!(
+            "Homing obligatoire : fais ZERO RET.",
+            "Homing required: do ZERO RET."
+        ),
+        (Firmware::GrblHal, 12) => crate::t!(
+            "Un fin de course est appuyé : dégage l'axe.",
+            "A limit switch is pressed: move the axis off it."
+        ),
+        (Firmware::GrblHal, 13) => crate::t!(
+            "Protection du palpeur : contact pendant un mouvement.",
+            "Probe protection: contact during a move."
+        ),
+        (Firmware::GrblHal, 14) => crate::t!(
+            "La broche n'a pas atteint sa vitesse à temps.",
+            "The spindle did not reach its speed in time."
+        ),
+        (Firmware::GrblHal, 15) => crate::t!(
+            "Homing : second interrupteur introuvable (axe double).",
+            "Homing: second switch not found (dual axis)."
+        ),
+        (Firmware::GrblHal, 16) => crate::t!(
+            "L'autotest de la carte a échoué.",
+            "The self-test of the board failed."
+        ),
+        (Firmware::GrblHal, 17) => crate::t!(
+            "Défaut d'un moteur ou de son pilote.",
+            "Fault of a motor or its driver."
+        ),
+        (Firmware::GrblHal, 18) => crate::t!(
+            "Homing mal configuré dans la carte.",
+            "Homing badly configured in the board."
+        ),
+        (Firmware::GrblHal, 19) => crate::t!(
+            "Pas de réponse du variateur (Modbus).",
+            "No answer from the spindle drive (Modbus)."
+        ),
+        (Firmware::GrblHal, 20) => crate::t!(
+            "Module d'entrées / sorties sans réponse.",
+            "Input / output expander does not answer."
+        ),
+        (Firmware::GrblHal, 21) => crate::t!(
+            "Mémoire des réglages en défaut.",
+            "Settings memory failure."
+        ),
+        (Firmware::GrblHal, 22) => crate::t!(
+            "Tampon de réception plein : des lignes ont été perdues.",
+            "Receive buffer full: lines were lost."
+        ),
+        (Firmware::FluidNc, 10) => {
+            crate::t!("Commande de broche en échec.", "Spindle control failed.")
+        }
+        (Firmware::FluidNc, 11) => crate::t!(
+            "Une entrée est déjà active au démarrage : regarde MACHINE › DIAGNOSTIC.",
+            "An input is already active at start-up: see MACHINE › DIAGNOSTIC."
+        ),
+        (Firmware::FluidNc, 12) => crate::t!(
+            "Fin de course ambigu : la carte ne sait pas quel côté est touché.",
+            "Ambiguous limit switch: the board cannot tell which side is touched."
+        ),
+        (Firmware::FluidNc, 13) => crate::t!("Arrêt immédiat demandé.", "Hard stop asked for."),
+        (Firmware::FluidNc, 14) => crate::t!(
+            "Homing pas fait : fais ZERO RET.",
+            "Not homed: do ZERO RET."
+        ),
+        (Firmware::FluidNc, 15) => crate::t!("Démarrage de la carte.", "The board is starting."),
+        (Firmware::FluidNc, 16) => crate::t!(
+            "Le module d'entrées / sorties a redémarré.",
+            "The input / output expander restarted."
+        ),
+        (Firmware::FluidNc, 17) => crate::t!("Erreur dans le G-code.", "Error in the G-code."),
+        (Firmware::FluidNc, 18) => crate::t!(
+            "Fin de course touché pendant un palpage.",
+            "Limit switch hit while probing."
+        ),
+        // only GRBL 1.1 gives this meaning to 10
+        (Firmware::GrblHal | Firmware::FluidNc, 10..=89) => crate::t!(
+            "Alarme {n} inconnue (code propre à ce contrôleur).",
+            "Unknown alarm {n} (code specific to this controller)."
+        ),
+        _ => return None,
+    })
+}
+
 /// Text of an alarm; an unknown code is shown with its number.
-pub fn alarm_text(n: u32) -> String {
+pub fn alarm_text(n: u32, fw: Firmware) -> String {
+    if let Some(t) = alarm_board(n, fw) {
+        return t;
+    }
     match alarm_fr(n) {
         "" => crate::t!(
             "Alarme {n} inconnue (code propre à ce contrôleur).",
@@ -578,7 +672,16 @@ mod tests {
         ));
         assert!(matches!(parse_bracket("[CLUSTER:16]"), Some(Msg::Text(_))));
         assert!(error_text(250).contains("250"));
-        assert!(alarm_text(99).contains("99"));
+        assert!(alarm_text(99, Firmware::Grbl).contains("99"));
+        // the same number does not mean the same thing on every board
+        assert!(alarm_text(10, Firmware::Grbl).contains("second"));
+        assert!(alarm_text(10, Firmware::GrblHal).contains("urgence"));
+        assert!(alarm_text(10, Firmware::FluidNc).contains("roche"));
+        assert!(alarm_text(40, Firmware::GrblHal).contains("40"));
+        assert_eq!(
+            alarm_text(1, Firmware::GrblHal),
+            alarm_text(1, Firmware::Grbl)
+        );
         assert!(
             !error_text(9).contains("inconnu"),
             "known code keeps its text"

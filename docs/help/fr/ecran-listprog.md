@@ -1,31 +1,27 @@
-<!-- mots: list prog liste programmes fichiers dossier usb copier renommer supprimer charger -->
+<!-- mots: list prog liste programmes fichiers dossier usb copier renommer supprimer charger cle -->
 # Écran LIST PROG
 
-Les programmes du **dossier de la machine**. Son chemin est affiché en haut ; il se change dans MACHINE › SETTING.
+Les programmes du dossier de la machine.
 
-La liste montre les fichiers .nc .ngc .gcode .tap .cnc .txt .gc .nci. Les étiquettes **[MEMORY]** et **[EDIT]** indiquent où un fichier est ouvert.
+![L'écran LIST PROG](../img/fr-listprog.png)
 
-## En haut
+1. **COPY IN…** : copier un fichier depuis une clé USB ou un autre dossier.
+2. **NEW** : nouveau programme dans EDIT.
+3. La **liste**. Les étiquettes **[MEMORY]** et **[EDIT]** disent où un fichier est ouvert.
+4. **LOAD MEMORY**, ou double-toucher : le charger dans [MEMORY](ecran-memory.md). Rien ne démarre.
+5. **OPEN EDIT** : l'ouvrir dans [EDIT](ecran-edit.md).
+6. **COPY OUT…** : le copier ailleurs. Un fichier du même nom n'est jamais écrasé.
+7. **DELETE** : effacer pour de vrai, après confirmation.
+8. **RENAME** : tape d'abord le nouveau nom.
+9. L'**aperçu**. Au-dessus : la durée et les limites X Y Z. Compare-les à ta pièce.
 
-- **COPY IN…** : copier un fichier (clé USB, autre dossier) dans la machine. S'il existe déjà, une confirmation est demandée.
-- **NEW** : nouveau programme dans EDIT.
-- **SELECT** : cocher plusieurs programmes (**ALL**, **NONE**), puis **DELETE (n)**.
-- **REFRESH** : relire le dossier.
+**SELECT** coche plusieurs programmes pour les effacer ensemble. **REFRESH** relit le dossier.
 
-## Un programme choisi
+## Bon à savoir
 
-Toucher un programme montre ses lignes, la durée estimée, ses limites X Y Z et l'aperçu du parcours.
+- Fichiers montrés : .nc .ngc .gcode .tap .cnc .txt .gc .nci.
+- Le dossier se change dans MACHINE › [SETTING](reglages.md#dossiers).
+- Si EDIT a des changements pas enregistrés, une confirmation est demandée avant de charger un autre programme.
+- Pendant un programme, tu peux regarder la liste, mais rien changer.
 
-- **LOAD MEMORY** (ou double-toucher) : le charger dans [MEMORY](ecran-memory.md). Rien ne démarre.
-- **OPEN EDIT** : l'ouvrir dans [EDIT](ecran-edit.md).
-- **COPY OUT…** : le copier ailleurs (clé USB). Un fichier du même nom n'est jamais écrasé.
-- **DELETE** : effacer le fichier du disque, après confirmation.
-- **RENAME** : taper le nouveau nom d'abord. Sans extension, .nc est ajouté.
-
-## Pièges
-
-- MEMORY et EDIT montrent le même programme : si EDIT a des changements pas enregistrés, une confirmation est demandée avant d'en charger un autre.
-- **DELETE** efface pour de vrai : fais une copie avec COPY OUT… avant.
-- Pendant un programme, on peut regarder la liste, mais pas charger, copier, renommer ni supprimer.
-
-Voir aussi : [MEMORY](ecran-memory.md), [EDIT](ecran-edit.md), [VPS](ecran-vps.md).
+Voir aussi : [MEMORY](ecran-memory.md), [VPS](ecran-vps.md).

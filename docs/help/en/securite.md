@@ -5,6 +5,8 @@
 
 ## Stopping
 
+![What E-STOP, FEED HOLD and RESET do](../img/en-arrets.png)
+
 | Situation | What to do |
 |---|---|
 | Danger, or the screen no longer answers | The machine's **E-STOP** |
@@ -13,7 +15,8 @@
 
 - **FEED HOLD** stops the axes. VANADIUM does **not** stop the spindle: it may keep turning.
 - **RESET** empties the board and cancels the program. During a move it often causes [ALARM:3](alarmes.md#alarm3--reset-while-moving): do ZERO RET again.
-- Closing VANADIUM or unplugging sends **no stop**: the lines already in the board may still run.
+- **Unplugging the cable stops nothing**: the lines already in the board may still run.
+- Closing VANADIUM, DISCONNECT and UPDATE are refused while the machine works, or while the spindle or coolant is on.
 
 ## Traps to know
 

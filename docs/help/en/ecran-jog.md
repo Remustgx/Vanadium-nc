@@ -1,27 +1,28 @@
-<!-- words: jog handwheel move homing zero ret unlock step continuous go to -->
+<!-- words: jog handwheel move homing zero ret unlock step continuous go to operator work machine -->
 # JOG screen
 
 Move the machine by hand.
 
-## Positions
+![The JOG screen](../img/en-jog.png)
 
-**OPERATOR** (free zero, for measuring), **WORK** (active work offset, e.g. G54), **MACHINE** (from homing). ZERO / SET on the OPERATOR column.
+1. **OPERATOR**: a counter of your own, for measuring. ZERO sets it to 0. **It never changes your part.**
+2. **WORK**: the position as the program sees it. The work zero is set on the [OFFSET](ecran-offset.md) page.
+3. **MACHINE**: the position since homing.
+4. **ZERO RET**: homing, to do after each power-up. **UNLOCK**: leave an alarm, without finding the position again. **NEXT TOOL**: go to the next tool.
+5. **GO TO**: go to a corner of the table. Z goes up first. Needs homing.
+6. The **handwheel**: choose the axis and the step, turn the wheel.
+7. The **arrows**: one touch = one step. The red square stops.
+8. **CONTINUOUS**: it moves while you hold the button.
 
-## Buttons
+## Using it well
 
-- **ZERO RET $H**: homing, machine origin. Do it after each power-up.
-- **UNLOCK $X**: leave an alarm without homing (the position may be wrong).
-- **NEXT TOOL**: tool change to the next tool.
-- **GO TO**: machine corners (BACK LEFT…), Z up first, 2 mm from the limits. Needs homing.
-
-## Jog
-
-- **Step** 0.001 / 0.01 / 0.1 / 1 / 10 mm; **CONTINUOUS**: moves while the button is held.
+- Far from the part: step 10, or CONTINUOUS.
+- Close to the part: step 0.1, then 0.01.
 - Keyboard: arrows for X Y, Page Up / Page Down for Z. On a [lathe](type-tour.md): left-right for Z, up-down for X.
-- **HANDWHEEL**: pick the axis, turn the wheel; the small step is exact click by click.
+- ⚠ Nothing keeps the tool from hitting a clamp. Raise Z before crossing the table.
 
 ## During a FEED HOLD
 
-Once the machine is stopped, jogging is allowed: VANADIUM keeps the stop point. If the spindle or coolant has to restart, it asks for a confirmation first, then jog again. CYCLE START goes back to it and resumes.
+Once the machine is stopped, you may jog: VANADIUM keeps the stop point. CYCLE START goes back to it and resumes. ⚠ If the spindle or coolant has to restart, a window asks you first; then jog again.
 
-See also: [Safety](securite.md), [$ commands](commandes.md), [OFFSET](ecran-offset.md), [alarms](alarmes.md).
+See also: [Safety](securite.md), [$ commands](commandes.md), [alarms](alarmes.md).

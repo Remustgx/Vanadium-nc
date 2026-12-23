@@ -47,6 +47,7 @@ enum Go {
     Open(&'static str, Option<String>),
     Back,
     Mdi(String),
+    Pdf,
 }
 
 /// A heading is the one an anchor points to ("alarm1" → "ALARM:1 — …", not "ALARM:10").
@@ -137,6 +138,12 @@ impl App {
             }),
             _ => None,
         };
+        if let Some((id, anchor)) = self.help_place() {
+            self.help.pick.clear();
+            self.help_open(id, anchor);
+            self.help.back.clear();
+            return;
+        }
         let name = MAIN_SCREENS
             .iter()
             .find(|(s, _)| *s == self.screen)
@@ -152,6 +159,33 @@ impl App {
             }
         }
         self.help.back.clear();
+    }
+
+    /// Sheet (and heading) closer to what is shown than the sheet of the screen: page of
+    /// MACHINE, tool table of a lathe or a plasma.
+    fn help_place(&self) -> Option<(&'static str, Option<String>)> {
+        if self.screen == Screen::Tool && self.settings.lathe() {
+            return Some(("type-tour", Some(help::anchor(&t!("Outils", "Tools")))));
+        }
+        if self.screen == Screen::Tool && self.settings.plasma() {
+            return Some(("type-plasma", None));
+        }
+        if self.screen != Screen::Machine {
+            return None;
+        }
+        let part = |h: &str| Some(("ecran-machine", Some(help::anchor(h))));
+        match self.mach_sub {
+            MachSub::Parameters if self.mach3_page() => Some(("type-mach3", None)),
+            MachSub::Parameters if self.grbl_motors => Some(("moteurs", None)),
+            MachSub::Parameters => part("PARAMETERS"),
+            MachSub::Setting => Some(("reglages", None)),
+            MachSub::Alarms => part("ALARMS"),
+            MachSub::Current => part("CURRENT COMMANDS"),
+            MachSub::Macros => part("MACROS"),
+            MachSub::Calibration => part("CALIBRATION"),
+            MachSub::Maintenance => part("MAINTENANCE"),
+            MachSub::Diagnostic => Some(("diagnostic", None)),
+        }
     }
 
     pub(super) fn help_open(&mut self, id: &'static str, anchor: Option<String>) {
@@ -172,6 +206,8 @@ impl App {
             return;
         }
         let en = self.settings.english;
+        // the start page has no file browser
+        let pdf = !cfg!(target_arch = "wasm32") && self.splash_done;
         let mut open = true;
         let mut go: Option<Go> = None;
         let scr = ctx.screen_rect();
@@ -218,10 +254,20 @@ impl App {
                             "Search: G83, 83, peck…"
                         ))
                         .font(FontId::proportional(18.0))
-                        .desired_width(ui.available_width())
+                        .desired_width(ui.available_width() - if pdf { 118.0 } else { 0.0 })
                         .min_size(vec2(0.0, 42.0))
                         .vertical_align(egui::Align::Center),
                 );
+                if pdf
+                    && tc::btn(ui, "PDF", vec2(106.0, 42.0), CARD_HI, !self.streaming)
+                        .on_hover_text(t!(
+                            "Toute l'aide dans un fichier PDF, à copier sur une clé USB",
+                            "The whole help in a PDF file, to copy to a USB key"
+                        ))
+                        .clicked()
+                {
+                    go = Some(Go::Pdf);
+                }
             });
             // several codes on the line: pick one
             if !self.help.pick.is_empty() {
@@ -369,6 +415,21 @@ impl App {
                                         );
                                     });
                             }
+                            Block::Image(alt, name) => {
+                                if let Some(png) = help::image(&name) {
+                                    let (iw, ih) = help::png_size(png);
+                                    let w = (ui.available_width() - 12.0).min(iw as f32);
+                                    ui.add(
+                                        egui::Image::from_bytes(
+                                            format!("bytes://help-{name}.png"),
+                                            png,
+                                        )
+                                        .fit_to_exact_size(vec2(w, w * ih as f32 / iw as f32)),
+                                    )
+                                    .on_hover_text(alt);
+                                    ui.add_space(6.0);
+                                }
+                            }
                             Block::Rule => {
                                 ui.separator();
                             }
@@ -398,9 +459,22 @@ impl App {
                 self.screen = Screen::Mdi;
                 self.help.open = false;
                 self.log(t!(
-                    "[HELP : exemple copié dans MDI, à essayer en simulation ou DRY RUN]",
-                    "[HELP: example copied to MDI, try it in simulation or DRY RUN]"
+                    "[HELP : exemple copié dans MDI, à essayer en simulation ou outil levé]",
+                    "[HELP: example copied to MDI, try it in simulation or with the tool raised]"
                 ));
+            }
+            Some(Go::Pdf) => {
+                let f = config::dir().join(t!("aide-vanadium.pdf", "vanadium-help.pdf"));
+                match std::fs::write(&f, crate::help_pdf::make(en)) {
+                    Ok(()) => {
+                        self.help.open = false;
+                        self.browse(BrowseFor::Export);
+                        if let Some(b) = &mut self.browser {
+                            b.src = Some(f);
+                        }
+                    }
+                    Err(e) => self.log(t!("[Export impossible : {e}]", "[Export failed: {e}]")),
+                }
             }
             None => {}
         }
@@ -481,6 +555,27 @@ mod tests {
         app.screen = Screen::Jog;
         app.help_here();
         assert!(app.help.open && app.help.id == "ecran-jog");
+        // MACHINE: the sheet or the heading of the page, which exists in both languages
+        for en in [false, true] {
+            app.settings.english = en;
+            app.screen = Screen::Machine;
+            for (sub, name) in MACH_SUBS {
+                app.mach_sub = sub;
+                app.help_here();
+                let md = help::text(app.help.id, en).unwrap();
+                if let Some(a) = &app.help.anchor {
+                    assert!(
+                        help::parse(md)
+                            .iter()
+                            .any(|b| matches!(b, Block::Heading(_, h) if heading_is(h, a))),
+                        "{name}: {a}"
+                    );
+                }
+            }
+            assert_eq!(app.help.id, "diagnostic");
+        }
+        app.settings.english = false;
+        app.mach_sub = MachSub::Current;
         // every screen has its own sheet, never the index
         let mut ids = std::collections::HashSet::new();
         for (s, name) in MAIN_SCREENS {

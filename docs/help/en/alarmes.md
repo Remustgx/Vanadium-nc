@@ -45,9 +45,25 @@ During homing the axis could not back off the switch. Increase the pull-off $27,
 
 During homing the switch was not found within the search travel. Check the wiring and the travel ($130 to $132).
 
-## ALARM:10 — Second switch not found
+## ALARM:10 and above — depends on the board
 
-Dual axis (two motors): one of the two switches did not answer.
+From 10 on, each board has its own list. The kind of board is written in MACHINE › [DIAGNOSTIC](diagnostic.md).
+
+| Code | GRBL 1.1 | grblHAL | FluidNC |
+|---|---|---|---|
+| 10 | second switch not found (dual axis) | emergency stop active | spindle control failed |
+| 11 | — | homing required | an input already active at start-up |
+| 12 | — | a limit switch is pressed | ambiguous limit switch |
+| 13 | — | probe contact during a move | hard stop |
+| 14 | — | spindle not at speed in time | not homed |
+| 15 | — | second switch not found | the board is starting |
+| 16 | — | self-test failed | input expander restarted |
+| 17 | — | motor fault | error in the G-code |
+| 18 | — | homing badly configured | limit switch during probing |
+| 19 | — | no answer from the drive (Modbus) | — |
+| 20 to 22 | — | hardware, memory, buffer full | — |
+
+In all these cases, take the position as **lost**: fix the cause, then RESET and ZERO RET.
 
 ## ALARM:90 and ALARM:91 — Mach3 USB board
 

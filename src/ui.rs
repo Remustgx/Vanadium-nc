@@ -3923,7 +3923,7 @@ impl App {
             add(
                 L::Error,
                 K::Alarm,
-                format!("ALARM:{n}  {}", protocol::alarm_text(n)),
+                format!("ALARM:{n}  {}", protocol::alarm_text(n, self.caps.firmware)),
             );
         }
         if let Some(b) = self.blocked().filter(|_| {
@@ -4444,7 +4444,7 @@ impl App {
                         t!("alarme pendant la pause", "alarm during the pause")
                     });
                 }
-                self.hist("ALARME", n, protocol::alarm_text(n).to_string());
+                self.hist("ALARME", n, protocol::alarm_text(n, self.caps.firmware));
                 self.atc_fail(&format!("ALARM:{n}"));
                 if self.routine.take().is_some() {
                     self.log(tr("[Routine annulée par l'alarme]"));
@@ -5974,6 +5974,7 @@ impl App {
                 self.splash_done = true;
             } else {
                 self.splash(ctx, &mut a);
+                self.help_window(ctx);
                 // CONNECT is on this screen: a port refused by Linux comes back here
                 self.port_access_window(ctx);
                 // only this window is drawn here
@@ -6516,12 +6517,23 @@ impl App {
                         .rect_filled(Rect::from_min_size(at, vec2(w, 6.0)), 0.0, c);
                 }
                 let corner =
-                    Rect::from_min_size(r.right_top() + vec2(-160.0, 8.0), vec2(150.0, 40.0));
+                    Rect::from_min_size(r.right_top() + vec2(-260.0, 8.0), vec2(250.0, 40.0));
                 ui.allocate_new_ui(
                     UiBuilder::new()
                         .max_rect(corner)
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                    |ui| self.window_keys(ui, a),
+                    |ui| {
+                        self.window_keys(ui, a);
+                        if tc::btn(ui, "HELP", vec2(92.0, 36.0), CARD_HI, true)
+                            .on_hover_text(t!(
+                                "Le premier démarrage, pas à pas",
+                                "The first start, step by step"
+                            ))
+                            .clicked()
+                        {
+                            self.help_open("demarrage", None);
+                        }
+                    },
                 );
                 // the logo above the connection
                 let logo = vec2(240.0, 240.0 * 660.0 / 1020.0);
@@ -11396,7 +11408,7 @@ impl App {
                 RichText::new(t!(
                     "Alarme active : ALARM:{n}, {}",
                     "Active alarm: ALARM:{n}, {}",
-                    protocol::alarm_text(n)
+                    protocol::alarm_text(n, self.caps.firmware)
                 ))
                 .strong()
                 .color(Color32::from_rgb(255, 90, 90)),
@@ -11477,7 +11489,9 @@ impl App {
                 ui.label(RichText::new(&h.text).size(16.0));
                 // explanation of the code (the HELP of #11 will open from here)
                 let why = match h.kind.as_str() {
-                    "ALARME" if h.code > 0 => Some(protocol::alarm_text(h.code)),
+                    "ALARME" if h.code > 0 => {
+                        Some(protocol::alarm_text(h.code, self.caps.firmware))
+                    }
                     "ERREUR" if h.code > 0 => Some(protocol::error_text(h.code)),
                     _ => None,
                 };
@@ -11495,7 +11509,11 @@ impl App {
                         .clicked()
                         {
                             let a = if h.kind == "ALARME" {
-                                format!("alarm{}", h.code)
+                                match h.code {
+                                    91 => "alarm90".into(),
+                                    11..=89 => "alarm10".into(),
+                                    n => format!("alarm{n}"),
+                                }
                             } else {
                                 crate::help::anchor(&t!("Erreurs fréquentes", "Common errors"))
                             };
@@ -19782,6 +19800,84 @@ pub mod shots {
         ("memory", Screen::Memory, MachSub::Current),
     ];
 
+    /// One page of a demonstration machine into `dir/name.png`, in the language of `app`.
+    fn page(
+        app: &mut App,
+        cx: (&egui::Context, &mut Raster),
+        file: std::path::PathBuf,
+        (screen, sub, view): (Screen, MachSub, MemView),
+    ) -> std::io::Result<()> {
+        app.fw_msgs.clear();
+        let en = app.settings.english;
+        app.tools = [
+            (
+                1,
+                if en { "End mill 6 mm" } else { "Fraise 6 mm" },
+                6.0,
+                0.0,
+            ),
+            (2, if en { "V-bit 60°" } else { "Pointe 60°" }, 6.0, -4.2),
+            (3, if en { "Drill 3 mm" } else { "Foret 3 mm" }, 3.0, 11.35),
+        ]
+        .map(|(num, desc, dia, h)| config::Tool {
+            num,
+            desc: desc.into(),
+            dia,
+            h,
+            flutes: 2,
+            material: "Carbide".into(),
+            dia_wear: 0.0,
+            h_wear: 0.0,
+        })
+        .into();
+        app.settings.current_tool = 1;
+        app.gfx.part = true;
+        let s = shot_view(app, cx.0, cx.1, 1280.0, 720.0, screen, sub, view);
+        s.img.save(file).map_err(std::io::Error::other)
+    }
+
+    /// The example program, without the tool changes, which wait for the operator.
+    fn demo_app(ctx: &egui::Context) -> App {
+        let mut app = sim_app(3, ctx);
+        let prog: Vec<&str> = include_str!("../assets/exemples/essai-vanadium.nc")
+            .lines()
+            .filter(|l| !l.contains("M6"))
+            .collect();
+        app.load_text("essai-vanadium.nc".into(), None, &prog.join("\n"));
+        app.homed = true;
+        app
+    }
+
+    /// A Mach3 USB board (simulated) with two outputs being tested.
+    fn demo_mach3(ctx: &egui::Context) -> App {
+        let mut app = sim_app_on(MACH3_SIM.into(), ctx);
+        (app.screen, app.mach_sub) = (Screen::Machine, MachSub::Diagnostic);
+        app.diag_set(Some(diag::Test { on: 1, duty: 500 }));
+        let end = Instant::now() + Duration::from_millis(700);
+        while Instant::now() < end {
+            app.poll_events();
+            app.diag_tick(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app
+    }
+
+    fn demo_motors(app: &mut App, tab: usize) {
+        app.diag_set(None);
+        app.mach3_tab = tab;
+        app.mach3_sync();
+        for (n, v) in [(100, 640.0), (110, 6000.0), (120, 200.0), (646, 300.0)] {
+            app.mach3_edit.insert(n, v);
+        }
+    }
+
+    fn run_until(app: &mut App, end: Instant) {
+        while Instant::now() < end {
+            app.poll_events();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// `--capture DIR tour`: images of the README, in English. `run-NN.png` follow a program,
     /// for the GIF (docs/screenshots/gif.sh).
     pub fn tour(dir: &std::path::Path) -> std::io::Result<String> {
@@ -19790,31 +19886,10 @@ pub mod shots {
         egui_extras::install_image_loaders(&ctx);
         style_ctx(&ctx);
         let mut raster = Raster::default();
-        let mut take = |app: &mut App, name: &str, screen, sub, view| -> std::io::Result<()> {
+        let mut take = |app: &mut App, name: &str, screen, sub, view| {
             app.settings.english = true;
-            app.fw_msgs.clear();
-            app.tools = [
-                (1, "End mill 6 mm", 6.0, 0.0),
-                (2, "V-bit 60°", 6.0, -4.2),
-                (3, "Drill 3 mm", 3.0, 11.35),
-            ]
-            .map(|(num, desc, dia, h)| config::Tool {
-                num,
-                desc: desc.into(),
-                dia,
-                h,
-                flutes: 2,
-                material: "Carbide".into(),
-                dia_wear: 0.0,
-                h_wear: 0.0,
-            })
-            .into();
-            app.settings.current_tool = 1;
-            app.gfx.part = true;
-            let s = shot_view(app, &ctx, &mut raster, 1280.0, 720.0, screen, sub, view);
-            s.img
-                .save(dir.join(format!("{name}.png")))
-                .map_err(std::io::Error::other)
+            let file = dir.join(format!("{name}.png"));
+            page(app, (&ctx, &mut raster), file, (screen, sub, view))
         };
         use MemView::{Check, Graphics};
         let mut start = App::build(config::Settings::default(), vec![]);
@@ -19827,14 +19902,7 @@ pub mod shots {
             Graphics,
         )?;
 
-        let mut app = sim_app(3, &ctx);
-        // without the tool changes, which wait for the operator
-        let prog: Vec<&str> = include_str!("../assets/exemples/essai-vanadium.nc")
-            .lines()
-            .filter(|l| !l.contains("M6"))
-            .collect();
-        app.load_text("essai-vanadium.nc".into(), None, &prog.join("\n"));
-        app.homed = true;
+        let mut app = demo_app(&ctx);
         for (name, screen) in [
             ("jog", Screen::Jog),
             ("edit", Screen::Edit),
@@ -19848,30 +19916,15 @@ pub mod shots {
         take(&mut app, "vps", Screen::Vps, MachSub::Setting, Graphics)?;
         app.screen = Screen::Memory;
         app.cycle_start();
-        let wait = |app: &mut App, end: Instant| {
-            while Instant::now() < end {
-                app.poll_events();
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        };
         let t0 = Instant::now();
         for i in 0..40u32 {
-            wait(&mut app, t0 + Duration::from_millis(1200) * (i + 1));
+            run_until(&mut app, t0 + Duration::from_millis(1200) * (i + 1));
             let name = format!("run-{i:02}");
             take(&mut app, &name, Screen::Memory, MachSub::Setting, Graphics)?;
         }
         take(&mut app, "check", Screen::Memory, MachSub::Setting, Check)?;
 
-        // a Mach3 USB board, outputs being tested
-        let mut app = sim_app_on(MACH3_SIM.into(), &ctx);
-        (app.screen, app.mach_sub) = (Screen::Machine, MachSub::Diagnostic);
-        app.diag_set(Some(diag::Test { on: 1, duty: 500 }));
-        let end = Instant::now() + Duration::from_millis(700);
-        while Instant::now() < end {
-            app.poll_events();
-            app.diag_tick(&ctx);
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let mut app = demo_mach3(&ctx);
         take(
             &mut app,
             "diagnostic",
@@ -19879,12 +19932,7 @@ pub mod shots {
             MachSub::Diagnostic,
             Graphics,
         )?;
-        app.diag_set(None);
-        app.mach3_tab = 0;
-        app.mach3_sync();
-        for (n, v) in [(100, 640.0), (110, 6000.0), (120, 200.0), (646, 300.0)] {
-            app.mach3_edit.insert(n, v);
-        }
+        demo_motors(&mut app, 0);
         take(
             &mut app,
             "motors",
@@ -19892,6 +19940,71 @@ pub mod shots {
             MachSub::Parameters,
             Graphics,
         )?;
+        Ok(String::new())
+    }
+
+    /// `--capture DIR help`: screens of the HELP sheets, `fr-NAME.png` and `en-NAME.png`
+    /// (docs/help/images.py adds the numbers).
+    pub fn help(dir: &std::path::Path) -> std::io::Result<String> {
+        std::fs::create_dir_all(dir.join("grbl-programmes"))?;
+        std::env::set_current_dir(dir)?; // no folder of this computer on the images
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        style_ctx(&ctx);
+        let mut raster = Raster::default();
+        let mut take = |app: &mut App, name: &str, screen, sub| -> std::io::Result<()> {
+            app.settings.prog_dir = "grbl-programmes".into();
+            for (l, en) in [("fr", false), ("en", true)] {
+                app.settings.english = en;
+                let file = format!("{l}-{name}.png").into();
+                let what = (screen, sub, MemView::Graphics);
+                page(app, (&ctx, &mut raster), file, what)?;
+            }
+            Ok(())
+        };
+        let mut start = App::build(config::Settings::default(), vec![]);
+        start.dry = true;
+        take(&mut start, "start", Screen::Memory, MachSub::Setting)?;
+
+        let mut app = demo_app(&ctx);
+        std::fs::write(
+            "grbl-programmes/essai-vanadium.nc",
+            include_str!("../assets/exemples/essai-vanadium.nc"),
+        )?;
+        app.settings.prog_dir = "grbl-programmes".into();
+        app.lp_scan();
+        app.lp_select("essai-vanadium.nc".into());
+        for (name, screen) in [
+            ("jog", Screen::Jog),
+            ("edit", Screen::Edit),
+            ("offset", Screen::Offset),
+            ("tool", Screen::Tool),
+            ("mdi", Screen::Mdi),
+            ("listprog", Screen::ListProg),
+            ("probe", Screen::Vps),
+        ] {
+            take(&mut app, name, screen, MachSub::Setting)?;
+        }
+        app.vps_tab = VpsTab::Paths;
+        take(&mut app, "vps", Screen::Vps, MachSub::Setting)?;
+        for (name, sub) in [
+            ("setting", MachSub::Setting),
+            ("params", MachSub::Parameters),
+            ("calib", MachSub::Calibration),
+        ] {
+            take(&mut app, name, Screen::Machine, sub)?;
+        }
+        app.screen = Screen::Memory;
+        app.cycle_start();
+        run_until(&mut app, Instant::now() + Duration::from_secs(16));
+        take(&mut app, "memory", Screen::Memory, MachSub::Setting)?;
+
+        let mut app = demo_mach3(&ctx);
+        take(&mut app, "diagnostic", Screen::Machine, MachSub::Diagnostic)?;
+        for (tab, name) in ["motors", "inputs", "outputs", "homing"].iter().enumerate() {
+            demo_motors(&mut app, tab);
+            take(&mut app, name, Screen::Machine, MachSub::Parameters)?;
+        }
         Ok(String::new())
     }
 

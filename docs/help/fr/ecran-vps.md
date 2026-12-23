@@ -5,12 +5,21 @@ Programmer sans écrire de G-code. Deux onglets : **a) PROBING** (palper la piè
 
 ## a) PROBING
 
-Cycles en 2 passes (rapide, puis lente) qui écrivent le zéro pièce dans le **repère à écrire** (G54 à G59) :
+![Les cinq palpages, et ce que chacun donne](../img/fr-palpage.png)
 
-- **SURFACE Z** : Z0 sur le dessus (moins l'épaisseur de plaque).
-- **ARÊTE SIMPLE** X+ X− Y+ Y− : le zéro d'un seul axe.
-- **COIN EXTÉRIEUR** : X, Y et Z d'un coup.
-- **CENTRES** : **BORE** (alésage), **BOSS** (bossage), X et Y au centre.
+![L'onglet PROBING](../img/fr-probe.png)
+
+1. **SURFACE Z** : Z0 sur le dessus (moins l'épaisseur de plaque).
+2. **ARÊTE SIMPLE** X+ X− Y+ Y− : le zéro d'un seul axe.
+3. **COIN EXTÉRIEUR** : X, Y et Z d'un coup.
+4. **CENTRES** : **BORE** (alésage), **BOSS** (bossage), X et Y au centre.
+5. Le **témoin** du palpeur.
+6. Le **repère à écrire** : G54 à G59.
+7. Les **paramètres** : bille, plaque, distance max, dégagements.
+
+Chaque palpage touche deux fois : vite, puis lentement.
+
+### Palper, pas à pas
 
 1. Vérifie le témoin : touche le palpeur à la main, il doit passer à **Palpeur DÉCLENCHÉ**, puis revenir à **Palpeur libre**.
 2. Règle les paramètres (bille, plaque, distance max, dégagements) et place le palpeur comme l'indique le texte.
@@ -18,13 +27,15 @@ Cycles en 2 passes (rapide, puis lente) qui écrivent le zéro pièce dans le **
 
 ## b) TOOLPATHS
 
-1. Choisis un gabarit : FACING, RECT POCKET, CIRC POCKET, RECT CONTOUR, CIRC CONTOUR, SLOT, DRILL GRID, BOLT CIRCLE, ENGRAVE ou IMPORT DXF/SVG.
-2. Remplis les cotes, puis les **PARAMÈTRES COMMUNS** : outil (table [TOOL](ecran-tool.md)), vitesse, avances, profondeur, passe en Z, Z sécuritaire, repère. Toucher le nom d'un paramètre commun montre ce qu'il veut dire.
-3. Regarde **SCHÉMA** et **APERÇU**, et lis les avertissements.
-4. Envoie le parcours :
-  - **ADD TO PROGRAM** : le placer dans le programme d'EDIT (flèches ou clic, ENTRÉE pour accepter).
-  - **TO MDI** : remplace le programme MDI ; CYCLE START le lance.
-  - **TO LIST PROG** : nouveau fichier dans [LIST PROG](ecran-listprog.md) ; un fichier existant n'est pas écrasé.
+![L'onglet TOOLPATHS](../img/fr-vps.png)
+
+1. Choisis un **gabarit** : FACING, RECT POCKET, CIRC POCKET, RECT CONTOUR, CIRC CONTOUR, SLOT, DRILL GRID, BOLT CIRCLE, ENGRAVE ou IMPORT DXF/SVG.
+2. Remplis les **cotes**, puis les **PARAMÈTRES COMMUNS** : outil (table [TOOL](ecran-tool.md)), vitesse, avances, profondeur, passe en Z, Z sécuritaire, repère. Toucher le nom d'un paramètre commun montre ce qu'il veut dire.
+3. **SCHÉMA** montre ce que veut dire chaque cote, **APERÇU** le vrai trajet.
+4. Regarde le **dessin** et lis les avertissements en jaune.
+5. **ADD TO PROGRAM** : le placer dans le programme d'EDIT (flèches ou clic, ENTRÉE pour accepter).
+6. **TO MDI** : remplace le programme MDI ; CYCLE START le lance.
+7. **TO LIST PROG** : nouveau fichier dans [LIST PROG](ecran-listprog.md) ; un fichier existant n'est pas écrasé.
 
 Aucun de ces trois boutons ne fait bouger la machine.
 

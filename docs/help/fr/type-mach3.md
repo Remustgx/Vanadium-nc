@@ -10,8 +10,47 @@ Pour les cartes USB vendues avec Mach3 et le plugin `RnRMotion.dll` (USB `a720:f
 1. Branche la carte, choisis le port **MACH3 USB (RNR)**, puis CONNECT. Sous Linux, AUTORISER la première fois. Sans carte : **SIMULATION Mach3 USB**.
 2. Ouvre MACHINE › PARAMETERS. **IMPORT MACH3** convertit le profil `.xml` du dossier de Mach3 (souvent `C:\Mach3\Mach3Mill.xml`) : axes, vitesses, accélérations, courses, entrées, sorties, broche. Sans profil, remplis la page à la main. La page marche aussi sans la carte. Des réglages enregistrés en simulation restent à vérifier et à ENREGISTRER avec la vraie carte.
 3. Vérifie chaque valeur (celles qui changent sont encadrées en jaune), puis **ENREGISTRER**. Avant ça, aucun mouvement n'est accepté.
-4. Moteurs coupés, appuie sur chaque capteur et sur l'arrêt d'urgence : la ligne ENTRÉES doit les montrer.
+4. Moteurs coupés, appuie sur chaque capteur et sur l'arrêt d'urgence : l'onglet **INPUTS** ou la page [DIAGNOSTIC](diagnostic.md) doit les montrer.
 5. Moteurs en marche, fais un jog de 1 mm par axe : le sens et la distance doivent être justes. Ensuite seulement, ZERO RET.
+
+## Les quatre onglets
+
+**MOTORS + S-CURVE** : voir [MOTORS](moteurs.md).
+
+### INPUTS : les entrées
+
+![L'onglet INPUTS](../img/fr-inputs.png)
+
+1. Les entrées **actives maintenant**. Appuie sur chaque capteur pour le voir apparaître.
+2. L'entrée du capteur de **homing** de chaque axe. Trois axes peuvent partager la même entrée.
+3. Le capteur de **limite +**, si tu en as un.
+4. Le capteur de **limite −**.
+5. Le **palpeur**.
+6. L'**arrêt d'urgence**.
+
+**Actif bas** : coche-le si l'entrée est active alors que personne ne touche au capteur.
+
+### OUTPUTS + SPINDLE : les sorties et la broche
+
+![L'onglet OUTPUTS + SPINDLE](../img/fr-outputs.png)
+
+1. La sortie qui **démarre la broche**. M4 sert à tourner à l'envers.
+2. **Arrosage** et **brouillard**.
+3. **0-10 V / PWM** : la vitesse se règle par la borne AVI. **ON / OFF** : la broche démarre et s'arrête seulement.
+4. La vitesse à **100 %** : celle de ta broche à 10 V.
+
+⚠ Avant de brancher le variateur, mesure la borne AVI au multimètre : 0 V à l'arrêt, environ 5 V à la moitié, 10 V au maximum.
+
+### HOMING + LIMITS : le homing et les limites
+
+![L'onglet HOMING + LIMITS](../img/fr-homing.png)
+
+1. De quel **côté** est le capteur : X − ou X +, axe par axe.
+2. L'entrée choisie dans INPUTS.
+3. La **vitesse de recherche**, puis la vitesse lente de mesure. Commence bas.
+4. Le **recul** après le capteur.
+
+Si l'axe s'éloigne du capteur : arrête tout, puis change son côté. Si le JOG part aussi à l'envers, change plutôt **Sens inversé** dans MOTORS.
 
 ## Avec ou sans capteurs de fin de course
 
@@ -27,11 +66,11 @@ Pour les cartes USB vendues avec Mach3 et le plugin `RnRMotion.dll` (USB `a720:f
 
 ## S-curve (accélération progressive)
 
-Dans HOMING ET LIMITES, **S-curve** est le temps que met l'accélération à arriver, en ms. À 0, elle arrive d'un coup, comme sur GRBL. Avec 20 à 50 ms, la machine démarre et freine en douceur : moins de chocs et de vibrations.
+Dans l'onglet MOTORS + S-CURVE : **TRAPEZOID** ou **S-CURVE**, avec une rampe jusqu'à 500 ms. Le dessin et la méthode sont dans [MOTORS](moteurs.md#trapèze-ou-s-curve-).
 
 - Le trajet et la vitesse dans les coins ne changent pas. Le programme dure un peu plus longtemps.
 - ⚠ FEED HOLD s'arrête un peu plus loin. L'arrêt d'urgence et RESET ne sont pas adoucis.
-- Règle d'abord vitesses et accélérations à 0 ms, puis augmente par pas de 10 ms.
+- Règle d'abord vitesses et accélérations en TRAPEZOID, puis passe en S-CURVE.
 
 ## Sécurité
 
@@ -45,6 +84,8 @@ L'ordinateur doit rester éveillé pendant un programme : désactive la mise en 
 - La réaction exacte de la carte aux capteurs de limite n'est pas confirmée.
 - Pas les autres cartes Mach3 (Ethernet, port parallèle, autre plugin).
 - Pas de THC plasma ni de filetage au tour avec cette carte.
+
+Mach3 est une marque de son propriétaire. VANADIUM NC n'est ni affilié à Mach3 ni approuvé par lui : le nom sert seulement à dire quelles cartes marchent.
 
 Le protocole de la carte vient du projet libre GRBL2MACH (`github.com/manuprendlair/GRBL2MACH`).
 
