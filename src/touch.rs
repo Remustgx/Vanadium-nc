@@ -6,8 +6,8 @@ use crate::i18n::tr;
 use crate::metal;
 use crate::theme;
 use eframe::egui::{
-    self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense, Shape,
-    Stroke, TextFormat, Vec2,
+    self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense,
+    Shape, Stroke, TextFormat, Vec2,
 };
 
 // ---------------------------------------------------------------------------
@@ -97,7 +97,17 @@ pub fn btn(
     enabled: bool,
 ) -> egui::Response {
     let f = metal::strong(ui.ctx(), 16.5);
-    key(ui, text, f, size, (fill, metal::ink(fill)), enabled, 9.0, false, Sense::click())
+    key(
+        ui,
+        text,
+        f,
+        size,
+        (fill, metal::ink(fill)),
+        enabled,
+        9.0,
+        false,
+        Sense::click(),
+    )
 }
 
 /// Big operator panel button (CYCLE START, FEED HOLD, RESET...).
@@ -109,7 +119,17 @@ pub fn big(
     enabled: bool,
 ) -> egui::Response {
     let f = metal::strong(ui.ctx(), 20.0);
-    key(ui, text, f, size, (fill, metal::ink(fill)), enabled, 18.0, false, Sense::click())
+    key(
+        ui,
+        text,
+        f,
+        size,
+        (fill, metal::ink(fill)),
+        enabled,
+        18.0,
+        false,
+        Sense::click(),
+    )
 }
 
 /// Button to hold for one second, which fills meanwhile: true once, at the end. A touch
@@ -143,7 +163,17 @@ pub fn lamp(ui: &mut egui::Ui, text: &str, on: bool, size: Vec2) -> egui::Respon
     let f = metal::strong(ui.ctx(), 15.5);
     let col = if on { TEXT } else { DIM };
     let t = format!("      {text}");
-    let r = key(ui, &t, f, size, (CARD_HI, col), true, 9.0, false, Sense::click());
+    let r = key(
+        ui,
+        &t,
+        f,
+        size,
+        (CARD_HI, col),
+        true,
+        9.0,
+        false,
+        Sense::click(),
+    );
     let c = pos2(r.rect.left() + 18.0, r.rect.center().y);
     let led = Rect::from_center_size(c, vec2(16.0, 14.0));
     if on {
@@ -191,7 +221,17 @@ pub fn choice_r<T: PartialEq + Copy>(
         (CARD_HI, TEXT)
     };
     let f = metal::strong(ui.ctx(), 16.5);
-    let r = key(ui, text, f, size, (fill, col), true, 9.0, on, Sense::click());
+    let r = key(
+        ui,
+        text,
+        f,
+        size,
+        (fill, col),
+        true,
+        9.0,
+        on,
+        Sense::click(),
+    );
     if r.clicked() && !on {
         *cur = val;
     }

@@ -19,7 +19,8 @@ static STRONG: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("titre".
 pub fn fonts() -> FontDefinitions {
     let mut d = FontDefinitions::default();
     let mut add = |name: &str, bytes: &'static [u8]| {
-        d.font_data.insert(name.into(), FontData::from_static(bytes));
+        d.font_data
+            .insert(name.into(), FontData::from_static(bytes));
     };
     add(
         "barlow",
@@ -51,13 +52,7 @@ pub fn fonts() -> FontDefinitions {
 
 /// Font of keys and titles; the ordinary one while ours are not loaded (first frame).
 pub fn strong(ctx: &egui::Context, size: f32) -> FontId {
-    let ok = ctx.fonts(|f| {
-        f.lock()
-            .fonts
-            .definitions()
-            .families
-            .contains_key(&*STRONG)
-    });
+    let ok = ctx.fonts(|f| f.lock().fonts.definitions().families.contains_key(&*STRONG));
     if ok {
         FontId::new(size, STRONG.clone())
     } else {
@@ -240,7 +235,14 @@ pub fn icon(p: &Painter, name: &str, c: Pos2, col: Color32) {
         }
         // pencil
         "EDIT" => {
-            line(&[(-8., 8.), (-6., 2.), (4., -8.), (8., -4.), (-2., 6.), (-8., 8.)]);
+            line(&[
+                (-8., 8.),
+                (-6., 2.),
+                (4., -8.),
+                (8., -4.),
+                (-2., 6.),
+                (-8., 8.),
+            ]);
             line(&[(1., -5.), (5., -1.)]);
         }
         // play inside the program

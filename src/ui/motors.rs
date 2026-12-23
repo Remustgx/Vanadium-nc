@@ -85,7 +85,12 @@ impl Motion {
         let v = vmax.min((dist * acc).sqrt());
         let ta = v / acc;
         // `max`: rounding can give -1e-16 for a triangle
-        Self { v, ta, tc: (dist / v - ta).max(0.0), ts }
+        Self {
+            v,
+            ta,
+            tc: (dist / v - ta).max(0.0),
+            ts,
+        }
     }
 
     fn time(&self) -> f64 {
@@ -104,7 +109,11 @@ impl Motion {
 
     /// Speed at `t`; the S-curve is the average over `ts`, like the driver of the board.
     fn speed(&self, t: f64) -> f64 {
-        let w = if self.ts > 0.0 { self.ts } else { self.time() / 1e4 };
+        let w = if self.ts > 0.0 {
+            self.ts
+        } else {
+            self.time() / 1e4
+        };
         (self.pos(t) - self.pos(t - w)) / w
     }
 
@@ -189,7 +198,10 @@ impl App {
         let page = ui.available_rect_before_wrap();
         let (left, right) = page.split_left_right_at_x(page.left() + 480.0);
         let grid = |id: &str| {
-            egui::Grid::new(id).striped(true).num_columns(2).spacing([14.0, 6.0])
+            egui::Grid::new(id)
+                .striped(true)
+                .num_columns(2)
+                .spacing([14.0, 6.0])
         };
         ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
             ui.horizontal(|ui| {
@@ -290,9 +302,12 @@ impl App {
                 });
             });
         });
-        ui.allocate_new_ui(UiBuilder::new().max_rect(right.with_min_x(right.left() + 12.0)), |ui| {
-            self.motor_view(ui, &m, k, u, cap);
-        });
+        ui.allocate_new_ui(
+            UiBuilder::new().max_rect(right.with_min_x(right.left() + 12.0)),
+            |ui| {
+                self.motor_view(ui, &m, k, u, cap);
+            },
+        );
         if mach3 {
             self.mach3_edit = m;
         } else {
@@ -304,7 +319,11 @@ impl App {
     fn motor_view(&mut self, ui: &mut egui::Ui, m: &Map, k: u32, u: &str, cap: Option<f64>) {
         let get = |n: u32| m.get(&n).copied().unwrap_or(0.0);
         let (spm, set, acc) = (get(100 + k), get(110 + k), get(120 + k));
-        let kind = if self.caps.variant.is_empty() { "GRBL".to_string() } else { self.caps.variant.clone() };
+        let kind = if self.caps.variant.is_empty() {
+            "GRBL".to_string()
+        } else {
+            self.caps.variant.clone()
+        };
         let khz = set * spm / 60_000.0;
         let (txt, col) = match cap {
             Some(c) if set > c => (
@@ -344,13 +363,25 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(t!("Déplacement d'essai", "Test move"));
             let s = NumSpec::new(t!("Déplacement d'essai", "Test move"), 1).suffix(u);
-            tc::num_field(ui, &mut self.motor_dist, &s.range(0.1, 100_000.0).width(130.0));
+            tc::num_field(
+                ui,
+                &mut self.motor_dist,
+                &s.range(0.1, 100_000.0).width(130.0),
+            );
             let res = if mv.v * 60.0 < v - 0.5 {
-                t!("Trop court pour atteindre {v:.0} {u}/min : maximum {:.0}. Durée {:.2} s.",
-                   "Too short to reach {v:.0} {u}/min: {:.0} at most. Time {:.2} s.", mv.v * 60.0, mv.time())
+                t!(
+                    "Trop court pour atteindre {v:.0} {u}/min : maximum {:.0}. Durée {:.2} s.",
+                    "Too short to reach {v:.0} {u}/min: {:.0} at most. Time {:.2} s.",
+                    mv.v * 60.0,
+                    mv.time()
+                )
             } else {
-                t!("{v:.0} {u}/min atteint en {reach:.2} s et {:.1} {u}. Durée {:.2} s.",
-                   "{v:.0} {u}/min reached in {reach:.2} s and {:.1} {u}. Time {:.2} s.", mv.v * reach / 2.0, mv.time())
+                t!(
+                    "{v:.0} {u}/min atteint en {reach:.2} s et {:.1} {u}. Durée {:.2} s.",
+                    "{v:.0} {u}/min reached in {reach:.2} s and {:.1} {u}. Time {:.2} s.",
+                    mv.v * reach / 2.0,
+                    mv.time()
+                )
             };
             ui.label(RichText::new(res).size(16.0));
         });
@@ -373,10 +404,15 @@ impl App {
         }
         let p = ui.painter().with_clip_rect(r);
         p.add(tc::view_plate(r));
-        let (top, bot) = r.shrink2(vec2(14.0, 8.0)).split_top_bottom_at_fraction(0.55);
+        let (top, bot) = r
+            .shrink2(vec2(14.0, 8.0))
+            .split_top_bottom_at_fraction(0.55);
         let w = bot.width() / 3.0;
         let cell = |i: usize| {
-            Rect::from_min_size(bot.min + vec2(w * i as f32, 4.0), vec2(w - 8.0, bot.height() - 4.0))
+            Rect::from_min_size(
+                bot.min + vec2(w * i as f32, 4.0),
+                vec2(w - 8.0, bot.height() - 4.0),
+            )
         };
         let blue = theme::ETAT_IDLE;
         let speed = |t: f64| mv.speed(t) * 60.0;
@@ -389,11 +425,61 @@ impl App {
         let vm = mv.v * 60.0;
         let step = acc * near * 60.0;
         let ref_ = (ts > 0.0).then_some(&flat as &dyn Fn(f64) -> f64);
-        let title = |fr: &str, en: &str| if crate::i18n::en() { en.to_string() } else { fr.to_string() };
-        plot(ui, &p, top, &title("VITESSE", "SPEED"), (0.0, mv.time()), (0.0, scale(v.max(1.0))), blue, &speed, ref_, cap);
-        plot(ui, &p, cell(0), &title("DÉPART (loupe)", "START (close-up)"), (0.0, t0 + near), (0.0, step.min(vm)), blue, &speed, ref_, None);
-        plot(ui, &p, cell(1), &title("ACCÉLÉRATION", "ACCELERATION"), (0.0, mv.time()), (-scale(acc), scale(acc)), AMBER, &accel, None, None);
-        plot(ui, &p, cell(2), &title("VITESSE MAX (loupe)", "TOP SPEED (close-up)"), (t1 - near, t1 + near), ((vm - step).max(0.0), vm + step * 0.15), blue, &speed, ref_, None);
+        let title = |fr: &str, en: &str| {
+            if crate::i18n::en() {
+                en.to_string()
+            } else {
+                fr.to_string()
+            }
+        };
+        plot(
+            ui,
+            &p,
+            top,
+            &title("VITESSE", "SPEED"),
+            (0.0, mv.time()),
+            (0.0, scale(v.max(1.0))),
+            blue,
+            &speed,
+            ref_,
+            cap,
+        );
+        plot(
+            ui,
+            &p,
+            cell(0),
+            &title("DÉPART (loupe)", "START (close-up)"),
+            (0.0, t0 + near),
+            (0.0, step.min(vm)),
+            blue,
+            &speed,
+            ref_,
+            None,
+        );
+        plot(
+            ui,
+            &p,
+            cell(1),
+            &title("ACCÉLÉRATION", "ACCELERATION"),
+            (0.0, mv.time()),
+            (-scale(acc), scale(acc)),
+            AMBER,
+            &accel,
+            None,
+            None,
+        );
+        plot(
+            ui,
+            &p,
+            cell(2),
+            &title("VITESSE MAX (loupe)", "TOP SPEED (close-up)"),
+            (t1 - near, t1 + near),
+            ((vm - step).max(0.0), vm + step * 0.15),
+            blue,
+            &speed,
+            ref_,
+            None,
+        );
     }
 }
 
@@ -428,8 +514,20 @@ fn plot(
         p.line_segment([at(t0, y), at(t1, y)], thin);
         p.line_segment([at(t, low), at(t, high)], thin);
         if i % 2 == 0 {
-            p.text(at(t0, y) - vec2(5.0, 0.0), Align2::RIGHT_CENTER, format!("{y:.0}"), font.clone(), DIM);
-            p.text(at(t, low) + vec2(0.0, 3.0), Align2::CENTER_TOP, format!("{t:.2}s"), font.clone(), DIM);
+            p.text(
+                at(t0, y) - vec2(5.0, 0.0),
+                Align2::RIGHT_CENTER,
+                format!("{y:.0}"),
+                font.clone(),
+                DIM,
+            );
+            p.text(
+                at(t, low) + vec2(0.0, 3.0),
+                Align2::CENTER_TOP,
+                format!("{t:.2}s"),
+                font.clone(),
+                DIM,
+            );
         }
     }
     const N: usize = 240;
@@ -444,13 +542,25 @@ fn plot(
     if let Some(f) = trapezoid {
         p.add(egui::Shape::line(line(f), Stroke::new(1.5_f32, DIM)));
         if name.right() + 200.0 < r.right() {
-            p.text(name.right_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, t!("gris : trapèze", "grey: trapezoid"), strong, DIM);
+            p.text(
+                name.right_center() + vec2(16.0, 0.0),
+                Align2::LEFT_CENTER,
+                t!("gris : trapèze", "grey: trapezoid"),
+                strong,
+                DIM,
+            );
         }
     }
     if let Some(c) = cap.filter(|c| *c <= high) {
         let red = theme::ETAT_ALARME;
         p.line_segment([at(t0, c), at(t1, c)], Stroke::new(2.0_f32, red));
-        p.text(at(t1, c) - vec2(4.0, 3.0), Align2::RIGHT_BOTTOM, t!("maximum de la carte", "limit of the board"), font, red);
+        p.text(
+            at(t1, c) - vec2(4.0, 3.0),
+            Align2::RIGHT_BOTTOM,
+            t!("maximum de la carte", "limit of the board"),
+            font,
+            red,
+        );
     }
     p.add(egui::Shape::line(line(y), Stroke::new(2.5_f32, col)));
 }
@@ -467,7 +577,9 @@ mod tests {
             assert!((m.time() - 2.5 - ts).abs() < 1e-9);
             assert!((m.pos(9.0) - 100.0).abs() < 1e-9);
             assert!((m.speed(1.2) - 50.0).abs() < 1e-6);
-            let peak = (0..1000).map(|i| m.acc(m.time() * i as f64 / 1000.0)).fold(0.0, f64::max);
+            let peak = (0..1000)
+                .map(|i| m.acc(m.time() * i as f64 / 1000.0))
+                .fold(0.0, f64::max);
             assert!((peak - 100.0).abs() < 1.0, "{peak}");
         }
         // the S-curve: half of the acceleration in the middle of its time
@@ -480,13 +592,29 @@ mod tests {
             let m = Motion::new(i as f64 * 0.37, 1e4, 50.0 + i as f64 * 0.73, 0.08);
             assert!(m.tc >= 0.0 && m.speed(m.time() / 2.0).is_finite());
         }
-        assert_eq!((scale(1000.0), scale(900.0), scale(3000.0)), (2000.0, 1000.0, 5000.0));
+        assert_eq!(
+            (scale(1000.0), scale(900.0), scale(3000.0)),
+            (2000.0, 1000.0, 5000.0)
+        );
     }
 
     #[test]
     fn copie_d_un_axe() {
-        let mut m: Map = [(100, 640.0), (110, 3000.0), (120, 90.0), (130, 400.0), (800, 5.0)].into();
-        m.extend([(102, 200.0), (112, 1000.0), (122, 50.0), (132, 80.0), (3, 1.0)]);
+        let mut m: Map = [
+            (100, 640.0),
+            (110, 3000.0),
+            (120, 90.0),
+            (130, 400.0),
+            (800, 5.0),
+        ]
+        .into();
+        m.extend([
+            (102, 200.0),
+            (112, 1000.0),
+            (122, 50.0),
+            (132, 80.0),
+            (3, 1.0),
+        ]);
         copy_axis(&mut m, 0, 2);
         assert_eq!((m[&102], m[&112], m[&122]), (640.0, 3000.0, 90.0));
         // travel and directions kept, no setting the board does not have

@@ -624,7 +624,12 @@ impl Settings {
         );
         s += &format!(
             "prog_dir={}\nenglish={}\nshow_keys={}\ngoto_margin={}\nnav_right={}\nfullscreen={}\n",
-            self.prog_dir, self.english, self.show_keys, self.goto_margin, self.nav_right, self.fullscreen
+            self.prog_dir,
+            self.english,
+            self.show_keys,
+            self.goto_margin,
+            self.nav_right,
+            self.fullscreen
         );
         s += &format!(
             "handle_stop_ms={}\nm6_native={}\ndata_dir={}\n",

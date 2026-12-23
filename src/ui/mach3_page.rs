@@ -5,7 +5,7 @@
 use super::motors::{flag, mark, num, Map};
 use super::*;
 use crate::mach3::{
-    Profile, IN_ESTOP, IN_LIM_NEG, IN_LIM_POS, IN_LOW, IN_PIN, IN_PROBE, OUT_PIN,     SPEED_OUT, USE_A,
+    Profile, IN_ESTOP, IN_LIM_NEG, IN_LIM_POS, IN_LOW, IN_PIN, IN_PROBE, OUT_PIN, SPEED_OUT, USE_A,
 };
 
 fn pin(ui: &mut egui::Ui, base: &Map, m: &mut Map, n: u32, name: &str, max: u32) {
@@ -295,7 +295,15 @@ impl App {
             ui.label(RichText::new(format!("• {n}")).color(AMBER));
         }
         ui.horizontal(|ui| {
-            for (n, t) in ["MOTORS + S-CURVE", "INPUTS", "OUTPUTS + SPINDLE", "HOMING + LIMITS"].iter().enumerate() {
+            for (n, t) in [
+                "MOTORS + S-CURVE",
+                "INPUTS",
+                "OUTPUTS + SPINDLE",
+                "HOMING + LIMITS",
+            ]
+            .iter()
+            .enumerate()
+            {
                 tc::choice(ui, &mut self.mach3_tab, n, t, vec2(190.0, 42.0));
             }
         });

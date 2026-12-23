@@ -18,9 +18,9 @@ mod gcode;
 mod help;
 mod keys;
 mod link;
-mod metal;
 #[cfg(not(target_arch = "wasm32"))]
 mod mach3;
+mod metal;
 mod port_access;
 mod protocol;
 mod report;
@@ -48,7 +48,11 @@ fn main() -> eframe::Result<()> {
         let dir_p = std::path::Path::new(&dir);
         // `--capture DIR demo`: a few screens with a program running
         let demo = args.get(i + 2).is_some_and(|a| a == "demo");
-        match if demo { ui::shots::demo(dir_p) } else { ui::shots::run(dir_p) } {
+        match if demo {
+            ui::shots::demo(dir_p)
+        } else {
+            ui::shots::run(dir_p)
+        } {
             Ok(r) => println!("{r}\nImages dans {dir}"),
             Err(e) => eprintln!("capture : {e}"),
         }

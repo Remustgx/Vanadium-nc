@@ -18,10 +18,10 @@ use crate::link::{
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::report;
 use crate::routines::{self, PCtx, Routine, Step, Wait};
-use crate::{metal, theme};
 use crate::touch::{self as tc, NumSpec, ACCENT, CARD, CARD_HI, DIM, FIELD, LINE, TEXT};
 use crate::update;
 use crate::vps::{self, Anchor, Drill, FacePattern, Side, Template};
+use crate::{metal, theme};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder, Vec2,
 };
@@ -36,9 +36,9 @@ mod atc;
 mod help_win;
 mod lathe;
 mod listprog;
-mod motors;
 #[cfg(not(target_arch = "wasm32"))]
 mod mach3_page;
+mod motors;
 mod routine_run;
 mod run;
 mod vps_page;
@@ -105,11 +105,10 @@ fn machine_badge(ui: &mut egui::Ui, m: config::MachineType) {
     ));
     ui.painter()
         .galley(rect.center() - g.size() / 2.0, g, theme::VIF);
-    r
-    .on_hover_text(t!(
-            "Type de machine utilisé. Se change dans MACHINE › SETTING.",
-            "Machine type in use. Changed in MACHINE › SETTING."
-        ));
+    r.on_hover_text(t!(
+        "Type de machine utilisé. Se change dans MACHINE › SETTING.",
+        "Machine type in use. Changed in MACHINE › SETTING."
+    ));
 }
 
 /// What BETA means (#44), shown under the logo and over the version.
@@ -4041,7 +4040,11 @@ impl App {
             add(L::Info, K::Report, n.text.clone());
         }
         for m in &self.fw_msgs {
-            add(L::Info, K::Firmware, format!("MSG : {}", m.replace("'|'", "' | '")));
+            add(
+                L::Info,
+                K::Firmware,
+                format!("MSG : {}", m.replace("'|'", "' | '")),
+            );
         }
         // a routine waiting for the operator (insert the tool...) comes first: it is what to do now
         let prompt = self
@@ -5970,9 +5973,13 @@ impl App {
                 let lock = self.streaming;
                 match self.screen {
                     // the width these pages need for themselves (tool bar, keyboard)
-                    Screen::Edit => self.beside_cockpit(ui, 975.0, |s, ui| s.screen_edit(ui, &mut a)),
+                    Screen::Edit => {
+                        self.beside_cockpit(ui, 975.0, |s, ui| s.screen_edit(ui, &mut a))
+                    }
                     Screen::Memory => self.screen_memory(ui, &mut a),
-                    Screen::Mdi => self.beside_cockpit(ui, 1130.0, |s, ui| s.screen_mdi(ui, &mut a)),
+                    Screen::Mdi => {
+                        self.beside_cockpit(ui, 1130.0, |s, ui| s.screen_mdi(ui, &mut a))
+                    }
                     Screen::Jog => self.screen_jog(ui, &mut a),
                     Screen::Offset => {
                         ui.add_enabled_ui(!lock, |ui| self.screen_offset(ui, &mut a));
@@ -6253,8 +6260,19 @@ impl App {
             return;
         }
         for (icon, act, tip) in [
-            ("CLOSE", UiAct::Close, t!("Fermer VANADIUM : tous les réglages sont enregistrés", "Close VANADIUM: every setting is saved")),
-            ("FULL", UiAct::Fullscreen, t!("Plein écran (F11)", "Full screen (F11)")),
+            (
+                "CLOSE",
+                UiAct::Close,
+                t!(
+                    "Fermer VANADIUM : tous les réglages sont enregistrés",
+                    "Close VANADIUM: every setting is saved"
+                ),
+            ),
+            (
+                "FULL",
+                UiAct::Fullscreen,
+                t!("Plein écran (F11)", "Full screen (F11)"),
+            ),
         ] {
             let r = tc::btn(ui, "", vec2(46.0, 36.0), CARD_HI, true).on_hover_text(tip);
             metal::icon(ui.painter(), icon, r.rect.center(), TEXT);
@@ -6297,7 +6315,14 @@ impl App {
     /// Machine settings typed and not saved: (Mach3, GRBL).
     fn unsaved(&self) -> (usize, usize) {
         #[cfg(target_arch = "wasm32")]
-        return (0, if self.connected() { self.grbl_changed() } else { 0 });
+        return (
+            0,
+            if self.connected() {
+                self.grbl_changed()
+            } else {
+                0
+            },
+        );
         #[cfg(not(target_arch = "wasm32"))]
         let mach3 = self.mach3_changed().len();
         // a Mach3 board also lists its settings as $n: counted once
@@ -6340,7 +6365,9 @@ impl App {
         let st = &self.st;
         let works = self.streaming
             || self.routine.is_some()
-            || ["Run", "Jog", "Home", "Hold"].iter().any(|s| st.state.starts_with(s))
+            || ["Run", "Jog", "Home", "Hold"]
+                .iter()
+                .any(|s| st.state.starts_with(s))
             || st.acc.contains(['S', 'C']);
         // a board that stopped answering must not keep the window open
         if self.connected() && !self.silent && works {
@@ -6359,13 +6386,22 @@ impl App {
         let (mach3, grbl) = self.unsaved();
         let mut l = Vec::new();
         if mach3 > 0 {
-            l.push(t!("- Machine Mach3 : {mach3} valeur(s) modifiée(s) seront ENREGISTRÉES", "- Mach3 machine: {mach3} changed value(s) will be SAVED"));
+            l.push(t!(
+                "- Machine Mach3 : {mach3} valeur(s) modifiée(s) seront ENREGISTRÉES",
+                "- Mach3 machine: {mach3} changed value(s) will be SAVED"
+            ));
         }
         if grbl > 0 {
-            l.push(t!("- Carte GRBL : {grbl} paramètre(s) modifié(s) seront ÉCRITS dans la carte", "- GRBL board: {grbl} changed parameter(s) will be WRITTEN to the board"));
+            l.push(t!(
+                "- Carte GRBL : {grbl} paramètre(s) modifié(s) seront ÉCRITS dans la carte",
+                "- GRBL board: {grbl} changed parameter(s) will be WRITTEN to the board"
+            ));
         }
         if self.edit.dirty {
-            l.push(t!("- EDIT : le programme n'est pas enregistré, ses changements seront PERDUS", "- EDIT: the program is not saved, its changes will be LOST"));
+            l.push(t!(
+                "- EDIT : le programme n'est pas enregistré, ses changements seront PERDUS",
+                "- EDIT: the program is not saved, its changes will be LOST"
+            ));
         }
         if l.is_empty() {
             self.closing = Some(Instant::now());
@@ -6434,7 +6470,8 @@ impl App {
                     ui.painter()
                         .rect_filled(Rect::from_min_size(at, vec2(w, 6.0)), 0.0, c);
                 }
-                let corner = Rect::from_min_size(r.right_top() + vec2(-160.0, 8.0), vec2(150.0, 40.0));
+                let corner =
+                    Rect::from_min_size(r.right_top() + vec2(-160.0, 8.0), vec2(150.0, 40.0));
                 ui.allocate_new_ui(
                     UiBuilder::new()
                         .max_rect(corner)
@@ -6464,20 +6501,24 @@ impl App {
                             .color(theme::TEXTE_DOUX),
                     );
                     ui.add_space(14.0);
-                    tc::card(ui, &t!("CONNEXION À LA MACHINE", "MACHINE CONNECTION"), |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| self.port_picker(ui, a));
-                        ui.add_space(8.0);
-                        if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
-                            .on_hover_text(tr(
-                                "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
-                            ))
-                            .clicked()
-                        {
-                            self.splash_done = true;
-                        }
-                    });
+                    tc::card(
+                        ui,
+                        &t!("CONNEXION À LA MACHINE", "MACHINE CONNECTION"),
+                        |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| self.port_picker(ui, a));
+                            ui.add_space(8.0);
+                            if tc::btn(ui, "CONTINUE OFFLINE", vec2(200.0, 40.0), CARD_HI, true)
+                                .on_hover_text(tr(
+                                    "Ouvrir l'interface sans machine (éditer, VPS, LIST PROG)",
+                                ))
+                                .clicked()
+                            {
+                                self.splash_done = true;
+                            }
+                        },
+                    );
                     if let Some(e) = &self.conn_error {
                         ui.add_space(10.0);
                         ui.label(
@@ -6590,7 +6631,10 @@ impl App {
         let frame = egui::Frame::none()
             .fill(tc::PANEL)
             // under the V of the state line
-            .inner_margin(egui::Margin { top: 15.0, ..egui::Margin::same(8.0) });
+            .inner_margin(egui::Margin {
+                top: 15.0,
+                ..egui::Margin::same(8.0)
+            });
         let panel = if self.settings.nav_right {
             egui::SidePanel::right("nav")
         } else {
@@ -7015,7 +7059,11 @@ impl App {
             .size()
             .x;
         // value drawn at the height of the buttons, digits centered on them
-        let val = |ui: &mut egui::Ui, text: String, probes: &mut Vec<Probe>, name: String, col: Color32| {
+        let val = |ui: &mut egui::Ui,
+                   text: String,
+                   probes: &mut Vec<Probe>,
+                   name: String,
+                   col: Color32| {
             let g = ui
                 .painter()
                 .layout_no_wrap(text, FontId::monospace(vsize), col);
@@ -7491,7 +7539,17 @@ impl App {
                 };
                 let font = metal::strong(ui.ctx(), 23.0);
                 let on = free || ax == 9;
-                let r = tc::key(ui, t, font, size, (fill, TEXT), on, 12.0, false, Sense::click_and_drag());
+                let r = tc::key(
+                    ui,
+                    t,
+                    font,
+                    size,
+                    (fill, TEXT),
+                    on,
+                    12.0,
+                    false,
+                    Sense::click_and_drag(),
+                );
                 probes.push(Probe {
                     name: format!("jog {t}"),
                     rect: r.rect,
@@ -7672,7 +7730,11 @@ impl App {
         let knob = c + vec2(self.h_angle.cos(), self.h_angle.sin()) * (r * 0.60);
         painter.circle_filled(knob + vec2(0.0, 2.0), 12.5, Color32::from_rgb(20, 26, 32));
         painter.circle_filled(knob, 11.5, Color32::from_rgb(140, 156, 168));
-        painter.circle_filled(knob + vec2(0.0, -1.5), 8.5, Color32::from_rgb(206, 216, 223));
+        painter.circle_filled(
+            knob + vec2(0.0, -1.5),
+            8.5,
+            Color32::from_rgb(206, 216, 223),
+        );
         let col = if enabled {
             AXIS_COL[self.h_axis]
         } else {
@@ -8196,7 +8258,9 @@ impl App {
         let axes = self.axes();
         let (top, foot) = (r.top() + 24.0, 118.0);
         let row = ((r.height() - 24.0 - foot) / axes.len() as f32).clamp(28.0, 112.0);
-        let size = (row * 0.62).min((r.width() - 60.0) / (9.0 * MONO_W)).min(60.0);
+        let size = (row * 0.62)
+            .min((r.width() - 60.0) / (9.0 * MONO_W))
+            .min(60.0);
         // the block of the program in memory: unknown while MDI runs
         let mem = self.streaming && !self.mdi_running;
         let mv = mem.then(|| self.active_move()).flatten();
@@ -8234,12 +8298,14 @@ impl App {
                     Align2::RIGHT_CENTER,
                     txt,
                     FontId::monospace(14.0),
-                    if frac > 0.0 && frac < 1.0 { tc::LAMP } else { DIM },
+                    if frac > 0.0 && frac < 1.0 {
+                        tc::LAMP
+                    } else {
+                        DIM
+                    },
                 );
-                let g = Rect::from_min_max(
-                    pos2(r.left(), y - 3.0),
-                    pos2(r.right() - 110.0, y + 3.0),
-                );
+                let g =
+                    Rect::from_min_max(pos2(r.left(), y - 3.0), pos2(r.right() - 110.0, y + 3.0));
                 metal::gauge(&p, g, frac, theme::VANADIUM, None);
             }
         }
@@ -8270,7 +8336,13 @@ impl App {
         };
         let mach: Vec<String> = axes
             .iter()
-            .map(|x| format!("{}{}", self.ax_name(x.id), self.ax_fmt(x.id, self.ax_m(x.id))))
+            .map(|x| {
+                format!(
+                    "{}{}",
+                    self.ax_name(x.id),
+                    self.ax_fmt(x.id, self.ax_m(x.id))
+                )
+            })
             .collect();
         block("MACHINE", &mach.join("  "), theme::VIF);
         // GRBL gives its modal codes at rest only: out of date while a program runs
@@ -8280,7 +8352,11 @@ impl App {
         if let Some(t) = next {
             let d = self.tools.iter().find(|x| x.num == t);
             let d = d.map_or(String::new(), |x| format!("  {}", x.desc));
-            block(&t!("PROCHAIN OUTIL", "NEXT TOOL"), &format!("T{t}{d}"), TEXT);
+            block(
+                &t!("PROCHAIN OUTIL", "NEXT TOOL"),
+                &format!("T{t}{d}"),
+                TEXT,
+            );
         }
         let y = r.bottom() - foot + 6.0;
         p.line_segment(
@@ -8364,14 +8440,17 @@ impl App {
             strong.clone(),
             if flood || mist { theme::VIF } else { DIM },
         );
-        p.with_clip_rect(Rect::from_min_max(r.min, pos2(c.left() - 8.0, r.bottom() + 4.0)))
-            .text(
-                pos2(r.left(), y),
-                Align2::LEFT_CENTER,
-                format!("T{t}{desc}"),
-                strong,
-                TEXT,
-            );
+        p.with_clip_rect(Rect::from_min_max(
+            r.min,
+            pos2(c.left() - 8.0, r.bottom() + 4.0),
+        ))
+        .text(
+            pos2(r.left(), y),
+            Align2::LEFT_CENTER,
+            format!("T{t}{desc}"),
+            strong,
+            TEXT,
+        );
     }
 
     /// PROGRAM CHECK view of MEMORY, or of MDI inside `in_mdi` (#72).
@@ -12348,13 +12427,22 @@ impl App {
             if !cfg!(target_arch = "wasm32")
                 && !self.connected()
                 && tc::btn(ui, "MACH3 USB BOARD", vec2(180.0, 42.0), CARD_HI, true)
-                    .on_hover_text(t!("Moteurs, entrées, sorties et broche d'une carte Mach3 USB", "Motors, inputs, outputs and spindle of a Mach3 USB board"))
+                    .on_hover_text(t!(
+                        "Moteurs, entrées, sorties et broche d'une carte Mach3 USB",
+                        "Motors, inputs, outputs and spindle of a Mach3 USB board"
+                    ))
                     .clicked()
             {
                 self.mach3_open = true;
             }
             if !self.grbl.is_empty() {
-                tc::choice(ui, &mut self.grbl_motors, false, "GRBL $$", vec2(100.0, 42.0));
+                tc::choice(
+                    ui,
+                    &mut self.grbl_motors,
+                    false,
+                    "GRBL $$",
+                    vec2(100.0, 42.0),
+                );
                 tc::choice(ui, &mut self.grbl_motors, true, "MOTORS", vec2(110.0, 42.0));
                 ui.separator();
             }
@@ -15883,7 +15971,11 @@ mod tests {
         app.edit.dirty = true;
         app.ask_close();
         let c = app.confirm.as_ref().expect("asked");
-        assert!(c.text.contains("1 valeur") && c.text.contains("PERDUS"), "{}", c.text);
+        assert!(
+            c.text.contains("1 valeur") && c.text.contains("PERDUS"),
+            "{}",
+            c.text
+        );
         app.close_tick();
         assert!(!app.closed);
         act(&mut app, &ctx, UiAct::Confirm(true));
@@ -15938,7 +16030,10 @@ mod tests {
         assert_eq!(app.mach3_read.as_ref().unwrap().1, Ok(true));
         assert!(app.mach3_changed().is_empty(), "{:?}", app.mach3_changed());
         app.mach3_first_setup();
-        assert!(app.screen == Screen::Memory, "set up: the page does not open");
+        assert!(
+            app.screen == Screen::Memory,
+            "set up: the page does not open"
+        );
         let f = app.mach3_export(&dir).unwrap();
         assert_eq!(f.extension().unwrap(), "vcnc");
 
@@ -19632,12 +19727,24 @@ pub mod shots {
         use MemView::{Check, Graphics, Program};
         take(&mut app, "pret", Screen::Memory, MachSub::Setting, Graphics)?;
         take(&mut app, "jog", Screen::Jog, MachSub::Setting, Graphics)?;
-        take(&mut app, "offset", Screen::Offset, MachSub::Setting, Graphics)?;
+        take(
+            &mut app,
+            "offset",
+            Screen::Offset,
+            MachSub::Setting,
+            Graphics,
+        )?;
         take(&mut app, "outils", Screen::Tool, MachSub::Setting, Graphics)?;
         take(&mut app, "edit", Screen::Edit, MachSub::Setting, Graphics)?;
         take(&mut app, "mdi", Screen::Mdi, MachSub::Setting, Graphics)?;
         take(&mut app, "vps", Screen::Vps, MachSub::Setting, Graphics)?;
-        take(&mut app, "listprog", Screen::ListProg, MachSub::Setting, Graphics)?;
+        take(
+            &mut app,
+            "listprog",
+            Screen::ListProg,
+            MachSub::Setting,
+            Graphics,
+        )?;
         for (name, sub) in [
             ("mach-param", MachSub::Parameters),
             ("mach-setting", MachSub::Setting),
@@ -19655,16 +19762,40 @@ pub mod shots {
         ] {
             app.settings.machine = Some(m);
             take(&mut app, name, Screen::Memory, MachSub::Setting, Graphics)?;
-            take(&mut app, &format!("{name}-jog"), Screen::Jog, MachSub::Setting, Graphics)?;
-            take(&mut app, &format!("{name}-vps"), Screen::Vps, MachSub::Setting, Graphics)?;
+            take(
+                &mut app,
+                &format!("{name}-jog"),
+                Screen::Jog,
+                MachSub::Setting,
+                Graphics,
+            )?;
+            take(
+                &mut app,
+                &format!("{name}-vps"),
+                Screen::Vps,
+                MachSub::Setting,
+                Graphics,
+            )?;
         }
         app.settings.machine = Some(config::MachineType::Mill);
         app.grbl_motors = true;
-        take(&mut app, "mach-moteurs", Screen::Machine, MachSub::Parameters, Graphics)?;
+        take(
+            &mut app,
+            "mach-moteurs",
+            Screen::Machine,
+            MachSub::Parameters,
+            Graphics,
+        )?;
         app.grbl_motors = false;
         let mut start = App::build(config::Settings::default(), vec![]);
         start.dry = true;
-        take(&mut start, "accueil", Screen::Memory, MachSub::Setting, Graphics)?;
+        take(
+            &mut start,
+            "accueil",
+            Screen::Memory,
+            MachSub::Setting,
+            Graphics,
+        )?;
         app.screen = Screen::Memory;
         app.cycle_start();
         let wait = |app: &mut App, s: u64| {
@@ -19675,12 +19806,36 @@ pub mod shots {
             }
         };
         wait(&mut app, 14);
-        take(&mut app, "marche", Screen::Memory, MachSub::Setting, Graphics)?;
-        take(&mut app, "marche_prog", Screen::Memory, MachSub::Setting, Program)?;
-        take(&mut app, "marche_check", Screen::Memory, MachSub::Setting, Check)?;
+        take(
+            &mut app,
+            "marche",
+            Screen::Memory,
+            MachSub::Setting,
+            Graphics,
+        )?;
+        take(
+            &mut app,
+            "marche_prog",
+            Screen::Memory,
+            MachSub::Setting,
+            Program,
+        )?;
+        take(
+            &mut app,
+            "marche_check",
+            Screen::Memory,
+            MachSub::Setting,
+            Check,
+        )?;
         app.send(Cmd::Realtime(rt::FEED_HOLD));
         wait(&mut app, 2);
-        take(&mut app, "pause", Screen::Memory, MachSub::Setting, Graphics)?;
+        take(
+            &mut app,
+            "pause",
+            Screen::Memory,
+            MachSub::Setting,
+            Graphics,
+        )?;
         Ok(report)
     }
 
