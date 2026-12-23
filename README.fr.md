@@ -206,7 +206,7 @@ MACHINE › SETTING › **EXPORT** écrit tous les paramètres du logiciel dans 
 | SINGLE BLOCK | Une ligne à la fois ; CYCLE START pour la suivante (attend la fin du mouvement) |
 | OPTION STOP | M01 devient M0 quand c'est actif ; sinon il est ignoré |
 | BLOCK DELETE | Les lignes qui commencent par `/` sont sautées quand c'est actif |
-| NEXT TOOL / M6 | Arrêt de la broche, va à la position de changement, attend CYCLE START, applique H |
+| NEXT TOOL / M6 | Arrêt de la broche, va à la position de changement, attend CYCLE START, applique H. Refusé sans ZERO RET si la macro bouge en G53 (confirmation si `$22=0`), comme RESTART |
 | PALPAGE | Surface Z, arête X±/Y±, coin extérieur, centre d'alésage, centre de bossage (2 touches : rapide puis lente) |
 | HANDLE JOG | Manivelle (tourner du doigt ou molette), pas .001 à 10 mm ou .0001 à 1 po ; jog CONTINU « homme mort » : bouge tant que le bouton est maintenu |
 | SPINDLE / COOLANT | FWD (M3), REV (M4), STOP (M5), M8, M7, M9 |

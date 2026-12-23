@@ -1556,6 +1556,13 @@ enum ConfirmAct {
         tool: u32,
         line: usize,
     },
+    /// Tool change with moves in machine coordinates, homing disabled ($22=0): OK = go on,
+    /// cancel = nothing moves (program stopped if it asked for the M6).
+    ToolChangeNoHome {
+        tool: u32,
+        from_file: bool,
+        inch: Option<bool>,
+    },
     /// RESET of the wear of a tool (new cutter).
     ResetWear(u32),
     /// FluidNC: these $/path=value lines, then the config is read again.
@@ -1740,6 +1747,12 @@ fn home_set_rule(
             "Machine not Idle ({state})"
         ));
     }
+    home_rule(homed, s22)
+}
+
+/// Is the machine position (G53) known? Without homing, its zero is where the axes were
+/// at power-up: `G53 G0 Z-2` can go down instead of up.
+fn home_rule(homed: bool, s22: Option<f64>) -> HomeSet {
     if s22 == Some(0.0) {
         return HomeSet::Warn(t!(
             "Homing désactivé ($22=0) : la position machine n'est pas une référence fiable",
@@ -4827,6 +4840,20 @@ impl App {
                         self.hist("OUTIL", tool, m);
                     }
                 }
+                UiAct::Confirm(false)
+                    if matches!(
+                        self.confirm.as_ref().map(|c| &c.action),
+                        Some(ConfirmAct::ToolChangeNoHome { .. })
+                    ) =>
+                {
+                    if let Some(ConfirmAct::ToolChangeNoHome {
+                        tool, from_file, ..
+                    }) = self.confirm.take().map(|c| c.action)
+                    {
+                        let w = t!("annulé par l'opérateur", "cancelled by the operator");
+                        self.tool_change_refused(tool, from_file, &w);
+                    }
+                }
                 UiAct::Confirm(ok) => {
                     if !ok {
                         // a cancelled start forgets the DRY RUN
@@ -4841,7 +4868,10 @@ impl App {
                                     self.start_file(0, vec![], t);
                                 }
                                 ConfirmAct::Restart { start, pre, tool } => {
-                                    self.start_file(start, pre, tool)
+                                    // again: an alarm may have come while the window was open
+                                    if !self.restart_refused() {
+                                        self.start_file(start, pre, tool)
+                                    }
                                 }
                                 ConfirmAct::StartMdi(lines, text) => self.start_mdi(lines, text),
                                 ConfirmAct::MdiReplace(title, lines) => {
@@ -4922,6 +4952,21 @@ impl App {
                                         ),
                                     );
                                     self.on_m6_table(tool, line);
+                                }
+                                ConfirmAct::ToolChangeNoHome {
+                                    tool,
+                                    from_file,
+                                    inch,
+                                } => {
+                                    self.hist(
+                                        "OUTIL",
+                                        tool,
+                                        t!(
+                                            "Changement d'outil T{tool} sans homing : continué par l'opérateur",
+                                            "Tool change T{tool} without homing: continued by the operator"
+                                        ),
+                                    );
+                                    self.tool_change_go(tool, from_file, inch);
                                 }
                                 ConfirmAct::MissingTool { tool, line } => {
                                     self.hist(
@@ -13193,12 +13238,15 @@ impl App {
             Some(ConfirmAct::Warmup)
         ) || self.warmup_refusal().is_none();
         if let Some(cf) = &self.confirm {
-            // Enter = CONFIRM, Escape = CANCEL; going on with a worn / missing tool needs a touch
+            // Enter = CONFIRM, Escape = CANCEL; going on with a worn / missing tool or
+            // without homing needs a touch
             let mut res: Option<bool> = match self.dlg_key(Dlg::Confirm) {
                 Some(true) => (warm_ok
                     && !matches!(
                         cf.action,
-                        ConfirmAct::WornTool { .. } | ConfirmAct::MissingTool { .. }
+                        ConfirmAct::WornTool { .. }
+                            | ConfirmAct::MissingTool { .. }
+                            | ConfirmAct::ToolChangeNoHome { .. }
                     ))
                 .then_some(true),
                 k => k,
@@ -14749,6 +14797,7 @@ mod tests {
         let ctx = egui::Context::default();
         for ok in [false, true] {
             let mut app = sim_app(&ctx, "G21\nT7 M6\nG0 X1\nM30");
+            app.homed = true;
             assert!(app.tool_h(7).is_none());
             app.cycle_start();
             assert!(
@@ -14765,6 +14814,91 @@ mod tests {
             } else {
                 assert!(pump(&mut app, &ctx, 5, |a| !a.streaming), "program stopped");
                 assert!(app.routine.is_none());
+            }
+            app.send(Cmd::Disconnect);
+        }
+    }
+
+    /// RESTART starts with G53 G0 Z (safe Z): refused without homing, also when it is lost
+    /// while the window is open; homing disabled ($22=0): a warning in the window.
+    #[test]
+    fn restart_sans_homing() {
+        let ctx = egui::Context::default();
+        let mut app = sim_app(&ctx, "G21\nG0 X1\nG0 X2\nM30");
+        app.restart_line = 2;
+        app.homed = false;
+        app.grbl.insert(22, 1.0);
+        app.prepare_restart();
+        assert!(app.confirm.is_none(), "refused");
+        assert!(app.start_note.is_some(), "the reason is shown");
+
+        app.homed = true;
+        app.prepare_restart();
+        let c = app.confirm.as_ref().expect("homed: window");
+        assert!(!c.text.contains("$22=0"), "{}", c.text);
+        app.homed = false;
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(!app.streaming, "homing lost meanwhile: refused");
+
+        app.grbl.insert(22, 0.0);
+        app.prepare_restart();
+        let c = app.confirm.as_ref().expect("$22=0: window");
+        assert!(c.text.contains("$22=0"), "{}", c.text);
+        act(&mut app, &ctx, UiAct::Confirm(true));
+        assert!(app.streaming, "$22=0: runs once confirmed");
+        app.send(Cmd::Disconnect);
+    }
+
+    /// M6 whose macro moves in machine coordinates, without homing: program stopped;
+    /// $22=0: asked. NEXT TOOL follows the same rule, a macro without G53 is free.
+    #[test]
+    fn m6_sans_homing() {
+        let ctx = egui::Context::default();
+        let asked = |a: &App| {
+            matches!(
+                a.confirm.as_ref().map(|c| &c.action),
+                Some(ConfirmAct::ToolChangeNoHome { tool: 7, .. })
+            )
+        };
+        let start = |s22: f64| {
+            let mut app = sim_app(&ctx, "G21\nT7 M6\nG0 X1\nM30");
+            app.tools.push(config::Tool {
+                num: 7,
+                desc: "fraise".into(),
+                dia: 6.0,
+                h: 0.0,
+                flutes: 2,
+                material: "Carbure".into(),
+                dia_wear: 0.0,
+                h_wear: 0.0,
+            });
+            app.homed = false;
+            app.grbl.insert(22, s22);
+            app
+        };
+        let mut app = start(1.0);
+        app.cycle_start();
+        assert!(app.streaming);
+        assert!(pump(&mut app, &ctx, 10, |a| !a.streaming), "stopped");
+        assert!(app.routine.is_none() && app.confirm.is_none());
+        assert!(app.start_note.is_some(), "the reason is shown");
+        act(&mut app, &ctx, UiAct::ToolChange(7));
+        assert!(app.routine.is_none(), "button refused too");
+        app.macros
+            .insert("m6", (String::new(), Some("M5\nPROMPT T{T}\n".into())));
+        act(&mut app, &ctx, UiAct::ToolChange(7));
+        assert!(app.routine.is_some(), "no machine move: allowed");
+        app.send(Cmd::Disconnect);
+
+        for ok in [false, true] {
+            let mut app = start(0.0);
+            app.cycle_start();
+            assert!(pump(&mut app, &ctx, 10, asked), "asked");
+            assert!(app.routine.is_none(), "nothing moves before the answer");
+            act(&mut app, &ctx, UiAct::Confirm(ok));
+            assert_eq!(app.routine.is_some(), ok);
+            if !ok {
+                assert!(pump(&mut app, &ctx, 5, |a| !a.streaming), "stopped");
             }
             app.send(Cmd::Disconnect);
         }
@@ -16213,6 +16347,7 @@ mod tests {
         app.settings.current_tool = 1;
         app.load_text("g41.nc".into(), None, "G21 G90\nG0 X-10 Y-10 Z5\nG1 Z-1 F100\nG41 D1 G1 X0 Y-5\nY20\nX20\nG40 G1 X30 Y30\nG0 Z5\n");
         app.restart_line = 5;
+        app.homed = true;
         app.prepare_restart();
         let Some(Confirm {
             action: ConfirmAct::Restart { pre, .. },

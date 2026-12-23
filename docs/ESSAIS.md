@@ -214,6 +214,8 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] Copie de atelier.txt, puis y écrire n'importe quoi et relancer : message dans la console, l'ancien est dans atelier-illisible.txt. Remettre la copie. *Unreadable counters kept aside.*
 - [ ] En l'air, macro PROBE START avec une ligne fausse (ex. `G70`) suivie d'un mouvement : la routine s'arrête en FEED HOLD sur l'erreur, le mouvement d'après ne part pas, CYCLE START est refusé jusqu'au RESET. *Error in a routine: everything stops.*
 - [ ] Programme avec `T7 M6` (T7 absent de TOOL) : fenêtre « hors table ». Annuler arrête le programme ; OK fait le changement d'outil sans correction de longueur. *M6 to a tool not in the table asks.*
+- [ ] En l'air, sans homing (UNLOCK au lieu de ZERO RET, `$22=1`) : RESTART est refusé ; un programme avec `T2 M6` s'arrête au M6 et Z ne bouge pas ; NEXT TOOL est refusé. Après ZERO RET, les trois marchent. *RESTART and M6 refused without homing.*
+- [ ] En l'air, avec `$22=0` : RESTART affiche un avertissement, M6 demande une confirmation avant de bouger. Annuler arrête le programme. *Homing disabled: asked first.*
 - [ ] IMPORT d'un fichier `.vanadium` ancien : l'outil en broche et le numéro de série G47 ne reculent pas. *Import keeps the spindle tool and the serial.*
 - [ ] Machine à l'arrêt : couper l'alimentation de la carte en gardant la connexion (carte réseau), ou débrancher le câble réseau. En 2 à 3 secondes : « LA CARTE NE RÉPOND PLUS » et NO REPLY à la place de l'état. *Silent board: shown within 2 to 3 seconds.*
 - [ ] ZERO RET, même long : ce message n'apparaît pas pendant le homing. *Not shown while homing.*

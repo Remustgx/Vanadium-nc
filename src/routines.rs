@@ -444,6 +444,15 @@ pub fn has_axis_move(steps: &[Step]) -> bool {
     })
 }
 
+/// The macro text moves in machine coordinates (G53, G28, G30).
+pub fn uses_machine_pos(tpl: &str) -> bool {
+    macro_steps(tpl, &str::to_string).iter().any(|s| {
+        matches!(s, Step::G(l) if crate::gcode::words(&crate::gcode::clean_line(l))
+            .iter()
+            .any(|(c, v)| *c == 'G' && matches!((v * 10.0).round() as i32, 530 | 280 | 300)))
+    })
+}
+
 /// Sum of the G4 P dwells (s): the known part of the duration of a macro.
 pub fn dwell_total(steps: &[Step]) -> f64 {
     steps

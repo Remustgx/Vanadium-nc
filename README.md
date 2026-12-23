@@ -206,7 +206,7 @@ MACHINE › SETTING › **EXPORT** writes all the software parameters into one t
 | SINGLE BLOCK | One line at a time; CYCLE START for the next one (waits for the end of the move) |
 | OPTION STOP | M01 becomes M0 when active; otherwise it is ignored |
 | BLOCK DELETE | Lines starting with `/` are skipped when active |
-| NEXT TOOL / M6 | Stops the spindle, goes to the change position, waits for CYCLE START, applies H |
+| NEXT TOOL / M6 | Stops the spindle, goes to the change position, waits for CYCLE START, applies H. Refused without ZERO RET when the macro moves in G53 (confirmation if `$22=0`), like RESTART |
 | PROBING | Z surface, X±/Y± edge, outside corner, bore center, boss center (2 touches: fast then slow) |
 | HANDLE JOG | Handwheel (turn with a finger or the mouse wheel), steps .001 to 10 mm or .0001 to 1 in; "dead man" CONTINUOUS jog: moves as long as the button is held |
 | SPINDLE / COOLANT | FWD (M3), REV (M4), STOP (M5), M8, M7, M9 |

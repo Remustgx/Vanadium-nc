@@ -25,7 +25,54 @@ impl App {
         self.routine = Some(Routine::new(name, steps, inch));
     }
 
+    /// Tool change, unless its macro moves in machine coordinates without homing.
     pub(super) fn tool_change(&mut self, t: u32, from_file: bool, inch: Option<bool>) {
+        if self.connected() && routines::uses_machine_pos(&self.macro_text("m6")) {
+            match self.home_rule() {
+                HomeSet::Ok => {}
+                HomeSet::Warn(w) => {
+                    self.confirm = Some(Confirm {
+                        title: t!("Changement d'outil T{t}", "Tool change T{t}"),
+                        text: t!(
+                            "{w}.\nLa macro M6 bouge en coordonnées machine (G53) : Z peut descendre au lieu de monter.\n\nOK : continuer.\nAnnuler : ne rien bouger (un programme en cours est arrêté).",
+                            "{w}.\nThe M6 macro moves in machine coordinates (G53): Z can go down instead of up.\n\nOK: go on.\nCancel: nothing moves (a running program is stopped)."
+                        ),
+                        action: ConfirmAct::ToolChangeNoHome {
+                            tool: t,
+                            from_file,
+                            inch,
+                        },
+                    });
+                    return;
+                }
+                HomeSet::Blocked(w) => {
+                    self.tool_change_refused(t, from_file, &w);
+                    return;
+                }
+            }
+        }
+        self.tool_change_go(t, from_file, inch);
+    }
+
+    pub(super) fn tool_change_refused(&mut self, t: u32, from_file: bool, why: &str) {
+        let m = if from_file {
+            self.send(Cmd::AbortFile);
+            t!(
+                "Programme arrêté au changement d'outil T{t} : {why}",
+                "Program stopped at the tool change T{t}: {why}"
+            )
+        } else {
+            t!(
+                "Changement d'outil T{t} refusé : {why}",
+                "Tool change T{t} refused: {why}"
+            )
+        };
+        self.log(format!("[{m}]"));
+        self.hist("OUTIL", t, m.clone());
+        self.start_note = Some((m, Instant::now()));
+    }
+
+    pub(super) fn tool_change_go(&mut self, t: u32, from_file: bool, inch: Option<bool>) {
         let h = self.tool_h(t);
         let desc = self
             .tools
