@@ -242,6 +242,7 @@ Expérimental, essayé seulement avec les simulateurs. **Torche débranchée** p
 - [ ] Plasma : `$32=1` refuse CYCLE START avec la raison. *Laser mode refused.*
 - [ ] Plasma, page VPS, Import DXF/SVG : les trous sont coupés avant le contour, le perçage se fait dans la chute. *Holes first, pierce in the scrap.*
 - [ ] Plasma, page TOOL : remplir deux lignes de la charte (deux épaisseurs), en choisir une dans VPS : la vitesse, le perçage et la saignée du programme sont ceux de cette ligne. Fermer et rouvrir : la charte est gardée. *Cut chart: the program uses the chosen line; the chart is kept after a restart.*
+- [ ] Plasma, sortie à 0 : la torche s'éteint au point où le contour se ferme, sans continuer dans le vide. S'il reste une attache, essayer 1 mm. *Lead-out 0: the torch goes off where the contour closes; try 1 mm if the part still holds.*
 - [ ] Plasma, DRY RUN : tout le programme tourne, la torche ne s'allume jamais. *DRY RUN: the torch never lights.*
 - [ ] grblHAL avec le module plasma : la tension d'arc et l'état du THC s'affichent dans la case TORCHE. *Arc voltage and THC state in the TORCH tile.*
 - [ ] GRBL 1.1 ou FluidNC avec un THC externe : après une coupe, noter si le Z affiché correspond encore à la hauteur réelle. *External THC: does the displayed Z still match after a cut?*
@@ -259,6 +260,9 @@ Expérimental, essayé seulement avec le simulateur. Le filetage demande grblHAL
 - [ ] Assistant de la page VPS : filet M12 x 1,75, une dizaine de passes, le pas mesuré à la jauge. *VPS assistant: M12 x 1.75, check the lead with a gauge.*
 - [ ] Page VPS, PERÇAGE : le foret reste sur l'axe, ressort à chaque débourrage et s'arrête à la profondeur demandée. D'abord sans pièce. *Drilling: on the axis, out at each peck, stops at the depth.*
 - [ ] Page TOOL en TOUR : outils de tour seulement. Revenir en FRAISEUSE : la table des fraises n'a pas changé. *Lathe tools only; the mill table is unchanged.*
+- [ ] Mesure d'outils : mesurer T1 et T2 (X et Z) sur la même pièce, revenir à T1, toucher la face et le diamètre en jog lent : les positions affichées correspondent. Refaire avec T2. *Measure T1 and T2, switch back: the shown positions match the part.*
+- [ ] Nouvelle pièce : zéro Z refait avec T1 seulement, UTILISER T2 : la face est à Z0 pour T2 aussi. *New part: Z zero with T1 only, T2 follows.*
+- [ ] Outil pas mesuré EN PLACE : CYCLE START est refusé avec la raison. *Tool not measured: CYCLE START refused.*
 - [ ] FEED HOLD pendant une passe : la machine s'arrête seulement à la fin de la passe. *FEED HOLD waits for the end of the pass.*
 - [ ] GRBL 1.1 en TOUR : un G76 est refusé avec la raison, un tournage simple passe. *GRBL 1.1: G76 refused with the reason, plain turning runs.*
 

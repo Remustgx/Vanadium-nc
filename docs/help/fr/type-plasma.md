@@ -21,6 +21,10 @@ Le type **PLASMA** se choisit à la première connexion, ou dans MACHINE › SET
 
 ⚠ Un programme déjà créé garde ses valeurs : si tu changes de tôle, refais-le dans VPS.
 
+## Entrée et sortie
+
+Dans VPS, l'**entrée** est un arc dans la chute : le perçage reste loin de la pièce (3 saignées par défaut). La **longueur de sortie** est à 0 par défaut : la torche s'éteint là où le contour se ferme. ⚠ Garde-la très courte : un arc sans matière abîme la torche.
+
 ## Hauteur de torche (THC)
 
 | Contrôleur | THC |

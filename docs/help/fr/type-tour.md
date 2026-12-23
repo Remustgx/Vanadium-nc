@@ -23,7 +23,22 @@ VPS › **PERÇAGE** : un trou dans l'axe de la pièce, avec débourrage. Il mar
 
 ## Outils
 
-La page [TOOL](ecran-tool.md) a une table propre au tour : tournage, alésage, gorge, filetage, foret. C'est un aide-mémoire : ni correcteur, ni rayon de bec ne sont appliqués. Refais le zéro X et Z à chaque changement d'outil.
+La page [TOOL](ecran-tool.md) a une table propre au tour : tournage, alésage, gorge, filetage, foret. Le rayon de bec n'est pas compensé.
+
+### Mesurer un outil
+
+Fais d'abord ZERO RET. L'outil doit toujours revenir à la même place dans son porte-outil.
+
+1. **UTILISER** : l'outil passe EN PLACE.
+2. **MEASURE X** : fais une passe, recule **en Z seulement**, arrête la broche, mesure et tape le diamètre. Foret centré sur l'axe : laisse 0.
+3. **MEASURE Z** : touche la face de la pièce et laisse 0, ou tape le Z de l'épaulement touché.
+4. Recommence pour chaque outil, sur la même pièce.
+
+Ensuite, **UTILISER** déplace le zéro pièce tout seul. Nouvelle pièce : refais le zéro Z avec **un seul** outil mesuré, les autres suivent.
+
+⚠ VANADIUM ne voit pas quel outil est vraiment monté : vérifie qu'EN PLACE est le bon.
+
+Un programme est refusé si le zéro n'est pas celui de l'outil en place, s'il demande un autre outil, ou s'il utilise un autre repère que celui des mesures. **CLEAR MEASURES** oublie toutes les mesures.
 
 ## Pas encore fait pour le tour
 

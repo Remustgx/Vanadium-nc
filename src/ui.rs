@@ -2272,6 +2272,8 @@ pub struct App {
     drill: lathe::DrillForm,
     /// VPS page of a lathe: DRILLING chosen, THREADING otherwise.
     drilling: bool,
+    /// Measure of a lathe tool: diameter touched, Z of the face touched (mm).
+    turn_touch: [f64; 2],
     /// Automatic changer (#15): M6 running, area checked once by the operator, ATC page.
     atc_run: Option<atc::AtcRun>,
     atc_seen: bool,
@@ -2552,6 +2554,7 @@ impl App {
             thread: Default::default(),
             drill: Default::default(),
             drilling: false,
+            turn_touch: [0.0; 2],
             atc_run: None,
             atc_seen: false,
             atc_page: false,
@@ -4157,6 +4160,7 @@ impl App {
                         }
                     }
                     self.rot_offsets.insert(k.clone(), r);
+                    self.turn_track(&k, v);
                     self.offsets.insert(k, v);
                 }
                 Msg::Tlo(v) => {
@@ -16539,6 +16543,116 @@ mod tests {
         }
     }
 
+    /// Lathe tools measured by touch: the work zero follows the tool, and a program never
+    /// starts with the zero of another one.
+    #[test]
+    fn tour_mesure_outils() {
+        let hal = link::SIM_FAMILY
+            .iter()
+            .find(|(_, k)| *k == crate::sim::SimKind::HalLathe)
+            .unwrap()
+            .0;
+        for port in [hal, SIM_PORT] {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            style_ctx(&ctx);
+            let mut app = test_app();
+            app.port = port.to_string();
+            app.connect(&ctx);
+            assert!(pump(&mut app, &ctx, 10, |a| a.grbl_ready
+                && !a.offsets.is_empty()
+                && a.st.state != "Déconnecté"));
+            app.set_machine(config::MachineType::Lathe, true);
+            app.splash_done = true;
+            app.send(Cmd::Line("$X".into()));
+            app.send(Cmd::Line("G10L2P1X-150Y0Z-50".into()));
+            app.send(Cmd::Hidden("$#".into()));
+            let row = |a: &App| {
+                let v = a.offsets["G54"];
+                [v[0], v[2]]
+            };
+            let settled = |a: &App, x: f64, z: f64| {
+                let near = |v: f64, w: f64| (v - w).abs() < 2e-3;
+                let r = row(a);
+                a.st.state == "Idle"
+                    && a.alarm.is_none()
+                    && (near(r[0], x) && near(r[1], z))
+                    && (near(a.st.wco[0], x) && near(a.st.wco[2], z))
+            };
+            assert!(
+                pump(&mut app, &ctx, 5, |a| settled(a, -150.0, -50.0)),
+                "{port}"
+            );
+            let m = app.st.mpos;
+            let (mx, mz) = (m[0], m[2]);
+            // homing needed, and a diameter
+            app.turn_measure(0, 20.0);
+            assert!(app.settings.turn_zero.is_none() && refusal(&app).contains("homing"));
+            app.homed = true;
+            app.turn_measure(0, 0.0);
+            assert!(app.settings.turn_zero.is_none());
+            // T1: Ø 20 then the face
+            app.turn_measure(0, 20.0);
+            assert!(pump(&mut app, &ctx, 5, |a| settled(a, mx - 10.0, -50.0)));
+            app.turn_measure(1, 0.0);
+            assert!(pump(&mut app, &ctx, 5, |a| settled(a, mx - 10.0, mz)));
+            app.load_text("t.nc".into(), None, "G0 X40 Z2\nM30");
+            assert_eq!(app.lathe_block(), None);
+            // T2, not measured: nothing moves, the program is refused
+            app.turn_use(1);
+            assert_eq!((app.settings.turn_sel, row(&app)), (1, [mx - 10.0, mz]));
+            app.start_file(0, vec![], 0);
+            assert!(!app.streaming && refusal(&app).contains("T2"), "{port}");
+            // T2 touches Ø 30 and a shoulder at Z-5, from the same place
+            app.turn_measure(0, 30.0);
+            assert!(pump(&mut app, &ctx, 5, |a| settled(a, mx - 15.0, mz)));
+            assert!(app.lathe_block().unwrap().contains('Z'), "X alone");
+            app.turn_measure(1, -5.0);
+            assert!(pump(&mut app, &ctx, 5, |a| settled(a, mx - 15.0, mz + 5.0)));
+            assert_eq!(app.lathe_block(), None);
+            // back and forth
+            app.turn_use(0);
+            assert!(pump(&mut app, &ctx, 5, |a| settled(a, mx - 10.0, mz)));
+            // new part: Z zero set by hand with T1 only, T2 follows
+            app.send(Cmd::Line("G10L2P1Z-60".into()));
+            app.send(Cmd::Hidden("$#".into()));
+            assert!(pump(&mut app, &ctx, 5, |a| settled(a, mx - 10.0, -60.0)));
+            app.turn_use(1);
+            assert!(pump(&mut app, &ctx, 5, |a| settled(a, mx - 15.0, -55.0)));
+            assert_eq!(app.lathe_block(), None);
+            // the program asks for another tool, or another work offset
+            app.load_text("t.nc".into(), None, "T101\nG0 X40 Z2\nM30");
+            assert!(app.lathe_block().unwrap().contains("T1"));
+            app.load_text("t.nc".into(), None, "G55 G0 X40 Z2\nM30");
+            assert!(app.lathe_block().unwrap().contains("G55"));
+            app.load_text("t.nc".into(), None, "T202\nG54 G0 X40 Z2\nM30");
+            assert_eq!(app.lathe_block(), None);
+            // zero set by hand with T3, not measured: its Z can't be linked to the others
+            app.turn_use(2);
+            app.send(Cmd::Line("G10L2P1X-100Z-40".into()));
+            app.send(Cmd::Hidden("$#".into()));
+            assert!(pump(&mut app, &ctx, 5, |a| settled(a, -100.0, -40.0)));
+            app.load_text("t.nc".into(), None, "G0 X40 Z2\nM30");
+            assert_eq!(app.lathe_block(), None, "zero made for T3");
+            app.turn_measure(1, 0.0);
+            assert_eq!(app.settings.turn_tools[2].geo, [None; 2]);
+            app.turn_use(0);
+            assert!(
+                app.lathe_block().is_some(),
+                "zero of T3, nothing to move it"
+            );
+            // the length of the mill (G43.1) would shift Z behind the measures
+            app.send(Cmd::Line("G43.1Z3".into()));
+            app.send(Cmd::Hidden("$#".into()));
+            assert!(pump(&mut app, &ctx, 5, |a| (a.st.wco[2] + 37.0).abs() < 2e-3));
+            app.turn_measure(0, 20.0);
+            assert!(refusal(&app).contains("G43.1"), "{}", refusal(&app));
+            app.turn_clear();
+            assert!(app.settings.turn_zero.is_none() && app.lathe_block().is_none());
+            app.send(Cmd::Disconnect);
+        }
+    }
+
     /// #16: grblHAL lathe simulator. M12 x 1.75 in diameter, refusals, restart, G7 left in
     /// the board.
     #[test]
@@ -18720,12 +18834,17 @@ pub mod shots {
             let mut shots = SCREENS.to_vec();
             shots.extend([
                 ("tool", Screen::Tool, MachSub::Current),
+                ("tool-measured", Screen::Tool, MachSub::Current),
                 ("vps", Screen::Vps, MachSub::Current),
                 ("vps-drill", Screen::Vps, MachSub::Current),
                 ("setting", Screen::Machine, MachSub::Setting),
             ]);
             for (name, screen, sub) in shots {
                 app.drilling = name == "vps-drill";
+                if name == "tool-measured" {
+                    app.settings.turn_tools[0].geo = [Some(-150.0), Some(-50.0)];
+                    app.settings.turn_tools[1].geo = [Some(-140.0), None];
+                }
                 let s = shot(&mut app, &ctx, &mut raster, 1366.0, 768.0, screen, sub);
                 s.img
                     .save(dir.join(format!("tour-{name}.png")))

@@ -913,8 +913,17 @@ pub(super) fn body(
                 write_path(o, c, &[g], p.cut_h, &vec![]);
             }
             write_path(o, c, &it.loops[0], p.cut_h, &vec![]);
-            for g in lead.iter().map(|l| l.1) {
-                write_path(o, c, &[g], p.cut_h, &vec![]);
+            if let Some((lin, out)) = lead {
+                // radius of the quarter arc, from its chord
+                let rho = dist(lin.a, lin.b) / 2f64.sqrt();
+                if let Some(k) = c.lead_out_part(rho) {
+                    let g = Seg {
+                        a: out.a,
+                        b: out.at(k),
+                        bulge: out.bulge.signum() * (k * std::f64::consts::PI / 8.0).tan(),
+                    };
+                    write_path(o, c, &[g], p.cut_h, &vec![]);
+                }
             }
             o.raw("M5");
             continue;

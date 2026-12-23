@@ -23,7 +23,22 @@ VPS › **DRILLING**: a hole on the axis of the part, with pecks. It also works 
 
 ## Tools
 
-The [TOOL](ecran-tool.md) page has a table for the lathe: turning, boring, grooving, threading, drill. It is a reminder: no offset and no nose radius are applied. Set the X and Z zero again at each tool change.
+The [TOOL](ecran-tool.md) page has a table for the lathe: turning, boring, grooving, threading, drill. The nose radius is not compensated.
+
+### Measuring a tool
+
+Do ZERO RET first. The tool must always come back to the same place in its holder.
+
+1. **USE**: the tool becomes IN PLACE.
+2. **MEASURE X**: take a cut, back off **in Z only**, stop the spindle, measure and type the diameter. Drill centred on the axis: leave 0.
+3. **MEASURE Z**: touch the face of the part and leave 0, or type the Z of the shoulder touched.
+4. Do it again for each tool, on the same part.
+
+After that, **USE** moves the work zero by itself. New part: set the Z zero again with **one** measured tool, the others follow.
+
+⚠ VANADIUM can't see which tool is really mounted: check that IN PLACE is the right one.
+
+A program is refused if the zero is not the one of the tool in place, if it asks for another tool, or if it uses another work offset than the measures. **CLEAR MEASURES** forgets every measure.
 
 ## Not made for the lathe yet
 

@@ -193,6 +193,8 @@ pub struct Settings {
     /// Lathe tools, never empty, and the one in place.
     pub turn_tools: Vec<TurnTool>,
     pub turn_sel: usize,
+    /// None: no lathe tool measured.
+    pub turn_zero: Option<TurnZero>,
     pub inch: bool,
     pub jog_feed: f64,
     /// GO TO (JOG page): stop this far (mm) inside the machine travel.
@@ -294,6 +296,7 @@ impl Default for Settings {
                 TurnTool::new(3, TurnKind::Drill),
             ],
             turn_sel: 0,
+            turn_zero: None,
             inch: false,
             jog_feed: 1000.0,
             goto_margin: 2.0,
@@ -442,6 +445,54 @@ pub struct TurnTool {
     pub size: f64,
     pub material: String,
     pub desc: String,
+    /// Measured geometry, X (radius) and Z in mm: machine position of the work zero when
+    /// this tool is in place. Only the difference between two tools means something in Z.
+    pub geo: [Option<f64>; 2],
+}
+
+/// Lathe work zero: the tool it is right for, axis by axis (X, Z).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnZero {
+    /// Row of the work offset (0 = G54), and its X (radius) and Z in mm.
+    pub wcs: usize,
+    pub val: [f64; 2],
+    pub num: [u32; 2],
+    pub geo: [Option<f64>; 2],
+}
+
+fn opt_text(v: Option<f64>) -> String {
+    v.map_or(String::new(), |v| v.to_string())
+}
+
+/// "" = None; anything else must be a number.
+fn opt_num(t: &str) -> Option<Option<f64>> {
+    match t {
+        "" => Some(None),
+        t => t.parse().ok().filter(|v: &f64| v.is_finite()).map(Some),
+    }
+}
+
+impl TurnZero {
+    fn to_text(&self) -> String {
+        let (v, n, g) = (self.val, self.num, self.geo.map(opt_text));
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            self.wcs, v[0], v[1], n[0], n[1], g[0], g[1]
+        )
+    }
+
+    fn from_text(t: &str) -> Option<Self> {
+        let v: Vec<&str> = t.split('|').map(str::trim).collect();
+        let [wcs, x, z, nx, nz, gx, gz] = v[..] else {
+            return None;
+        };
+        Some(Self {
+            wcs: wcs.parse().ok().filter(|n| *n < 9)?,
+            val: [opt_num(x)??, opt_num(z)??],
+            num: [nx.parse().ok()?, nz.parse().ok()?],
+            geo: [opt_num(gx)?, opt_num(gz)?],
+        })
+    }
 }
 
 impl TurnTool {
@@ -452,23 +503,31 @@ impl TurnTool {
             size: kind.size(),
             material: "Carbure".into(),
             desc: String::new(),
+            geo: [None; 2],
         }
     }
 
     fn to_text(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}",
             self.num,
             self.kind.id(),
             self.size,
             self.material,
-            plain(&self.desc)
+            plain(&self.desc),
+            opt_text(self.geo[0]),
+            opt_text(self.geo[1])
         )
     }
 
     fn from_text(t: &str) -> Option<Self> {
         let v: Vec<&str> = t.split('|').map(str::trim).collect();
-        let [num, kind, size, material, desc] = v[..] else {
+        // 0.2.1: no measure
+        let (v, geo) = match v[..] {
+            [.., x, z] if v.len() == 7 => (&v[..5], [opt_num(x)?, opt_num(z)?]),
+            _ => (&v[..], [None; 2]),
+        };
+        let [num, kind, size, material, desc] = *v else {
             return None;
         };
         Some(Self {
@@ -480,6 +539,7 @@ impl TurnTool {
                 .filter(|v: &f64| v.is_finite() && *v >= 0.0)?,
             material: material.into(),
             desc: desc.into(),
+            geo,
         })
     }
 }
@@ -585,7 +645,7 @@ impl Settings {
             self.serial, self.seen_version, self.vps_helix_warn
         );
         s += &format!(
-            "atc_pockets={}\natc_empty={}\natc_board_h={}\natc_h={}\natc_timeout={}\natc_unknown={}\nlathe_dia={}\nmachine_type={}\ncut_sel={}\ncut_chart={}\nturn_sel={}\nturn_tools={}\n",
+            "atc_pockets={}\natc_empty={}\natc_board_h={}\natc_h={}\natc_timeout={}\natc_unknown={}\nlathe_dia={}\nmachine_type={}\ncut_sel={}\ncut_chart={}\nturn_zero={}\nturn_sel={}\nturn_tools={}\n",
             self.atc_pockets,
             self.atc_empty
                 .iter()
@@ -604,6 +664,9 @@ impl Settings {
                 .map(CutRow::to_text)
                 .collect::<Vec<_>>()
                 .join(";"),
+            self.turn_zero
+                .as_ref()
+                .map_or(String::new(), TurnZero::to_text),
             self.turn_sel,
             self.turn_tools
                 .iter()
@@ -651,6 +714,7 @@ impl Settings {
         Self {
             turn_sel: (f("turn_sel", 0.0).max(0.0) as usize).min(turn_tools.len() - 1),
             turn_tools,
+            turn_zero: m.get("turn_zero").and_then(|v| TurnZero::from_text(v)),
             machine: m.get("machine_type").and_then(|v| MachineType::from_id(v)),
             cut_sel: (f("cut_sel", 0.0).max(0.0) as usize).min(chart.len() - 1),
             chart,
@@ -994,6 +1058,13 @@ mod tests {
         s.turn_tools[1].desc = "HSS = bleu".into();
         s.turn_tools[1].size = 8.5;
         s.turn_sel = 1;
+        s.turn_tools[0].geo = [None, Some(-12.25)];
+        s.turn_zero = Some(TurnZero {
+            wcs: 1,
+            val: [-150.5, -50.0],
+            num: [3, 2],
+            geo: [None, Some(-12.25)],
+        });
         s.keys.set(
             crate::keys::Action::CycleStart,
             0,
