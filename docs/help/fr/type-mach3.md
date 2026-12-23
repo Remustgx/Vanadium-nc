@@ -87,6 +87,6 @@ L'ordinateur doit rester éveillé pendant un programme : désactive la mise en 
 
 Mach3 est une marque de son propriétaire. VANADIUM NC n'est ni affilié à Mach3 ni approuvé par lui : le nom sert seulement à dire quelles cartes marchent.
 
-Le protocole de la carte vient du projet libre GRBL2MACH (`github.com/manuprendlair/GRBL2MACH`).
+Le protocole de la carte vient du projet libre GRBL2MACH (`github.com/manuprendlair/GRBL2MACH`). Les notes du projet libre BreakoutCNC (`github.com/rolanddd-hu/BreakoutCNC`) servent à comparer. Merci à leurs auteurs.
 
 Voir aussi : [MACHINE](ecran-machine.md), [Alarmes](alarmes.md), [Sécurité](securite.md).
