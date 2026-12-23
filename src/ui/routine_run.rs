@@ -54,9 +54,17 @@ impl App {
         self.tool_change_go(t, from_file, inch);
     }
 
+    /// Program stopped at its M6: the M5 of the macro will not come, sent here.
+    pub(super) fn abort_at_m6(&mut self) {
+        self.send(Cmd::AbortFile);
+        for l in ["M5", "M9"] {
+            self.send(Cmd::Line(l.into()));
+        }
+    }
+
     pub(super) fn tool_change_refused(&mut self, t: u32, from_file: bool, why: &str) {
         let m = if from_file {
-            self.send(Cmd::AbortFile);
+            self.abort_at_m6();
             t!(
                 "Programme arrêté au changement d'outil T{t} : {why}",
                 "Program stopped at the tool change T{t}: {why}"

@@ -453,6 +453,26 @@ pub fn uses_machine_pos(tpl: &str) -> bool {
     })
 }
 
+/// Axes X Y Z A B C moved by a macro text (the Z of G43.1 is a length, not a move).
+pub fn axes_moved(tpl: &str) -> [bool; 6] {
+    let mut out = [false; 6];
+    for s in macro_steps(tpl, &str::to_string) {
+        let (Step::G(l) | Step::Probe { gcode: l, .. }) = s else {
+            continue;
+        };
+        let w = crate::gcode::words(&crate::gcode::clean_line(&l));
+        if l.starts_with('$') || w.iter().any(|(c, v)| *c == 'G' && *v == 43.1) {
+            continue;
+        }
+        for (c, _) in w {
+            if let Some(k) = "XYZABC".find(c) {
+                out[k] = true;
+            }
+        }
+    }
+    out
+}
+
 /// Sum of the G4 P dwells (s): the known part of the duration of a macro.
 pub fn dwell_total(steps: &[Step]) -> f64 {
     steps
