@@ -316,12 +316,39 @@ impl App {
         })
     }
 
+    /// Plasma: the resume lights the torch on the spot, without piercing.
+    fn ask_torch(&mut self) {
+        self.confirm = Some(Confirm {
+            title: t!("RALLUMER LA TORCHE", "LIGHT THE TORCH AGAIN"),
+            text: t!(
+                "Le FEED HOLD a éteint la torche au milieu d'une coupe.\n\nCONFIRM : la torche se rallume ici, sans nouveau perçage, et la coupe continue.\n⚠ L'arc peut ne pas prendre dans la saignée déjà faite. Mains et yeux protégés.\n\nCANCEL : la machine reste arrêtée. Pour refaire ce contour : RESET, puis RESTART avant son allumage (M3).",
+                "The FEED HOLD switched the torch off in the middle of a cut.\n\nCONFIRM: the torch lights again here, without piercing, and the cut goes on.\n⚠ The arc may not start in the kerf already cut. Protect hands and eyes.\n\nCANCEL: the machine stays stopped. To cut this contour again: RESET, then RESTART before it lights (M3)."
+            ),
+            action: ConfirmAct::TorchResume,
+        });
+    }
+
+    /// Plasma with the laser mode ($32=1): M3 no longer lights the torch when stopped, the
+    /// pierce would not happen.
+    fn laser_block(&self) -> Option<String> {
+        (self.settings.plasma() && self.grbl.get(&32) == Some(&1.0)).then(|| {
+            t!(
+                "Mode laser actif ($32=1) : la torche ne perce pas à l'arrêt. Mets $32=0 dans MACHINE › PARAMETERS.",
+                "Laser mode on ($32=1): the torch does not pierce while stopped. Set $32=0 in MACHINE › PARAMETERS."
+            )
+        })
+    }
+
     pub(super) fn cycle_start(&mut self) {
         // before everything else (tool change prompt, single block...): the board is
         // suspended, what would be sent now waits in it
         if let Some(m) = self.door_text().filter(|_| self.connected()) {
             if matches!(self.st.sub.as_str(), "" | "0") && !self.held_stop {
-                self.send(Cmd::Realtime(rt::CYCLE_START));
+                if self.torch_cut {
+                    self.ask_torch();
+                } else {
+                    self.send(Cmd::Realtime(rt::CYCLE_START));
+                }
             } else {
                 self.log(format!("[{m}]"));
             }
@@ -354,7 +381,15 @@ impl App {
                 self.show_refusal(m);
                 return;
             }
+            if self.torch_cut {
+                self.ask_torch();
+                return;
+            }
             self.send(Cmd::Realtime(rt::CYCLE_START));
+            return;
+        }
+        if let Some(m) = self.laser_block().filter(|_| !self.streaming) {
+            self.show_refusal(m);
             return;
         }
         if self.screen == Screen::Mdi {

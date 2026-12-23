@@ -235,6 +235,10 @@ Expérimental, essayé seulement avec les simulateurs. **Torche débranchée** p
 - [ ] Première connexion d'une carte : la question FRAISEUSE / PLASMA apparaît. Choisir, puis taper `$I` en MDI : la réponse contient `VANADIUM:MILL` ou `VANADIUM:PLASMA`. *The type is asked once and written in the board.*
 - [ ] Brancher la même carte sur un autre ordinateur : le bon type est repris sans question. *Known again on another computer.*
 - [ ] Carte qui contient déjà un texte à toi (`$I=...`) : il n'est pas remplacé. SETTING le montre, avec un bouton REMPLACER CE TEXTE. *Your own text is never replaced without asking.*
+- [ ] Plasma, torche débranchée (regarder le relais ou un voyant) : FEED HOLD pendant une coupe éteint la torche en moins d'une seconde. CYCLE START demande avant de la rallumer. *FEED HOLD switches the torch off; the resume asks first.*
+- [ ] Plasma : TORCHE ON demande un appui d'une seconde, un toucher court ne fait rien. TORCHE OFF pendant un programme arrête aussi les axes. *One second press for ON; OFF during a program is a FEED HOLD.*
+- [ ] Plasma, SINGLE BLOCK : le programme ne s'arrête jamais torche allumée, un contour se coupe en entier. *SINGLE BLOCK never stops with the torch on.*
+- [ ] Plasma : `$32=1` refuse CYCLE START avec la raison. *Laser mode refused.*
 
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.

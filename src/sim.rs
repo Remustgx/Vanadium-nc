@@ -96,6 +96,9 @@ pub struct Sim {
     rot_axes: String,
     /// Text written by `$I=` (`$Firmware/Build=` on FluidNC and Grbl_ESP32).
     build: String,
+    /// Output switched off by 0x9E; tests: a torch that ignores it.
+    spin_off: bool,
+    torch_stuck: bool,
 }
 
 /// Small FluidNC config of the simulator (same kinematics as the `$$` of the fake GRBL).
@@ -208,6 +211,8 @@ impl Sim {
             saved: None,
             rot_axes: String::new(),
             build: String::new(),
+            spin_off: false,
+            torch_stuck: false,
         };
         s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
@@ -247,6 +252,14 @@ impl Sim {
         s.out.clear();
         s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
+        s
+    }
+
+    /// Fake GRBL whose spindle output ignores 0x9E (tests).
+    #[cfg(test)]
+    pub fn new_torch_stuck() -> Self {
+        let mut s = Self::new();
+        s.torch_stuck = true;
         s
     }
 
@@ -317,8 +330,15 @@ impl Sim {
         match b {
             b'?' => self.report(),
             b'!' => self.hold = true,
+            // spindle stop override: only during a hold, like GRBL
+            0x9E if self.hold && self.spin != 5 => {
+                self.spin_off = !self.spin_off && !self.torch_stuck;
+                self.reports = self.reports / 10 * 10 + 5; // reported at once
+            }
             b'~' => {
                 self.hold = false;
+                self.spin_off = false;
+                self.reports = self.reports / 10 * 10 + 5;
                 self.m0 = false;
             }
             0x18 => self.reset(),
@@ -381,6 +401,7 @@ impl Sim {
         self.active = 0;
         self.tlo = 0.0;
         self.spin = 5;
+        self.spin_off = false;
         self.flood = false;
         self.mist = false;
         self.ov = [100, 100, 100];
@@ -421,7 +442,7 @@ impl Sim {
             Some(Blk::Probe { rate, .. }) => *rate,
             _ => 0.0,
         };
-        let spin = if self.spin == 5 {
+        let spin = if self.spin == 5 || self.spin_off {
             0.0
         } else {
             self.s * self.ov[2] as f64 / 100.0
@@ -445,10 +466,10 @@ impl Sim {
         if self.reports % 10 == 5 {
             s += &format!("|Ov:{},{},{}", self.ov[0], self.ov[1], self.ov[2]);
             let mut a = String::new();
-            if self.spin == 3 {
+            if self.spin == 3 && !self.spin_off {
                 a.push('S');
             }
-            if self.spin == 4 {
+            if self.spin == 4 && !self.spin_off {
                 a.push('C');
             }
             if self.flood {
@@ -882,9 +903,10 @@ impl Sim {
                 'M' => match v as i32 {
                     0 => m0 = true,
                     1 | 2 | 30 => {}
-                    3 => self.spin = 3,
-                    4 => self.spin = 4,
-                    5 => self.spin = 5,
+                    3..=5 => {
+                        self.spin = v as i32;
+                        self.reports = self.reports / 10 * 10 + 5; // GRBL reports it at once
+                    }
                     7 => self.mist = true,
                     8 => self.flood = true,
                     9 => {

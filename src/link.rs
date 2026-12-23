@@ -166,6 +166,9 @@ pub enum Target {
     /// Answers like Smoothieware (tests: it must be refused).
     #[cfg(test)]
     SimSmoothie,
+    /// Tests: a torch that ignores the spindle stop.
+    #[cfg(test)]
+    SimTorchStuck,
     /// grbl-Mega-5X, Grbl_ESP32 or FluidNC simulator.
     SimKind(crate::sim::SimKind),
     /// grblHAL Ethernet / WiFi: "192.168.5.1:23".
@@ -215,6 +218,8 @@ pub enum Cmd {
         opt: bool,
         bd: bool,
         m6_native: bool,
+        /// Plasma (#40): the spindle output is a torch, never left on while stopped.
+        torch: bool,
     },
     /// RAPIDS 5 %: G0 moves sent as G1 at this feed (mm/min); None = normal rapids.
     SlowRapid(Option<f64>),
@@ -264,6 +269,8 @@ pub enum Event {
         msg: String,
     },
     Paused(Pause),
+    /// Plasma: torch switched off by the FEED HOLD; CYCLE START lights it again.
+    TorchCut,
     /// A `G47 P1` used the serial number: this is the next one (to save at once).
     Serial(u32),
     FileEnd {
@@ -301,6 +308,19 @@ enum Kind {
     EndSync,
 }
 
+/// A torch still reported on this long after the order to go out: RESET.
+const TORCH_OFF: Duration = Duration::from_millis(1500);
+
+/// M3 / M4: on, M5 / M2 / M30: off.
+fn torch_word(l: &str) -> Option<bool> {
+    gcode::words(l).iter().rev().find_map(|&(c, v)| match v {
+        _ if c != 'M' => None,
+        3.0 | 4.0 => Some(true),
+        2.0 | 5.0 | 30.0 => Some(false),
+        _ => None,
+    })
+}
+
 struct Stream {
     lines: Vec<String>,
     next: usize,
@@ -328,6 +348,10 @@ struct Stream {
     /// DRY RUN (#31): absolute Z of the program lines raised by this (mm, 0 = normal).
     z_shift: f64,
     z_state: ZShift,
+    /// Plasma: torch on in the lines sent so far. The program then stops nowhere (SINGLE
+    /// BLOCK, pause): the arc would burn on the spot.
+    torch: bool,
+    lit: bool,
 }
 
 /// RAPIDS 5 %: a rapid move (modal G0 with axis words) becomes `G1 … F<slow>`, followed by
@@ -485,6 +509,8 @@ impl Stream {
             sent_f: 0.0,
             z_shift: 0.0,
             z_state: ZShift::default(),
+            torch: false,
+            lit: false,
         }
     }
 
@@ -502,6 +528,7 @@ impl Stream {
         // operator pause: once the current source line is completely sent
         // (whole emulated cycle, whole preamble), never in the middle of it
         if self.pause_req
+            && !(self.torch && self.lit)
             && self.preamble.is_empty()
             && self.tr.is_idle()
             && self.m6_after.is_none()
@@ -536,13 +563,16 @@ impl Stream {
                     &mut self.sent_inch,
                     &mut self.sent_f,
                 ) {
+                    if let Some(on) = torch_word(&x) {
+                        self.lit = on;
+                    }
                     self.pending.push_back((Kind::File(pos), x));
                 }
                 if self.tr.is_idle() && self.m6_after.is_some() {
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
                     self.waiting = self.m6_after.take();
                     self.pause_req = false; // the tool change already stops the program
-                } else if sb && pos.stop {
+                } else if sb && pos.stop && !(self.torch && self.lit) {
                     // SINGLE BLOCK: one line sent (native or emulated) per CYCLE START,
                     // one stroke for a G47
                     self.pending.push_back((Kind::StreamSync, SYNC.to_string()));
@@ -671,6 +701,11 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
             Box::new(Sim::new_smoothie()) as Box<dyn Transport>,
             "SIMULATION Smoothie".to_string(),
         )),
+        #[cfg(test)]
+        Target::SimTorchStuck => Ok((
+            Box::new(Sim::new_torch_stuck()) as Box<dyn Transport>,
+            "SIMULATION Smoothie".to_string(),
+        )),
         Target::SimKind(k) => {
             let name = SIM_FAMILY
                 .iter()
@@ -718,6 +753,9 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     let mut in_flight: RxWindow<Kind> = RxWindow::new(caps.rx_buffer);
     let mut stream: Option<Stream> = None;
     let (mut sb, mut opt, mut bd) = (false, false, false);
+    // plasma: when the torch was switched off in this hold, and the last report says it is on
+    let (mut torch, mut lit) = (false, false);
+    let mut torch_cut: Option<Instant> = None;
     let mut rxb: Vec<u8> = Vec::new();
     let mut buf = [0u8; 1024];
     let mut parser = StatusParser::new();
@@ -895,7 +933,9 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     opt: b,
                     bd: c,
                     m6_native: m,
+                    torch: t,
                 }) => {
+                    torch = t;
                     sb = a;
                     opt = b;
                     bd = c;
@@ -969,6 +1009,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     }
                 }
                 Ok(Cmd::Disconnect) | Err(TryRecvError::Disconnected) => {
+                    if lit {
+                        // nobody left to switch it off
+                        out!(&[protocol::rt::SOFT_RESET]);
+                    }
                     emit(Event::Disconnected);
                     return;
                 }
@@ -983,6 +1027,7 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
 
         // 2) Prepare the program lines (translated when they are sent)
         if let Some(s) = stream.as_mut() {
+            s.torch = torch;
             if let Err(p) = s.prepare(sb, opt, bd) {
                 // Safety net: impossible line while machining → stop BEFORE sending it
                 out!(&[protocol::rt::FEED_HOLD]);
@@ -1103,6 +1148,30 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     }
                     last_wpos = Some(st.wpos);
                     wheel.state(&st.state);
+                    lit = torch && st.acc.contains(['S', 'C']);
+                    // here and not in the interface: it must work with a frozen window
+                    if st.state != "Hold" {
+                        torch_cut = None;
+                    } else if lit {
+                        match torch_cut {
+                            None => {
+                                out!(&[protocol::rt::SPINDLE_STOP]);
+                                torch_cut = Some(Instant::now());
+                                emit(Event::TorchCut);
+                            }
+                            // stopped and still burning: RESET is the only thing left
+                            Some(t) if st.sub != "1" && t.elapsed() > TORCH_OFF => {
+                                out!(&[protocol::rt::SOFT_RESET]);
+                                torch_cut = Some(Instant::now());
+                                stream = None;
+                                emit(Event::Error(crate::t!(
+                                    "La torche ne s'éteint pas pendant le FEED HOLD : RESET envoyé. Si elle brûle encore : arrêt d'urgence.",
+                                    "The torch does not go out in FEED HOLD: RESET sent. If it still burns: E-stop."
+                                )));
+                            }
+                            _ => {}
+                        }
+                    }
                     emit(Event::Status(st));
                 }
             } else if matches!(in_flight.front(), Some(Kind::ConfDump))
@@ -2077,6 +2146,41 @@ mod tests {
         None
     }
 
+    /// Plasma: a torch still on after the stop order gets a RESET; a normal one, and a
+    /// mill, never do.
+    #[test]
+    fn torche_qui_ne_s_eteint_pas() {
+        for (target, torch, reset) in [
+            (Target::SimTorchStuck, true, true),
+            (Target::Sim, true, false),
+            (Target::SimTorchStuck, false, false),
+        ] {
+            let (tc, re) = spawn(target, egui::Context::default());
+            let on = |e: &Event| matches!(e, Event::Status(s) if s.acc.contains('S')).then_some(());
+            wait(&re, 10, |e| matches!(e, Event::Caps(_)).then_some(())).expect("connected");
+            tc.send(Cmd::SetOpts {
+                sb: false,
+                opt: false,
+                bd: false,
+                m6_native: false,
+                torch,
+            })
+            .unwrap();
+            for l in ["$X", "M3S1000", "G1X50F100"] {
+                tc.send(Cmd::Line(l.into())).unwrap();
+            }
+            wait(&re, 5, on).expect("torch on");
+            tc.send(Cmd::Realtime(protocol::rt::FEED_HOLD)).unwrap();
+            let (mut cut, mut err) = (false, false);
+            wait(&re, 4, |e| -> Option<()> {
+                cut |= matches!(e, Event::TorchCut);
+                err |= matches!(e, Event::Error(m) if m.contains("RESET"));
+                None
+            });
+            assert_eq!((cut, err), (torch, reset));
+        }
+    }
+
     /// Smoothieware isn't supported: recognized, a clear message, connection closed,
     /// and nothing but the identification query was sent.
     #[test]
@@ -2460,6 +2564,38 @@ mod tests {
         s.preamble = ["G21", "G91"].map(String::from).into();
         s.z_shift = 10.0;
         assert!(drain(&mut s, false).iter().any(|(_, l)| l == "G1Z-1F10"));
+    }
+
+    /// Plasma: SINGLE BLOCK and pause wait for the torch to be off (the arc would burn on
+    /// the spot); a mill stops at each line.
+    #[test]
+    fn plasma_pas_d_arret_torche_allumee() {
+        let prog = ["G0X1", "S1000M3", "G4P0.5", "G1X9F100", "M5", "G0X0"];
+        for (torch, stops) in [(true, vec![0, 4, 5]), (false, vec![0, 1, 2, 3, 4, 5])] {
+            let mut s = stream(&prog, 0, FEATURES);
+            s.torch = torch;
+            let mut seen = vec![];
+            while !s.ending {
+                s.prepare(true, false, false).unwrap();
+                let v: Vec<(Kind, String)> = s.pending.drain(..).collect();
+                if matches!(s.waiting.take(), Some(Pause::SingleBlock)) {
+                    seen.push(files(&v).last().unwrap().0);
+                }
+            }
+            assert_eq!(seen, stops, "torch {torch}");
+        }
+        let mut s = stream(&prog, 1, FEATURES);
+        s.torch = true;
+        s.prepare(false, false, false).unwrap();
+        s.pending.clear();
+        s.pause_req = true; // asked while the torch is on: taken after the M5
+        let mut sent = vec![];
+        while s.waiting.is_none() {
+            s.prepare(false, false, false).unwrap();
+            sent.extend(s.pending.drain(..).map(|(_, l)| l));
+        }
+        assert_eq!(sent[..3], ["G4P0.5", "G1X9F100", "M5"]);
+        assert!(matches!(s.waiting, Some(Pause::Operator { next: 5 })));
     }
 
     /// M6: native (controller tool change, sent as is) or emulated (pause and

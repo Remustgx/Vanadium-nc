@@ -1557,6 +1557,8 @@ enum ConfirmAct {
     PauseReturn(Vec<String>),
     /// First jog in a FEED HOLD: empties the controller, the spindle / coolant restart (#76).
     HoldJog,
+    /// Plasma: resume a cut, the torch lights again on the spot.
+    TorchResume,
     /// FEED HOLD + JOG: preamble (return + rest of the cut block), then the program from `start`.
     HoldReturn {
         start: usize,
@@ -2106,6 +2108,8 @@ pub struct App {
     warmup_skipped: bool,
     /// LATER on the machine type question (#40).
     machine_later: bool,
+    /// Plasma: torch switched off by the hold (or the door) in the middle of a cut.
+    torch_cut: bool,
     /// Boards already seen (#40).
     machines: config::Machines,
 
@@ -2384,6 +2388,7 @@ impl App {
             warmup: None,
             warmup_skipped: false,
             machine_later: false,
+            torch_cut: false,
             machines: config::Machines::new(),
             prog: None,
             edit: Editor::new(),
@@ -2698,6 +2703,7 @@ impl App {
             opt: self.opt,
             bd: self.bd,
             m6_native: self.settings.m6_native,
+            torch: self.settings.plasma(),
         });
     }
 
@@ -3885,6 +3891,7 @@ impl App {
                 }
                 self.caps = c;
                 self.identify_machine();
+                self.send_opts();
                 self.grbl_ready = true;
                 self.units_pending = true; // screen unit = default mode of the machine
                 self.reanalyze = true; // doubled motors (AXS): estimated time must be recomputed
@@ -3911,7 +3918,20 @@ impl App {
                 self.log(format!("[{m}]"));
                 self.hist("SYSTÈME", 0, m);
             }
+            Event::TorchCut => {
+                self.torch_cut = true;
+                self.log(t!(
+                    "[FEED HOLD : torche éteinte]",
+                    "[FEED HOLD: torch switched off]"
+                ));
+            }
             Event::Status(s) => {
+                if s.state == "Door" {
+                    // the board switches it off itself, and on again at the resume
+                    self.torch_cut |= self.settings.plasma() && self.torch_on();
+                } else if s.state != "Hold" {
+                    self.torch_cut = false;
+                }
                 if s.state != "Alarm" {
                     self.alarm = None;
                     self.alarm_kept = false;
@@ -4963,6 +4983,12 @@ impl App {
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
                                 ConfirmAct::DeleteMany(v) => self.lp_delete_many(&v),
                                 ConfirmAct::Update => self.start_update_install(),
+                                ConfirmAct::TorchResume => {
+                                    // RESET, or resumed another way, while the window was open
+                                    if self.torch_cut {
+                                        self.send(Cmd::Realtime(rt::CYCLE_START));
+                                    }
+                                }
                                 ConfirmAct::HoldJog => {
                                     // the hold may have ended while the window was open
                                     if self.hold_jog_ready() {
@@ -6230,11 +6256,12 @@ impl App {
                 if plasma {
                     // S at the maximum: with M3 S0, GRBL keeps the output off
                     let on = if self.torch_on() { AMBER } else { CARD_HI };
-                    if tc::big(ui, &t!("TORCHE\nON", "TORCH\nON"), vec2(130.0, bh), on, free).on_hover_text(t!("M3 : allume l'arc tout de suite", "M3: lights the arc at once")).clicked() {
+                    if tc::hold_big(ui, &t!("TORCHE\nON (1 s)", "TORCH\nON (1 s)"), vec2(130.0, bh), on, free) {
                         a.cmds.push(Cmd::Line(format!("M3S{:.0}", self.settings.spindle_max.max(1.0))));
                     }
-                    if tc::big(ui, &t!("TORCHE\nOFF", "TORCH\nOFF"), vec2(130.0, bh), CARD_HI, free).on_hover_text("M5").clicked() {
-                        a.cmds.push(Cmd::Line("M5".into()));
+                    if tc::big(ui, &t!("TORCHE\nOFF", "TORCH\nOFF"), vec2(130.0, bh), CARD_HI, c).on_hover_text(t!("M5 ; pendant un programme : FEED HOLD, qui éteint la torche", "M5; during a program: FEED HOLD, which switches the torch off")).clicked() {
+                        // a M5 sent now would wait behind the moves already in the board
+                        a.cmds.push(if free { Cmd::Line("M5".into()) } else { Cmd::Realtime(rt::FEED_HOLD) });
                     }
                     return;
                 }
@@ -12661,6 +12688,7 @@ impl App {
         if !self.connected() {
             return;
         }
+        self.send_opts();
         if let Some(id) = self.machine_id() {
             if self.machines.insert(id, m) != Some(m) && !cfg!(test) && !self.dry {
                 let dir = crate::shop::data_dir(&self.settings.data_dir);
@@ -13107,6 +13135,7 @@ impl App {
             }
             crate::i18n::set_english(s.english);
             self.settings = s;
+            self.send_opts(); // plasma or not
             self.units_pending = true;
             done.push(t!("réglages", "settings"));
         }
@@ -13676,6 +13705,7 @@ impl App {
                             | ConfirmAct::MissingTool { .. }
                             | ConfirmAct::ToolChangeNoHome { .. }
                             | ConfirmAct::HoldJog
+                            | ConfirmAct::TorchResume
                     ))
                 .then_some(true),
                 k => k,
@@ -16106,6 +16136,36 @@ mod tests {
             assert!(done && lit, "{port}: done {done}, torch seen {lit}");
             assert!(high <= app.settings.cut.pierce_h + 1e-3, "{port}: Z {high}");
             assert!(app.last_error.is_none());
+            // FEED HOLD in the cut: torch out by itself, CYCLE START asks before lighting it
+            app.start_file(0, vec![], 0);
+            let cutting = |a: &App| {
+                a.st.state == "Run" && a.torch_on() && a.st.wpos[2] < a.settings.cut.cut_h + 0.01
+            };
+            assert!(pump(&mut app, &ctx, 20, cutting), "{port}: cutting");
+            app.send(Cmd::Realtime(rt::FEED_HOLD));
+            assert!(
+                pump(&mut app, &ctx, 3, |a| a.st.state == "Hold" && !a.torch_on()),
+                "{port}: torch out in the hold"
+            );
+            let at = app.st.wpos;
+            for ok in [false, true] {
+                app.cycle_start();
+                let c = app.confirm.as_ref().expect("asked");
+                assert!(matches!(c.action, ConfirmAct::TorchResume));
+                assert!(!app.torch_on() && app.st.wpos == at);
+                act(&mut app, &ctx, UiAct::Confirm(ok));
+            }
+            assert!(
+                pump(&mut app, &ctx, 3, |a| a.st.state == "Run" && a.torch_on()),
+                "{port}: resumed"
+            );
+            assert!(!app.torch_cut);
+            assert!(pump(&mut app, &ctx, 60, |a| !a.streaming && a.st.state == "Idle"));
+            // laser mode: the pierce would not happen
+            app.grbl.insert(32, 1.0);
+            app.cycle_start();
+            assert!(!app.streaming && refusal(&app).contains("$32"));
+            app.grbl.insert(32, 0.0);
             // back to the mill: warm-up (the torch counted as a spindle) and 3D again
             app.settings.machine = Some(config::MachineType::Mill);
             app.shop.last_spindle = 0;
