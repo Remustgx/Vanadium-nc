@@ -31,7 +31,8 @@ Press **HELP** on any screen: help opens on that screen. In **EDIT** and **MEMOR
 - [OFFSET](ecran-offset.md): work offsets G54 to G59
 - [TOOL](ecran-tool.md): tool table, lengths, wear
 - [VPS](ecran-vps.md): probing and toolpaths without writing G-code
-- [VPS: the 10 templates](vps-parcours.md): pocket, contour, holes, engraving, DXF/SVG drawing, dimension by dimension
+- [WORK PLAN](vps-plan.md): a whole part in one program, with the simulation
+- [VPS: the 14 templates](vps-parcours.md): pocket, contour, holes, engraving, DXF/SVG drawing, dimension by dimension
 - [LIST PROG](ecran-listprog.md): programs of the machine, USB copy
 - [MACHINE](ecran-machine.md): settings, history, macros, calibration, maintenance
 

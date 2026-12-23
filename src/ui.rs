@@ -40,6 +40,7 @@ mod listprog;
 #[cfg(not(target_arch = "wasm32"))]
 mod mach3_page;
 mod motors;
+mod plan_page;
 mod routine_run;
 mod run;
 mod vps_page;
@@ -694,6 +695,7 @@ enum GView {
 enum VpsTab {
     Probe,
     Paths,
+    Plan,
 }
 
 /// Editor type for a GRBL setting.
@@ -1088,6 +1090,9 @@ enum BrowseFor {
     Mach3,
     /// Settings of a machine (.vcnc)
     Machine,
+    /// VPS work plan (.vps)
+    PlanOpen,
+    PlanSave,
 }
 
 /// In-app updates (GitHub releases).
@@ -1271,6 +1276,7 @@ impl Browser {
             BrowseFor::Drawing => &drawings,
             BrowseFor::Mach3 => &[".xml"],
             BrowseFor::Machine => &[".vcnc"],
+            BrowseFor::PlanOpen | BrowseFor::PlanSave => &[".vps"],
             _ => &gcode,
         };
         let mut entries: Vec<(String, bool)> = std::fs::read_dir(&dir)
@@ -1658,6 +1664,13 @@ enum ConfirmAct {
     EditOpen(PathBuf),
     /// Replace an existing file (SAVE AS)
     Overwrite(PathBuf),
+    /// A message to read.
+    Nothing,
+    /// VPS plan: empty it, open this one, replace this file, write its program (name, text)
+    PlanNew,
+    PlanOpen(PathBuf),
+    PlanSave(PathBuf),
+    PlanOut(String, String),
     /// Copy this file into LIST PROG, replacing the one with the same name
     Import(PathBuf),
     /// Delete this program from LIST PROG
@@ -1991,6 +2004,12 @@ enum UiAct {
     /// Clears alarms and rewinds the program to line 1 (no motor reset)
     Rewind,
     /// VPS program saved in the machine folder (name, text), then shown in LIST PROG.
+    /// ADD TO PLAN / UPDATE of the VPS toolpath shown
+    PlanPut,
+    PlanFile(PathBuf),
+    PlanSaveAs(PathBuf),
+    /// Setup sheet of the plan (PDF)
+    PlanSheet,
     VpsToListProg(String, String),
     GotoListProg,
     /// Unit changed in SETTING: send G20 / G21 as soon as possible.
@@ -2304,6 +2323,9 @@ pub struct App {
     screen: Screen,
     mach_sub: MachSub,
     vps_tab: VpsTab,
+    plan: plan_page::PlanUi,
+    /// Material picked in the cutting data (index in cutting::MATERIALS).
+    vps_mat: Option<usize>,
     /// Shortcut being set (action, slot 0 or 1).
     key_capture: Option<(keys::Action, usize)>,
     /// Chosen template (index in vps_tpls), one editable template per type.
@@ -2610,6 +2632,8 @@ impl App {
             screen: Screen::Memory,
             mach_sub: MachSub::Current,
             vps_tab: VpsTab::Probe,
+            plan: Default::default(),
+            vps_mat: None,
             key_capture: None,
             vps_kind: 1,
             vps_tpls: Template::defaults(),
@@ -2787,6 +2811,19 @@ impl App {
             .collect();
             app.show_unreadable(&lost);
             app.machines = config::load_machines(&dir);
+            // VPS plan left the last time
+            let f = config::dir().join(plan_page::FILE);
+            match config::read_lossy(&f).map(|t| vps::plan::Plan::load(&t)) {
+                Some(Ok(p)) => {
+                    app.plan_set(p);
+                    app.plan.saved = app.plan.plan.save();
+                }
+                Some(Err(_)) => {
+                    let _ = std::fs::rename(&f, crate::shop::unreadable_of(&f));
+                    app.show_unreadable(&[f]);
+                }
+                None => {}
+            }
             app.shop.maint_defaults(crate::shop::unix_now());
             let due = app.shop.maint_due(crate::shop::unix_now());
             if !due.is_empty() {
@@ -3243,6 +3280,44 @@ impl App {
         }
     }
 
+    /// Writes a VPS program under a free name in the machine folder: part.nc, part-2.nc, ...
+    fn vps_to_list_prog(&mut self, name: &str, text: &str) {
+        if cfg!(target_arch = "wasm32") {
+            // no folder in a browser: straight to MEMORY, to try it on the simulator
+            self.load_text(name.to_string(), None, text);
+            self.screen = Screen::Memory;
+            return;
+        }
+        let dir = PathBuf::from(&self.settings.prog_dir);
+        let (stem, ext) = name
+            .rsplit_once('.')
+            .map_or((name.to_string(), "nc".to_string()), |(a, b)| {
+                (a.to_string(), b.to_string())
+            });
+        let mut file = format!("{stem}.{ext}");
+        let mut k = 2;
+        while dir.join(&file).exists() {
+            file = format!("{stem}-{k}.{ext}");
+            k += 1;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        match std::fs::write(dir.join(&file), text) {
+            Ok(()) => {
+                self.log(t!(
+                    "[VPS : {file} enregistré dans LIST PROG]",
+                    "[VPS: {file} saved to LIST PROG]"
+                ));
+                self.lp_scan();
+                self.lp_select(file);
+                self.screen = Screen::ListProg;
+            }
+            Err(e) => self.log(t!(
+                "[VPS : impossible d'enregistrer {file} : {e}]",
+                "[VPS: cannot save {file}: {e}]"
+            )),
+        }
+    }
+
     fn browse(&mut self, purpose: BrowseFor) {
         let last = PathBuf::from(&self.settings.last_dir);
         let d = match purpose {
@@ -3251,6 +3326,8 @@ impl App {
             | BrowseFor::Params
             | BrowseFor::Drawing
             | BrowseFor::Mach3
+            | BrowseFor::PlanOpen
+            | BrowseFor::PlanSave
             | BrowseFor::Machine => last,
             BrowseFor::SaveAs => self
                 .edit
@@ -3274,10 +3351,10 @@ impl App {
             }
         };
         let d = if d.is_dir() { d } else { config::home() };
-        let name = if purpose == BrowseFor::SaveAs {
-            self.edit.name.clone()
-        } else {
-            String::new()
+        let name = match purpose {
+            BrowseFor::SaveAs => self.edit.name.clone(),
+            BrowseFor::PlanSave => format!("{}.vps", self.plan.name),
+            _ => String::new(),
         };
         self.browser = Some(Browser::new(d, purpose, name));
     }
@@ -4092,6 +4169,13 @@ impl App {
             return;
         }
         self.last_save = Instant::now();
+        let plan = self.plan.plan.save();
+        if plan != self.plan.saved {
+            match crate::shop::atomic_write(&config::dir().join(plan_page::FILE), &plan) {
+                Err(e) => self.log(t!("[Sauvegarde impossible : {e}]", "[Save failed: {e}]")),
+                Ok(()) => self.plan.saved = plan,
+            }
+        }
         let snap = config::snapshot(&self.settings, &self.tools);
         if snap != self.saved {
             match config::save(&self.settings, &self.tools) {
@@ -5119,35 +5203,61 @@ impl App {
                 UiAct::PlaceAt(l) => self.place_at(l),
                 UiAct::PlaceAccept => self.place_accept(),
                 UiAct::PlaceCancel => self.placing = None,
-                UiAct::VpsToListProg(name, text) => {
-                    // free name in the machine folder: part.nc, part-2.nc, ...
-                    let dir = PathBuf::from(&self.settings.prog_dir);
-                    let (stem, ext) = name
-                        .rsplit_once('.')
-                        .map_or((name.clone(), "nc".to_string()), |(a, b)| {
-                            (a.to_string(), b.to_string())
-                        });
-                    let mut file = format!("{stem}.{ext}");
-                    let mut k = 2;
-                    while dir.join(&file).exists() {
-                        file = format!("{stem}-{k}.{ext}");
-                        k += 1;
+                UiAct::VpsToListProg(name, text) => self.vps_to_list_prog(&name, &text),
+                UiAct::PlanPut => self.plan_put(),
+                UiAct::PlanFile(p) => {
+                    self.browser = None;
+                    if let Some(d) = p.parent() {
+                        self.settings.last_dir = d.to_string_lossy().to_string();
                     }
-                    let _ = std::fs::create_dir_all(&dir);
-                    match std::fs::write(dir.join(&file), &text) {
-                        Ok(()) => {
-                            self.log(t!(
-                                "[VPS : {file} enregistré dans LIST PROG]",
-                                "[VPS: {file} saved to LIST PROG]"
-                            ));
-                            self.lp_scan();
-                            self.lp_select(file);
-                            self.screen = Screen::ListProg;
+                    if self.plan.plan.ops.is_empty() {
+                        self.plan_open(&p);
+                    } else {
+                        self.confirm = Some(Confirm {
+                            title: t!("Ouvrir ce plan ?", "Open this plan?"),
+                            text: t!(
+                                "{}\n\nIl remplace les {} opérations du plan à l'écran.",
+                                "{}\n\nIt replaces the {} operations of the plan on screen.",
+                                p.display(),
+                                self.plan.plan.ops.len()
+                            ),
+                            action: ConfirmAct::PlanOpen(p),
+                        });
+                    }
+                }
+                UiAct::PlanSaveAs(p) => {
+                    self.browser = None;
+                    if let Some(d) = p.parent() {
+                        self.settings.last_dir = d.to_string_lossy().to_string();
+                    }
+                    if p.exists() {
+                        self.confirm = Some(Confirm {
+                            title: tr("Remplacer le fichier ?").into(),
+                            text: t!(
+                                "{}\nexiste déjà.\n\nLe remplacer par le plan à l'écran ?",
+                                "{}\nalready exists.\n\nReplace it with the plan on screen?",
+                                p.display()
+                            ),
+                            action: ConfirmAct::PlanSave(p),
+                        });
+                    } else {
+                        self.plan_write(&p);
+                    }
+                }
+                UiAct::PlanSheet => {
+                    if let Some(pdf) = self.plan_sheet() {
+                        let f = config::dir().join(format!("{}.pdf", self.plan.name));
+                        match std::fs::write(&f, pdf) {
+                            Ok(()) => {
+                                self.browse(BrowseFor::Export);
+                                if let Some(b) = &mut self.browser {
+                                    b.src = Some(f);
+                                }
+                            }
+                            Err(e) => {
+                                self.log(t!("[Export impossible : {e}]", "[Export failed: {e}]"))
+                            }
                         }
-                        Err(e) => self.log(t!(
-                            "[VPS : impossible d'enregistrer {file} : {e}]",
-                            "[VPS: cannot save {file}: {e}]"
-                        )),
                     }
                 }
                 UiAct::SaveAsPath(p) => {
@@ -5266,6 +5376,15 @@ impl App {
                                 ),
                                 ConfirmAct::EditOpen(p) => self.edit_open(&p),
                                 ConfirmAct::Overwrite(p) => self.edit_write(&p),
+                                ConfirmAct::Nothing => {}
+                                ConfirmAct::PlanNew => {
+                                    self.plan.plan.ops.clear();
+                                    self.plan.edit = None;
+                                    self.plan.name = "plan".into();
+                                }
+                                ConfirmAct::PlanOpen(p) => self.plan_open(&p),
+                                ConfirmAct::PlanSave(p) => self.plan_write(&p),
+                                ConfirmAct::PlanOut(n, t) => self.vps_to_list_prog(&n, &t),
                                 ConfirmAct::Import(p) => self.lp_import(&p, true),
                                 ConfirmAct::Delete(p) => self.lp_delete(&p),
                                 ConfirmAct::DeleteMany(v) => self.lp_delete_many(&v),
@@ -5538,7 +5657,7 @@ impl App {
                     }
                     self.mem_cache = None;
                     self.mdi_an = None;
-                    self.vps_cache = None;
+                    (self.vps_cache, self.plan.made) = (None, None);
                 }
                 UiAct::AddTool => {
                     let n = self.tools.iter().map(|t| t.num).max().unwrap_or(0) + 1;
@@ -5551,6 +5670,8 @@ impl App {
                         material: "Carbure".into(),
                         dia_wear: 0.0,
                         h_wear: 0.0,
+                        cut_len: 0.0,
+                        stick: 0.0,
                     });
                 }
                 UiAct::RemoveTool(i) => {
@@ -5948,7 +6069,7 @@ impl App {
                 self.mem_cache = None;
             }
             self.mdi_an = None;
-            self.vps_cache = None;
+            (self.vps_cache, self.plan.made) = (None, None);
         }
         match &self.routine {
             Some(r) => self.routine_total = self.routine_total.max(r.steps.len()),
@@ -10501,6 +10622,9 @@ impl App {
             }
             // ---- tool life
             ui.add_space(12.0);
+            ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+            ui.set_width(590.0);
             tc::section(ui, &t!("DURÉE DE VIE DES OUTILS", "TOOL LIFE"));
             ui.label(RichText::new(t!(
                 "Temps de coupe : broche en marche et avance en cours. Utilisations : chaque M6 vers l'outil. Avertissement à 90 %, à 100 % le M6 vers l'outil arrête le programme avec un choix.",
@@ -10540,6 +10664,34 @@ impl App {
                     }
                     ui.end_row();
                 }
+            });
+            });
+            ui.add_space(16.0);
+            // ---- lengths for the simulation of the work plan
+            ui.vertical(|ui| {
+                ui.set_width(400.0);
+                tc::section(ui, &t!("DANS LE PORTE-OUTIL (VPS SEULEMENT)", "IN THE HOLDER (VPS ONLY)"));
+                ui.label(RichText::new(t!(
+                    "Pour voir les collisions dans WORK PLAN. Mesure depuis le bout de l'outil ; 0 = pas vérifié.",
+                    "To see collisions in WORK PLAN. Measure from the tip of the tool; 0 = not checked."
+                ))
+                .color(DIM));
+                egui::Grid::new("tool-hold").striped(true).num_columns(3).spacing([10.0, 8.0]).show(ui, |ui| {
+                    for h in ["T", &t!("Goujures", "Flutes"), &t!("Sortie (jusqu'à l'écrou)", "Stick-out (to the nut)")] {
+                        ui.label(head(h));
+                    }
+                    ui.end_row();
+                    for t in &mut self.tools {
+                        let num = t.num;
+                        ui.label(RichText::new(format!("T{num}")).strong());
+                        len_edit(ui, &t!("T{num} : longueur des goujures (0 = pas vérifié)", "T{num}: length of the flutes (0 = not checked)"), &mut t.cut_len, inch);
+                        t.cut_len = t.cut_len.max(0.0);
+                        len_edit(ui, &t!("T{num} : sortie, du bout à l'écrou (0 = pas vérifié)", "T{num}: stick-out, from the tip to the nut (0 = not checked)"), &mut t.stick, inch);
+                        t.stick = t.stick.max(0.0);
+                        ui.end_row();
+                    }
+                });
+            });
             });
         });
     }
@@ -11103,10 +11255,24 @@ impl App {
                 "b) TOOLPATHS",
                 vec2(170.0, 44.0),
             );
+            let n = self.plan.plan.ops.len();
+            let plan = if n == 0 {
+                "c) WORK PLAN".to_string()
+            } else {
+                format!("c) WORK PLAN ({n})")
+            };
+            tc::choice(
+                ui,
+                &mut self.vps_tab,
+                VpsTab::Plan,
+                &plan,
+                vec2(190.0, 44.0),
+            );
         });
         ui.separator();
         match self.vps_tab {
             VpsTab::Probe if !plasma => self.screen_probe(ui, a),
+            VpsTab::Plan if !plasma => self.screen_plan(ui, a),
             _ => self.screen_vps_paths(ui, a),
         }
     }
@@ -14806,6 +14972,8 @@ impl App {
                     "Convert a Mach3 profile (.xml)"
                 ),
                 BrowseFor::Machine => t!("Machine VANADIUM (.vcnc)", "VANADIUM machine (.vcnc)"),
+                BrowseFor::PlanOpen => t!("Ouvrir un plan VPS (.vps)", "Open a VPS plan (.vps)"),
+                BrowseFor::PlanSave => t!("Enregistrer le plan VPS", "Save the VPS plan"),
                 BrowseFor::Drawing => t!(
                     "VPS : dessin à importer (.dxf, .svg)",
                     "VPS: drawing to import (.dxf, .svg)"
@@ -14877,7 +15045,8 @@ impl App {
                             }
                         });
                     }
-                    if b.purpose == BrowseFor::SaveAs {
+                    if matches!(b.purpose, BrowseFor::SaveAs | BrowseFor::PlanSave) {
+                        let plan = b.purpose == BrowseFor::PlanSave;
                         ui.horizontal(|ui| {
                             ui.label(tr("Nom du fichier"));
                             let r = ui.add(
@@ -14895,12 +15064,14 @@ impl App {
                                 || enter)
                                 && ok
                             {
-                                let name = if name.contains('.') {
-                                    name
+                                a.ui.push(if plan {
+                                    let name = name.strip_suffix(".vps").unwrap_or(&name);
+                                    UiAct::PlanSaveAs(b.dir.join(format!("{name}.vps")))
+                                } else if name.contains('.') {
+                                    UiAct::SaveAsPath(b.dir.join(name))
                                 } else {
-                                    format!("{name}.nc")
-                                };
-                                a.ui.push(UiAct::SaveAsPath(b.dir.join(name)));
+                                    UiAct::SaveAsPath(b.dir.join(format!("{name}.nc")))
+                                });
                             }
                         });
                     }
@@ -14919,6 +15090,10 @@ impl App {
                                             BrowseFor::Params => t!(
                                                 "Aucun dossier ni fichier .vanadium ici.",
                                                 "No folder or .vanadium file here."
+                                            ),
+                                            BrowseFor::PlanOpen | BrowseFor::PlanSave => t!(
+                                                "Aucun dossier ni plan .vps ici.",
+                                                "No folder or .vps plan here."
                                             ),
                                             BrowseFor::Machine => t!(
                                                 "Aucun dossier ni fichier .vcnc ici.",
@@ -14956,7 +15131,12 @@ impl App {
                                                         a.ui.push(UiAct::ImportFile(p))
                                                     }
                                                     BrowseFor::Export => {}
-                                                    BrowseFor::SaveAs => b.name = name.clone(),
+                                                    BrowseFor::SaveAs | BrowseFor::PlanSave => {
+                                                        b.name = name.clone()
+                                                    }
+                                                    BrowseFor::PlanOpen => {
+                                                        a.ui.push(UiAct::PlanFile(p))
+                                                    }
                                                     BrowseFor::Attach => {
                                                         a.ui.push(UiAct::AttachFile(p))
                                                     }
@@ -16976,6 +17156,8 @@ mod tests {
                 material: "Carbure".into(),
                 dia_wear: 0.0,
                 h_wear: 0.0,
+                cut_len: 0.0,
+                stick: 0.0,
             });
             app.homed = false;
             app.grbl.insert(22, s22);
@@ -18984,6 +19166,8 @@ mod tests {
             material: "Carbure".into(),
             dia_wear: 0.0,
             h_wear: 0.0,
+            cut_len: 0.0,
+            stick: 0.0,
         }];
         app.settings.current_tool = 1;
         app.load_text("g41.nc".into(), None, "G21 G90\nG0 X-10 Y-10 Z5\nG1 Z-1 F100\nG41 D1 G1 X0 Y-5\nY20\nX20\nG40 G1 X30 Y30\nG0 Z5\n");
@@ -19828,6 +20012,8 @@ pub mod shots {
             material: "Carbide".into(),
             dia_wear: 0.0,
             h_wear: 0.0,
+            cut_len: 20.0,
+            stick: 30.0,
         })
         .into();
         app.settings.current_tool = 1;
@@ -19970,6 +20156,10 @@ pub mod shots {
             "boltcircle",
             "engrave",
             "import",
+            "rectboss",
+            "circboss",
+            "holelist",
+            "chamfer",
         ];
         let mut shots: Vec<_> = (0..names.len()).map(|k| (names[k], k, None)).collect();
         for (n, p) in [
@@ -19990,8 +20180,28 @@ pub mod shots {
                 let file = format!("{l}-vps-{name}.png").into();
                 page(&mut app, (&ctx, &mut raster), file, what)?;
             }
+            // the work plan, finished then at the middle of its simulation
+            app.plan_demo();
+            for (name, at) in [("plan", 1.0), ("plan-sim", 0.45)] {
+                app.plan_at(at);
+                app.vps_tab = VpsTab::Plan;
+                let what = (Screen::Vps, MachSub::Setting, MemView::Graphics);
+                let file = format!("{l}-vps-{name}.png").into();
+                page(&mut app, (&ctx, &mut raster), file, what)?;
+            }
+            if let Some(pdf) = app.plan_sheet() {
+                std::fs::write(format!("{l}-fiche.pdf"), pdf)?;
+            }
+            app.vps_tab = VpsTab::Paths;
         }
         Ok(String::new())
+    }
+
+    /// `--capture DIR vps`: the VPS images only.
+    pub fn vps(dir: &std::path::Path) -> std::io::Result<String> {
+        std::fs::create_dir_all(dir)?;
+        std::env::set_current_dir(dir)?;
+        help_vps()
     }
 
     /// `--capture DIR help`: screens of the HELP sheets, `fr-NAME.png` and `en-NAME.png`

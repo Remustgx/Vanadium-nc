@@ -1,4 +1,4 @@
-<!-- words: tool table length H diameter wear teeth life measure reference -->
+<!-- words: tool table length H diameter wear teeth life measure reference collision holder er collet flutes stick-out shank -->
 # TOOL screen
 
 The tool table: how big each tool is.
@@ -14,6 +14,7 @@ The tool table: how big each tool is.
 7. **+ ADD TOOL**: new line.
 8. The **tool life**: a limit in minutes or in uses. **RESET**: new tool.
 9. **RESET REFERENCE**: start all the measures again.
+10. **IN THE HOLDER**: length of the **flutes** and **stick-out** of the tool, from the tip to the nut. Only the [WORK PLAN](vps-plan.md#holder-collisions) uses them; the machine and G43 do not. 0 = not checked.
 
 ## Measuring the tools
 

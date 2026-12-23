@@ -1,7 +1,7 @@
-<!-- words: vps template wizard probing toolpaths pocket facing contour slot drilling engraving dxf svg import tabs -->
+<!-- words: vps template wizard probing toolpaths pocket facing contour slot drilling engraving dxf svg import tabs work plan simulation -->
 # VPS screen
 
-Program without writing G-code. Two tabs: **a) PROBING** (probe the part) and **b) TOOLPATHS** (machining toolpaths).
+Program without writing G-code. Three tabs: **a) PROBING** (probe the part), **b) TOOLPATHS** (one operation at a time) and **c) WORK PLAN** (the whole part, with several tools).
 
 ## a) PROBING
 
@@ -58,17 +58,28 @@ The corner is chosen as seen from above: **FRONT LEFT**, **BACK RIGHT**…
 
 ![The TOOLPATHS tab](../img/en-vps.png)
 
-1. Pick a **template**: FACING, RECT POCKET, CIRC POCKET, RECT CONTOUR, CIRC CONTOUR, SLOT, DRILL GRID, BOLT CIRCLE, ENGRAVE or IMPORT DXF/SVG.
+1. Pick a **template**: FACING, RECT POCKET, CIRC POCKET, RECT CONTOUR, CIRC CONTOUR, RECT BOSS, CIRC BOSS, SLOT, CHAMFER, DRILL GRID, BOLT CIRCLE, HOLE LIST, ENGRAVE or IMPORT DXF/SVG.
 2. Fill in the **dimensions**, then the **COMMON PARAMETERS**: tool ([TOOL](ecran-tool.md) table), speed, feeds, depth, Z step, safe Z, work offset. Touch the name of a common parameter to see what it means.
 3. **SKETCH** shows what each dimension means, **PREVIEW** the real path.
 4. Look at the **drawing** and read the yellow warnings.
-5. **ADD TO PROGRAM**: place it in the EDIT program (arrows or click, ENTER to accept).
-6. **TO MDI**: replaces the MDI program; CYCLE START runs it.
-7. **TO LIST PROG**: new file in [LIST PROG](ecran-listprog.md); an existing file is not overwritten.
+5. **ADD TO PLAN**: add it to the [work plan](vps-plan.md), for a part with several operations.
+6. **ADD TO PROGRAM**: place it in the EDIT program (arrows or click, ENTER to accept).
+7. **TO MDI**: replaces the MDI program; CYCLE START runs it.
+8. **TO LIST PROG**: new file in [LIST PROG](ecran-listprog.md); an existing file is not overwritten.
 
-None of these three buttons moves the machine.
+None of these four buttons moves the machine.
 
-Every template, dimension and parameter, in pictures: [VPS: the 10 templates](vps-parcours.md).
+Every template, dimension and parameter, in pictures: [VPS: the 14 templates](vps-parcours.md).
+
+## c) WORK PLAN
+
+![The WORK PLAN tab](../img/en-vps-plan.png)
+
+The operations of a part, in order, with their tools: the part is drawn on the right and **one program** comes out. Every button is explained in [WORK PLAN](vps-plan.md).
+
+![PLAY: the see-through tool in its ER holder](../img/en-vps-plan-sim.png)
+
+**PLAY** shows the tool removing the material. With the lengths of the tool in [TOOL](ecran-tool.md), the simulation also warns when the **holder** touches the part: [collisions](vps-plan.md#holder-collisions).
 
 ## Pitfalls
 

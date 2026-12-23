@@ -14,7 +14,7 @@ Installeurs dans les [Releases](https://github.com/Remustgx/Vanadium-nc/releases
 | **Linux**, tout système | [`VANADIUM_NC-x86_64.AppImage`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) / [`aarch64`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | un seul fichier : `chmod +x`, puis le lancer |
 | **macOS** 11+ | [`vanadium-nc-macos-universal.dmg`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | glisser VANADIUM NC dans Applications ; la 1re fois : clic droit › Ouvrir |
 
-Les archives sans installation (`.tar.gz`, `.zip`) restent disponibles, chacune avec un `INSTALL.txt`. Le programme n'est pas signé : Windows SmartScreen et macOS demandent une confirmation la première fois. **Aperçu web** (fonctions de base seulement, version antérieure, plus mis à jour) : [https://remustgx.github.io/Vanadium-nc/](https://remustgx.github.io/Vanadium-nc/). Télécharger et installer le programme pour la version à jour.
+Les archives sans installation (`.tar.gz`, `.zip`) restent disponibles, chacune avec un `INSTALL.txt`. Le programme n'est pas signé : Windows SmartScreen et macOS demandent une confirmation la première fois. **Aperçu web** (simulateurs seulement, sans fichiers) : [https://remustgx.github.io/Vanadium-nc/](https://remustgx.github.io/Vanadium-nc/). Télécharger et installer le programme pour la version à jour.
 
 **Mises à jour** : au démarrage, l'appli regarde la dernière release ; **UPDATE x.y.z** dans le bandeau (ou MACHINE > SETTING > UPDATES) télécharge le paquet de ton système, remplace le programme et redémarre (installé par `.deb` : installe le nouveau `.deb` après le mot de passe ; AppImage : remplace le fichier AppImage). Passe par `gh` s'il est connecté, sinon `curl`.
 
@@ -79,6 +79,14 @@ Gabarits : surfaçage (zigzag), poche rectangulaire (coin ou centre, rayon de co
 - GRBL n'a ni G41/G42 ni cycles G81-G83 : tout est développé en G0/G1/G2/G3 et la compensation de rayon est calculée par le logiciel.
 - Programme : entête commentée, `T M6`, `S M3`, parcours, `M5`, `M30`. Z0 = dessus de la pièce.
 - Chaque gabarit montre un schéma coté et un aperçu du parcours ; « GENERATE TO MDI » (petit programme prêt pour CYCLE START dans MDI) ou « GENERATE + LOAD MEMORY ».
+
+### Plan d'usinage
+**c) WORK PLAN** garde plusieurs opérations et outils dans l'ordre et écrit un seul programme, avec les changements d'outil.
+
+- La pièce est simulée en 3D pendant la coupe (PLAY), avec l'outil translucide dans son porte-outil ER8 à ER40.
+- Avertissements : rapide dans la matière, coupe sous le brut, passe trop profonde, matière plus haute que les goujures, **collision du porte-outil**. Les deux derniers demandent la longueur des goujures et la sortie de l'outil (page TOOL) ; seule cette simulation s'en sert. Les brides et l'étau ne sont pas simulés.
+- Ébauche et finition, vitesses et avances de départ selon la matière, fichiers `.vps`, fiche de réglage en PDF.
+- Nouveaux gabarits : bossage rectangle et rond, trous à positions libres, chanfrein, filetage à la fraise.
 
 ## Smoothieware
 Smoothieware **n'est pas supporté**. Une Smoothieboard est reconnue (identifiant USB 1d50:6015, sa réponse à `version` ou son message `Smoothie`) : un message clair s'affiche et la connexion est fermée, rien d'autre n'est envoyé à la carte.

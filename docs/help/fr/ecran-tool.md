@@ -1,4 +1,4 @@
-<!-- mots: tool outil table longueur H diametre usure wear dents duree de vie measure reference mesurer -->
+<!-- mots: tool outil table longueur H diametre usure wear dents duree de vie measure reference mesurer collision porte-outil er goujures sortie queue -->
 # Écran TOOL
 
 La table d'outils : combien mesure chaque outil.
@@ -14,6 +14,7 @@ La table d'outils : combien mesure chaque outil.
 7. **+ ADD TOOL** : nouvelle ligne.
 8. La **durée de vie** : une limite en minutes ou en utilisations. **RESET** : outil neuf.
 9. **RESET REFERENCE** : recommencer toutes les mesures.
+10. **DANS LE PORTE-OUTIL** : longueur des **goujures** et **sortie** de l'outil, du bout jusqu'à l'écrou. Seul [WORK PLAN](vps-plan.md#les-collisions-du-porte-outil) s'en sert ; la machine et G43 ne les utilisent pas. 0 = pas vérifié.
 
 ## Mesurer les outils
 

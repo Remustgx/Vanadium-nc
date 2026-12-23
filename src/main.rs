@@ -53,6 +53,7 @@ fn main() -> eframe::Result<()> {
             Some("demo") => ui::shots::demo(dir_p),
             Some("tour") => ui::shots::tour(dir_p),
             Some("help") => ui::shots::help(dir_p),
+            Some("vps") => ui::shots::vps(dir_p),
             _ => ui::shots::run(dir_p),
         } {
             Ok(r) => println!("{r}\nImages dans {dir}"),

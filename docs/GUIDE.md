@@ -14,7 +14,7 @@ Installers on the [Releases](https://github.com/Remustgx/Vanadium-nc/releases) p
 | **Linux**, any distribution | [`VANADIUM_NC-x86_64.AppImage`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) / [`aarch64`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | one file: `chmod +x`, then run it |
 | **macOS** 11+ | [`vanadium-nc-macos-universal.dmg`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | drag VANADIUM NC onto Applications; first time: right-click › Open |
 
-The archives without installation (`.tar.gz`, `.zip`) are still there, each with an `INSTALL.txt`. The program is not signed: Windows SmartScreen and macOS ask for a confirmation the first time. **Web preview** (basic functions only, older version, no longer updated): [https://remustgx.github.io/Vanadium-nc/](https://remustgx.github.io/Vanadium-nc/). Download and install the program for the current version.
+The archives without installation (`.tar.gz`, `.zip`) are still there, each with an `INSTALL.txt`. The program is not signed: Windows SmartScreen and macOS ask for a confirmation the first time. **Web preview** (simulators only, no files): [https://remustgx.github.io/Vanadium-nc/](https://remustgx.github.io/Vanadium-nc/). Download and install the program for the current version.
 
 **Updates**: at start-up the app checks the latest release; **UPDATE x.y.z** in the top bar (or MACHINE > SETTING > UPDATES) downloads the package of your system, replaces the program and restarts (installed from the `.deb`: installs the new `.deb` after the password; AppImage: replaces the AppImage file). Uses `gh` when it is logged in, otherwise `curl`.
 
@@ -79,6 +79,14 @@ Templates: facing (zigzag), rectangular pocket (corner or center, corner radius)
 - GRBL has neither G41/G42 nor G81-G83 cycles: everything is expanded into G0/G1/G2/G3 and the radius compensation is computed by the software.
 - Program: commented header, `T M6`, `S M3`, toolpath, `M5`, `M30`. Z0 = top of the part.
 - Each template shows a dimensioned sketch and a toolpath preview; "GENERATE TO MDI" (small program ready for CYCLE START in MDI) or "GENERATE + LOAD MEMORY".
+
+### Work plan
+**c) WORK PLAN** keeps several operations and tools in order and writes one program, with the tool changes.
+
+- The part is simulated in 3D as it is cut (PLAY), with the see-through tool in its ER8 to ER40 collet holder.
+- Warnings: rapid through the material, cut below the stock, pass too deep, material above the flutes, **holder collision**. The last two need the flute length and the stick-out of the tool (TOOL page); only this simulation uses them. Clamps and vise are not simulated.
+- Roughing and finishing, starting speeds and feeds by material, `.vps` files, setup sheet as a PDF.
+- More templates: rectangular and round boss, hole list, chamfer, thread milling.
 
 ## Smoothieware
 Smoothieware is **not supported**. A Smoothieboard is recognized (USB identifier 1d50:6015, or its reply to `version`, or its `Smoothie` greeting): a clear message is shown and the connection is closed, nothing else is sent to the board.
