@@ -44,8 +44,17 @@ fn write_tmp(path: &Path, text: &str) -> std::io::Result<PathBuf> {
 }
 
 /// Atomic write: the file is either the old one or the new one, never half written.
+/// Like a plain write, it follows a link, refuses a read-only file and keeps its rights.
 pub fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let old = std::fs::metadata(path).ok().map(|m| m.permissions());
+    if old.as_ref().is_some_and(|p| p.readonly()) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     let tmp = write_tmp(path, text)?;
+    if let Some(p) = old {
+        let _ = std::fs::set_permissions(&tmp, p);
+    }
     std::fs::rename(&tmp, path)?;
     // the rename itself on the disk (Linux)
     #[cfg(unix)]
@@ -57,12 +66,27 @@ pub fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Copy kept of a data file that can't be read ("atelier.txt" → "atelier-illisible.txt"):
+/// the new one is saved over it within a minute.
+pub fn unreadable_of(path: &Path) -> PathBuf {
+    let part = |s: Option<&std::ffi::OsStr>| s.unwrap_or_default().to_string_lossy().into_owned();
+    path.with_file_name(format!(
+        "{}-illisible.{}",
+        part(path.file_stem()),
+        part(path.extension())
+    ))
+}
+
 /// Reads a key=value file (a leftover temporary file of a cut write is ignored).
 pub fn read_kv(path: &Path) -> BTreeMap<String, String> {
-    std::fs::read_to_string(path)
+    crate::config::read_lossy(path)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| l.split_once('='))
+        // the name of a program may hold a '=', its count never does
+        .filter_map(|l| match l.starts_with("prog.") {
+            true => l.rsplit_once('='),
+            false => l.split_once('='),
+        })
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect()
 }
@@ -367,9 +391,17 @@ impl Shop {
         }
     }
 
-    pub fn load(dir: &Path) -> Option<Self> {
+    /// None: no file, or unreadable (true: a copy was kept, see [`unreadable_of`]).
+    pub fn load(dir: &Path) -> (Option<Self>, bool) {
         let f = dir.join(SHOP_FILE);
-        f.exists().then(|| Self::from_kv(&read_kv(&f)))
+        if !f.exists() {
+            return (None, false);
+        }
+        let kv = read_kv(&f);
+        if kv.contains_key("parts") {
+            return (Some(Self::from_kv(&kv)), false);
+        }
+        (None, std::fs::copy(&f, unreadable_of(&f)).is_ok())
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -488,10 +520,14 @@ pub fn hist_from_csv(text: &str) -> Vec<HistEntry> {
         .collect()
 }
 
-pub fn hist_load(dir: &Path) -> Vec<HistEntry> {
-    let mut h = hist_from_csv(&std::fs::read_to_string(dir.join(HIST_FILE)).unwrap_or_default());
+/// The history, and true if the file was unreadable (a copy was kept).
+pub fn hist_load(dir: &Path) -> (Vec<HistEntry>, bool) {
+    let f = dir.join(HIST_FILE);
+    let text = crate::config::read_lossy(&f).unwrap_or_default();
+    let mut h = hist_from_csv(&text);
     trim_hist(&mut h);
-    h
+    let lost = h.is_empty() && f.exists() && text.trim() != HIST_HEAD;
+    (h, lost && std::fs::copy(&f, unreadable_of(&f)).is_ok())
 }
 
 pub fn hist_save(dir: &Path, h: &[HistEntry]) -> std::io::Result<()> {
@@ -538,6 +574,55 @@ mod tests {
         atomic_write(&f, "parts=3\n").unwrap();
         assert_eq!(read_kv(&f).get("parts").map(String::as_str), Some("3"));
         assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An unreadable file is kept aside; one odd byte or a '=' in a name loses nothing.
+    #[test]
+    fn fichiers_illisibles_gardes() {
+        let d = tmpdir("illisible");
+        assert_eq!(Shop::load(&d), (None, false), "no file yet");
+        let mut s = Shop::default();
+        s.part_done("piece=2.nc");
+        s.save(&d).unwrap();
+        assert_eq!(Shop::load(&d), (Some(s), false));
+        assert_eq!(hist_load(&d), (vec![], false));
+        hist_save(&d, &[]).unwrap();
+        assert_eq!(hist_load(&d), (vec![], false), "empty history: normal");
+        // Latin-1 accent: only that letter is lost
+        std::fs::write(d.join(SHOP_FILE), b"parts=7\nprog.pi\xe8ce.nc=7\n").unwrap();
+        assert_eq!(Shop::load(&d).0.unwrap().parts, 7);
+        for (file, kept) in [
+            (SHOP_FILE, "atelier-illisible.txt"),
+            (HIST_FILE, "historique-illisible.csv"),
+        ] {
+            std::fs::write(d.join(file), [0u8; 40]).unwrap();
+            let lost = match file {
+                SHOP_FILE => Shop::load(&d) == (None, true),
+                _ => hist_load(&d) == (vec![], true),
+            };
+            assert!(lost, "{file}");
+            assert_eq!(std::fs::read(d.join(kept)).unwrap(), [0u8; 40]);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Saving a program goes through a link and leaves a read-only file alone.
+    #[cfg(unix)]
+    #[test]
+    fn ecriture_atomique_lien_et_lecture_seule() {
+        let d = tmpdir("lien");
+        let (f, l) = (d.join("a.nc"), d.join("lien.nc"));
+        atomic_write(&f, "1").unwrap();
+        std::os::unix::fs::symlink(&f, &l).unwrap();
+        atomic_write(&l, "2").unwrap();
+        assert!(l.is_symlink());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "2");
+        let mut p = std::fs::metadata(&f).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&f, p).unwrap();
+        assert!(atomic_write(&f, "3").is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "2");
         let _ = std::fs::remove_dir_all(&d);
     }
 

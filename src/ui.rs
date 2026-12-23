@@ -2493,14 +2493,29 @@ impl App {
         // shop data (not in the tests: they never touch the real files)
         if !cfg!(test) && !cfg!(target_arch = "wasm32") {
             let dir = crate::shop::data_dir(&app.settings.data_dir);
-            app.shop = crate::shop::Shop::load(&dir).unwrap_or_else(|| {
+            let (shop, shop_lost) = crate::shop::Shop::load(&dir);
+            app.shop = shop.unwrap_or_else(|| {
                 // first start: the old part counter of settings.txt is kept
                 crate::shop::Shop {
                     parts: app.settings.parts,
                     ..Default::default()
                 }
             });
-            app.history = crate::shop::hist_load(&dir);
+            let (history, hist_lost) = crate::shop::hist_load(&dir);
+            app.history = history;
+            for (lost, file) in [
+                (shop_lost, crate::shop::SHOP_FILE),
+                (hist_lost, crate::shop::HIST_FILE),
+            ] {
+                if lost {
+                    let kept = crate::shop::unreadable_of(&dir.join(file));
+                    app.log(t!(
+                        "[⚠ {file} illisible : remis à zéro. L'ancien est gardé dans {}]",
+                        "[⚠ {file} unreadable: started again from zero. The old one is kept in {}]",
+                        kept.display()
+                    ));
+                }
+            }
             app.shop.maint_defaults(crate::shop::unix_now());
             let due = app.shop.maint_due(crate::shop::unix_now());
             if !due.is_empty() {
@@ -2899,7 +2914,7 @@ impl App {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        match std::fs::write(path, &text) {
+        match crate::shop::atomic_write(path, &text) {
             Ok(()) => {
                 let name = path
                     .file_name()
