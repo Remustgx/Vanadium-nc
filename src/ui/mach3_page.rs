@@ -429,8 +429,8 @@ impl App {
                 if !no.is_empty() {
                     ui.label(
                         RichText::new(t!(
-                            "Sans capteur de homing : {}. Pas de zéro machine ni de contrôle de la course sur ces axes : refais le zéro pièce après chaque mise sous tension. Quand tu ajoutes un capteur, choisis son entrée plus haut : le homing s'active tout seul.",
-                            "Without a homing switch: {}. No machine zero and no travel check on these axes: set the work zero again after each power-up. When you add a switch, choose its input above: homing turns on by itself.",
+                            "Sans capteur de homing : {}. Pas de zéro machine ni de contrôle de la course sur ces axes : refais le zéro pièce après chaque mise sous tension. Quand tu ajoutes un capteur, choisis son entrée dans l'onglet INPUTS : le homing s'active tout seul.",
+                            "Without a homing switch: {}. No machine zero and no travel check on these axes: set the work zero again after each power-up. When you add a switch, choose its input in the INPUTS tab: homing turns on by itself.",
                             no.join(" ")
                         ))
                         .color(AMBER),

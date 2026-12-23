@@ -1229,7 +1229,7 @@ impl<B: Board> Ctl<B> {
         }
         // anything else than a question ends the output test
         if self.test.is_some()
-            && !l.starts_with("$OUT=")
+            && !l.starts_with("$OUT")
             && !matches!(l.as_str(), "$$" | "$#" | "$G" | "$I")
         {
             // errors of the USB link come back at the next frame
@@ -1267,12 +1267,18 @@ impl<B: Board> Ctl<B> {
             return self.gcode(rest, true);
         }
         if l.starts_with("$I=") {
-            let t: String = raw[3..].chars().filter(|c| !c.is_control()).collect();
+            let t = raw.split_once('=').map_or("", |t| t.1);
+            let t: String = t.chars().filter(|c| !c.is_control()).collect();
             self.p.build = t.trim().to_string();
             self.save();
             return Ok(vec![]);
         }
         let idle = !self.busy();
+        // goes on with the test, never starts it again: once off, only the operator does
+        if l == "$OUT" {
+            self.test.as_mut().ok_or(8u32)?.2 = Instant::now();
+            return Ok(vec![]);
+        }
         if let Some(v) = l.strip_prefix("$OUT=") {
             let (out, duty) = v.split_once(',').ok_or(3u32)?;
             let out = out.parse::<u8>().ok().filter(|v| *v < 16).ok_or(4u32)?;
@@ -1289,11 +1295,7 @@ impl<B: Board> Ctl<B> {
             if self.estop() {
                 return Err(9);
             }
-            return Ok(match &mut self.test {
-                Some(t) if (t.0, t.1) == (out, duty) => {
-                    t.2 = Instant::now();
-                    vec![]
-                }
+            return Ok(match self.test {
                 None if out == 0 && duty == 0 => vec![],
                 _ => vec![Act::Test(out, duty)],
             });

@@ -1103,6 +1103,8 @@ struct PortAccess {
 struct UpdateState {
     started: bool,
     checking: Option<std::sync::mpsc::Receiver<Result<update::Latest, String>>>,
+    /// The operator accepted to lose the changes of EDIT.
+    edit_lost: bool,
     installing: Option<std::sync::mpsc::Receiver<update::Progress>>,
     /// Latest release seen on GitHub.
     latest: Option<update::Latest>,
@@ -2201,7 +2203,10 @@ pub struct App {
     window_ready: bool,
     /// Closing asked: waits for the board to take its settings.
     closing: Option<Instant>,
-    close_warned: bool,
+    /// Said that something would be lost: the next closing, soon after, goes through.
+    close_warned: Option<Instant>,
+    /// Mach3 setup page already proposed since the connection.
+    setup_shown: bool,
     closed: bool,
     /// Mach3 USB board: its settings file, the values it had when last read, and those
     /// of the page.
@@ -2523,7 +2528,8 @@ impl App {
             motor_ramp: 150.0,
             window_ready: false,
             closing: None,
-            close_warned: false,
+            close_warned: None,
+            setup_shown: false,
             closed: false,
             // the tests never see the machine of the user
             mach3_file: if cfg!(test) {
@@ -4115,6 +4121,7 @@ impl App {
         match e {
             Event::Connected(n) => {
                 self.conn_error = None;
+                self.setup_shown = false;
                 self.log(t!("[Connecté : {n}]", "[Connected: {n}]"));
                 self.conn_name = n;
             }
@@ -4133,7 +4140,8 @@ impl App {
                 self.identify_machine();
                 self.follow_lathe();
                 #[cfg(not(target_arch = "wasm32"))]
-                if self.mach3() {
+                // once: a RESET also comes here
+                if self.mach3() && !std::mem::replace(&mut self.setup_shown, true) {
                     self.mach3_first_setup();
                 }
                 self.send_opts();
@@ -4743,6 +4751,7 @@ impl App {
         for u in a.ui {
             match u {
                 UiAct::Connect => self.connect(ctx),
+                UiAct::Disconnect if self.working() => self.say_working(),
                 UiAct::Disconnect => self.send(Cmd::Disconnect),
                 // what is sent now could start later, when the board wakes up
                 UiAct::CycleStart if self.silent => self.log(t!(
@@ -5462,17 +5471,27 @@ impl App {
                 UiAct::CheckUpdate => self.start_update_check(),
                 UiAct::AskUpdate => {
                     if let Some(l) = self.upd.available().cloned() {
-                        if self.streaming || self.routine.is_some() {
-                            self.log(t!(
-                                "[Mise à jour : attends la fin du programme]",
-                                "[Update: wait for the program to end]"
-                            ));
+                        if self.working() {
+                            self.say_working();
                         } else {
+                            let mut lost = String::new();
+                            if self.edit.dirty {
+                                lost += &t!(
+                                    "\n\n⚠ EDIT : le programme n'est pas enregistré, ses changements seront PERDUS.",
+                                    "\n\n⚠ EDIT: the program is not saved, its changes will be LOST."
+                                );
+                            }
+                            if self.unsaved() != (0, 0) {
+                                lost += &t!(
+                                    "\n\n⚠ MACHINE › PARAMETERS : des valeurs ne sont pas enregistrées, elles seront PERDUES.",
+                                    "\n\n⚠ MACHINE › PARAMETERS: some values are not saved, they will be LOST."
+                                );
+                            }
                             self.confirm = Some(Confirm {
                                 title: format!("UPDATE {}", l.version),
                                 text: t!(
-                                    "Installer VANADIUM NC {} (version actuelle {}) et redémarrer ?\n\nLa machine sera déconnectée ; les réglages sont gardés.",
-                                    "Install VANADIUM NC {} (current version {}) and restart?\n\nThe machine will be disconnected; settings are kept.",
+                                    "Installer VANADIUM NC {} (version actuelle {}) et redémarrer ?\n\nLa machine sera déconnectée ; les réglages sont gardés.{lost}",
+                                    "Install VANADIUM NC {} (current version {}) and restart?\n\nThe machine will be disconnected; settings are kept.{lost}",
                                     l.version,
                                     update::VERSION
                                 ),
@@ -6368,26 +6387,32 @@ impl App {
         ));
     }
 
+    /// The machine moves or something is on: the board would go on without the software.
+    /// One that stopped answering must not keep the window open.
+    fn working(&self) -> bool {
+        let st = &self.st;
+        self.connected()
+            && !self.silent
+            && (self.streaming
+                || self.routine.is_some()
+                || ["Run", "Jog", "Home", "Hold"]
+                    .iter()
+                    .any(|s| st.state.starts_with(s))
+                || self.diag.test.is_some()
+                || st.acc.contains(['S', 'C', 'F', 'M']))
+    }
+
+    fn say_working(&mut self) {
+        self.show_refusal(t!(
+            "Refusé : la machine travaille, ou la broche ou l'arrosage est en marche. Arrête-les d'abord (RESET).",
+            "Refused: the machine is working, or the spindle or the coolant is on. Stop them first (RESET)."
+        ));
+    }
+
     /// Close: refused while the machine works, asked when something is not saved.
     fn ask_close(&mut self) {
-        let st = &self.st;
-        let works = self.streaming
-            || self.routine.is_some()
-            || ["Run", "Jog", "Home", "Hold"]
-                .iter()
-                .any(|s| st.state.starts_with(s))
-            || self.diag.test.is_some()
-            || st.acc.contains(['S', 'C']);
-        // a board that stopped answering must not keep the window open
-        if self.connected() && !self.silent && works {
-            self.start_note = Some((
-                t!(
-                    "Fermeture refusée : la machine travaille ou la broche tourne. Arrête-la d'abord (RESET).",
-                    "Close refused: the machine is working or the spindle is on. Stop it first (RESET)."
-                ),
-                Instant::now(),
-            ));
-            return;
+        if self.working() {
+            return self.say_working();
         }
         if self.confirm.is_some() || self.closing.is_some() {
             return;
@@ -6423,9 +6448,20 @@ impl App {
         }
     }
 
+    /// First warning that something would be lost; a second closing within a minute knows.
+    fn close_first(&mut self) -> bool {
+        let old = self.close_warned.replace(Instant::now());
+        old.is_none_or(|t| t.elapsed() > Duration::from_secs(60))
+    }
+
     /// Closes once the board has taken its settings and the files are written.
     fn close_tick(&mut self) {
         let Some(t) = self.closing else { return };
+        // started while waiting for the board
+        if self.working() {
+            self.closing = None;
+            return self.say_working();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.unsaved().0 > 0 {
             self.mach3_sync();
@@ -6436,7 +6472,7 @@ impl App {
                 return;
             }
             // said once: a board that refuses a value must not keep the window open for ever
-            if !std::mem::replace(&mut self.close_warned, true) {
+            if self.close_first() {
                 stay = Some(t!("Fermeture annulée : la machine n'a pas pris tous ses réglages (MACHINE › PARAMETERS). Fermer encore une fois : ils seront perdus.", "Close cancelled: the machine did not take all its settings (MACHINE › PARAMETERS). Close once more: they will be lost."));
             }
         }
@@ -6446,7 +6482,7 @@ impl App {
             self.shop_tick();
             let lost = !cfg!(test) && config::snapshot(&self.settings, &self.tools) != self.saved;
             // a full disk neither
-            if lost && !std::mem::replace(&mut self.close_warned, true) {
+            if lost && self.close_first() {
                 stay = Some(t!("Réglages PAS enregistrés (disque plein ou protégé ?). Fermer encore une fois : ils seront perdus.", "Settings NOT saved (disk full or protected?). Close once more: they will be lost."));
             }
         }
@@ -13550,12 +13586,13 @@ impl App {
         if cfg!(target_arch = "wasm32") {
             return;
         }
-        if self.streaming || self.routine.is_some() {
-            return;
+        if self.working() {
+            return self.say_working();
         }
         if self.connected() {
             self.send(Cmd::Disconnect);
         }
+        self.upd.edit_lost = self.edit.dirty;
         let (tx, rx) = std::sync::mpsc::channel();
         let job = l.clone();
         std::thread::spawn(move || {
@@ -13651,6 +13688,15 @@ impl App {
             }
         }
         match done {
+            // connected again, or a program written, during the download
+            Some(Ok(_)) if self.working() || self.edit.dirty && !self.upd.edit_lost => {
+                (self.upd.installing, self.upd.step) = (None, None);
+                self.upd.status = t!(
+                    "Mise à jour installée : enregistre ton travail, puis ferme et relance VANADIUM.",
+                    "Update installed: save your work, then close and start VANADIUM again."
+                );
+                self.show_refusal(self.upd.status.clone());
+            }
             Some(Ok(exe)) => {
                 self.upd.step = Some((
                     t!("✅ Installé : redémarrage…", "✅ Installed: restarting…"),
@@ -16001,6 +16047,32 @@ mod tests {
         app.ask_close();
         assert!(app.closing.is_none() && app.confirm.is_none() && app.start_note.is_some());
         app.streaming = false;
+        app.st.acc = "F".into();
+        app.ask_close();
+        assert!(app.closing.is_none(), "coolant on");
+        app.st.acc.clear();
+        // a program started while the closing waits for the board
+        app.closing = Some(Instant::now());
+        app.streaming = true;
+        app.close_tick();
+        assert!(!app.closed && app.closing.is_none());
+        app.streaming = false;
+        // UPDATE says what would be lost
+        app.upd.latest = Some(update::Latest {
+            tag: "v99.0.0".into(),
+            version: "99.0.0".into(),
+            asset: None,
+            size: None,
+            notes: String::new(),
+        });
+        app.edit.dirty = true;
+        act(&mut app, &ctx, UiAct::AskUpdate);
+        let c = app.confirm.take().expect("update asked");
+        assert!(c.text.contains("PERDUS"), "{}", c.text);
+        app.edit.dirty = false;
+        // the warning is for one closing, not for the whole day
+        assert!(app.close_first() && !app.close_first());
+        app.close_warned = None;
         // a GRBL parameter typed and not written: written to the board, then closed
         let new = 1.0 - app.grbl[&21];
         app.grbl_edit.insert(21, new);
@@ -16030,8 +16102,12 @@ mod tests {
             Ok(false),
             "not set up yet"
         );
-        app.mach3_first_setup();
+        app.on_event(Event::Caps(Capabilities::default()));
         assert!(app.screen == Screen::Machine && app.mach_sub == MachSub::Parameters);
+        // RESET: the board says who it is again, the page stays
+        app.mach_sub = MachSub::Diagnostic;
+        app.on_event(Event::Caps(Capabilities::default()));
+        assert!(app.mach_sub == MachSub::Diagnostic);
         app.screen = Screen::Memory;
         assert!(app.params_bundle().machine.is_none());
         app.mach3_edit.insert(100, 640.0);

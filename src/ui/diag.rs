@@ -28,6 +28,8 @@ pub(super) struct Diag {
     /// Outputs switched by hand. None: test off.
     pub(super) test: Option<Test>,
     sent: Option<Instant>,
+    /// Last change of the outputs: the board answers a little later.
+    since: Option<Instant>,
     /// User outputs of a grblHAL board (`$I+`); asked once per connection.
     aux: u16,
     asked: bool,
@@ -207,8 +209,9 @@ impl App {
         let old = self.diag.test.unwrap_or_default();
         self.diag.test = t;
         let new = t.unwrap_or_default();
+        self.diag.since = Some(Instant::now());
+        self.diag.sent = self.diag.since;
         if self.st.board.is_some() {
-            self.diag.sent = Some(Instant::now());
             self.send(Cmd::Hidden(format!("$OUT={},{}", new.on, new.duty)));
         } else {
             for l in grbl_lines(old, new, self.diag_rpm()) {
@@ -231,12 +234,29 @@ impl App {
             && (self.st.acc.is_empty() || !mach3 && self.diag.test.is_some())
     }
 
+    /// The board does not have the outputs of the test any more (STOP key, other command,
+    /// frozen window): the test is over, nothing is switched on again by itself.
+    fn diag_lost(&self, t: Test) -> bool {
+        let late = self
+            .diag
+            .since
+            .is_none_or(|s| s.elapsed() > Duration::from_secs(1));
+        late && match self.st.board {
+            Some(b) => (b[2], b[3]) != (t.on as u32, t.duty as u32),
+            None => [(CW, 'S'), (CCW, 'C'), (FLOOD, 'F'), (MIST, 'M')]
+                .into_iter()
+                // GRBL may call a spindle at speed 0 stopped
+                .filter(|(b, _)| t.duty > 0 || b & (CW | CCW) & t.on == 0)
+                .any(|(b, c)| (t.on & b != 0) != self.st.acc.contains(c)),
+        }
+    }
+
     /// Every frame: leaving the page switches everything off. The Mach3 driver also does it
     /// by itself when it is not told to go on for 1 s (frozen window).
     pub(super) fn diag_tick(&mut self, ctx: &egui::Context) {
         let Some(t) = self.diag.test else { return };
         let here = self.screen == Screen::Machine && self.mach_sub == MachSub::Diagnostic;
-        if !here || !self.diag_allowed() {
+        if !here || !self.diag_allowed() || self.diag_lost(t) {
             self.diag_set(None);
         } else if self.st.board.is_some() {
             if self
@@ -244,7 +264,8 @@ impl App {
                 .sent
                 .is_none_or(|s| s.elapsed() > Duration::from_millis(300))
             {
-                self.diag_set(Some(t));
+                self.diag.sent = Some(Instant::now());
+                self.send(Cmd::Hidden("$OUT".into()));
             }
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -298,7 +319,12 @@ impl App {
             ));
             return;
         }
-        if self.caps.firmware == Firmware::GrblHal && !std::mem::replace(&mut self.diag.asked, true)
+        // at rest only: a refusal would stop a tool change going on
+        if self.caps.firmware == Firmware::GrblHal
+            && self.st.state == "Idle"
+            && !self.streaming
+            && self.routine.is_none()
+            && !std::mem::replace(&mut self.diag.asked, true)
         {
             self.send(Cmd::Line("$I+".into()));
         }
@@ -742,6 +768,63 @@ mod tests {
                 "{port}: off after RESET"
             );
             app.send(Cmd::Disconnect);
+        }
+    }
+
+    /// Test on, then `what`: the outputs seen afterwards while the page goes on.
+    fn after(port: &str, what: impl FnOnce(&mut App)) -> (Vec<bool>, App) {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.port = port.into();
+        app.connect(&ctx);
+        assert!(pump(&mut app, &ctx, 10, |a| a.grbl_ready
+            && a.grbl.contains_key(&30)
+            && a.st.state != "Déconnecté"));
+        app.send(Cmd::Line("$X".into()));
+        assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+        (app.splash_done, app.screen, app.mach_sub) = (true, Screen::Machine, MachSub::Diagnostic);
+        let on = |a: &App| a.st.board.map_or(a.st.acc.contains('S'), |b| b[2] == 1);
+        app.diag_set(Some(Test { on: 1, duty: 500 }));
+        assert!(pump(&mut app, &ctx, 5, on), "{port}: on");
+        what(&mut app);
+        let (mut seen, t) = (vec![], Instant::now());
+        while t.elapsed() < Duration::from_secs(2) {
+            app.poll_events();
+            app.diag_tick(&ctx);
+            if seen.last() != Some(&on(&app)) {
+                seen.push(on(&app));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (seen, app)
+    }
+
+    /// Once off, the outputs never come back by themselves, and the page says so.
+    #[test]
+    fn rien_ne_se_rallume_seul() {
+        let line = |l: &'static str| move |a: &mut App| a.send(Cmd::Line(l.into()));
+        let (seen, app) = after(MACH3_SIM, |_| {
+            std::thread::sleep(Duration::from_millis(1700))
+        });
+        assert!(
+            !seen.windows(2).any(|w| w == [false, true]),
+            "frozen: {seen:?}"
+        );
+        assert!(app.diag.test.is_none());
+        let (seen, app) = after(MACH3_SIM, line("$X"));
+        assert_eq!(seen, [true, false], "UNLOCK");
+        assert!(app.diag.test.is_none());
+        let (seen, app) = after(SIM_PORT, line("M5"));
+        assert_eq!(seen, [true, false], "STOP");
+        assert!(app.diag.test.is_none());
+        // nothing happens: the test goes on
+        for port in [MACH3_SIM, SIM_PORT] {
+            let (seen, mut app) = after(port, |_| {});
+            assert_eq!(seen, [true], "{port}");
+            assert!(app.diag.test.is_some());
+            act(&mut app, &egui::Context::default(), UiAct::Disconnect);
+            assert!(app.start_note.take().is_some(), "{port}: not disconnected");
+            assert!(!pump(&mut app, &egui::Context::default(), 1, |a| !a.connected()));
         }
     }
 }

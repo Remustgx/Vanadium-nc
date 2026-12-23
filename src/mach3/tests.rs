@@ -526,12 +526,14 @@ fn sorties_a_la_main() {
     for _ in 0..4 {
         let t = Instant::now();
         until(&mut c, |_| t.elapsed() > Duration::from_millis(400));
-        all(&mut c, "$OUT=5,250\n");
+        all(&mut c, "$OUT\n");
     }
     assert_eq!((c.b.outputs, c.pwm), (5, 250), "still asked for");
     let t = Instant::now();
     until(&mut c, |_| t.elapsed() > Duration::from_millis(1200));
     assert_eq!((c.b.outputs, c.pwm), (0, 0), "nobody asks any more");
+    assert!(all(&mut c, "$OUT\n").contains("error:8"));
+    assert_eq!(c.b.outputs, 0, "asking late does not start it again");
     all(&mut c, "$OUT=1,0\n");
     all(&mut c, "$X\n");
     assert_eq!(c.b.outputs, 0, "another command");

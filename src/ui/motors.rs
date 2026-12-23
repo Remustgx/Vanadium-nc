@@ -132,6 +132,22 @@ fn copy_axis(m: &mut Map, from: u32, to: u32) {
     }
 }
 
+/// Axes whose steps or speed were just changed: never faster than the board can go.
+fn keep_under(m: &mut Map, before: &Map, rate: Option<f64>) {
+    let Some(rate) = rate else { return };
+    for k in 0..6 {
+        let new = |n: u32| m.get(&(n + k)) != before.get(&(n + k));
+        if let (Some(s), Some(v), true) =
+            (m.get(&(100 + k)), m.get(&(110 + k)), new(100) || new(110))
+        {
+            let top = (rate * 60.0 / s.max(1e-6)).floor().max(1.0);
+            if *v > top {
+                m.insert(110 + k, top);
+            }
+        }
+    }
+}
+
 /// Round scale (1, 2 or 5 x 10^n) above `v`: it stays still while a value changes a little.
 fn scale(v: f64) -> f64 {
     let p = 10f64.powf(v.max(1e-6).log10().floor());
@@ -182,6 +198,7 @@ impl App {
             return;
         }
         let rate = self.step_rate(&m);
+        let before = m.clone();
         // axis A of a Mach3 board: only when used
         let all: Vec<u32> = (0..6)
             .filter(|k| m.contains_key(&(100 + k)))
@@ -302,6 +319,7 @@ impl App {
                 });
             });
         });
+        keep_under(&mut m, &before, rate);
         ui.allocate_new_ui(
             UiBuilder::new().max_rect(right.with_min_x(right.left() + 12.0)),
             |ui| {
@@ -619,6 +637,21 @@ mod tests {
         assert_eq!((m[&102], m[&112], m[&122]), (640.0, 3000.0, 90.0));
         // travel and directions kept, no setting the board does not have
         assert_eq!((m[&132], m[&3], m.contains_key(&802)), (80.0, 1.0, false));
+    }
+
+    #[test]
+    fn vitesse_sous_le_maximum_de_la_carte() {
+        let old: Map = [(100, 80.0), (110, 6000.0), (101, 800.0), (111, 9000.0)].into();
+        let mut m = old.clone();
+        m.insert(100, 800.0);
+        keep_under(&mut m, &old, Some(30_000.0));
+        // X changed: 30 kHz / 800 = 2250 mm/min; Y was not touched
+        assert_eq!((m[&110], m[&111]), (2250.0, 9000.0));
+        m.insert(110, 6000.0);
+        let same = m.clone();
+        keep_under(&mut m, &same, Some(30_000.0));
+        keep_under(&mut m, &old, None);
+        assert_eq!(m[&110], 6000.0, "nothing typed, or limit not known");
     }
 
     #[test]
