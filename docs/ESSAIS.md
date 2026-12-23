@@ -214,6 +214,8 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] Programme avec `T7 M6` (T7 absent de TOOL) : fenêtre « hors table ». Annuler arrête le programme ; OK fait le changement d'outil sans correction de longueur. *M6 to a tool not in the table asks.*
 - [ ] IMPORT d'un fichier `.vanadium` ancien : l'outil en broche et le numéro de série G47 ne reculent pas. *Import keeps the spindle tool and the serial.*
 - [ ] Copie de tools.txt, puis y écrire n'importe quoi et relancer : message « Table d'outils illisible », l'ancienne est dans tools-illisible.txt. Remettre la copie. *Unreadable tool table kept aside.*
+- [ ] À vide, carte avec une porte de sécurité : ouvrir la porte pendant un programme. Tout s'arrête, message « PORTE OUVERTE », CYCLE START ne relance rien. Refermer : rien ne repart tout seul, puis CYCLE START reprend. *Safety door: resumes only when closed, and only with CYCLE START.*
+- [ ] À vide : ouvrir puis refermer la porte pendant l'invite d'un changement d'outil : un premier CYCLE START libère la carte, un deuxième continue le programme. *Door during a tool change: CYCLE START twice.*
 - [ ] Mise à jour depuis le logiciel : elle se fait comme avant ; le dossier de téléchargement est ~/.config/grbl-sender/update. *Update still works.*
 
 ---

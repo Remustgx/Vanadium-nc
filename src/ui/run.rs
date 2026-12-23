@@ -268,7 +268,44 @@ impl App {
         ));
     }
 
+    /// Safety door (state Door): what to do, None in any other state. Same sub-states in
+    /// GRBL 1.1, grblHAL and FluidNC: 0 closed, 1 open, 2 stopping, 3 and more resuming.
+    pub(super) fn door_text(&self) -> Option<String> {
+        (self.st.state == "Door").then(|| match self.st.sub.as_str() {
+            "" | "0" if self.held_stop => t!(
+                "PORTE refermée, mais arrêt sur une erreur : RESET d'abord (puis RESTART pour un programme).",
+                "DOOR closed, but stopped on an error: RESET first (then RESTART for a program)."
+            ),
+            "" | "0" => t!(
+                "PORTE refermée : CYCLE START reprend.",
+                "DOOR closed: CYCLE START resumes."
+            ),
+            "1" => t!(
+                "PORTE OUVERTE : ferme la porte, puis CYCLE START.",
+                "DOOR OPEN: close the door, then CYCLE START."
+            ),
+            "2" => t!(
+                "PORTE OUVERTE : arrêt en cours…",
+                "DOOR OPEN: stopping…"
+            ),
+            _ => t!(
+                "PORTE refermée : reprise en cours…",
+                "DOOR closed: resuming…"
+            ),
+        })
+    }
+
     pub(super) fn cycle_start(&mut self) {
+        // before everything else (tool change prompt, single block...): the board is
+        // suspended, what would be sent now waits in it
+        if let Some(m) = self.door_text().filter(|_| self.connected()) {
+            if matches!(self.st.sub.as_str(), "" | "0") && !self.held_stop {
+                self.send(Cmd::Realtime(rt::CYCLE_START));
+            } else {
+                self.log(format!("[{m}]"));
+            }
+            return;
+        }
         if let Some(r) = &mut self.routine {
             if matches!(r.wait, Wait::Prompt(_)) {
                 r.wait = Wait::None;
