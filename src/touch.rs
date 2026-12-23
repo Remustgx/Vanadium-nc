@@ -75,6 +75,32 @@ pub fn big(
     )
 }
 
+/// Button to hold for one second, which fills meanwhile: true once, at the end. A touch
+/// by accident does nothing.
+pub fn hold_big(ui: &mut egui::Ui, text: &str, size: Vec2, fill: Color32, enabled: bool) -> bool {
+    const HOLD: f64 = 1.0;
+    let r = big(ui, text, size, fill, enabled);
+    let id = r.id.with("hold");
+    if !enabled || !r.is_pointer_button_down_on() {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        return false;
+    }
+    let now = ui.input(|i| i.time);
+    let t0 = ui.data_mut(|d| *d.get_temp_mut_or(id, now));
+    let f = ((now - t0) / HOLD).clamp(0.0, 1.0) as f32;
+    let mut bar = r.rect;
+    bar.set_top(bar.bottom() - 8.0);
+    bar.set_width(r.rect.width() * f);
+    ui.painter().rect_filled(bar, 4.0, LAMP);
+    ui.ctx().request_repaint();
+    if f < 1.0 {
+        return false;
+    }
+    // done: not again before a release (t0 in the far future)
+    ui.data_mut(|d| d.insert_temp(id, f64::MAX));
+    true
+}
+
 /// Button with a lamp (SINGLE BLOCK, OPTION STOP...): yellow when active.
 pub fn lamp(ui: &mut egui::Ui, text: &str, on: bool, size: Vec2) -> egui::Response {
     let (fill, col) = if on {

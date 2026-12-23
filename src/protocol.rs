@@ -18,6 +18,8 @@ pub mod rt {
     pub const SPINDLE_100: u8 = 0x99;
     pub const SPINDLE_PLUS_10: u8 = 0x9A;
     pub const SPINDLE_MINUS_10: u8 = 0x9B;
+    /// Spindle output off, only during a FEED HOLD (a second one switches it on again).
+    pub const SPINDLE_STOP: u8 = 0x9E;
 }
 
 #[derive(Clone, Debug)]
