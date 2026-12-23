@@ -20,4 +20,4 @@ La table d'outils.
 - **LOAD M6** : charger cet outil (changement guidé).
 - **RESET** (durée de vie) : outil neuf.
 
-Voir aussi : [M6](m06.md), [OFFSET](ecran-offset.md).
+Voir aussi : [plasma](type-plasma.md), [changeur](type-atc.md), [M6](m06.md), [OFFSET](ecran-offset.md).

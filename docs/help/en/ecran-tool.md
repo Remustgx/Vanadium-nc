@@ -20,4 +20,4 @@ The tool table.
 - **LOAD M6**: load this tool (guided change).
 - **RESET** (tool life): new tool.
 
-See also: [M6](m06.md), [OFFSET](ecran-offset.md).
+See also: [plasma](type-plasma.md), [changer](type-atc.md), [M6](m06.md), [OFFSET](ecran-offset.md).

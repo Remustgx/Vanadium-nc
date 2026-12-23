@@ -38,4 +38,4 @@ Aucun de ces trois boutons ne fait bouger la machine.
 - Si le homing est activé sur la carte, le programme commence et finit en haut de la machine (G53) : fais ZERO RET d'abord. Sans homing, il reste au Z sécuritaire : attention aux brides.
 - Pendant un programme, la page est bloquée.
 
-Voir aussi : [Sécurité](securite.md), [G38](g38.md), [OFFSET](ecran-offset.md), [EDIT](ecran-edit.md).
+Voir aussi : [plasma](type-plasma.md), [tour](type-tour.md), [Sécurité](securite.md), [G38](g38.md), [OFFSET](ecran-offset.md), [EDIT](ecran-edit.md).

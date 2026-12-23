@@ -17,7 +17,7 @@ Déplacer la machine à la main.
 ## Jog
 
 - **Pas** 0.001 / 0.01 / 0.1 / 1 / 10 mm ; **CONTINUOUS** : bouge tant que le bouton est tenu.
-- Clavier : flèches X Y, Page Up / Page Down pour Z.
+- Clavier : flèches X Y, Page Up / Page Down pour Z. Sur un [tour](type-tour.md) : gauche-droite pour Z, haut-bas pour X.
 - **MANIVELLE** : choisir l'axe, tourner la roue ; le petit pas est exact clic par clic.
 
 ## Pendant un FEED HOLD

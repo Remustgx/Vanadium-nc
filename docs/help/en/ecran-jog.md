@@ -17,7 +17,7 @@ Move the machine by hand.
 ## Jog
 
 - **Step** 0.001 / 0.01 / 0.1 / 1 / 10 mm; **CONTINUOUS**: moves while the button is held.
-- Keyboard: arrows for X Y, Page Up / Page Down for Z.
+- Keyboard: arrows for X Y, Page Up / Page Down for Z. On a [lathe](type-tour.md): left-right for Z, up-down for X.
 - **HANDWHEEL**: pick the axis, turn the wheel; the small step is exact click by click.
 
 ## During a FEED HOLD

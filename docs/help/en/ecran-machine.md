@@ -15,6 +15,7 @@ On **FluidNC**, the page shows the YAML configuration: **READ ($CD)**, **TREE** 
 
 The settings **of the software**, saved on the computer:
 
+- **machine type**: mill, [plasma](type-plasma.md) or [lathe](type-tour.md);
 - language, units, programs folder, keyboard shortcuts;
 - machine travel and spindle speed: **AUTO** (read from the board) or **MANUAL**;
 - tool change position, safe Z for a restart, jog and handwheel feeds;

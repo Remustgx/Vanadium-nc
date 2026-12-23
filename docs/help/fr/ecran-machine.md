@@ -15,6 +15,7 @@ Sur **FluidNC**, la page montre la configuration YAML : **READ ($CD)**, **ARBRE*
 
 Les réglages **du logiciel**, enregistrés sur l'ordinateur :
 
+- **type de machine** : fraiseuse, [plasma](type-plasma.md) ou [tour](type-tour.md) ;
 - langue, unités, dossier des programmes, raccourcis clavier ;
 - course machine et vitesse de broche : **AUTO** (lues sur la carte) ou **MANUAL** ;
 - position de changement d'outil, Z sécuritaire de reprise, avances de jog et de manivelle ;
