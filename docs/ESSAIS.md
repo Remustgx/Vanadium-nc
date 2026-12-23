@@ -216,6 +216,8 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] Programme avec `T7 M6` (T7 absent de TOOL) : fenêtre « hors table ». Annuler arrête le programme ; OK fait le changement d'outil sans correction de longueur. *M6 to a tool not in the table asks.*
 - [ ] En l'air, sans homing (UNLOCK au lieu de ZERO RET, `$22=1`) : RESTART est refusé ; un programme avec `T2 M6` s'arrête au M6 et Z ne bouge pas ; NEXT TOOL est refusé. Après ZERO RET, les trois marchent. *RESTART and M6 refused without homing.*
 - [ ] En l'air, avec `$22=0` : RESTART affiche un avertissement, M6 demande une confirmation avant de bouger. Annuler arrête le programme. *Homing disabled: asked first.*
+- [ ] Programme `G1 Z-5 F100`, `G53 G0 Z0`, `G0 X100 Y80`, `G0 Z5`, `G1 X0 F100` : RESTART est refusé sur la ligne `G0 X100 Y80` et le message donne la ligne `G1 X0`, où il marche. *RESTART refused while an axis is unknown after G53.*
+- [ ] En l'air, sans homing, FEED HOLD + jog puis CYCLE START : la fenêtre donne la hauteur du retour, et Z ne descend jamais avant le retour en XY. *Return without homing never goes down first.*
 - [ ] IMPORT d'un fichier `.vanadium` ancien : l'outil en broche et le numéro de série G47 ne reculent pas. *Import keeps the spindle tool and the serial.*
 - [ ] Machine à l'arrêt : couper l'alimentation de la carte en gardant la connexion (carte réseau), ou débrancher le câble réseau. En 2 à 3 secondes : « LA CARTE NE RÉPOND PLUS » et NO REPLY à la place de l'état. *Silent board: shown within 2 to 3 seconds.*
 - [ ] ZERO RET, même long : ce message n'apparaît pas pendant le homing. *Not shown while homing.*
