@@ -211,7 +211,7 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] `$13=1` (dans SETTING ou en MDI) : les positions affichées restent en mm, identiques à `$13=0`. Un palpage surface Z donne le même Z0 qu'en `$13=0`. Remettre `$13=0` après. *Inch reports turned into mm.*
 - [ ] En l'air, DRY RUN (10 mm) d'un programme en `G20` : FEED HOLD, jog, CYCLE START. Z reste 10 mm au-dessus du programme, il ne part pas vers le haut. *Inch DRY RUN resumed after a jog: still 10 mm up.*
 - [ ] PROBE, « Recul entre 2 touches » à -2 : le palpage est refusé avec le nom du réglage, rien ne bouge. *Negative back-off refused.*
-- [ ] Copie de atelier.txt, puis y écrire n'importe quoi et relancer : message dans la console, l'ancien est dans atelier-illisible.txt. Remettre la copie. *Unreadable counters kept aside.*
+- [ ] Copie de atelier.txt, puis y écrire n'importe quoi et relancer : message en haut de l'écran, l'ancien est dans atelier-illisible.txt. Remettre la copie. *Unreadable counters kept aside.*
 - [ ] En l'air, macro PROBE START avec une ligne fausse (ex. `G70`) suivie d'un mouvement : la routine s'arrête en FEED HOLD sur l'erreur, le mouvement d'après ne part pas, CYCLE START est refusé jusqu'au RESET. *Error in a routine: everything stops.*
 - [ ] Programme avec `T7 M6` (T7 absent de TOOL) : fenêtre « hors table ». Annuler arrête le programme ; OK fait le changement d'outil sans correction de longueur. *M6 to a tool not in the table asks.*
 - [ ] En l'air, sans homing (UNLOCK au lieu de ZERO RET, `$22=1`) : RESTART est refusé ; un programme avec `T2 M6` s'arrête au M6 et Z ne bouge pas ; NEXT TOOL est refusé. Après ZERO RET, les trois marchent. *RESTART and M6 refused without homing.*
