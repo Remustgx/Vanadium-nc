@@ -3,9 +3,10 @@
 //! drag) and G-code coloring.
 
 use crate::i18n::tr;
+use crate::metal;
 use crate::theme;
 use eframe::egui::{
-    self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense,
+    self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Order, Rect, RichText, Sense, Shape,
     Stroke, TextFormat, Vec2,
 };
 
@@ -30,7 +31,64 @@ pub const LAMP: Color32 = theme::ETAT_HOLD;
 // Buttons
 // ---------------------------------------------------------------------------
 
-/// Solid fixed-size button, centered white text.
+/// Key: a machined plate (`metal::key`) under the text. egui does the layout, the clicks and
+/// the focus of an ordinary button.
+#[allow(clippy::too_many_arguments)] // every look of a key goes through here
+pub fn key(
+    ui: &mut egui::Ui,
+    text: &str,
+    font: FontId,
+    size: Vec2,
+    (fill, ink): (Color32, Color32),
+    enabled: bool,
+    cut: f32,
+    on: bool,
+    sense: Sense,
+) -> egui::Response {
+    let under = ui.painter().add(Shape::Noop);
+    // two lines: egui would align them on the left, each one is centered here
+    let lines = text.contains('\n');
+    let (shown, k) = if lines {
+        (Color32::TRANSPARENT, 0.85) // only its size counts: the row must not grow
+    } else {
+        (ink, 1.0)
+    };
+    let laid = FontId::new(font.size * k, font.family.clone());
+    let r = ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(text).font(laid).color(shown))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .sense(sense)
+            .min_size(size),
+    );
+    if ui.is_rect_visible(r.rect) {
+        let mut p = ui.painter().clone();
+        if !enabled {
+            p.multiply_opacity(0.45);
+        }
+        let hover = r.hovered() || r.has_focus();
+        let down = r.is_pointer_button_down_on();
+        p.set(under, metal::key(r.rect, cut, fill, hover, down, on));
+        if lines {
+            let n = text.lines().count() as f32;
+            let h = font.size * 1.12;
+            for (i, l) in text.lines().enumerate() {
+                let y = r.rect.center().y + (i as f32 - (n - 1.0) / 2.0) * h;
+                p.text(
+                    pos2(r.rect.center().x, y),
+                    Align2::CENTER_CENTER,
+                    l,
+                    font.clone(),
+                    ink,
+                );
+            }
+        }
+    }
+    r
+}
+
+/// Solid fixed-size button, centered text.
 pub fn btn(
     ui: &mut egui::Ui,
     text: &str,
@@ -38,18 +96,8 @@ pub fn btn(
     fill: Color32,
     enabled: bool,
 ) -> egui::Response {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(
-            RichText::new(text)
-                .strong()
-                .size(15.5)
-                .color(Color32::WHITE),
-        )
-        .fill(fill)
-        .rounding(7.0)
-        .min_size(size),
-    )
+    let f = metal::strong(ui.ctx(), 16.5);
+    key(ui, text, f, size, (fill, metal::ink(fill)), enabled, 9.0, false, Sense::click())
 }
 
 /// Big operator panel button (CYCLE START, FEED HOLD, RESET...).
@@ -60,19 +108,8 @@ pub fn big(
     fill: Color32,
     enabled: bool,
 ) -> egui::Response {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(
-            RichText::new(text)
-                .strong()
-                .size(18.0)
-                .color(Color32::WHITE),
-        )
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, fill.gamma_multiply(1.6)))
-        .rounding(10.0)
-        .min_size(size),
-    )
+    let f = metal::strong(ui.ctx(), 20.0);
+    key(ui, text, f, size, (fill, metal::ink(fill)), enabled, 18.0, false, Sense::click())
 }
 
 /// Button to hold for one second, which fills meanwhile: true once, at the end. A touch
@@ -103,30 +140,20 @@ pub fn hold_big(ui: &mut egui::Ui, text: &str, size: Vec2, fill: Color32, enable
 
 /// Button with a lamp (SINGLE BLOCK, OPTION STOP...): yellow when active.
 pub fn lamp(ui: &mut egui::Ui, text: &str, on: bool, size: Vec2) -> egui::Response {
-    let (fill, col) = if on {
-        (LAMP, Color32::BLACK)
-    } else {
-        (CARD_HI, DIM)
-    };
-    let r = ui.add(
-        egui::Button::new(
-            RichText::new(format!("    {text}"))
-                .strong()
-                .size(14.5)
-                .color(col),
-        )
-        .fill(fill)
-        .rounding(7.0)
-        .min_size(size),
-    );
-    let c = pos2(r.rect.left() + 16.0, r.rect.center().y);
+    let f = metal::strong(ui.ctx(), 15.5);
+    let col = if on { TEXT } else { DIM };
+    let t = format!("      {text}");
+    let r = key(ui, &t, f, size, (CARD_HI, col), true, 9.0, false, Sense::click());
+    let c = pos2(r.rect.left() + 18.0, r.rect.center().y);
+    let led = Rect::from_center_size(c, vec2(16.0, 14.0));
     if on {
-        ui.painter()
-            .circle_filled(c, 5.5, Color32::from_rgb(60, 30, 0));
-    } else {
-        ui.painter()
-            .circle_stroke(c, 5.0, Stroke::new(1.5_f32, DIM));
+        let bar = Rect::from_min_max(
+            r.rect.left_bottom() + vec2(0.0, -3.0),
+            r.rect.right_bottom() + vec2(-6.0, 0.0),
+        );
+        ui.painter().rect_filled(bar, 0.0, LAMP);
     }
+    metal::slash_fill(ui.painter(), led, if on { LAMP } else { FIELD });
     r
 }
 
@@ -163,17 +190,8 @@ pub fn choice_r<T: PartialEq + Copy>(
     } else {
         (CARD_HI, TEXT)
     };
-    let r = ui.add(
-        egui::Button::new(RichText::new(text).strong().size(15.5).color(col))
-            .fill(fill)
-            .stroke(if on {
-                Stroke::new(1.5_f32, ACCENT)
-            } else {
-                Stroke::NONE
-            })
-            .rounding(7.0)
-            .min_size(size),
-    );
+    let f = metal::strong(ui.ctx(), 16.5);
+    let r = key(ui, text, f, size, (fill, col), true, 9.0, on, Sense::click());
     if r.clicked() && !on {
         *cur = val;
     }
@@ -198,14 +216,7 @@ pub fn tab(
     } else {
         CARD
     };
-    p.rect_filled(rect, 7.0, fill);
-    if selected {
-        let bar = Rect::from_min_max(
-            rect.left_bottom() + vec2(10.0, -4.0),
-            rect.right_bottom() + vec2(-10.0, 0.0),
-        );
-        p.rect_filled(bar, 2.0, ACCENT);
-    }
+    p.add(metal::key(rect, 9.0, fill, r.hovered(), false, selected));
     let col = if selected { Color32::WHITE } else { TEXT };
     let big = size.y >= 48.0;
     let (fs, ks) = if big { (17.0, 11.0) } else { (14.0, 10.0) };
@@ -220,7 +231,7 @@ pub fn tab(
         rect.center() - vec2(0.0, dy),
         Align2::CENTER_CENTER,
         text,
-        FontId::proportional(fs),
+        metal::strong(ui.ctx(), fs + 1.0),
         col,
     );
     p.text(
@@ -253,29 +264,36 @@ pub fn mode_key(
     let p = ui.painter();
     let fill = if selected {
         theme::ACIER
-    } else if r.hovered() {
-        theme::BORDURE
     } else {
         theme::PANNEAU_HAUT
     };
-    p.rect_filled(rect, 3.0, fill);
+    p.add(metal::key(rect, 14.0, fill, r.hovered(), false, selected));
     if selected {
-        p.rect_stroke(rect.shrink(1.0), 3.0, Stroke::new(2.0_f32, theme::VANADIUM));
-    } else {
-        p.rect_stroke(rect, 3.0, Stroke::new(1.0_f32, theme::BORDURE));
+        // light on the side of the page
+        let bar = Rect::from_min_max(
+            rect.left_top() + vec2(0.0, 14.0),
+            rect.left_bottom() + vec2(4.0, 0.0),
+        );
+        p.rect_filled(bar, 0.0, theme::VIF);
     }
-    let col = if selected { Color32::WHITE } else { TEXT };
+    let (col, soft) = if selected {
+        (Color32::WHITE, theme::VIF)
+    } else {
+        (TEXT, theme::VANADIUM)
+    };
+    metal::icon(p, text, pos2(rect.left() + 25.0, rect.center().y), soft);
+    let x = rect.left() + 45.0;
     let dy = if key.is_empty() { 0.0 } else { 8.0 };
     p.text(
-        rect.center() - vec2(0.0, dy),
-        Align2::CENTER_CENTER,
+        pos2(x, rect.center().y - dy),
+        Align2::LEFT_CENTER,
         text,
-        FontId::proportional(17.0),
+        metal::strong(ui.ctx(), 18.0),
         col,
     );
     p.text(
-        rect.center() + vec2(0.0, 11.0),
-        Align2::CENTER_CENTER,
+        pos2(x, rect.center().y + 12.0),
+        Align2::LEFT_CENTER,
         key,
         FontId::proportional(11.0),
         if selected { theme::TEXTE_DOUX } else { DIM },
@@ -291,24 +309,50 @@ pub fn mode_key(
 // ---------------------------------------------------------------------------
 
 pub fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::none()
-        .fill(CARD)
-        .rounding(10.0)
-        .stroke(Stroke::new(1.0_f32, LINE))
+    let under = ui.painter().add(Shape::Noop);
+    let r = egui::Frame::none()
         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
         .show(ui, |ui| {
             if !title.is_empty() {
-                ui.label(RichText::new(title).size(13.0).strong().color(DIM));
+                title_row(ui, title, 14.5, DIM);
             }
             add(ui)
-        })
-        .inner
+        });
+    ui.painter().set(under, card_plate(r.response.rect));
+    r.inner
+}
+
+/// Background of a card.
+pub fn card_plate(r: Rect) -> Shape {
+    metal::plate(
+        r,
+        16.0,
+        metal::shade(CARD, 0.03),
+        metal::shade(CARD, -0.18),
+        Stroke::new(1.0_f32, LINE),
+    )
+}
+
+/// Title after the two bars of the logo, no higher than its text.
+fn title_row(ui: &mut egui::Ui, text: &str, size: f32, col: Color32) {
+    let g = ui.painter().layout(
+        text.to_string(),
+        metal::strong(ui.ctx(), size),
+        col,
+        (ui.available_width() - size * 1.6).max(size),
+    );
+    let (r, resp) = ui.allocate_exact_size(g.size() + vec2(size * 1.6, 0.0), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    let mid = r.left_top() + vec2(0.0, size * 0.62);
+    metal::title_mark(ui.painter(), mid, size * 0.85);
+    ui.painter()
+        .galley(r.left_top() + vec2(size * 1.6, 0.0), g, col);
 }
 
 /// Section title (settings screens).
 pub fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(text).size(19.0).strong().color(TEXT));
+    title_row(ui, text, 20.0, TEXT);
 }
 
 /// Rounded progress bar.
@@ -409,12 +453,16 @@ pub fn num_field(ui: &mut egui::Ui, v: &mut f64, spec: &NumSpec) -> bool {
     } else {
         format!("{} {}", spec.fmt(*v), spec.suffix)
     };
-    let r = ui.add(
-        egui::Button::new(RichText::new(txt).monospace().size(15.5).color(TEXT))
-            .fill(FIELD)
-            .stroke(Stroke::new(1.0_f32, LINE))
-            .rounding(6.0)
-            .min_size(vec2(spec.width, spec.height)),
+    let r = key(
+        ui,
+        &txt,
+        FontId::monospace(15.5),
+        vec2(spec.width, spec.height),
+        (FIELD, TEXT),
+        true,
+        9.0,
+        false,
+        Sense::click(),
     );
     let mut changed = false;
     if let Some(KpResult(nv)) = ui.ctx().data_mut(|d| d.remove_temp::<KpResult>(r.id)) {
@@ -444,13 +492,7 @@ pub fn pad_button(
     size: Vec2,
     enabled: bool,
 ) -> Option<f64> {
-    let r = ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(label).strong().size(15.0).color(TEXT))
-            .fill(CARD_HI)
-            .rounding(7.0)
-            .min_size(size),
-    );
+    let r = btn(ui, label, size, CARD_HI, enabled);
     let res = ui
         .ctx()
         .data_mut(|d| d.remove_temp::<KpResult>(r.id))

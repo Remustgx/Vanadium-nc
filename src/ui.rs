@@ -18,7 +18,7 @@ use crate::link::{
 use crate::protocol::{self, rt, Modal, Msg, Status};
 use crate::report;
 use crate::routines::{self, PCtx, Routine, Step, Wait};
-use crate::theme;
+use crate::{metal, theme};
 use crate::touch::{self as tc, NumSpec, ACCENT, CARD, CARD_HI, DIM, FIELD, LINE, TEXT};
 use crate::update;
 use crate::vps::{self, Anchor, Drill, FacePattern, Side, Template};
@@ -48,7 +48,10 @@ const GREEN: Color32 = theme::CYCLE_START;
 const AMBER: Color32 = theme::FEED_HOLD;
 const RED: Color32 = theme::RESET;
 const GRAY: Color32 = Color32::from_rgb(68, 74, 84);
-const CYAN: Color32 = Color32::from_rgb(120, 220, 255);
+const CYAN: Color32 = theme::VIF;
+/// Toolpath: feed moves to do, and done.
+const FEED_TODO: Color32 = Color32::from_rgb(112, 178, 222);
+const FEED_DONE: Color32 = Color32::from_rgb(70, 214, 130);
 const MAX_CONSOLE: usize = 800;
 /// Markdown links `[text](url)` shown as their text only (release notes, #50).
 fn md_links(l: &str) -> String {
@@ -86,15 +89,23 @@ fn cut_label(r: &config::CutRow, inch: bool) -> String {
 
 /// Machine type in use, right of the logo: never moves, the homing lamp comes after it.
 fn machine_badge(ui: &mut egui::Ui, m: config::MachineType) {
-    egui::Frame::none()
-        .fill(theme::ACIER)
-        .rounding(4.0)
-        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(m.name()).size(15.0).strong().color(TEXT));
-        })
-        .response
-        .on_hover_text(t!(
+    let g = ui.painter().layout_no_wrap(
+        m.name().to_string(),
+        metal::strong(ui.ctx(), 16.0),
+        theme::VIF,
+    );
+    let (rect, r) = ui.allocate_exact_size(g.size() + vec2(24.0, 8.0), Sense::hover());
+    ui.painter().add(metal::plate(
+        rect,
+        12.0,
+        CARD_HI,
+        CARD,
+        Stroke::new(1.0_f32, theme::VANADIUM),
+    ));
+    ui.painter()
+        .galley(rect.center() - g.size() / 2.0, g, theme::VIF);
+    r
+    .on_hover_text(t!(
             "Type de machine utilisé. Se change dans MACHINE › SETTING.",
             "Machine type in use. Changed in MACHINE › SETTING."
         ));
@@ -128,6 +139,7 @@ use crate::core::axes::{Axis, LETTERS};
 pub fn style_ctx(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     theme::appliquer(ctx);
+    ctx.set_fonts(crate::metal::fonts());
     ctx.set_style(touch_style((*ctx.style()).clone()));
 }
 
@@ -288,13 +300,13 @@ pub fn pos_layout(n: usize, w: f32, h: f32, buttons_w: f32) -> PosLayout {
         return PosLayout {
             cols: 1,
             row_h: r,
-            font: font_for(1, r).clamp(15.0, 26.0),
+            font: font_for(1, r).clamp(15.0, 30.0),
         };
     }
     PosLayout {
         cols,
         row_h,
-        font: font.clamp(15.0, 26.0),
+        font: font.clamp(15.0, 30.0),
     }
 }
 
@@ -5726,7 +5738,7 @@ const AXIS_COL: [Color32; 6] = [
 ];
 
 fn head(t: &str) -> RichText {
-    RichText::new(t).size(12.5).strong().color(DIM)
+    RichText::new(t).size(13.0).strong().color(DIM)
 }
 
 /// Small statistic: label above, value below.
@@ -5900,7 +5912,7 @@ impl App {
         if self.home_lamp().is_some() {
             ctx.request_repaint_after(Duration::from_millis(250)); // the lamp flashes
         }
-        self.top_bar(ctx, &mut a);
+        let bar_y = self.top_bar(ctx, &mut a);
         self.bottom_panel(ctx, &mut a);
         // after the bottom panel: the column of mode keys sits between the top bar and the panel
         self.nav_bar(ctx);
@@ -5929,6 +5941,16 @@ impl App {
                     Screen::Machine => self.screen_machine_tab(ui, &mut a),
                 }
             });
+        // over the panels: the state of the machine, read from the other end of the shop
+        let scr = ctx.screen_rect();
+        metal::state_line(
+            &ctx.layer_painter(egui::LayerId::background()),
+            bar_y - 2.0,
+            scr.left(),
+            scr.right(),
+            scr.left() + 28.0,
+            self.state_color(),
+        );
         self.windows(ctx, &mut a);
         tc::keypad_window(ctx);
         self.apply(a, ctx);
@@ -5979,28 +6001,34 @@ impl App {
         } else {
             state
         };
-        let col = if self.connected() && self.silent {
-            theme::ETAT_ALARME
-        } else if self.connected() {
-            theme::couleur_etat(&self.st.state)
-        } else {
-            theme::GRIS
-        };
+        let col = self.state_color();
         let (rect, _) = ui.allocate_exact_size(vec2(170.0, 36.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 3.0, col);
-        let txt = if col == theme::ETAT_HOLD {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
-        };
+        p.add(metal::plate(
+            rect,
+            18.0,
+            metal::shade(col, 0.12),
+            metal::shade(col, -0.12),
+            Stroke::new(1.0_f32, metal::shade(col, 0.35)),
+        ));
         p.text(
             rect.center(),
             Align2::CENTER_CENTER,
             state.to_uppercase(),
-            FontId::proportional(18.0),
-            txt,
+            metal::strong(ui.ctx(), 21.0),
+            metal::ink(col),
         );
+    }
+
+    /// Color of the machine state: the badge and the line under the top bar.
+    fn state_color(&self) -> Color32 {
+        if !self.connected() {
+            theme::GRIS
+        } else if self.silent {
+            theme::ETAT_ALARME
+        } else {
+            theme::couleur_etat(&self.st.state)
+        }
     }
 
     /// Name of the active page, shown in the middle of the top bar.
@@ -6063,12 +6091,13 @@ impl App {
         }
     }
 
-    fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) {
+    /// Returns the y of its bottom edge.
+    fn top_bar(&mut self, ctx: &egui::Context, a: &mut Acts) -> f32 {
         let c = self.connected();
         let frame = egui::Frame::none()
             .fill(tc::PANEL)
             .inner_margin(egui::Margin::symmetric(10.0, 8.0));
-        egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
+        let bar = egui::TopBottomPanel::top("top").frame(frame).show_separator_line(false).show(ctx, |ui| {
             let row = ui.horizontal(|ui| {
                 ui.add(egui::Image::new(egui::include_image!("../assets/vanadium-bandeau-sombre.png")).fit_to_exact_size(vec2(36.0 * 1040.0 / 200.0, 36.0)));
                 if let Some(m) = self.settings.machine {
@@ -6116,8 +6145,9 @@ impl App {
                     // of the page title drawn at the center of the bar
                     // BETA (#44): new software, not tested on every machine yet
                     let ver = format!("v{}", update::VERSION);
+                    let title_font = metal::strong(ui.ctx(), 26.0);
                     let (title_w, ver_w) = ui.fonts(|f| {
-                        (f.layout_no_wrap(self.page_title().to_string(), FontId::proportional(24.0), TEXT).size().x, f.layout_no_wrap(format!("{ver} BETA"), FontId::proportional(14.0), DIM).size().x)
+                        (f.layout_no_wrap(self.page_title().to_string(), title_font.clone(), TEXT).size().x, f.layout_no_wrap(format!("{ver} BETA"), FontId::proportional(14.0), DIM).size().x)
                     });
                     let title_right = ui.ctx().screen_rect().center().x + title_w / 2.0;
                     if ui.available_rect_before_wrap().right() - ver_w - 16.0 > title_right {
@@ -6127,7 +6157,7 @@ impl App {
                 });
             });
             let r = row.response.rect;
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, self.page_title(), FontId::proportional(24.0), TEXT);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, self.page_title(), metal::strong(ui.ctx(), 26.0), TEXT);
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let can_rw = c && !self.streaming && self.routine.is_none();
@@ -6162,6 +6192,7 @@ impl App {
                 self.notes_zone(ui);
             });
         });
+        bar.response.rect.bottom()
     }
 
     /// Startup screen: logo, version, port choice and Connect.
@@ -6325,7 +6356,8 @@ impl App {
     fn nav_bar(&mut self, ctx: &egui::Context) {
         let frame = egui::Frame::none()
             .fill(tc::PANEL)
-            .inner_margin(egui::Margin::symmetric(8.0, 8.0));
+            // under the V of the state line
+            .inner_margin(egui::Margin { top: 15.0, ..egui::Margin::same(8.0) });
         let panel = if self.settings.nav_right {
             egui::SidePanel::right("nav")
         } else {
@@ -6742,15 +6774,15 @@ impl App {
             .size()
             .x;
         // value drawn at the height of the buttons, digits centered on them
-        let val = |ui: &mut egui::Ui, text: String, probes: &mut Vec<Probe>, name: String| {
+        let val = |ui: &mut egui::Ui, text: String, probes: &mut Vec<Probe>, name: String, col: Color32| {
             let g = ui
                 .painter()
-                .layout_no_wrap(text, FontId::monospace(vsize), CYAN);
+                .layout_no_wrap(text, FontId::monospace(vsize), col);
             let (r, _) = ui.allocate_exact_size(vec2(val_w, bh), Sense::hover());
             // right-aligned; the font box keeps room under the digits: move them down a little
             let y = r.center().y - g.size().y / 2.0 + vsize * 0.06;
             let text_r = Rect::from_min_size(pos2(r.max.x - g.size().x, y), g.size());
-            ui.painter().galley(text_r.min, g, CYAN);
+            ui.painter().galley(text_r.min, g, col);
             probes.push(Probe {
                 name,
                 rect: text_r,
@@ -6825,14 +6857,17 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 cell(ui, LETTER_W, &mut |ui| {
-                                    let r = ui.label(RichText::new(name.clone()).size(vsize + 4.0).monospace().strong().color(AXIS_COL[i]));
-                                    probes.push(Probe { name: format!("lettre {letter}"), rect: r.rect, touch: false });
+                                    let side = (cell_h - 6.0).min(34.0);
+                                    let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                                    ui.painter().add(metal::key(r, 9.0, metal::shade(AXIS_COL[i], -0.45), false, false, false));
+                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, &name, metal::strong(ui.ctx(), side * 0.68), Color32::WHITE);
+                                    probes.push(Probe { name: format!("lettre {letter}"), rect: r, touch: false });
                                 });
                                 // OPERATOR: display only
                                 let spec = NumSpec::new(format!("OPERATOR {letter}"), dec).suffix(unit);
                                 let op_zero = &mut self.op_zero[i];
                                 cell(ui, cw[0], &mut |ui| {
-                                    val(ui, op_t.clone(), &mut probes, format!("OPERATOR {letter}"));
+                                    val(ui, op_t.clone(), &mut probes, format!("OPERATOR {letter}"), theme::VANADIUM);
                                     if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, c).clicked() {
                                         *op_zero = mpos;
                                     }
@@ -6842,7 +6877,7 @@ impl App {
                                 });
                                 // WORK: G10 L20 in the active work offset (OFFSET page only)
                                 cell(ui, cw[1], &mut |ui| {
-                                    val(ui, w_t.clone(), &mut probes, format!("WORK {letter}"));
+                                    val(ui, w_t.clone(), &mut probes, format!("WORK {letter}"), Color32::WHITE);
                                     if edit_work {
                                         let spec = NumSpec::new(format!("WORK {letter} ({wcs})"), dec).suffix(unit);
                                         if tc::btn(ui, "ZERO", vec2(66.0, bh), CARD_HI, free)
@@ -6860,7 +6895,7 @@ impl App {
                                 });
                                 // MACHINE: read-only
                                 cell(ui, cw[2], &mut |ui| {
-                                    val(ui, m_t.clone(), &mut probes, format!("MACHINE {letter}"));
+                                    val(ui, m_t.clone(), &mut probes, format!("MACHINE {letter}"), theme::VANADIUM);
                                 });
                             });
                         }
@@ -7218,14 +7253,9 @@ impl App {
                 } else {
                     CARD_HI
                 };
-                let r = ui.add_enabled(
-                    free || ax == 9,
-                    egui::Button::new(RichText::new(t).strong().size(19.0).color(TEXT))
-                        .fill(fill)
-                        .rounding(8.0)
-                        .min_size(size)
-                        .sense(Sense::click_and_drag()),
-                );
+                let font = metal::strong(ui.ctx(), 23.0);
+                let on = free || ax == 9;
+                let r = tc::key(ui, t, font, size, (fill, TEXT), on, 12.0, false, Sense::click_and_drag());
                 probes.push(Probe {
                     name: format!("jog {t}"),
                     rect: r.rect,
@@ -7385,20 +7415,28 @@ impl App {
             ui.allocate_painter(vec2(ui.available_width(), side), Sense::click_and_drag());
         let c = resp.rect.center();
         let r = (resp.rect.width().min(resp.rect.height()) / 2.0 - 4.0).min(115.0);
-        painter.circle_filled(c, r + 3.0, Color32::from_rgb(20, 24, 30));
-        painter.circle_filled(c, r, Color32::from_rgb(48, 54, 64));
-        painter.circle_stroke(c, r, Stroke::new(2.0_f32, Color32::from_rgb(120, 130, 142)));
+        // machined wheel: rim, bevel lit from above, turned face
+        painter.circle_filled(c, r + 3.0, Color32::from_rgb(5, 8, 11));
+        painter.circle_filled(c, r, Color32::from_rgb(92, 108, 121));
+        painter.circle_filled(c + vec2(0.0, 1.5), r - 1.5, Color32::from_rgb(38, 48, 57));
         for i in 0..50 {
             let ang = i as f32 / 50.0 * TAU + self.h_angle;
             let d = vec2(ang.cos(), ang.sin());
-            let len = if i % 5 == 0 { 12.0 } else { 6.0 };
-            painter.line_segment(
-                [c + d * (r - 2.0), c + d * (r - len)],
-                Stroke::new(1.0_f32, Color32::LIGHT_GRAY),
-            );
+            let (len, st) = if i % 5 == 0 {
+                (13.0, Stroke::new(2.0_f32, theme::VIF))
+            } else {
+                (8.0, Stroke::new(1.0_f32, theme::VANADIUM))
+            };
+            painter.line_segment([c + d * (r - 4.0), c + d * (r - len)], st);
         }
-        let knob = c + vec2(self.h_angle.cos(), self.h_angle.sin()) * (r * 0.62);
-        painter.circle_filled(knob, 11.0, Color32::from_rgb(205, 205, 215));
+        painter.circle_filled(c, r * 0.80, Color32::from_rgb(24, 31, 38));
+        painter.circle_filled(c + vec2(0.0, -1.0), r * 0.78, Color32::from_rgb(50, 62, 73));
+        painter.circle_filled(c, r * 0.40, Color32::from_rgb(12, 17, 22));
+        painter.circle_stroke(c, r * 0.40, Stroke::new(1.5_f32, theme::ACIER));
+        let knob = c + vec2(self.h_angle.cos(), self.h_angle.sin()) * (r * 0.60);
+        painter.circle_filled(knob + vec2(0.0, 2.0), 12.5, Color32::from_rgb(20, 26, 32));
+        painter.circle_filled(knob, 11.5, Color32::from_rgb(140, 156, 168));
+        painter.circle_filled(knob + vec2(0.0, -1.5), 8.5, Color32::from_rgb(206, 216, 223));
         let col = if enabled {
             AXIS_COL[self.h_axis]
         } else {
@@ -7506,11 +7544,14 @@ impl App {
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
         self.notes_rect = rect;
         let p = ui.painter();
-        p.rect_filled(
+        let fill = notes.first().map_or(CARD, |n| note_fill(n.level));
+        p.add(metal::plate(
             rect,
-            6.0,
-            notes.first().map_or(CARD, |n| note_fill(n.level)),
-        );
+            9.0,
+            fill,
+            metal::shade(fill, -0.2),
+            Stroke::new(1.0_f32, metal::shade(fill, 0.2)),
+        ));
         if let Some(n) = notes.first() {
             let more = if notes.len() > 1 {
                 format!("+{}  ›", notes.len() - 1)
@@ -7822,7 +7863,14 @@ impl App {
             );
         }
 
-        let rest = ui.available_rect_before_wrap();
+        let mut rest = ui.available_rect_before_wrap();
+        // PROGRAM CHECK has its own positions
+        if self.mem_view != MemView::Check && rest.width() >= 1000.0 && rest.height() >= 300.0 {
+            let w = (rest.width() * 0.29).clamp(330.0, 460.0);
+            let side = Rect::from_min_max(pos2(rest.right() - w, rest.top()), rest.max);
+            rest.max.x = side.left() - 10.0;
+            self.cockpit(ui, side);
+        }
         match self.mem_view {
             MemView::Program => {
                 let (list_r, sub_r) = Self::split_sub(rest, self.sub_info().is_some());
@@ -7841,6 +7889,192 @@ impl App {
             MemView::Check => self.check_view(ui, rest),
         }
         ui.allocate_rect(rest, Sense::hover());
+    }
+
+    /// Operator's station beside the program: positions with the distance to go, real feed
+    /// and spindle, tool and work offset. Painted only, nothing to touch.
+    fn cockpit(&mut self, ui: &egui::Ui, r: Rect) {
+        let p = ui.painter().with_clip_rect(r.expand(1.0));
+        let ctx = ui.ctx();
+        p.add(tc::card_plate(r));
+        let r = r.shrink2(vec2(14.0, 10.0));
+        let label = |at: egui::Pos2, al: Align2, t: &str| {
+            p.text(at, al, t, metal::strong(ctx, 14.0), DIM);
+        };
+        let strong = metal::strong(ctx, 17.0);
+        // --- title: work offset and unit
+        metal::title_mark(&p, r.left_top() + vec2(0.0, 9.0), 13.0);
+        label(
+            r.left_top() + vec2(26.0, 9.0),
+            Align2::LEFT_CENTER,
+            &format!("POSITION {}", self.modal.wcs()),
+        );
+        label(
+            r.right_top() + vec2(0.0, 9.0),
+            Align2::RIGHT_CENTER,
+            ulabel(self.settings.inch),
+        );
+        // --- axes: the room left by the feed / spindle and the tool line
+        let axes = self.axes();
+        let (top, foot) = (r.top() + 24.0, 118.0);
+        let row = ((r.height() - 24.0 - foot) / axes.len() as f32).clamp(28.0, 124.0);
+        let size = (row * 0.62).min((r.width() - 60.0) / (9.0 * MONO_W)).min(60.0);
+        let mv = self.shown_running().then(|| self.active_move()).flatten();
+        for (n, ax) in axes.iter().enumerate() {
+            let k = ax.id;
+            let y = top + n as f32 * row;
+            let chip = (row - 10.0).min(size.max(26.0) * 1.05);
+            let tile = Rect::from_min_size(pos2(r.left(), y + 3.0), vec2(chip * 0.9, chip));
+            p.add(metal::key(
+                tile,
+                9.0,
+                metal::shade(AXIS_COL[k], -0.45),
+                false,
+                false,
+                false,
+            ));
+            p.text(
+                tile.center(),
+                Align2::CENTER_CENTER,
+                LETTERS[k],
+                metal::strong(ctx, chip * 0.7),
+                Color32::WHITE,
+            );
+            p.text(
+                pos2(r.right(), tile.center().y),
+                Align2::RIGHT_CENTER,
+                self.ax_fmt(k, self.ax_w(k)),
+                FontId::monospace(size),
+                Color32::WHITE,
+            );
+            // distance to go (known for X Y Z), when the row has room for it
+            if row >= 56.0 {
+                let y = tile.bottom() + 9.0;
+                let (txt, frac) = match mv {
+                    Some((s, e)) if k < 3 => {
+                        let d = e[k] - self.prog_pos()[k];
+                        let len = (e[k] - s[k]).abs();
+                        let f = if len > 1e-6 {
+                            1.0 - (d.abs() / len).min(1.0)
+                        } else {
+                            1.0
+                        };
+                        (self.ax_fmt(k, d), f as f32)
+                    }
+                    _ => ("—".to_string(), 0.0),
+                };
+                p.text(
+                    pos2(r.right(), y),
+                    Align2::RIGHT_CENTER,
+                    txt,
+                    FontId::monospace(14.0),
+                    if frac > 0.0 && frac < 1.0 { tc::LAMP } else { DIM },
+                );
+                let g = Rect::from_min_max(
+                    pos2(r.left(), y - 3.0),
+                    pos2(r.right() - 110.0, y + 3.0),
+                );
+                metal::gauge(&p, g, frac, theme::VANADIUM, None);
+            }
+        }
+        // --- feed and spindle, side by side
+        let inch = self.settings.inch;
+        let line = if self.streaming {
+            self.active_line()
+        } else {
+            self.restart_line
+        };
+        let (prog_f, prog_s) = self.mem_info(line).map_or((0.0, 0.0), |i| (i.feed_mm, i.s));
+        let y = r.bottom() - foot + 6.0;
+        p.line_segment(
+            [pos2(r.left(), y), pos2(r.right(), y)],
+            Stroke::new(1.0_f32, LINE),
+        );
+        let half = (r.width() - 20.0) / 2.0;
+        let vmax = self
+            .kin()
+            .map(|k| k.vmax.iter().take(3).cloned().fold(0.0, f64::max))
+            .unwrap_or(self.settings.rapid)
+            .max(1.0);
+        let u = unit_f(inch);
+        let smax = self.settings.spindle_max.max(1.0);
+        let feed = if inch {
+            format!("{:.1}", self.st.feed / u)
+        } else {
+            format!("{:.0}", self.st.feed)
+        };
+        let (s_name, s_val, s_unit) = if self.settings.plasma() {
+            let on = if self.torch_on() { "ON" } else { "OFF" };
+            (t!("TORCHE", "TORCH"), on.to_string(), "")
+        } else {
+            let v = format!("{:.0}", self.st.spindle);
+            (tr("BROCHE").to_string(), v, tr("tr/min"))
+        };
+        let blocks = [
+            (
+                tr("AVANCE").to_string(),
+                feed,
+                if inch { tr("po/min") } else { "mm/min" },
+                self.st.feed / vmax,
+                prog_f / vmax,
+                self.st.feed > 0.0,
+                theme::VANADIUM,
+            ),
+            (
+                s_name,
+                s_val,
+                s_unit,
+                self.st.spindle / smax,
+                prog_s / smax,
+                self.st.spindle > 0.0,
+                theme::ETAT_RUN,
+            ),
+        ];
+        for (i, (name, val, unit, frac, mark, live, col)) in blocks.into_iter().enumerate() {
+            let x = r.left() + i as f32 * (half + 20.0);
+            label(pos2(x, y + 14.0), Align2::LEFT_CENTER, &name);
+            label(pos2(x + half, y + 14.0), Align2::RIGHT_CENTER, unit);
+            p.text(
+                pos2(x + half, y + 39.0),
+                Align2::RIGHT_CENTER,
+                val,
+                FontId::monospace(27.0),
+                if live { theme::VIF } else { DIM },
+            );
+            let g = Rect::from_min_size(pos2(x, y + 58.0), vec2(half, 9.0));
+            let mark = (mark > 0.0).then_some(mark as f32);
+            metal::gauge(&p, g, frac as f32, col, mark);
+        }
+        // --- tool, next tool, coolant
+        let y = r.bottom() - 12.0;
+        let t = self.settings.current_tool;
+        let desc = self
+            .tools
+            .iter()
+            .find(|x| x.num == t)
+            .map_or(String::new(), |x| format!("  {}", x.desc));
+        let (flood, mist) = (self.st.acc.contains('F'), self.st.acc.contains('M'));
+        let cool = match (flood, mist) {
+            (true, true) => "M7 M8",
+            (true, false) => "M8",
+            (false, true) => "M7",
+            _ => "M9",
+        };
+        let c = p.text(
+            pos2(r.right(), y),
+            Align2::RIGHT_CENTER,
+            cool,
+            strong.clone(),
+            if flood || mist { theme::VIF } else { DIM },
+        );
+        p.with_clip_rect(Rect::from_min_max(r.min, pos2(c.left() - 8.0, r.bottom() + 4.0)))
+            .text(
+                pos2(r.left(), y),
+                Align2::LEFT_CENTER,
+                format!("T{t}{desc}"),
+                strong,
+                TEXT,
+            );
     }
 
     /// PROGRAM CHECK view of MEMORY, or of MDI inside `in_mdi` (#72).
@@ -8063,7 +8297,6 @@ impl App {
         let miss = self.mem_miss;
         egui::Frame::none()
             .fill(FIELD)
-            .rounding(10.0)
             .stroke(Stroke::new(1.0_f32, LINE))
             .inner_margin(6.0)
             .show(ui, |ui| {
@@ -8318,23 +8551,13 @@ impl App {
         } else if self.routine.is_some() {
             (tr("CHANGEMENT D'OUTIL"), tc::LAMP)
         } else {
-            (tr("EN COURS"), Color32::from_rgb(80, 170, 255))
+            (tr("EN COURS"), FEED_DONE)
         };
         tc::card(ui, "", |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                egui::Frame::none()
-                    .fill(tc::ACCENT_BG)
-                    .rounding(6.0)
-                    .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("MEMORY")
-                                .size(18.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                    });
+                let (m, _) = ui.allocate_exact_size(vec2(44.0, 32.0), Sense::hover());
+                metal::title_mark(ui.painter(), m.left_center(), 30.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     // EDIT = MEMORY: changes not written to the file yet
@@ -8387,16 +8610,8 @@ impl App {
                     },
                 );
             });
-            tc::bar(
-                ui,
-                frac,
-                10.0,
-                if run {
-                    ACCENT
-                } else {
-                    Color32::from_rgb(60, 170, 90)
-                },
-            );
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
+            metal::gauge(ui.painter(), bar, frac, FEED_DONE, None);
         });
     }
 
@@ -8835,8 +9050,13 @@ impl App {
         let mut g = *self.gfx_of(view);
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
-        painter.rect_filled(rect, 10.0, Color32::from_rgb(9, 12, 17));
-        painter.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE));
+        painter.add(metal::plate(
+            rect,
+            16.0,
+            Color32::from_rgb(20, 30, 39),
+            Color32::from_rgb(6, 9, 12),
+            Stroke::new(1.0_f32, LINE),
+        ));
         // Two fingers: zoom + pan. One finger / left click: rotate.
         let mt = ui.input(|i| i.multi_touch());
         if let Some(m) = mt.filter(|_| resp.contains_pointer() || resp.dragged()) {
@@ -8953,6 +9173,26 @@ impl App {
                     ]
                 })
                 .collect();
+            // bed of the machine: a plate with its grid
+            let bed = |x: f32, y: f32| to_s([x, y, env_lo[2]]);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    bed(env_lo[0], env_lo[1]),
+                    bed(env_hi[0], env_lo[1]),
+                    bed(env_hi[0], env_hi[1]),
+                    bed(env_lo[0], env_hi[1]),
+                ],
+                theme::VANADIUM.gamma_multiply(0.10),
+                Stroke::NONE,
+            ));
+            let grid = Stroke::new(1.0_f32, theme::VANADIUM.gamma_multiply(0.16));
+            for i in 1..10 {
+                let f = i as f32 / 10.0;
+                let x = env_lo[0] + (env_hi[0] - env_lo[0]) * f;
+                let y = env_lo[1] + (env_hi[1] - env_lo[1]) * f;
+                painter.line_segment([bed(x, env_lo[1]), bed(x, env_hi[1])], grid);
+                painter.line_segment([bed(env_lo[0], y), bed(env_hi[0], y)], grid);
+            }
             let st = Stroke::new(1.0_f32, theme::VANADIUM.gamma_multiply(0.55));
             for i in 0..8usize {
                 for b in [1usize, 2, 4] {
@@ -9027,9 +9267,9 @@ impl App {
                 ));
             } else {
                 let col = if progress && s.line < done {
-                    Color32::from_rgb(60, 200, 90)
+                    FEED_DONE
                 } else {
-                    Color32::from_rgb(90, 170, 255)
+                    FEED_TODO
                 };
                 painter.line_segment([a, b], Stroke::new(1.5_f32, col));
             }
@@ -9149,8 +9389,8 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.colored_label(Color32::from_rgb(210, 160, 40), tr("— rapide"));
-            ui.colored_label(Color32::from_rgb(90, 170, 255), tr("— avance à faire"));
-            ui.colored_label(Color32::from_rgb(60, 200, 90), tr("— avance faite"));
+            ui.colored_label(FEED_TODO, tr("— avance à faire"));
+            ui.colored_label(FEED_DONE, tr("— avance faite"));
             ui.colored_label(Color32::WHITE, tr("— bloc en cours"));
             tc::dot(ui, theme::ETAT_ALARME);
             ui.colored_label(theme::ETAT_ALARME, tr("outil"));
@@ -18803,14 +19043,17 @@ mod tests {
             MachSub::Current,
         );
         assert_eq!(s.img.dimensions(), (1280, 800));
-        // not an empty image: the cyan digits of the positions are there
-        assert!(
-            s.img
-                .pixels()
-                .filter(|p| p.0[2] > 200 && p.0[1] > 180 && p.0[0] < 160)
-                .count()
-                > 500
-        );
+        // not an empty image: the white digits of WORK X are there
+        let k = 1280.0 / ctx.screen_rect().width();
+        let r = s.probes.iter().find(|p| p.name == "WORK X").unwrap().rect * k;
+        let white = s
+            .img
+            .enumerate_pixels()
+            .filter(|(x, y, p)| {
+                r.contains(pos2(*x as f32, *y as f32)) && p.0[..3].iter().all(|c| *c > 200)
+            })
+            .count();
+        assert!(white > 100, "{white}");
         assert!(s.frame < Duration::from_millis(50), "frame {:?}", s.frame);
         let dir = std::env::temp_dir().join(format!("vanadium-capture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -18946,9 +19189,23 @@ pub mod shots {
         screen: Screen,
         sub: MachSub,
     ) -> Shot {
+        shot_view(app, ctx, raster, w, h, screen, sub, MemView::Graphics)
+    }
+
+    #[allow(clippy::too_many_arguments)] // `shot` with the view of MEMORY
+    fn shot_view(
+        app: &mut App,
+        ctx: &egui::Context,
+        raster: &mut Raster,
+        w: f32,
+        h: f32,
+        screen: Screen,
+        sub: MachSub,
+        view: MemView,
+    ) -> Shot {
         app.screen = screen;
         app.mach_sub = sub;
-        app.mem_view = MemView::Graphics;
+        app.mem_view = view;
         let mut total = Duration::ZERO;
         let mut out = None;
         const N: u32 = 6;
@@ -18987,6 +19244,56 @@ pub mod shots {
 
     /// Writes one PNG per (screen, axes, resolution) into `dir`, and `rapport.txt`
     /// (frame times, layout checks). Returns the report.
+    /// `--capture DIR demo`: the main screens while a program runs (review of the look).
+    pub fn demo(dir: &std::path::Path) -> std::io::Result<String> {
+        std::fs::create_dir_all(dir)?;
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        style_ctx(&ctx);
+        let mut app = sim_app(3, &ctx);
+        // without the tool changes, which wait for the operator
+        let prog: Vec<&str> = include_str!("../assets/exemples/essai-vanadium.nc")
+            .lines()
+            .filter(|l| !l.contains("M6"))
+            .collect();
+        app.load_text("essai-vanadium.nc".into(), None, &prog.join("\n"));
+        app.homed = true;
+        let mut raster = Raster::default();
+        let mut report = String::new();
+        let mut take = |app: &mut App, name: &str, screen, sub, view| -> std::io::Result<()> {
+            for (w, h) in [(1366.0, 700.0), (1920.0, 1080.0)] {
+                let s = shot_view(app, &ctx, &mut raster, w, h, screen, sub, view);
+                s.img
+                    .save(dir.join(format!("{name}_{}x{}.png", w as u32, h as u32)))
+                    .map_err(std::io::Error::other)?;
+                report += &format!("{name} {w}x{h} {:.2} ms\n", s.frame.as_secs_f64() * 1000.0);
+            }
+            Ok(())
+        };
+        use MemView::{Check, Graphics, Program};
+        take(&mut app, "pret", Screen::Memory, MachSub::Setting, Graphics)?;
+        take(&mut app, "jog", Screen::Jog, MachSub::Setting, Graphics)?;
+        take(&mut app, "offset", Screen::Offset, MachSub::Setting, Graphics)?;
+        take(&mut app, "outils", Screen::Tool, MachSub::Setting, Graphics)?;
+        app.screen = Screen::Memory;
+        app.cycle_start();
+        let wait = |app: &mut App, s: u64| {
+            let end = Instant::now() + Duration::from_secs(s);
+            while Instant::now() < end {
+                app.poll_events();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut app, 14);
+        take(&mut app, "marche", Screen::Memory, MachSub::Setting, Graphics)?;
+        take(&mut app, "marche_prog", Screen::Memory, MachSub::Setting, Program)?;
+        take(&mut app, "marche_check", Screen::Memory, MachSub::Setting, Check)?;
+        app.send(Cmd::Realtime(rt::FEED_HOLD));
+        wait(&mut app, 2);
+        take(&mut app, "pause", Screen::Memory, MachSub::Setting, Graphics)?;
+        Ok(report)
+    }
+
     pub fn run(dir: &std::path::Path) -> std::io::Result<String> {
         std::fs::create_dir_all(dir)?;
         let mut report = String::from("VANADIUM NC : captures (écran x axes x résolution)\n\n");
