@@ -13,6 +13,12 @@ Pour les cartes USB vendues avec Mach3 et le plugin `RnRMotion.dll` (USB `a720:f
 4. Moteurs coupés, appuie sur chaque capteur et sur l'arrêt d'urgence : la ligne ENTRÉES doit les montrer.
 5. Moteurs en marche, fais un jog de 1 mm par axe : le sens et la distance doivent être justes. Ensuite seulement, ZERO RET.
 
+## Avec ou sans capteurs de fin de course
+
+- **Sans capteur** : laisse « — » dans la colonne Homing. Aucun homing n'est demandé et la machine n'est pas bloquée à la connexion. ⚠ Rien n'arrête un axe au bout de sa course, et la position machine repart de zéro à chaque mise sous tension : refais le zéro pièce.
+- **Quand tu poses les capteurs** : choisis leur entrée (IN…) et le sens du homing, ENREGISTRER, puis ZERO RET. Tu peux équiper un axe à la fois.
+- « Refuser les programmes hors course » n'agit que sur les axes qui ont un capteur, après le homing.
+
 ## Sauvegarder, changer d'ordinateur
 
 - **EXPORT** copie la machine dans un fichier `.vcnc`, à garder sur une clé USB. **IMPORT** la reprend.

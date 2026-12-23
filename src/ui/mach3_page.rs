@@ -104,7 +104,9 @@ impl App {
         }
     }
 
-    fn mach3_follow(&mut self, now: BTreeMap<u32, f64>) {
+    /// $22 is left out: the switches of the page tell whether there is a homing.
+    fn mach3_follow(&mut self, mut now: BTreeMap<u32, f64>) {
+        now.remove(&22);
         for (n, v) in now {
             let old = self.mach3_base.insert(n, v);
             let e = self.mach3_edit.entry(n).or_insert(v);
@@ -122,6 +124,7 @@ impl App {
                 .get(n)
                 .is_none_or(|b| (b - **v).abs() > 1e-9)
         })
+        .filter(|(n, _)| **n != 22)
         .map(|(n, _)| *n)
         .collect()
     }
@@ -436,6 +439,20 @@ impl App {
                 });
                 ui.add_space(8.0);
                 tc::section(ui, &t!("HOMING ET LIMITES", "HOMING AND LIMITS"));
+                let no: Vec<&str> = (0..3)
+                    .filter(|k| m.get(&(IN_PIN + k)).is_none_or(|v| *v == 0.0))
+                    .map(letter)
+                    .collect();
+                if !no.is_empty() {
+                    ui.label(
+                        RichText::new(t!(
+                            "Sans capteur de homing : {}. Pas de zéro machine ni de contrôle de la course sur ces axes : refais le zéro pièce après chaque mise sous tension. Quand tu ajoutes un capteur, choisis son entrée plus haut : le homing s'active tout seul.",
+                            "Without a homing switch: {}. No machine zero and no travel check on these axes: set the work zero again after each power-up. When you add a switch, choose its input above: homing turns on by itself.",
+                            no.join(" ")
+                        ))
+                        .color(AMBER),
+                    );
+                }
                 grid("m3home", 2).show(ui, |ui| {
                     for (n, t, u, dec) in [
                         (25, t!("Vitesse de recherche du capteur", "Switch search speed"), "mm/min", 0),
@@ -451,7 +468,6 @@ impl App {
                         ui.end_row();
                     }
                     for (n, t) in [
-                        (22, t!("Homing demandé à la connexion", "Homing asked at the connection")),
                         (20, t!("Refuser les programmes hors course", "Refuse programs beyond the travel")),
                         (21, t!("Arrêt sur les capteurs de limite", "Stop on the limit switches")),
                     ] {

@@ -289,6 +289,7 @@ Bêta, essayé seulement avec le simulateur. Fiche d'aide : « Carte Mach3 USB (
 - [ ] EXPORT de la machine (`.vcnc`), IMPORT sur un autre ordinateur : mêmes valeurs. *Export the machine, import it on another computer: same values.*
 - [ ] Moteurs coupés : chaque capteur, le palpeur et l'arrêt d'urgence s'affichent dans ENTRÉES. *Each input shows up.*
 - [ ] Jog de 1 mm, puis 100 mm par axe : bon sens, bonne distance (à mesurer). *Right direction and distance.*
+- [ ] Machine sans capteur : pas de homing demandé, le programme part après le zéro pièce. Capteurs ajoutés ensuite : ZERO RET est demandé. *No switches: no homing asked. Switches added: homing asked.*
 - [ ] ZERO RET deux fois : même position au comparateur. *Homing twice: same position.*
 - [ ] Capteur de limite touché à la main pendant un jog lent : noter ce qui se passe. *Limit switch pressed during a slow jog: tell what happens.*
 - [ ] Arrêt d'urgence pendant un mouvement : arrêt immédiat, ALARM 90, homing redemandé. *Emergency stop: stops at once, ALARM 90.*

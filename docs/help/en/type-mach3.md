@@ -13,6 +13,12 @@ For the USB boards sold with Mach3 and the `RnRMotion.dll` plugin (USB `a720:f80
 4. Motors off, press each switch and the emergency stop: the INPUTS line must show them.
 5. Motors on, jog 1 mm on each axis: direction and distance must be right. Only then, ZERO RET.
 
+## With or without end switches
+
+- **Without switches**: leave “—” in the Homing column. No homing is asked and the machine is not locked at the connection. ⚠ Nothing stops an axis at the end of its travel, and the machine position starts from zero again at each power-up: set the work zero again.
+- **When you fit the switches**: choose their input (IN…) and the homing direction, SAVE, then ZERO RET. You can fit one axis at a time.
+- “Refuse programs beyond the travel” only acts on the axes with a switch, after homing.
+
 ## Backup, another computer
 
 - **EXPORT** copies the machine to a `.vcnc` file, to keep on a USB key. **IMPORT** takes it back.

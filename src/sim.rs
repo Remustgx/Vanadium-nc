@@ -126,16 +126,22 @@ axes:
     max_rate_mm_per_min: 4000.000
     acceleration_mm_per_sec2: 200.000
     max_travel_mm: 400.000
+    homing:
+      cycle: 2
   y:
     steps_per_mm: 800.000
     max_rate_mm_per_min: 4000.000
     acceleration_mm_per_sec2: 200.000
     max_travel_mm: 300.000
+    homing:
+      cycle: 2
   z:
     steps_per_mm: 800.000
     max_rate_mm_per_min: 1500.000
     acceleration_mm_per_sec2: 100.000
     max_travel_mm: 100.000
+    homing:
+      cycle: 1
 
 10V:
   speed_map: 0=0% 24000=100%

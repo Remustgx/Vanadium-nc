@@ -5601,8 +5601,11 @@ impl App {
                         .filter(|(k, v)| self.grbl.get(*k).is_some_and(|g| (*g - **v).abs() > 1e-9))
                         .map(|(k, v)| (*k, *v))
                         .collect();
-                    for (k, v) in &changes {
-                        self.send(Cmd::Line(format!("${k}={}", fmt_param(*v))));
+                    // homing first: GRBL refuses $20=1 without it
+                    let (first, rest): (Vec<_>, Vec<_>) =
+                        changes.iter().partition(|(k, v)| *k == 22 && *v != 0.0);
+                    for (k, v) in first.into_iter().chain(rest) {
+                        self.send(Cmd::Line(format!("${k}={}", fmt_param(v))));
                     }
                     self.send(Cmd::Hidden("$$".into()));
                     self.log(t!(
@@ -11753,6 +11756,59 @@ impl App {
         }
     }
 
+    /// Machine with or without end switches: the settings that go with it, on the page
+    /// (WRITE sends them).
+    fn set_switches(&mut self, on: bool) {
+        let board = |n: u32| self.grbl.get(&n).copied().unwrap_or(0.0);
+        let new = if on {
+            // grblHAL keeps options in $22: those of the board stay
+            let h = board(22);
+            [
+                (20, board(20)),
+                (21, board(21)),
+                (22, if h == 0.0 { 1.0 } else { h }),
+            ]
+        } else {
+            [(20, 0.0), (21, 0.0), (22, 0.0)]
+        };
+        for (n, v) in new {
+            if self.grbl.contains_key(&n) {
+                self.grbl_edit.insert(n, v);
+            }
+        }
+    }
+
+    fn switches_card(&mut self, ui: &mut egui::Ui) {
+        let Some(h) = self.grbl_edit.get(&22).copied() else {
+            return;
+        };
+        let mut on = h != 0.0;
+        ui.horizontal(|ui| {
+            tc::section(ui, &t!("CAPTEURS DE FIN DE COURSE", "END SWITCHES"));
+            let size = vec2(110.0, 40.0);
+            if tc::choice(ui, &mut on, false, &t!("SANS", "WITHOUT"), size)
+                | tc::choice(ui, &mut on, true, &t!("AVEC", "WITH"), size)
+            {
+                self.set_switches(on);
+            }
+        });
+        ui.label(
+            RichText::new(if on {
+                t!(
+                    "Homing demandé à la connexion (ZERO RET). Vérifie le sens ($23) et les capteurs ($5), puis choisis si tu veux aussi $20 (refuser hors course) et $21 (arrêt sur capteur).",
+                    "Homing asked at the connection (ZERO RET). Check the direction ($23) and the switches ($5), then choose whether you also want $20 (refuse beyond the travel) and $21 (stop on a switch)."
+                )
+            } else {
+                t!(
+                    "Pas de homing, pas de zéro machine ni de contrôle de la course : refais le zéro pièce après chaque mise sous tension. Quand tu ajoutes les capteurs, choisis AVEC, puis ÉCRIRE.",
+                    "No homing, no machine zero and no travel check: set the work zero again after each power-up. When you add the switches, choose WITH, then WRITE."
+                )
+            })
+            .color(if on { DIM } else { AMBER }),
+        );
+        ui.separator();
+    }
+
     fn screen_params(&mut self, ui: &mut egui::Ui, a: &mut Acts) {
         let can = self.connected()
             && !self.streaming
@@ -11806,6 +11862,7 @@ impl App {
             return;
         }
         ui.separator();
+        self.switches_card(ui);
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
@@ -15239,11 +15296,27 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         assert_eq!(app.mach3_edit[&100], 400.25);
         assert_ne!(app.grbl[&100], 400.25, "nothing written before WRITE");
+        // this profile has no switch
+        for n in [600, 601, 602] {
+            assert_eq!(app.mach3_edit[&n], 0.0);
+            app.mach3_edit.insert(n, 3.0);
+        }
         act(&mut app, &ctx, UiAct::Mach3Save);
         assert!(pump(&mut app, &ctx, 5, |a| a.grbl[&100] == 400.25
             && a.grbl[&110] == 3000.0));
         app.send(Cmd::Line("$X".into()));
         assert!(pump(&mut app, &ctx, 5, |a| a.st.state == "Idle"));
+        assert!(matches!(app.home_rule(), HomeSet::Blocked(_)));
+        // without switches: a warning, nothing blocked
+        for n in [600, 601, 602] {
+            app.mach3_edit.insert(n, 0.0);
+        }
+        act(&mut app, &ctx, UiAct::Mach3Save);
+        assert!(pump(&mut app, &ctx, 5, |a| a.grbl[&600] == 0.0
+            && a.grbl[&22] == 0.0));
+        app.mach3_sync();
+        assert!(app.mach3_changed().is_empty(), "{:?}", app.mach3_changed());
+        assert!(matches!(app.home_rule(), HomeSet::Warn(_)));
         app.load_text(
             "m3.nc".into(),
             None,
@@ -15547,6 +15620,40 @@ mod tests {
         assert_eq!(app.home_lamp(), Some(HomeLamp::Unlock));
         app.settings.power_up = false;
         assert_eq!(app.home_lamp(), None, "lamp turned off in SETTING");
+    }
+
+    /// GRBL board without, then with end switches: one choice, the settings in the order
+    /// GRBL accepts.
+    #[test]
+    fn capteurs_avec_ou_sans_grbl() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tx = Some(tx);
+        let sent = |rx: &std::sync::mpsc::Receiver<Cmd>| -> Vec<String> {
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    Cmd::Line(l) => Some(l),
+                    _ => None,
+                })
+                .collect()
+        };
+        for (n, v) in [(20, 1.0), (21, 1.0), (22, 1.0)] {
+            app.on_event(Event::Setting(n, v));
+        }
+        app.set_switches(false);
+        act(&mut app, &ctx, UiAct::WriteGrbl);
+        assert_eq!(sent(&rx), ["$20=0", "$21=0", "$22=0"]);
+        for n in [20, 21, 22] {
+            app.on_event(Event::Setting(n, 0.0));
+        }
+        assert!(matches!(app.home_rule(), HomeSet::Warn(_)));
+        app.set_switches(true);
+        app.grbl_edit.insert(20, 1.0);
+        act(&mut app, &ctx, UiAct::WriteGrbl);
+        assert_eq!(sent(&rx), ["$22=1", "$20=1"]);
+        app.on_event(Event::Setting(22, 1.0));
+        assert!(matches!(app.home_rule(), HomeSet::Blocked(_)));
     }
 
     #[test]
@@ -18988,6 +19095,34 @@ pub mod shots {
                     .save(dir.join(format!("atc-{bad}.png")))
                     .map_err(std::io::Error::other)?;
             }
+            app.send(Cmd::Disconnect);
+        }
+        // GRBL board without end switches
+        {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            style_ctx(&ctx);
+            let mut app = sim_app_on(SIM_PORT.into(), &ctx);
+            app.port = SIM_PORT.into();
+            let end = Instant::now() + Duration::from_secs(3);
+            while !app.grbl_edit.contains_key(&132) && Instant::now() < end {
+                app.poll_events();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            app.set_switches(false);
+            let mut raster = Raster::default();
+            let s = shot(
+                &mut app,
+                &ctx,
+                &mut raster,
+                1366.0,
+                768.0,
+                Screen::Machine,
+                MachSub::Parameters,
+            );
+            s.img
+                .save(dir.join("grbl-sans-capteurs.png"))
+                .map_err(std::io::Error::other)?;
             app.send(Cmd::Disconnect);
         }
         // Mach3 USB board: its settings page

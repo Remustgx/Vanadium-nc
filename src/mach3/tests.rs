@@ -379,6 +379,34 @@ fn slices(c: &mut Ctl<Fake>, g: &str) -> Vec<[i32; AXES]> {
     out
 }
 
+/// Machine without switches: no homing asked, no lock, no travel limit; the switches added
+/// later bring them.
+#[test]
+fn sans_puis_avec_capteurs() {
+    let mut p = prof();
+    for n in [600, 601, 602] {
+        p.set(n, 0.0).unwrap();
+    }
+    p.set(20, 1.0).unwrap();
+    let mut c = new(p);
+    assert_eq!(state(&mut c), "Idle");
+    let t = all(&mut c, "$$\n");
+    assert!(t.contains("$22=0"), "{t}");
+    assert!(all(&mut c, "$H\n").contains("error:5"));
+    all(&mut c, "G21G90\nG0X12Y3\n");
+    assert!(near(mm(&c), [12.0, 3.0, 0.0]), "{:?}", mm(&c));
+    all(&mut c, "G0X0Y0\n");
+    // Z alone first, then X and Y
+    all(&mut c, "$602=3\n");
+    assert!(all(&mut c, "$$\n").contains("$22=1"));
+    all(&mut c, "$H\n");
+    let t = all(&mut c, "G53G0X15\n");
+    assert!(!t.contains("ALARM"), "X has no zero, no limit: {t}");
+    assert!(all(&mut c, "G53G0Z5\n").contains("ALARM:2"));
+    all(&mut c, "$X\n$600=3\n$601=3\nG53G0X0\n$H\n");
+    assert!(all(&mut c, "G53G0X15\n").contains("ALARM:2"));
+}
+
 /// Saved in simulation: the values are kept, a real board still waits for a check.
 #[test]
 fn simulation_n_autorise_pas_la_vraie_carte() {

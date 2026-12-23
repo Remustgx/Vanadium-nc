@@ -201,7 +201,8 @@ pub fn set_command(path: &str, value: &str) -> String {
 }
 
 /// Kinematics of the YAML as numbered GRBL settings, for the analysis, the travel
-/// and the calibration: steps/mm ($100), max rate ($110), acceleration ($120), travel ($130).
+/// and the calibration: steps/mm ($100), max rate ($110), acceleration ($120), travel ($130);
+/// and whether the machine can home ($22): an axis with a homing cycle from 1.
 pub fn as_grbl_settings(entries: &[Entry]) -> Vec<(u32, f64)> {
     let mut v = Vec::new();
     for (i, ax) in ["x", "y", "z", "a", "b", "c"].iter().enumerate() {
@@ -220,6 +221,18 @@ pub fn as_grbl_settings(entries: &[Entry]) -> Vec<(u32, f64)> {
                 v.push((base + i as u32, x));
             }
         }
+    }
+    let cycles: Vec<&str> = entries
+        .iter()
+        .filter(|e| e.path.starts_with("axes/") && e.path.ends_with("/homing/cycle"))
+        .map(|e| e.value.as_str())
+        .collect();
+    let homing = entries.iter().any(|e| e.path.contains("/homing"));
+    // a homing section without its cycle says nothing: left unknown, the strict case
+    if cycles.iter().any(|c| c.parse::<i32>().is_ok_and(|c| c > 0)) {
+        v.push((22, 1.0));
+    } else if v.iter().any(|(n, _)| *n == 100) && homing == !cycles.is_empty() {
+        v.push((22, 0.0));
     }
     v
 }
@@ -285,7 +298,15 @@ probe:
                 && g.contains(&(120, 100.0))
                 && g.contains(&(130, 300.0))
                 && g.contains(&(102, 400.0))
+                && g.contains(&(22, 1.0))
         );
+        let s22 = |t: &str| {
+            let g = as_grbl_settings(&parse(t).unwrap());
+            g.iter().find(|x| x.0 == 22).map(|x| x.1)
+        };
+        assert_eq!(s22(&SAMPLE.replace("cycle: 2", "cycle: 0")), Some(0.0));
+        assert_eq!(s22("axes:\n  x:\n    steps_per_mm: 80\n"), Some(0.0));
+        assert_eq!(s22(&SAMPLE.replace("      cycle: 2\n", "")), None);
     }
 
     #[test]

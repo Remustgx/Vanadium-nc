@@ -129,6 +129,11 @@ impl Profile {
         pin > 0 && (raw >> (pin - 1) & 1 == 1) != self.on(IN_LOW + i)
     }
 
+    /// Axis `k` finds its machine zero with a switch. None on the whole machine: no homing.
+    pub fn homes(&self, k: usize) -> bool {
+        k < 3 && self.on(22) && self.on(IN_PIN + k as u32)
+    }
+
     /// The settings without what belongs to one job: the work offsets.
     pub fn to_export(&self) -> String {
         let p = Self {

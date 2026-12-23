@@ -72,7 +72,7 @@ pub fn open_sim(file: Option<PathBuf>) -> Result<Box<dyn Transport>, String> {
         Some(f) => Profile::load(f).map_err(|e| format!("{} : {e}", f.display()))?,
         None => Profile::default(),
     };
-    if !p.ready {
+    if p == Profile::default() {
         for n in [600, 601, 602] {
             let _ = p.set(n, 3.0);
         }
@@ -266,7 +266,7 @@ impl<B: Board> Ctl<B> {
         Self {
             b,
             // like GRBL: home first when the machine can
-            alarm: p.on(22) && (0..3).any(|k| p.on(IN_PIN + k)),
+            alarm: (0..3).any(|k| p.homes(k)),
             p,
             file,
             sim: false,
@@ -1220,11 +1220,8 @@ impl<B: Board> Ctl<B> {
         match l {
             "$H" => {
                 self.may_move()?;
-                let ax: Vec<usize> = [2, 0, 1]
-                    .into_iter()
-                    .filter(|k| self.p.on(IN_PIN + *k as u32))
-                    .collect();
-                if !self.p.on(22) || ax.is_empty() {
+                let ax: Vec<usize> = [2, 0, 1].into_iter().filter(|k| self.p.homes(*k)).collect();
+                if ax.is_empty() {
                     return Err(5);
                 }
                 Ok(vec![Act::Home(ax, 0)])
@@ -1307,7 +1304,10 @@ impl<B: Board> Ctl<B> {
                 self.say("$10=1");
                 self.say("$13=0");
                 self.say("$32=0");
+                let homes = (0..3).any(|k| self.p.homes(k));
                 for (n, v) in v {
+                    // without a switch there is no homing: the sender must not ask for it
+                    let v = if n == 22 { homes as u32 as f64 } else { v };
                     self.say(&format!("${n}={v}"));
                 }
                 Ok(vec![])
@@ -1743,7 +1743,9 @@ impl<B: Board> Ctl<B> {
     fn outside(&self, to: P) -> bool {
         self.p.on(20)
             && self.homed
-            && (0..3).any(|k| to[k] > 1e-3 || to[k] < -self.p.get(130 + k as u32) - 1e-3)
+            && (0..3)
+                .filter(|k| self.p.homes(*k))
+                .any(|k| to[k] > 1e-3 || to[k] < -self.p.get(130 + k as u32) - 1e-3)
     }
 
     /// Off the travel: the moves before are finished, then the soft limit alarm.
