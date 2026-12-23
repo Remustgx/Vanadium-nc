@@ -614,6 +614,7 @@ mod tests {
     /// #50: on a fresh Debian, neither gh nor curl is there (Ubuntu has curl): the check
     /// failed and nothing said so. The .deb now pulls curl and pkexec, and a missing tool
     /// is explained.
+    #[cfg(unix)] // the text of the error is the one of the system
     #[test]
     fn debian_outils_manquants() {
         let script = include_str!("../packaging/linux/build-deb.sh");
