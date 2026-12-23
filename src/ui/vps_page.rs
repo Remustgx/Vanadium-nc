@@ -229,7 +229,13 @@ fn row_finish(ui: &mut egui::Ui, f: &mut vps::HoleFinish, inch: bool) {
 }
 
 fn row_lead(ui: &mut egui::Ui, c: &mut vps::Common, inch: bool, helix: bool) {
-    let label = tr("Entrée / sortie (arc)");
+    let plasma = c.plasma.is_some();
+    let in_label = t!("Entrée (arc)", "Lead-in (arc)");
+    let label = if plasma {
+        in_label.as_str()
+    } else {
+        tr("Entrée / sortie (arc)")
+    };
     if helix {
         ui.label(RichText::new(label).color(DIM));
         ui.label(
@@ -274,6 +280,26 @@ fn row_lead(ui: &mut egui::Ui, c: &mut vps::Common, inch: bool, helix: bool) {
             );
         });
         ui.end_row();
+        if plasma {
+            let l = t!("Longueur de sortie", "Lead-out length");
+            ui.label(&l);
+            ui.horizontal(|ui| {
+                tc::num_field(
+                    ui,
+                    &mut c.lead_out,
+                    &NumSpec::new(&l, if inch { 4 } else { 3 })
+                        .suffix(ulabel(inch))
+                        .range(0.0, 1e6)
+                        .width(150.0),
+                );
+                ui.label(RichText::new(t!("0 = aucune sortie", "0 = no lead-out")).color(DIM))
+                    .on_hover_text(t!(
+                        "La torche s'éteint là où le contour se ferme. Garde la sortie très courte : un arc sans matière abîme la torche.",
+                        "The torch goes off where the contour closes. Keep the lead-out very short: an arc with no metal damages the torch."
+                    ));
+            });
+            ui.end_row();
+        }
     }
 }
 

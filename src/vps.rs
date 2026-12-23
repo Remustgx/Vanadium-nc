@@ -62,6 +62,10 @@ pub struct Common {
     pub lead: bool,
     /// Radius of those arcs; 0 = the tool radius.
     pub lead_r: f64,
+    /// Plasma: length of the lead-out along its arc, a quarter turn at most. 0 = none, the
+    /// torch goes off where the contour closes (an arc with no metal under it wears the
+    /// torch out).
+    pub lead_out: f64,
     /// Depth per turn of a HELIX hole (#70): the helix pitch.
     pub hole_pitch: f64,
     /// Warn when that helix is steeper than 3° (software setting, #70).
@@ -88,6 +92,7 @@ impl Default for Common {
             z_top: Some(-1.0),
             lead: true,
             lead_r: 0.0,
+            lead_out: 0.0,
             // the former automatic pitch gave 5 turns on the default hole (#70)
             hole_pitch: 0.6,
             helix_warn: true,
@@ -536,6 +541,7 @@ impl Common {
             safe_z: self.safe_z * k,
             z_top: self.z_top.map(|z| z * k),
             lead_r: self.lead_r * k,
+            lead_out: self.lead_out * k,
             hole_pitch: self.hole_pitch * k,
             plasma: self.plasma.clone().map(|p| Plasma {
                 feed: p.feed * k,
@@ -557,6 +563,15 @@ impl Common {
         } else {
             self.tool_dia / 2.0
         }
+    }
+
+    /// Part of the lead-out quarter arc of radius `rho` to travel. None: no lead-out.
+    fn lead_out_part(&self, rho: f64) -> Option<f64> {
+        if self.plasma.is_none() {
+            return Some(1.0);
+        }
+        let k = self.lead_out / (rho * std::f64::consts::FRAC_PI_2);
+        (k > 1e-3).then_some(k.min(1.0))
     }
 }
 
@@ -850,10 +865,14 @@ impl Lead {
             f,
         );
     }
-    fn arc_out(&self, o: &mut Out, f: f64) {
+    fn arc_out(&self, o: &mut Out, c: &Common) {
+        let Some(k) = c.lead_out_part(self.rho) else {
+            return;
+        };
+        let (sn, cs) = (k * std::f64::consts::FRAC_PI_2).sin_cos();
         let e = (
-            self.s.0 + self.rho * (self.n.0 + self.t.0),
-            self.s.1 + self.rho * (self.n.1 + self.t.1),
+            self.s.0 + self.rho * (self.n.0 * (1.0 - cs) + self.t.0 * sn),
+            self.s.1 + self.rho * (self.n.1 * (1.0 - cs) + self.t.1 * sn),
         );
         o.arc(
             self.ccw(),
@@ -862,7 +881,7 @@ impl Lead {
             None,
             self.rho * self.n.0,
             self.rho * self.n.1,
-            f,
+            c.feed,
         );
     }
 }
@@ -927,7 +946,7 @@ fn contour_passes(
         }
         path(o);
         if let Some(l) = lead {
-            l.arc_out(o, c.feed);
+            l.arc_out(o, c);
         }
         o.raw("M5");
         return;
@@ -940,7 +959,7 @@ fn contour_passes(
         }
         path(o);
         if let Some(l) = lead {
-            l.arc_out(o, c.feed);
+            l.arc_out(o, c);
             o.g1(Some(entry.0), Some(entry.1), None, c.feed);
         }
         prev = z;
@@ -2247,6 +2266,24 @@ mod tests {
             assert!(l[i + 3..off].iter().all(|x| !x.contains('Z')), "{l:?}");
             assert_eq!(l[off + 1], "G0Z5");
             assert!(!l.iter().any(|x| x.contains("M6")));
+            // no lead-out by default: off where the contour closes. Else its length, a
+            // quarter of the arc (R 4.5) at most
+            for (len, want) in [
+                (0.0, 0.0),
+                (1.0, 1.0),
+                (50.0, 4.5 * std::f64::consts::FRAC_PI_2),
+            ] {
+                let c = Common {
+                    lead_out: len,
+                    ..c.clone()
+                };
+                let mv = moves(&generate(&t, &c).unwrap());
+                let cut: Vec<&Mv> = mv.iter().filter(|m| m.g > 0 && m.a[2] == 1.5).collect();
+                let (start, last) = (cut[0].b, cut[cut.len() - 1].b);
+                let chord = (last[0] - start[0]).hypot(last[1] - start[1]);
+                let arc = 9.0 * (chord / 9.0).asin();
+                assert!((arc - want).abs() < 5e-3, "{t:?} {len}: {arc}");
+            }
         }
     }
 
@@ -3184,6 +3221,23 @@ mod tests {
             let (x, y) = (at('X'), at('Y'));
             let on_part = x > bb[0] && x < bb[2] && y > bb[1] && y < bb[3];
             assert_eq!(on_part, k == 0, "pierce {k} at {x} {y}");
+        }
+        // lead-out: none by default, else its length
+        for (len, want) in [(0.0, 0.0), (1.0, 1.0)] {
+            let c = Common {
+                lead_out: len,
+                ..c.clone()
+            };
+            let mv = moves(&gen_imp(&import_tpl(), &c, &d));
+            let cut = |m: &Mv| m.g > 0 && m.a[2] == 1.5;
+            let mut n = 0;
+            for g in mv.chunk_by(|a, b| cut(a) == cut(b)).filter(|g| cut(&g[0])) {
+                let (start, last) = (g[0].b, g[g.len() - 1].b);
+                let chord = (last[0] - start[0]).hypot(last[1] - start[1]);
+                assert!((chord - want).abs() < 0.02, "{len}: {chord}");
+                n += 1;
+            }
+            assert_eq!(n, 2);
         }
         d.roles[0] = Role::Pocket;
         assert!(generate_with(&import_tpl(), &c, Some(&d)).is_err());

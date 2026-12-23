@@ -21,6 +21,10 @@ The **PLASMA** type is chosen at the first connection, or in MACHINE › SETTING
 
 ⚠ A program already made keeps its values: if you change the sheet, make it again in VPS.
 
+## Lead-in and lead-out
+
+In VPS, the **lead-in** is an arc in the scrap: the pierce stays away from the part (3 kerfs by default). The **lead-out length** is 0 by default: the torch goes off where the contour closes. ⚠ Keep it very short: an arc with no metal damages the torch.
+
 ## Torch height (THC)
 
 | Controller | THC |

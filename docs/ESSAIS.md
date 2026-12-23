@@ -242,6 +242,7 @@ Expérimental, essayé seulement avec les simulateurs. **Torche débranchée** p
 - [ ] Plasma : `$32=1` refuse CYCLE START avec la raison. *Laser mode refused.*
 - [ ] Plasma, page VPS, Import DXF/SVG : les trous sont coupés avant le contour, le perçage se fait dans la chute. *Holes first, pierce in the scrap.*
 - [ ] Plasma, page TOOL : remplir deux lignes de la charte (deux épaisseurs), en choisir une dans VPS : la vitesse, le perçage et la saignée du programme sont ceux de cette ligne. Fermer et rouvrir : la charte est gardée. *Cut chart: the program uses the chosen line; the chart is kept after a restart.*
+- [ ] Plasma, sortie à 0 : la torche s'éteint au point où le contour se ferme, sans continuer dans le vide. S'il reste une attache, essayer 1 mm. *Lead-out 0: the torch goes off where the contour closes; try 1 mm if the part still holds.*
 - [ ] Plasma, DRY RUN : tout le programme tourne, la torche ne s'allume jamais. *DRY RUN: the torch never lights.*
 - [ ] grblHAL avec le module plasma : la tension d'arc et l'état du THC s'affichent dans la case TORCHE. *Arc voltage and THC state in the TORCH tile.*
 - [ ] GRBL 1.1 ou FluidNC avec un THC externe : après une coupe, noter si le Z affiché correspond encore à la hauteur réelle. *External THC: does the displayed Z still match after a cut?*
