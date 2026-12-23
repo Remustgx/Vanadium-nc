@@ -15,6 +15,14 @@ For the USB boards sold with Mach3 and the `RnRMotion.dll` plugin (USB `a720:f80
 
 The settings are in the file `mach3.txt` of the VANADIUM settings folder: keep a copy.
 
+## S-curve (gradual acceleration)
+
+In HOMING AND LIMITS, **S-curve** is the time the acceleration takes to come, in ms. At 0 it comes at once, as on GRBL. With 20 to 50 ms the machine starts and brakes gently: fewer shocks and vibrations.
+
+- The path and the speed in corners do not change. The program takes a little longer.
+- ⚠ FEED HOLD stops a little further. The emergency stop and RESET are not smoothed.
+- Set speeds and accelerations at 0 ms first, then go up by 10 ms.
+
 ## Safety
 
 ⚠ The board does not watch the computer: if it crashes, the spindle may keep turning. RESET goes through USB, it does not replace the wired emergency stop.

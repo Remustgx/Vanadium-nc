@@ -18908,7 +18908,7 @@ pub mod shots {
             let mut app = sim_app_on(MACH3_SIM.into(), &ctx);
             app.port = MACH3_SIM.into();
             let mut raster = Raster::default();
-            for (name, w, h) in [("mach3", 1366.0, 768.0), ("mach3-haut", 1366.0, 1500.0)] {
+            for (name, w, h) in [("mach3", 1366.0, 768.0), ("mach3-haut", 1366.0, 1700.0)] {
                 let s = shot(
                     &mut app,
                     &ctx,

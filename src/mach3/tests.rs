@@ -85,7 +85,14 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 /// Homing: alarm before, 0 minus the pull-off after, the same place every time.
 #[test]
 fn homing_repetable() {
+    for ms in [0.0, 60.0] {
+        homing_repetable_(ms);
+    }
+}
+
+fn homing_repetable_(ms: f64) {
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     assert_eq!(state(&mut c), "Alarm");
     assert!(all(&mut c, "G0X1\n").contains("error:9"));
     assert!(all(&mut c, "$H\n").trim() == "ok");
@@ -143,7 +150,14 @@ fn programme_complet() {
 
 #[test]
 fn palpage_touche_ou_alarme() {
+    for ms in [0.0, 60.0] {
+        palpage_touche_ou_alarme_(ms);
+    }
+}
+
+fn palpage_touche_ou_alarme_(ms: f64) {
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     all(&mut c, "$X\n");
     let t = all(&mut c, "G21G91G38.2Z-15F600\nG90\n");
     let z: f64 = t
@@ -160,6 +174,7 @@ fn palpage_touche_ou_alarme() {
     // already touching: refused at once
     assert!(all(&mut c, "G91G38.2Z-1F600\n").contains("ALARM:4"));
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     all(&mut c, "$X\n");
     let t = all(&mut c, "G91G38.3Z-3F900\n");
     assert!(t.contains(":0]") && t.contains("ok"), "{t}");
@@ -168,7 +183,14 @@ fn palpage_touche_ou_alarme() {
 
 #[test]
 fn hold_reprise_et_reset() {
+    for ms in [0.0, 60.0] {
+        hold_reprise_et_reset_(ms);
+    }
+}
+
+fn hold_reprise_et_reset_(ms: f64) {
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     all(&mut c, "$X\nG21G90\n");
     put(&mut c, "G1X60F3000\n");
     until(&mut c, |c| c.st.live[0] > 2000);
@@ -192,7 +214,14 @@ fn hold_reprise_et_reset() {
 
 #[test]
 fn jog_annule() {
+    for ms in [0.0, 60.0] {
+        jog_annule_(ms);
+    }
+}
+
+fn jog_annule_(ms: f64) {
     let mut c = new(prof());
+    c.p.set(SMOOTH, ms).unwrap();
     all(&mut c, "$X\n");
     put(&mut c, "$J=G91G21X200F3000\n");
     until(&mut c, |c| c.st.live[0] > 1000);
@@ -329,7 +358,7 @@ fn slices(c: &mut Ctl<Fake>, g: &str) -> Vec<[i32; AXES]> {
     let (l, spm) = (c.limits(), c.p.axes(100));
     let (mut out, mut at) = (Vec::new(), [0i32; AXES]);
     let mut run = |c: &mut Ctl<Fake>, left: usize| {
-        while c.plan.len() > left {
+        while c.plan.len() > left || (left == 0 && c.plan.moving()) {
             let to = c.plan.advance(SLICE);
             let s: [i32; AXES] = std::array::from_fn(|k| (to[k] * spm[k]).round() as i32);
             out.push(std::array::from_fn(|k| s[k] - at[k]));
@@ -350,10 +379,8 @@ fn slices(c: &mut Ctl<Fake>, g: &str) -> Vec<[i32; AXES]> {
     out
 }
 
-/// Same program as GRBL2MACH (grblHAL): 21.840 s there, paths 0.008 mm apart at most
-/// (measured 2026-12-23), same end.
-#[test]
-fn comme_grbl2mach() {
+/// Program of `comme_grbl2mach`, with the S-curve time in ms: slices.
+fn reference(ms: f64) -> Vec<[i32; AXES]> {
     let mut p = Profile::default();
     for (n, v) in [
         (102, 400.0),
@@ -363,6 +390,7 @@ fn comme_grbl2mach() {
         (120, 500.0),
         (121, 500.0),
         (122, 300.0),
+        (SMOOTH, ms),
     ] {
         p.set(n, v).unwrap();
     }
@@ -380,9 +408,30 @@ fn comme_grbl2mach() {
         );
     }
     g += "G0X0Y0Z0\nG2X20Y20I10J10F2400\nG3X0Y0R-15F1200\nG1X0.05F3000\nX0.1Y0.03\nX3Y3\nG0Z5\nX-30Y12\n";
-    let s = slices(&mut c, &g);
+    slices(&mut c, &g)
+}
+
+/// Same program as GRBL2MACH (grblHAL): 21.840 s there, paths 0.008 mm apart at most
+/// (measured 2026-12-23), same end.
+#[test]
+fn comme_grbl2mach() {
+    let s = reference(0.0);
     let t = s.len() as f64 * SLICE;
     assert!((t - 21.84).abs() < 0.03, "{t} s");
     let end: [i32; AXES] = std::array::from_fn(|k| s.iter().map(|d| d[k]).sum());
     assert_eq!(end, [-6000, 2400, 2000, 0]);
+}
+
+/// S-curve: same end, a bit longer.
+#[test]
+fn s_curve_programme() {
+    let t0 = reference(0.0).len() as f64 * SLICE;
+    for ms in [20.0, 50.0, 100.0] {
+        let s = reference(ms);
+        let end: [i32; AXES] = std::array::from_fn(|k| s.iter().map(|d| d[k]).sum());
+        assert_eq!(end, [-6000, 2400, 2000, 0]);
+        let t = s.len() as f64 * SLICE;
+        println!("{ms} ms : {t:.2} s ({t0:.2} s)");
+        assert!(t > t0 && t < t0 * 1.35, "{t} {t0}");
+    }
 }

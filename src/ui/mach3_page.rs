@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::mach3::{
-    Profile, IN_ESTOP, IN_LIM_NEG, IN_LIM_POS, IN_LOW, IN_PIN, IN_PROBE, OUT_PIN, PULSE_KHZ, USE_A,
+    Profile, IN_ESTOP, IN_LIM_NEG, IN_LIM_POS, IN_LOW, IN_PIN, IN_PROBE, OUT_PIN, PULSE_KHZ,
+    SMOOTH, USE_A,
 };
 
 fn num(ui: &mut egui::Ui, m: &mut BTreeMap<u32, f64>, n: u32, what: &str, unit: &str, dec: usize) {
@@ -221,6 +222,7 @@ impl App {
                         (27, t!("Recul après le capteur", "Pull-off from the switch"), "mm", 3),
                         (11, t!("Écart permis dans les coins", "Deviation allowed in corners"), "mm", 4),
                         (12, t!("Écart permis dans les arcs", "Deviation allowed in arcs"), "mm", 4),
+                        (SMOOTH, t!("S-curve : temps d'adoucissement (0 = sans)", "S-curve: smoothing time (0 = off)"), "ms", 0),
                         (PULSE_KHZ, t!("Fréquence maximum des pas", "Highest step rate"), "kHz", 0),
                     ] {
                         ui.label(&t);

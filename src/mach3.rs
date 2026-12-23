@@ -35,6 +35,8 @@ pub const IN_ESTOP: u32 = 13;
 pub const OUT_PIN: u32 = 640;
 pub const PULSE_KHZ: u32 = 644;
 pub const USE_A: u32 = 645;
+/// S-curve: time the acceleration takes to come (ms), 0 = off.
+pub const SMOOTH: u32 = 646;
 
 /// The machine: everything Mach3 keeps in its .xml profile, in mm (degrees for A).
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +72,7 @@ fn def(n: u32) -> Option<(f64, f64, f64, bool)> {
         640..=643 => (0.0, 0.0, 4.0, true),
         PULSE_KHZ => (100.0, 1.0, 100.0, true),
         USE_A => (0.0, 0.0, 1.0, true),
+        SMOOTH => (0.0, 0.0, 200.0, true),
         _ => return None,
     })
 }

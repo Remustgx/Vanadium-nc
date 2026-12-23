@@ -15,6 +15,14 @@ Pour les cartes USB vendues avec Mach3 et le plugin `RnRMotion.dll` (USB `a720:f
 
 Les réglages sont dans le fichier `mach3.txt` du dossier de réglages de VANADIUM : garde une copie.
 
+## S-curve (accélération progressive)
+
+Dans HOMING ET LIMITES, **S-curve** est le temps que met l'accélération à arriver, en ms. À 0, elle arrive d'un coup, comme sur GRBL. Avec 20 à 50 ms, la machine démarre et freine en douceur : moins de chocs et de vibrations.
+
+- Le trajet et la vitesse dans les coins ne changent pas. Le programme dure un peu plus longtemps.
+- ⚠ FEED HOLD s'arrête un peu plus loin. L'arrêt d'urgence et RESET ne sont pas adoucis.
+- Règle d'abord vitesses et accélérations à 0 ms, puis augmente par pas de 10 ms.
+
 ## Sécurité
 
 ⚠ La carte ne surveille pas l'ordinateur : s'il plante, la broche peut continuer à tourner. RESET passe par l'USB, il ne remplace pas l'arrêt d'urgence câblé.

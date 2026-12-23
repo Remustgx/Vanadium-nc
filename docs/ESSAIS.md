@@ -293,6 +293,7 @@ Bêta, essayé seulement avec le simulateur. Fiche d'aide : « Carte Mach3 USB (
 - [ ] Arrêt d'urgence pendant un mouvement : arrêt immédiat, ALARM 90, homing redemandé. *Emergency stop: stops at once, ALARM 90.*
 - [ ] Câble USB débranché pendant un mouvement lent : la machine s'arrête, la broche aussi ? *USB unplugged: does it stop, spindle too?*
 - [ ] Programme à vide de 10 minutes, retour à X0 Y0 : même position qu'au départ. *10 minutes in the air, back to zero: same position.*
+- [ ] S-curve à 0, 20 puis 50 ms, même programme à vide : moins de chocs ou de vibrations ? Même position à la fin ? *S-curve at 0, 20, 50 ms: fewer shocks, same end position?*
 - [ ] Broche : vitesse à 100 % et 50 %, arrosage, brouillard sur les bonnes sorties. *Spindle, flood and mist outputs.*
 
 ---
