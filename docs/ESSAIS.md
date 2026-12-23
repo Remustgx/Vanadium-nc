@@ -257,6 +257,8 @@ Expérimental, essayé seulement avec le simulateur. Le filetage demande grblHAL
 - [ ] `G0 X20` amène l'outil au diamètre 20, pas au rayon 20. *X20 is a diameter.*
 - [ ] X+ éloigne bien l'outil de la pièce (RESTART et GO TO comptent dessus). *X+ must move away from the part.*
 - [ ] Assistant de la page VPS : filet M12 x 1,75, une dizaine de passes, le pas mesuré à la jauge. *VPS assistant: M12 x 1.75, check the lead with a gauge.*
+- [ ] Page VPS, PERÇAGE : le foret reste sur l'axe, ressort à chaque débourrage et s'arrête à la profondeur demandée. D'abord sans pièce. *Drilling: on the axis, out at each peck, stops at the depth.*
+- [ ] Page TOOL en TOUR : outils de tour seulement. Revenir en FRAISEUSE : la table des fraises n'a pas changé. *Lathe tools only; the mill table is unchanged.*
 - [ ] FEED HOLD pendant une passe : la machine s'arrête seulement à la fin de la passe. *FEED HOLD waits for the end of the pass.*
 - [ ] GRBL 1.1 en TOUR : un G76 est refusé avec la raison, un tournage simple passe. *GRBL 1.1: G76 refused with the reason, plain turning runs.*
 

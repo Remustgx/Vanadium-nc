@@ -145,7 +145,7 @@ impl CutRow {
         let p = &self.p;
         format!(
             "{}|{}|{}|{}|{}|{}|{}|{}",
-            self.name.replace(['|', ';', '\n', '\r'], " ").trim(),
+            plain(&self.name),
             self.thick,
             self.amps,
             p.kerf,
@@ -190,6 +190,9 @@ pub struct Settings {
     /// Plasma cut chart, never empty, and its line in use.
     pub chart: Vec<CutRow>,
     pub cut_sel: usize,
+    /// Lathe tools, never empty, and the one in place.
+    pub turn_tools: Vec<TurnTool>,
+    pub turn_sel: usize,
     pub inch: bool,
     pub jog_feed: f64,
     /// GO TO (JOG page): stop this far (mm) inside the machine travel.
@@ -285,6 +288,12 @@ impl Default for Settings {
             machine: None,
             chart: vec![CutRow::default()],
             cut_sel: 0,
+            turn_tools: vec![
+                TurnTool::new(1, TurnKind::Turn),
+                TurnTool::new(2, TurnKind::Thread),
+                TurnTool::new(3, TurnKind::Drill),
+            ],
+            turn_sel: 0,
             inch: false,
             jog_feed: 1000.0,
             goto_margin: 2.0,
@@ -365,6 +374,121 @@ impl Tool {
     }
 }
 
+/// Lathe tools (#16), in their own table: the mill's cutters mean nothing on a lathe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TurnKind {
+    Turn,
+    Bore,
+    Groove,
+    Thread,
+    Drill,
+}
+
+impl TurnKind {
+    pub const ALL: [Self; 5] = [
+        Self::Turn,
+        Self::Bore,
+        Self::Groove,
+        Self::Thread,
+        Self::Drill,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Turn => "turn",
+            Self::Bore => "bore",
+            Self::Groove => "groove",
+            Self::Thread => "thread",
+            Self::Drill => "drill",
+        }
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            Self::Turn => crate::t!("Tournage extérieur", "Turning"),
+            Self::Bore => crate::t!("Alésage", "Boring"),
+            Self::Groove => crate::t!("Gorge / tronçonnage", "Grooving / parting"),
+            Self::Thread => crate::t!("Filetage", "Threading"),
+            Self::Drill => crate::t!("Foret", "Drill"),
+        }
+    }
+
+    /// What `TurnTool::size` is.
+    pub fn size_name(self) -> String {
+        match self {
+            Self::Turn | Self::Bore => crate::t!("Rayon de bec", "Nose radius"),
+            Self::Groove => crate::t!("Largeur", "Width"),
+            Self::Thread => "Angle".into(),
+            Self::Drill => crate::t!("Diamètre", "Diameter"),
+        }
+    }
+
+    /// Size given when the kind is chosen.
+    pub fn size(self) -> f64 {
+        match self {
+            Self::Turn | Self::Bore => 0.4,
+            Self::Groove => 3.0,
+            Self::Thread => 60.0,
+            Self::Drill => 10.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnTool {
+    pub num: u32,
+    pub kind: TurnKind,
+    /// mm, or degrees for a threading tool.
+    pub size: f64,
+    pub material: String,
+    pub desc: String,
+}
+
+impl TurnTool {
+    pub fn new(num: u32, kind: TurnKind) -> Self {
+        Self {
+            num,
+            kind,
+            size: kind.size(),
+            material: "Carbure".into(),
+            desc: String::new(),
+        }
+    }
+
+    fn to_text(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}",
+            self.num,
+            self.kind.id(),
+            self.size,
+            self.material,
+            plain(&self.desc)
+        )
+    }
+
+    fn from_text(t: &str) -> Option<Self> {
+        let v: Vec<&str> = t.split('|').map(str::trim).collect();
+        let [num, kind, size, material, desc] = v[..] else {
+            return None;
+        };
+        Some(Self {
+            num: num.parse().ok()?,
+            kind: TurnKind::ALL.into_iter().find(|k| k.id() == kind)?,
+            size: size
+                .parse()
+                .ok()
+                .filter(|v: &f64| v.is_finite() && *v >= 0.0)?,
+            material: material.into(),
+            desc: desc.into(),
+        })
+    }
+}
+
+/// Text typed by hand, without the separators of the lists of settings.txt.
+fn plain(t: &str) -> String {
+    t.replace(['|', ';', '\n', '\r'], " ").trim().to_string()
+}
+
 /// Materials offered in the TOOL table.
 pub const TOOL_MATERIALS: [&str; 6] = [
     "Carbure",
@@ -409,6 +533,11 @@ impl Settings {
     /// Line of the cut chart in use.
     pub fn cut(&self) -> &CutRow {
         &self.chart[self.cut_sel.min(self.chart.len() - 1)]
+    }
+
+    /// Lathe tool in place.
+    pub fn turn_tool(&self) -> &TurnTool {
+        &self.turn_tools[self.turn_sel.min(self.turn_tools.len() - 1)]
     }
 
     pub fn plasma(&self) -> bool {
@@ -456,7 +585,7 @@ impl Settings {
             self.serial, self.seen_version, self.vps_helix_warn
         );
         s += &format!(
-            "atc_pockets={}\natc_empty={}\natc_board_h={}\natc_h={}\natc_timeout={}\natc_unknown={}\nlathe_dia={}\nmachine_type={}\ncut_sel={}\ncut_chart={}\n",
+            "atc_pockets={}\natc_empty={}\natc_board_h={}\natc_h={}\natc_timeout={}\natc_unknown={}\nlathe_dia={}\nmachine_type={}\ncut_sel={}\ncut_chart={}\nturn_sel={}\nturn_tools={}\n",
             self.atc_pockets,
             self.atc_empty
                 .iter()
@@ -473,6 +602,12 @@ impl Settings {
             self.chart
                 .iter()
                 .map(CutRow::to_text)
+                .collect::<Vec<_>>()
+                .join(";"),
+            self.turn_sel,
+            self.turn_tools
+                .iter()
+                .map(TurnTool::to_text)
                 .collect::<Vec<_>>()
                 .join(";")
         );
@@ -508,7 +643,14 @@ impl Settings {
         if chart.is_empty() {
             chart.push(CutRow::default());
         }
+        let turn_tools = m
+            .get("turn_tools")
+            .map(|v| v.split(';').filter_map(TurnTool::from_text).collect())
+            .filter(|v: &Vec<_>| !v.is_empty())
+            .unwrap_or(d.turn_tools);
         Self {
+            turn_sel: (f("turn_sel", 0.0).max(0.0) as usize).min(turn_tools.len() - 1),
+            turn_tools,
             machine: m.get("machine_type").and_then(|v| MachineType::from_id(v)),
             cut_sel: (f("cut_sel", 0.0).max(0.0) as usize).min(chart.len() - 1),
             chart,
@@ -848,6 +990,10 @@ mod tests {
             p: CutParams::default(),
         });
         s.cut_sel = 1;
+        s.turn_tools.remove(0);
+        s.turn_tools[1].desc = "HSS = bleu".into();
+        s.turn_tools[1].size = 8.5;
+        s.turn_sel = 1;
         s.keys.set(
             crate::keys::Action::CycleStart,
             0,
@@ -910,6 +1056,9 @@ mod tests {
         for t in ["cut_chart=\n", "cut_chart=;;\n", "cut_kerf=inf\n"] {
             assert_eq!(Settings::from_text(t).chart, [CutRow::default()], "{t}");
         }
+        let s = Settings::from_text("turn_sel=7\nturn_tools=4|drill|8.5|HSS|;5|laser|1|HSS|;x\n");
+        assert_eq!((s.turn_tools.len(), s.turn_tool().num), (1, 4));
+        assert_eq!(Settings::from_text("turn_tools=;\n").turn_tools.len(), 3);
         // a name can't break the file
         let mut s = Settings::default();
         s.chart[0].name = "a|b;c\nd".into();

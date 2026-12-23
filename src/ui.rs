@@ -2233,6 +2233,9 @@ pub struct App {
     /// Operator pause (end of block) and pause asked but not reached yet.
     op_pause: Option<OpPause>,
     thread: lathe::ThreadForm,
+    drill: lathe::DrillForm,
+    /// VPS page of a lathe: DRILLING chosen, THREADING otherwise.
+    drilling: bool,
     /// Automatic changer (#15): M6 running, area checked once by the operator, ATC page.
     atc_run: Option<atc::AtcRun>,
     atc_seen: bool,
@@ -2511,6 +2514,8 @@ impl App {
             wheel_live: None,
             op_pause: None,
             thread: Default::default(),
+            drill: Default::default(),
+            drilling: false,
             atc_run: None,
             atc_seen: false,
             atc_page: false,
@@ -8590,6 +8595,21 @@ impl App {
                         (cut_label(&cut, inch), DIM),
                     ],
                 );
+            } else if self.settings.lathe() {
+                let t = self.settings.turn_tool();
+                let mut lines = vec![(lathe::tool_label(t, inch), TEXT)];
+                if !t.desc.trim().is_empty() {
+                    lines.push((t.desc.clone(), DIM));
+                }
+                tile(
+                    &mut c[0],
+                    tr("OUTIL"),
+                    &format!("T{}", t.num),
+                    "",
+                    Color32::from_rgb(225, 135, 255),
+                    None,
+                    &lines,
+                );
             } else {
                 let (desc, dia, h) = tool.clone().unwrap_or((String::new(), 0.0, 0.0));
                 let mut lines = vec![(
@@ -9618,6 +9638,10 @@ impl App {
             self.screen_cut(ui);
             return;
         }
+        if self.settings.lathe() {
+            self.screen_turn_tools(ui);
+            return;
+        }
         if self.settings.atc_pockets > 0 || self.caps.firmware == crate::core::Firmware::FluidNc {
             ui.horizontal(|ui| {
                 let sz = vec2(150.0, 44.0);
@@ -10280,7 +10304,7 @@ impl App {
         // plasma: no probe, toolpaths only
         let plasma = self.settings.plasma();
         if self.settings.lathe() {
-            self.screen_thread(ui, a);
+            self.screen_turning(ui, a);
             return;
         }
         ui.horizontal(|ui| {
@@ -18603,10 +18627,13 @@ pub mod shots {
             let mut raster = Raster::default();
             let mut shots = SCREENS.to_vec();
             shots.extend([
+                ("tool", Screen::Tool, MachSub::Current),
                 ("vps", Screen::Vps, MachSub::Current),
+                ("vps-drill", Screen::Vps, MachSub::Current),
                 ("setting", Screen::Machine, MachSub::Setting),
             ]);
             for (name, screen, sub) in shots {
+                app.drilling = name == "vps-drill";
                 let s = shot(&mut app, &ctx, &mut raster, 1366.0, 768.0, screen, sub);
                 s.img
                     .save(dir.join(format!("tour-{name}.png")))
