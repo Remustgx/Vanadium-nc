@@ -94,6 +94,8 @@ pub struct Sim {
     saved: Option<(String, String)>,
     /// Rotary axes of the grblHAL 4 / 5 / 6 axes simulators ("A", "AC", "ABC").
     rot_axes: String,
+    /// Text written by `$I=` (`$Firmware/Build=` on FluidNC and Grbl_ESP32).
+    build: String,
 }
 
 /// Small FluidNC config of the simulator (same kinematics as the `$$` of the fake GRBL).
@@ -205,6 +207,7 @@ impl Sim {
             yaml: Vec::new(),
             saved: None,
             rot_axes: String::new(),
+            build: String::new(),
         };
         s.greet();
         s.say("[MSG:'$H'|'$X' to unlock]");
@@ -588,6 +591,11 @@ impl Sim {
             }
             return self.jog(rest);
         }
+        let fluid = matches!(self.kind, Some(SimKind::Fluid | SimKind::Esp32));
+        if let Some(t) = l.strip_prefix(if fluid { "$FIRMWARE/BUILD=" } else { "$I=" }) {
+            self.build = t.to_string();
+            return Ok(true);
+        }
         match l {
             "$H" => {
                 self.alarm = false;
@@ -721,7 +729,7 @@ impl Sim {
                 Ok(true)
             }
             "$I" if self.hal => {
-                self.say("[VER:1.1f.SIMULATION:]");
+                self.say(&format!("[VER:1.1f.SIMULATION:{}]", self.build));
                 let n = 3 + self.rot_axes.len();
                 self.say(&format!("[OPT:VNMSL,35,1024,{n},0]"));
                 self.say(&format!("[AXS:{n}:XYZ{}]", self.rot_axes));
@@ -732,23 +740,26 @@ impl Sim {
             "$I" => {
                 match self.kind {
                     Some(SimKind::Mega5x) => {
-                        self.say("[VER:1.1l.20190605:]");
+                        self.say(&format!("[VER:1.1l.20190605:{}]", self.build));
                         self.say("[AXS:5:XYZXY]");
                         self.say("[OPT:VNM,35,255,48]");
                     }
                     Some(SimKind::Esp32) => {
-                        self.say("[VER:1.3a.20210424:]");
+                        self.say(&format!("[VER:1.3a.20210424:{}]", self.build));
                         self.say("[OPT:VNMHSL,15,128,0]");
                         self.say("[MSG: Machine: Test Drive]");
                     }
                     Some(SimKind::Fluid) => {
-                        self.say("[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :]");
+                        self.say(&format!(
+                            "[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :{}]",
+                            self.build
+                        ));
                         self.say("[OPT:PHS]");
                         self.say("[CLUSTER:16]");
                         self.say("[MSG:INFO: Machine: Sim FluidNC]");
                     }
                     None | Some(SimKind::HalAxes(_)) => {
-                        self.say("[VER:1.1h.SIMULATION:]");
+                        self.say(&format!("[VER:1.1h.SIMULATION:{}]", self.build));
                         self.say("[OPT:V,15,128]");
                     }
                 }

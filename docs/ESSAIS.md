@@ -228,6 +228,14 @@ Attaches par contour, entrée/sortie, hélice (#46, #47) — une plaque avec un 
 - [ ] À vide : ouvrir puis refermer la porte pendant l'invite d'un changement d'outil : un premier CYCLE START libère la carte, un deuxième continue le programme. *Door during a tool change: CYCLE START twice.*
 - [ ] Mise à jour depuis le logiciel : elle se fait comme avant ; le dossier de téléchargement est ~/.config/grbl-sender/update. *Update still works.*
 
+## 26. Type de machine et plasma / *Machine type and plasma*
+
+Expérimental, essayé seulement avec les simulateurs. **Torche débranchée** pour les premiers essais. *Experimental, simulators only. Unplug the torch for the first tests.*
+
+- [ ] Première connexion d'une carte : la question FRAISEUSE / PLASMA apparaît. Choisir, puis taper `$I` en MDI : la réponse contient `VANADIUM:MILL` ou `VANADIUM:PLASMA`. *The type is asked once and written in the board.*
+- [ ] Brancher la même carte sur un autre ordinateur : le bon type est repris sans question. *Known again on another computer.*
+- [ ] Carte qui contient déjà un texte à toi (`$I=...`) : il n'est pas remplacé. SETTING le montre, avec un bouton REMPLACER CE TEXTE. *Your own text is never replaced without asking.*
+
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*

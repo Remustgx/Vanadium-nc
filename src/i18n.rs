@@ -40,6 +40,13 @@ macro_rules! t {
 }
 
 const TABLE: &[(&str, &str)] = &[
+    // plasma (#40)
+    ("gabarit de fraisage : pas de parcours plasma", "milling template: no plasma toolpath"),
+    ("la hauteur de perçage", "the pierce height"),
+    ("la hauteur de coupe", "the cut height"),
+    ("pointillé : rapide · bleu : coupe · glisser : déplacer", "dashed: rapid · blue: cut · drag: move"),
+    ("glisser : déplacer · 2 doigts : zoom · double-toucher : recadrer", "drag: move · 2 fingers: zoom · double tap: reframe"),
+    ("Z0 = dessus de la tôle. La torche s'allume à la hauteur de perçage et s'éteint avant la remontée.", "Z0 = top of the sheet. The torch lights at the pierce height and goes out before moving up."),
     // lead-in / lead-out (#55)
     ("pas de place pour l'arc d'entrée : plongée sur le contour", "no room for the lead-in arc: plunge on the contour"),
     ("Entrée / sortie (arc)", "Lead in / out (arc)"),

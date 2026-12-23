@@ -49,6 +49,7 @@ impl ListProg {
                 zoom: 1.0,
                 pan: Vec2::ZERO,
                 part: true,
+                flat: false,
             },
             msg: String::new(),
         }

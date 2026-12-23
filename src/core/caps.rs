@@ -29,6 +29,10 @@ pub struct Capabilities {
     pub firmware: Firmware,
     /// Text of `[VER:...]`.
     pub version: String,
+    /// Text stored in the board by its owner (`$I=text`), at the end of `[VER:...]`.
+    pub build: String,
+    /// grblHAL in lathe mode (`LATHE` in NEWOPT).
+    pub lathe: bool,
     pub axes: u8,
     /// Axis letters (`[AXS:5:XYZXY]`): a repeated letter = 2nd motor of the same axis.
     pub axis_letters: String,
@@ -79,6 +83,8 @@ impl Default for Capabilities {
         Self {
             firmware: Firmware::Grbl,
             version: String::new(),
+            build: String::new(),
+            lathe: false,
             axes: 3,
             axis_letters: "XYZ".into(),
             rx_buffer: 128,
@@ -136,9 +142,11 @@ impl Capabilities {
         match key {
             "VER" => {
                 // FluidNC: "[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :...]"
-                let v = val.trim_end_matches(':');
+                // after the first ':', the text of the owner
+                let (v, build) = val.split_once(':').unwrap_or((val, ""));
+                self.build = build.trim().to_string();
                 let (num, rest) = v.split_once(' ').unwrap_or((v, ""));
-                self.version = num.trim_end_matches(':').to_string();
+                self.version = num.to_string();
                 if rest.to_ascii_lowercase().contains("fluidnc") {
                     let ver = rest.split_whitespace().nth(1).unwrap_or("").to_string();
                     self.set_fluidnc(ver, rest.to_ascii_lowercase().contains("wifi"));
@@ -182,6 +190,7 @@ impl Capabilities {
                     match o {
                         "TC" | "ATC" => self.native_m6 = true,
                         "SS" => self.spindle_sync = true,
+                        "LATHE" => self.lathe = true,
                         "SD" => self.sd_card = true,
                         "WIFI" => self.wifi = true,
                         "ETH" => self.ethernet = true,
@@ -315,6 +324,34 @@ impl Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text of the owner (#40): apart from the version, whatever the firmware.
+    #[test]
+    fn texte_du_proprietaire() {
+        for (l, version, build) in [
+            ("[VER:1.1h.20190825:]", "1.1h.20190825", ""),
+            (
+                "[VER:1.1h.20190825:VANADIUM:PLASMA]",
+                "1.1h.20190825",
+                "VANADIUM:PLASMA",
+            ),
+            (
+                "[VER:1.1f.20240101:MA MACHINE]",
+                "1.1f.20240101",
+                "MA MACHINE",
+            ),
+        ] {
+            let c = Capabilities::from_lines([l]);
+            assert_eq!((c.version.as_str(), c.build.as_str()), (version, build));
+        }
+        let c = Capabilities::from_lines(["[VER:3.7 FluidNC v3.7.8 (esp32-wifi) :VANADIUM:MILL]"]);
+        assert_eq!(
+            (c.firmware, c.build.as_str()),
+            (Firmware::FluidNc, "VANADIUM:MILL")
+        );
+        assert_eq!(c.variant, "FluidNC v3.7.8");
+        assert!(Capabilities::from_lines(["[NEWOPT:ENUMS,LATHE,SS]"]).lathe);
+    }
 
     #[test]
     fn detection_grbl_11() {
