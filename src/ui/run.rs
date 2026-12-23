@@ -57,15 +57,16 @@ impl App {
         if !self.hold_jog_ready() {
             return true;
         }
-        self.hold_to_pause();
+        self.hold_to_pause(false);
         false
     }
 
     /// FEED HOLD → pause with jog: finds the cut block, keeps the stop point, empties the
     /// controller buffer (reset: no alarm and no position lost once Hold:0, checked in
     /// GRBL 1.1, grblHAL and FluidNC). Refused (CYCLE START goes on normally) when the
-    /// block can't be cut or the stop point is not sure.
-    pub(super) fn hold_to_pause(&mut self) {
+    /// block can't be cut or the stop point is not sure. The spindle and the coolant come
+    /// back right after the reset: asked first, unless `confirmed` (#76).
+    pub(super) fn hold_to_pause(&mut self, confirmed: bool) {
         let Some(p) = &self.prog else { return };
         let dz = self.dry_run.unwrap_or(0.0);
         let w = self.st.wpos;
@@ -116,6 +117,20 @@ impl App {
                     self.jog_note = Some((m, Instant::now()));
                 }
             }
+            Ok((n, _)) if !confirmed && !self.hold_restart(n).is_empty() => {
+                // a held key or the handwheel asks many times: one window
+                if self.confirm.is_none() {
+                    self.confirm = Some(Confirm {
+                        title: "FEED HOLD + JOG".into(),
+                        text: t!(
+                            "Pour permettre le jog, la carte est vidée, puis ceci repart tout de suite :\n\n    {}\n\n⚠ Éloigne les mains de l'outil.\n\nCONFIRM : relancer, puis le jog est permis.\nCANCEL : rien n'est envoyé, le FEED HOLD reste.",
+                            "To allow the jog, the controller is emptied, then this restarts at once:\n\n    {}\n\n⚠ Keep your hands away from the tool.\n\nCONFIRM: restart, then the jog is allowed.\nCANCEL: nothing is sent, the FEED HOLD stays.",
+                            self.hold_restart(n).join("\n    ")
+                        ),
+                        action: ConfirmAct::HoldJog,
+                    });
+                }
+            }
             Ok((n, rest)) => {
                 self.op_pause = Some(OpPause {
                     next: n + 1,
@@ -146,14 +161,22 @@ impl App {
 
     /// After the FEED HOLD + JOG reset: spindle, coolant and overrides as they were.
     pub(super) fn hold_after_reset(&mut self) {
-        let Some((p, cut)) = self
-            .prog
-            .as_ref()
-            .zip(self.op_pause.as_ref().and_then(|o| o.hold.as_ref()))
-        else {
+        let Some(cut) = self.op_pause.as_ref().and_then(|o| o.hold.as_ref()) else {
             return;
         };
-        let sc = gcode::scan_to(&p.clean, cut.line + 1);
+        let lines = self.hold_restart(cut.line);
+        for b in ov_bytes(self.hold_ov) {
+            self.send_free(Cmd::Realtime(b));
+        }
+        for l in lines {
+            self.send_free(Cmd::Line(l));
+        }
+    }
+
+    /// Spindle and coolant on in the program at line `n`: what restarts after the reset.
+    fn hold_restart(&self, n: usize) -> Vec<String> {
+        let Some(p) = &self.prog else { return vec![] };
+        let sc = gcode::scan_to(&p.clean, n + 1);
         let mut lines = vec![];
         if sc.spindle == 3 || sc.spindle == 4 {
             lines.push(format!("S{:.0}M{}", sc.s, sc.spindle));
@@ -164,12 +187,7 @@ impl App {
         if sc.mist {
             lines.push("M7".into());
         }
-        for b in ov_bytes(self.hold_ov) {
-            self.send_free(Cmd::Realtime(b));
-        }
-        for l in lines {
-            self.send_free(Cmd::Line(l));
-        }
+        lines
     }
 
     /// Why CYCLE START and resume are blocked (None = program can run).
