@@ -15776,17 +15776,14 @@ mod tests {
                     assert!(app.op_pause.is_none() && app.streaming);
                     // the arc again from the stop point: always on the programmed circle
                     if n == 6 {
-                        // the arc is the only cut at Z-20 above Y-100 between X-60 and X-20
+                        // nothing else in the program goes above Y-90: 2 s of arc, a new
+                        // position every 150 ms
                         let _ = pump(&mut app, &ctx, 20, |a| {
                             let w = a.st.wpos;
-                            if (w[2] + 20.0).abs() < 1e-3
-                                && w[1] > -99.5
-                                && w[0] > -59.5
-                                && w[0] < -20.5
-                            {
+                            if w[1] > -89.5 && arc.last() != Some(&w) {
                                 arc.push(w);
                             }
-                            w[1] > -90.5
+                            w[0] > -20.5 || !a.streaming
                         });
                     }
                 }
@@ -15815,6 +15812,7 @@ mod tests {
                 for p in &arc {
                     let r = (p[0] + 40.0).hypot(p[1] + 100.0);
                     assert!((r - 20.0).abs() < 0.05, "on the circle: {p:?} r {r}");
+                    assert!((p[2] + 20.0).abs() < 1e-3, "at the depth: {p:?}");
                 }
             }
         }
