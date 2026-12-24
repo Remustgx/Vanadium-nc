@@ -1,6 +1,6 @@
 [package]
 name = "vanadium-nc"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 description = "VANADIUM NC — industrial-style CNC control for GRBL 1.1, grblHAL and the GRBL family (Linux)"
 license = "GPL-3.0-or-later"
@@ -26,6 +26,8 @@ hidapi = "2.6"
 # default browser on Windows / macOS (ShellExecute, not explorer.exe), last resort on Linux
 webbrowser = "1"
 pollster = "0.4"
+# QR code of the remote screen (#115), no dependency of its own
+qrcodegen = "1.8"
 # DXF reading (#30); its uuid dependency does not build for the web
 dxf = "0.6.2"
 

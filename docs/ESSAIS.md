@@ -313,6 +313,7 @@ Essayé seulement par calcul et simulation. **Premier passage outil levé, sans 
 Essayé seulement avec le simulateur. **SIMULATION d'abord, puis la machine sans outil, la main sur l'arrêt d'urgence câblé.** *Checked with the simulator only. SIMULATION first, then the machine with no tool and a hand on the wired emergency stop.*
 
 - [ ] MACHINE › SETTING › ÉCRAN À DISTANCE : ON, ouvrir l'adresse sur le téléphone (même Wi-Fi), taper le code. Noter le téléphone et le navigateur. *Turn it ON, open the address on the phone (same Wi-Fi), type the code. Tell the phone and browser.*
+- [ ] Scanner le code QR avec l'appareil photo : la page s'ouvre déjà connectée. *Scan the QR code with the camera: the page opens already connected.*
 - [ ] JOG par pas, puis CONT : le mouvement s'arrête dès que le doigt se lève. *Step jog, then CONT: it stops when the finger is lifted.*
 - [ ] Wi-Fi du téléphone coupé pendant un JOG CONT : arrêt en 1 seconde environ. *Phone Wi-Fi cut during a CONT jog: stops in about 1 second.*
 - [ ] Wi-Fi coupé pendant un programme lancé du téléphone : FEED HOLD en 2 secondes environ, rien ne repart au retour du Wi-Fi, CYCLE START reprend. *Wi-Fi cut during a program started from the phone: FEED HOLD in about 2 seconds, nothing restarts by itself, CYCLE START resumes.*

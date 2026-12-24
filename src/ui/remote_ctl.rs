@@ -32,6 +32,36 @@ fn ask_key(c: &Confirm) -> String {
     format!("{:x}", h.finish())
 }
 
+/// QR code on white, with the 4 blank modules around it that the readers need.
+fn qr(ui: &mut egui::Ui, text: &str, size: f32) {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let Ok(q) = QrCode::encode_text(text, QrCodeEcc::Medium) else {
+        return;
+    };
+    let n = q.size() + 8;
+    // whole pixels: no grey lines between the modules
+    let ppp = ui.ctx().pixels_per_point();
+    let m = (size * ppp / n as f32).round().max(1.0) / ppp;
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(m * n as f32), Sense::hover());
+    let o = (r.min.to_vec2() * ppp).round() / ppp;
+    let p = ui.painter();
+    p.rect_filled(
+        Rect::from_min_size(o.to_pos2(), r.size()),
+        0.0,
+        Color32::WHITE,
+    );
+    for y in 0..q.size() {
+        for x in (0..q.size()).filter(|x| q.get_module(*x, y)) {
+            let at = o + vec2((x + 4) as f32, (y + 4) as f32) * m;
+            p.rect_filled(
+                Rect::from_min_size(at.to_pos2(), Vec2::splat(m)),
+                0.0,
+                Color32::BLACK,
+            );
+        }
+    }
+}
+
 impl App {
     /// Commands of the remote, then what it sees. Once per frame.
     pub(super) fn remote_tick(&mut self, ctx: &egui::Context) {
@@ -450,6 +480,22 @@ impl App {
                 }
             }
         });
+        // hidden once a device is connected: nothing left to scan
+        let link = self
+            .remote
+            .as_ref()
+            .filter(|s| s.shared.who().is_none())
+            .and_then(|s| Some(crate::remote::qr_link(&s.url()?, &s.shared.code())));
+        if let Some(link) = link {
+            ui.horizontal(|ui| {
+                qr(ui, &link, 190.0);
+                ui.add_space(10.0);
+                ui.label(RichText::new(t!(
+                    "Scanne avec l'appareil photo du téléphone :\nl'adresse et le code sont dedans.",
+                    "Scan it with the camera of the phone:\nthe address and the code are inside."
+                )).size(18.0));
+            });
+        }
         ui.label(RichText::new(t!(
             "⚠ Un seul appareil à la fois. S'il se tait 1,5 s, ce qu'il a lancé s'arrête : JOG annulé, programme en FEED HOLD, homing ou broche seule en RESET. Garde un arrêt d'urgence câblé à portée de main et n'ouvre jamais ce port sur Internet.",
             "⚠ One device at a time. If it stays silent for 1.5 s, what it started stops: JOG cancelled, program in FEED HOLD, homing or spindle alone by RESET. Keep a wired emergency stop within reach and never open this port to the Internet."

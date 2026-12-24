@@ -110,6 +110,15 @@ jobs:
           done
           grep -q "<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>" packaging/macos/build-dmg.sh
 
+      # 0.2.2 to 0.3.4 aborted at the start on every Mac: nothing is uploaded if it does
+      - name: Start the program (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          RUST_BACKTRACE=1 target/release/vanadium-nc > start.txt 2>&1 &
+          p=$!
+          sleep 15
+          if ! kill -0 "$p"; then cat start.txt; exit 1; fi
+          kill "$p"
       - name: Archive (Linux, macOS)
         if: runner.os != 'Windows'
         shell: bash

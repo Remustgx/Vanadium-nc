@@ -394,6 +394,12 @@ impl Server {
     }
 }
 
+/// Address for the QR code. The code comes after `#`: the browser keeps that part for the
+/// page and never sends it on the network.
+pub fn qr_link(url: &str, code: &str) -> String {
+    format!("{url}/#{code}")
+}
+
 /// Only the network of the shop.
 fn local(ip: IpAddr) -> bool {
     match ip {
@@ -501,6 +507,7 @@ fn serve(
 
 const OK: &str = "200 OK";
 const REFUSED: &str = "403 Forbidden";
+const BUSY: &str = "409 Conflict";
 
 fn login(s: &Shared, code: &str, ip: IpAddr) -> (&'static str, String) {
     let mut g = s.lock();
@@ -523,7 +530,7 @@ fn login(s: &Shared, code: &str, ip: IpAddr) -> (&'static str, String) {
     // one remote at a time
     if g.owner.as_ref().is_some_and(|o| o.beat.elapsed() < LOST) {
         return (
-            REFUSED,
+            BUSY,
             t!(
                 "Un autre appareil commande déjà la machine.",
                 "Another device already controls the machine."
@@ -708,7 +715,7 @@ mod tests {
         assert_eq!(code.len(), 6);
         let (r, token) = login(&s, &code, ip);
         assert_eq!((r, token.len()), (OK, 32));
-        assert_eq!(login(&s, &code, ip).0, REFUSED, "one at a time");
+        assert_eq!(login(&s, &code, ip).0, BUSY, "one at a time");
         let ctx = egui::Context::default();
         assert_eq!(order(&s, "/hb", "x", vec![], &ctx).0, "401 Unauthorized");
         assert_eq!(order(&s, "/hb", &token, vec![], &ctx).0, OK);
