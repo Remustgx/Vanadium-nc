@@ -14,18 +14,54 @@ pub trait Board: Send {
     fn read(&mut self, ms: u64) -> io::Result<Option<Report>>;
 }
 
+/// Runs `f` on the thread kept for the USB search. On macOS hidapi runs the event loop of
+/// the thread that calls it: from the interface, the window gets an event inside another
+/// one and the program aborts at the start. Always the same thread, that never ends: the
+/// HID manager stays tied to its loop.
+#[cfg(target_os = "macos")]
+fn hid<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    use std::sync::{mpsc, Mutex, OnceLock};
+    type Job = Box<dyn FnOnce() + Send>;
+    static JOBS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Job>();
+        std::thread::spawn(move || rx.into_iter().for_each(|j| j()));
+        Mutex::new(tx)
+    });
+    let (tx, rx) = mpsc::channel();
+    jobs.lock()
+        .ok()?
+        .send(Box::new(move || {
+            let _ = tx.send(f());
+        }))
+        .ok()?;
+    rx.recv().ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hid<T>(f: impl FnOnce() -> T) -> Option<T> {
+    Some(f())
+}
+
 /// True when such a board is plugged in.
 pub fn present() -> bool {
-    hidapi::HidApi::new().is_ok_and(|a| {
-        a.device_list()
-            .any(|d| d.vendor_id() == VID && d.product_id() == PID)
+    hid(|| {
+        hidapi::HidApi::new().is_ok_and(|a| {
+            a.device_list()
+                .any(|d| d.vendor_id() == VID && d.product_id() == PID)
+        })
     })
+    .unwrap_or(false)
 }
 
 pub struct Usb(hidapi::HidDevice);
 
 impl Usb {
     pub fn open() -> Result<Self, String> {
+        hid(Self::find).unwrap_or_else(|| Err("USB".into()))
+    }
+
+    fn find() -> Result<Self, String> {
         let a = hidapi::HidApi::new().map_err(|e| e.to_string())?;
         let d = a
             .device_list()

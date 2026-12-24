@@ -108,11 +108,12 @@ async function cmd(c,o){
   catch(e){flash(stop?T("ARRÊT PAS TRANSMIS : utilise l'arrêt d'urgence","STOP NOT SENT: use the emergency stop"):T("Commande pas transmise","Command not sent"))}
  }
 }
-let fl=0;function flash(t){fl=Date.now()+4000;note(t,1)}
+let fl=0;function flash(t,ms){fl=Date.now()+(ms||4000);note(t,1)}
 function note(t,bad){$("note").hidden=!t;$("note").textContent=t;$("note").className=bad?"bad":""}
 function out(){token="";delete sessionStorage.t;S=null;stopJog();$("app").hidden=true;$("lost").hidden=true;$("ask").hidden=true;$("login").hidden=false}
 async function beat(){
- if(token){
+ /* page hidden: silent, so the machine stops even if the browser keeps the page alive */
+ if(token&&!document.hidden){
   try{
    const r=await post("/hb",held?{id:held}:{});
    if(r.status==401)out();
@@ -122,11 +123,19 @@ async function beat(){
  }
  setTimeout(beat,held?100:180);
 }
-$("login").firstChild.onsubmit=async e=>{e.preventDefault();$("err").textContent="";
- try{const r=await post("/login",{code:$("code").value});const t=await r.text();
+$("login").firstChild.onsubmit=e=>{e.preventDefault();login()};
+async function login(){$("err").textContent="";
+ try{let r,t;
+  /* 409: another page still in command, maybe the one just left on this phone */
+  for(let n=0;n<4;n++){r=await post("/login",{code:$("code").value});t=await r.text();if(r.status!=409)break;await new Promise(f=>setTimeout(f,700))}
   if(!r.ok){$("err").textContent=t;return}
-  token=sessionStorage.t=t;$("code").value="";$("code").blur();ok=Date.now();$("login").hidden=true;$("app").hidden=false;
- }catch(e){$("err").textContent=T("Le PC ne répond pas","The PC does not answer")}};
+  token=sessionStorage.t=t;$("code").value="";$("code").blur();ok=Date.now();$("login").hidden=true;$("app").hidden=false;return true;
+ }catch(e){$("err").textContent=T("Le PC ne répond pas","The PC does not answer")}}
+/* QR code: the code comes after #, taken out of the address at once */
+async function scanned(){const m=location.hash.match(/^#(\d{6})$/);if(!m)return;
+ history.replaceState(null,"",location.pathname+location.search);$("code").value=m[1];
+ if(!token&&await login())flash($("warn").textContent,9000)}
+addEventListener("hashchange",scanned);
 $("bye").onclick=()=>{post("/bye").catch(()=>{});out()};
 /* rebuilt only when it changes: a key must not vanish under the finger */
 function same(k,v){v=JSON.stringify(v);if(sig[k]===v)return true;sig[k]=v;return false}
@@ -181,7 +190,7 @@ $("home").onclick=()=>{if(confirm(T("Zone dégagée ? Lancer le retour machine (
 $("go").onclick=()=>cmd("start",tab=="mdi"?{mode:"mdi",text:$("text").value}:{mode:"mem"});
 $("hold").onpointerdown=()=>cmd("hold");$("reset").onpointerdown=()=>cmd("reset");
 $("yes").onclick=()=>{cmd("confirm",{ok:1,k:askKey});$("ask").hidden=true};$("no").onclick=()=>{cmd("confirm",{ok:0,k:askKey});$("ask").hidden=true};
-show("run");if(token){$("login").hidden=true;$("app").hidden=false;ok=Date.now()}beat();
+show("run");if(token){$("login").hidden=true;$("app").hidden=false;ok=Date.now()}scanned();beat();
 </script>
 </body>
 </html>
