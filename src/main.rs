@@ -25,6 +25,8 @@ mod mach3;
 mod metal;
 mod port_access;
 mod protocol;
+#[cfg(not(target_arch = "wasm32"))]
+mod remote;
 mod report;
 mod routines;
 mod shop;

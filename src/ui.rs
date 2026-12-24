@@ -41,6 +41,8 @@ mod listprog;
 mod mach3_page;
 mod motors;
 mod plan_page;
+#[cfg(not(target_arch = "wasm32"))]
+mod remote_ctl;
 mod routine_run;
 mod run;
 mod vps_page;
@@ -2195,6 +2197,14 @@ pub struct App {
     pub page_rect: Rect,
     /// Width drawn past the room of the page (points), checked by the layout tests (#112).
     page_over: f32,
+    /// Remote screen (#115): the server when it is on, and what it shares with the link.
+    #[cfg(not(target_arch = "wasm32"))]
+    remote: Option<crate::remote::Server>,
+    #[cfg(not(target_arch = "wasm32"))]
+    remote_sh: std::sync::Arc<crate::remote::Shared>,
+    /// The actions being applied come from the remote.
+    #[cfg(not(target_arch = "wasm32"))]
+    remote_acts: bool,
     /// G20 / G21 to send as soon as the machine is idle (MM / INCH button, connection).
     units_pending: bool,
     /// Display unit last applied to the pages that keep their own (VPS) (#22).
@@ -2537,6 +2547,12 @@ impl App {
             probes: Vec::new(),
             page_rect: Rect::NOTHING,
             page_over: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            remote: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            remote_sh: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            remote_acts: false,
             units_pending: false,
             units_seen: false,
             reanalyze: false,
@@ -3101,6 +3117,8 @@ impl App {
         self.settings.baud = self.baud;
         self.recheck_mem();
         let (tx, rx) = link::spawn(target, ctx.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        self.remote_sh.connected(tx.clone());
         self.tx = Some(tx);
         self.rx = Some(rx);
         self.send_opts();
@@ -4835,6 +4853,15 @@ impl App {
     // ---- Actions ----------------------------------------------------------------
 
     fn apply(&mut self, a: Acts, ctx: &egui::Context) {
+        // started again from here: the machine no longer depends on the remote (#115)
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.remote_acts
+            && a.ui
+                .iter()
+                .any(|u| matches!(u, UiAct::CycleStart | UiAct::Confirm(true)))
+        {
+            self.remote_sh.local_takes_over();
+        }
         for u in a.ui {
             match u {
                 UiAct::Connect => self.connect(ctx),
@@ -6041,6 +6068,8 @@ impl App {
             ctx.set_zoom_factor(z);
         }
         self.poll_events();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.remote_tick(ctx);
         self.window_tick(ctx);
         self.diag_tick(ctx);
         self.tick_routine();
@@ -12009,6 +12038,8 @@ impl App {
         let inch = self.settings.inch;
         let rot: Vec<usize> = self.axes().iter().filter_map(|x| x.rot()).collect();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.remote_setting(ui);
             tc::section(ui, tr("SETTING LOGICIEL"));
             ui.horizontal(|ui| {
                 let free = !self.streaming;
