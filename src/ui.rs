@@ -2193,6 +2193,8 @@ pub struct App {
     pub probes: Vec<Probe>,
     /// Page area of this frame (between the bars).
     pub page_rect: Rect,
+    /// Width drawn past the room of the page (points), checked by the layout tests (#112).
+    page_over: f32,
     /// G20 / G21 to send as soon as the machine is idle (MM / INCH button, connection).
     units_pending: bool,
     /// Display unit last applied to the pages that keep their own (VPS) (#22).
@@ -2534,6 +2536,7 @@ impl App {
             dry: false,
             probes: Vec::new(),
             page_rect: Rect::NOTHING,
+            page_over: 0.0,
             units_pending: false,
             units_seen: false,
             reanalyze: false,
@@ -6118,6 +6121,7 @@ impl App {
             .frame(egui::Frame::none().fill(tc::BG).inner_margin(10.0))
             .show(ctx, |ui| {
                 self.page_rect = ui.max_rect();
+                self.page_over = 0.0;
                 // Program running (CYCLE START): nothing can be changed, only viewed (message in the zone, #36).
                 let lock = self.streaming;
                 match self.screen {
@@ -6142,6 +6146,8 @@ impl App {
                     Screen::ListProg => self.screen_listprog(ui, &mut a),
                     Screen::Machine => self.screen_machine_tab(ui, &mut a),
                 }
+                let over = ui.min_rect().right() - self.page_rect.right();
+                self.page_over = self.page_over.max(over);
             });
         // over the panels: the state of the machine, read from the other end of the shop
         let scr = ctx.screen_rect();
@@ -8385,7 +8391,12 @@ impl App {
         let (left, side) = r.split_left_right_at_x(r.right() - w);
         self.cockpit(ui, side);
         let left = left.with_max_x(left.right() - 12.0);
-        ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| page(self, ui));
+        let used = ui.allocate_new_ui(UiBuilder::new().max_rect(left), |ui| {
+            // whatever a page draws, the positions stay readable (#112)
+            ui.set_clip_rect(left.expand(4.0).intersect(ui.clip_rect()));
+            page(self, ui)
+        });
+        self.page_over = used.response.rect.right() - left.right();
     }
 
     /// Positions in one row, for a page too narrow for the operator's station.
@@ -10976,18 +10987,31 @@ impl App {
                 a.ui.push(UiAct::ViewEmulation);
             }
             vsep(ui, 40.0);
-            ui.label(RichText::new(&e.name).strong().size(17.0));
-            if e.dirty {
-                ui.label(RichText::new(tr("(modifié)")).color(tc::LAMP));
-            }
-            ui.label(RichText::new(e.path.as_ref().map_or(tr("(pas encore enregistré)").to_string(), |p| p.display().to_string())).color(DIM));
-            ui.label(RichText::new(t!("· ligne {line} / {nlines}", "· line {line} / {nlines}")).color(DIM));
+            // one text cut at the edge of the page (#112): too long, it widened the page over
+            // the positions. The folder comes last, it is the part that can be missing.
+            let path = e.path.as_ref().map_or(tr("(pas encore enregistré)").to_string(), |p| p.display().to_string());
+            let mut parts = vec![];
             if run {
-                ui.label(RichText::new(tr("🔒 Programme en cours : modification interdite")).strong().color(AMBER));
+                parts.push(RichText::new(tr("🔒 Programme en cours : modification interdite")).strong().color(AMBER));
             }
+            parts.push(RichText::new(&e.name).strong().size(17.0).color(TEXT));
+            if e.dirty {
+                parts.push(RichText::new(tr("(modifié)")).color(tc::LAMP));
+            }
+            parts.push(RichText::new(t!("· ligne {line} / {nlines}", "· line {line} / {nlines}")).color(DIM));
             if !e.status.is_empty() {
-                ui.label(RichText::new(format!("· {}", e.status)).color(CYAN));
+                parts.push(RichText::new(format!("· {}", e.status)).color(CYAN));
             }
+            parts.push(RichText::new(format!("· {path}")).color(DIM));
+            let mut job = egui::text::LayoutJob::default();
+            for (i, p) in parts.into_iter().enumerate() {
+                if i > 0 {
+                    RichText::new("  ").append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+                }
+                p.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+            }
+            let full = format!("{}\n{path}\n{}", e.name, e.status);
+            ui.add(egui::Label::new(job).truncate()).on_hover_text(full.trim_end());
         });
 
         // --- VIEW EMULATION
@@ -11837,7 +11861,7 @@ impl App {
             let rw = right.width();
             // 10 keys per row + a small gap between letters and digits
             let kw = ((rw - 9.0 * 5.0 - 10.0) / 10.0).floor().clamp(34.0, 70.0);
-            egui::Grid::new("mdi-keys").spacing(vec2(5.0, 5.0)).show(ui, |ui| {
+            egui::Grid::new("mdi-keys").min_col_width(0.0).spacing(vec2(5.0, 5.0)).show(ui, |ui| {
                 let rows: [[&str; 10]; 4] = [
                     ["G", "M", "X", "Y", "Z", "7", "8", "9", "⬅", "CLR"],
                     ["F", "S", "T", "I", "J", "4", "5", "6", "SPC", "RET"],
@@ -15163,6 +15187,11 @@ impl App {
                 b.go_back();
             }
             close_browser = !open;
+            // a touch on the edge of REPORT, larger, put it over this window (#113)
+            if b.purpose == BrowseFor::Attach && self.report.open {
+                let layer = |id| egui::LayerId::new(egui::Order::Middle, egui::Id::new(id));
+                ctx.set_sublayer(layer("report-window"), layer("file-browser"));
+            }
         }
         if close_browser {
             self.browser = None;
@@ -15221,7 +15250,7 @@ impl App {
                 .then_some(true),
                 k => k,
             };
-            egui::Window::new(RichText::new(cf.title.clone()).size(18.0).strong())
+            let w = egui::Window::new(RichText::new(cf.title.clone()).size(18.0).strong())
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -15242,6 +15271,10 @@ impl App {
                         }
                     });
                 });
+            // the question waits for an answer: never behind another window (#113)
+            if let Some(w) = w {
+                ctx.move_to_top(w.response.layer_id);
+            }
             if let Some(r) = res {
                 a.ui.push(UiAct::Confirm(r));
             }
@@ -19504,6 +19537,81 @@ mod tests {
             }
             app.send(Cmd::Disconnect);
         }
+    }
+
+    /// #112: a long path, a program running, a window resized: no page is wider than its
+    /// room, so nothing covers the positions.
+    #[test]
+    fn page_jamais_plus_large_que_sa_place() {
+        let ctx = egui::Context::default();
+        style_ctx(&ctx);
+        let mut app = shots::sim_app(3, &ctx);
+        let long = "un-dossier-au-nom-tres-long/".repeat(8);
+        let mut bad = vec![];
+        for (run, inch) in [(false, false), (true, true)] {
+            app.streaming = run;
+            app.settings.inch = inch;
+            app.edit.name = "essai-vanadium.nc".into();
+            app.edit.path = Some(PathBuf::from(format!("C:/{long}essai-vanadium.nc")));
+            app.edit.status = "Vérification : 12 remarque(s)".into();
+            for (w, h) in shots::RES
+                .into_iter()
+                .chain([(1819.0, 1025.0), (2560.0, 1080.0)])
+            {
+                for (screen, label) in MAIN_SCREENS {
+                    app.screen = screen;
+                    for i in 0..4 {
+                        let z = ctx.zoom_factor();
+                        let input = crate::capture::input(w / z, h / z, i as f64 * 0.1);
+                        // the state is the one of the test, not of the simulator
+                        let _ = ctx.run(input, |c| app.frame(c));
+                        app.streaming = run;
+                    }
+                    // less than the margin of the page (10) covers nothing
+                    if app.page_over > 5.0 {
+                        bad.push(format!("{label} {w}x{h} run={run}: {:.0}", app.page_over));
+                    }
+                }
+            }
+        }
+        app.streaming = false;
+        app.send(Cmd::Disconnect);
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// #113: REPORT touched while a file is chosen: the file window stays over it.
+    #[test]
+    fn choix_de_fichier_devant_report() {
+        let ctx = egui::Context::default();
+        style_ctx(&ctx);
+        let mut app = test_app();
+        app.splash_done = true;
+        app.report.open = true;
+        let dir = std::env::temp_dir();
+        app.browser = Some(Browser::new(dir, BrowseFor::Attach, String::new()));
+        let layer = |id| egui::LayerId::new(egui::Order::Middle, egui::Id::new(id));
+        let (rep, files) = (layer("report-window"), layer("file-browser"));
+        for i in 0..8 {
+            let z = ctx.zoom_factor();
+            let mut input = crate::capture::input(1440.0 / z, 900.0 / z, i as f64 * 0.1);
+            // a real touch on the part of REPORT left of the file window
+            if i == 4 || i == 5 {
+                let r = ctx.memory(|m| m.area_rect(rep.id)).expect("REPORT drawn");
+                let pos = pos2(r.left() + 12.0, r.center().y);
+                assert_eq!(ctx.layer_id_at(pos), Some(rep), "the touch is on REPORT");
+                input.events.push(egui::Event::PointerMoved(pos));
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: i == 4,
+                    modifiers: Default::default(),
+                });
+            }
+            let _ = ctx.run(input, |c| app.frame(c));
+        }
+        let order: Vec<_> = ctx.memory(|m| m.layer_ids().collect());
+        let at = |l| order.iter().position(|x| *x == l).expect("window drawn");
+        assert!(at(files) > at(rep), "{order:?}");
     }
 
     // ---- Parameter export / import (#6) ------------------------------------------

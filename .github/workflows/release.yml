@@ -29,6 +29,8 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
   DRY: ${{ github.event.inputs.dry || 'false' }}
   CARGO_TERM_COLOR: always
+  # oldest macOS the program starts on, same as LSMinimumSystemVersion in build-dmg.sh
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
   # nothing is published if a test fails
@@ -100,6 +102,13 @@ jobs:
           mkdir -p target/release
           lipo -create -output target/release/vanadium-nc \
             target/aarch64-apple-darwin/release/vanadium-nc target/x86_64-apple-darwin/release/vanadium-nc
+          # check: both halves really start on that macOS, and the app says the same
+          for a in arm64 x86_64; do
+            min="$(otool -arch "$a" -l target/release/vanadium-nc | awk '$1 == "minos" { print $2; exit }')"
+            echo "$a: macOS $min"
+            [ "$min" = "$MACOSX_DEPLOYMENT_TARGET" ]
+          done
+          grep -q "<key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>" packaging/macos/build-dmg.sh
 
       - name: Archive (Linux, macOS)
         if: runner.os != 'Windows'
