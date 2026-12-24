@@ -237,6 +237,12 @@ pub enum Cmd {
     /// FluidNC: `$CD`, the running config as YAML (`Event::Yaml`).
     YamlRead,
     SoftReset,
+    /// Jog cancel of the remote screen (#115): also the jogs not sent yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    JogStop,
+    /// Where to write the machine state for the remote screen (#115).
+    #[cfg(not(target_arch = "wasm32"))]
+    Watch(std::sync::Arc<crate::remote::Board>),
     Disconnect,
 }
 
@@ -815,6 +821,8 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
     // lost with its "ok" and the handwheel would wait for it forever.
     let mut cancel_wait: Option<Instant> = None;
     let mut m6_native = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut board: Option<std::sync::Arc<crate::remote::Board>> = None;
     // modal state seen in $G
     let mut modal_inch = false;
     let mut modal_f: Option<f64> = None;
@@ -1031,6 +1039,16 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                         });
                     }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                Ok(Cmd::JogStop) => {
+                    manual.retain(|(k, l)| *k != Kind::Manual || !l.starts_with("$J"));
+                    if greeted {
+                        // once the board has read the jog (see below), 300 ms at most
+                        cancel_wait.get_or_insert_with(Instant::now);
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Ok(Cmd::Watch(b)) => board = Some(b),
                 Ok(Cmd::SoftReset) => {
                     out!(&[protocol::rt::SOFT_RESET]);
                     wheel.reset();
@@ -1192,6 +1210,10 @@ async fn run(target: Target, cmds: Receiver<Cmd>, tx: Sender<Event>, ctx: egui::
                     }
                     last_wpos = Some(st.wpos);
                     wheel.state(&st.state);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(b) = &board {
+                        b.set(&st.state);
+                    }
                     lit = torch && st.acc.contains(['S', 'C']);
                     // here and not in the interface: it must work with a frozen window
                     if st.state != "Hold" {

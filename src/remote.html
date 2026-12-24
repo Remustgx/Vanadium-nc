@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>VANADIUM NC</title>
+<style>
+:root{--bg:#0b0f13;--panel:#161d24;--key:#2a343e;--line:#3b4854;--text:#e8eef2;--dim:#93a1ad;--on:#476676;--go:#2c8a4e;--hold:#d99a1c;--stop:#c23b3b}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
+[hidden]{display:none!important}
+#app{height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+button{font:600 16px system-ui,sans-serif;color:var(--text);background:var(--key);border:1px solid var(--line);border-radius:8px;min-height:52px;padding:4px 10px}
+button:active{filter:brightness(1.35)}
+button:disabled{opacity:.35}
+button.on{background:var(--on)}
+input,textarea{font:18px ui-monospace,monospace;color:var(--text);background:#05080b;border:1px solid var(--line);border-radius:8px;padding:10px;width:100%;-webkit-user-select:text;user-select:text}
+header{display:flex;gap:8px;align-items:center;padding:8px 10px;background:var(--panel);border-bottom:3px solid var(--line)}
+#state{font-weight:700;font-size:19px;padding:5px 14px;border-radius:6px;background:var(--key)}
+#prog{flex:1;min-width:0;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#note{padding:8px 12px;background:#7a5410;font-size:15px;max-height:5.2em;overflow:auto}
+#note.bad{background:#7f2020}
+#pos{display:grid;gap:2px 12px;padding:8px 12px;grid-template-columns:auto 1fr auto auto;align-items:center;font-variant-numeric:tabular-nums}
+#pos b{font-size:24px}#pos .w{font:600 32px ui-monospace,monospace;text-align:right}#pos .m{font:15px ui-monospace,monospace;color:var(--dim);text-align:right}
+#pos button{min-height:40px;font-size:14px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:4px 10px}
+nav button{min-height:44px}
+main{flex:1;overflow:auto;padding:8px 10px;min-height:0}
+section{display:grid;gap:8px}
+.row{display:flex;gap:6px}.row>*{flex:1;min-width:0}
+.pad{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;touch-action:none}
+.pad button{min-height:68px;font-size:22px;touch-action:none}
+.lab{color:var(--dim);font-size:14px}
+footer{display:grid;grid-template-columns:1.2fr 1.2fr 1fr;gap:8px;padding:10px;background:var(--panel)}
+footer button{min-height:76px;font-size:19px}
+#go{background:var(--go)}#hold{background:var(--hold);color:#17110a}#reset{background:var(--stop)}
+.over{position:fixed;inset:0;background:#000c;display:grid;place-items:center;padding:18px;z-index:2}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;width:min(520px,100%);max-height:90dvh;overflow:auto;display:grid;gap:12px}
+.box h2{margin:0;font-size:20px}.box pre{white-space:pre-wrap;margin:0;font:15px ui-monospace,monospace}
+#files button{text-align:left;overflow:hidden;text-overflow:ellipsis;width:100%}
+progress{width:100%;height:14px}
+@media(orientation:landscape) and (min-width:640px){
+#app{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);grid-template-rows:auto auto auto auto 1fr auto}
+header,#note,footer{grid-column:1/3}#note{grid-row:2}#pos,nav{grid-column:1;align-content:start}#pos{grid-row:3}nav{grid-row:4}footer{grid-row:6}
+main{grid-column:2;grid-row:3/6}
+#pos .w{font-size:clamp(24px,3.4vw,44px)}}
+@media(orientation:landscape) and (max-height:480px){
+header{padding:3px 10px}header button,#pos button{min-height:32px}#pos{padding:4px 12px}#pos .m{display:none}#pos{grid-template-columns:auto 1fr auto}
+.pad{gap:5px}.pad button{min-height:44px}.row button{min-height:40px}footer{padding:5px 10px}footer button{min-height:44px}footer br{display:none}nav{grid-template-columns:repeat(4,1fr)}nav button{padding:2px;min-height:36px;font-size:14px}}
+</style>
+</head>
+<body>
+<div id="app" hidden>
+<header><span id="state">—</span><span id="prog"></span><button id="bye">⏻</button></header>
+<div id="note" hidden></div>
+<div id="pos"></div>
+<nav><button data-t="run">RUN</button><button data-t="jog">JOG</button><button data-t="list">PROG</button><button data-t="mdi">MDI</button></nav>
+<main>
+<section id="run">
+ <div class="lab" id="line"></div><progress id="bar" max="1" value="0"></progress>
+ <div class="lab">FEED <b id="of"></b></div><div class="row"><button data-ov="f-">−10</button><button data-ov="f0">100</button><button data-ov="f+">+10</button></div>
+ <div class="lab" id="oslab">SPINDLE <b id="os"></b></div><div class="row"><button data-ov="s-">−10</button><button data-ov="s0">100</button><button data-ov="s+">+10</button></div>
+ <div class="lab">RAPIDS <b id="or"></b></div><div class="row"><button data-ov="r25">25</button><button data-ov="r50">50</button><button data-ov="r100">100</button></div>
+ <div class="row"><button data-c="sb" id="sb">SINGLE BLOCK</button><button data-c="opt" id="opt">OPTION STOP</button><button data-c="bd" id="bd">BLOCK DELETE</button></div>
+ <div class="row"><button data-c="rewind" class="idle">↺ LINE 1</button></div>
+</section>
+<section id="jog" hidden>
+ <div class="row" id="steps"></div>
+ <div class="pad" id="pad"></div>
+ <div class="row"><label class="lab">mm/min <input id="feed" type="number" inputmode="numeric"></label><label class="lab" id="rpmlab">rpm <input id="rpm" type="number" inputmode="numeric"></label></div>
+ <div class="row" id="spin"><button data-s="M3" class="free">FWD</button><button data-s="M5" class="free">STOP</button><button data-s="M4" class="free">REV</button></div>
+ <div class="row"><button data-w="M8" class="free">COOLANT</button><button data-w="M7" class="free">MIST</button><button data-w="M9" class="free">OFF</button></div>
+ <div class="row"><button id="home" class="free">ZERO RET ($H)</button><button data-c="unlock" id="unlock">UNLOCK ($X)</button></div>
+ <div class="row" id="wcs"></div>
+</section>
+<section id="list" hidden><div id="files" style="display:grid;gap:6px"></div></section>
+<section id="mdi" hidden><textarea id="text" rows="7" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="G0 X10 Y10"></textarea><div class="lab" id="mdih"></div></section>
+</main>
+<footer><button id="go">▶ CYCLE <br>START</button><button id="hold">⏸ FEED <br>HOLD</button><button id="reset">⏹ RESET</button></footer>
+</div>
+<div class="over" id="login"><form class="box"><h2>VANADIUM NC</h2><span id="lt"></span><input id="code" inputmode="numeric" maxlength="6" autocomplete="off"><span id="err" style="color:#ff9a8a"></span><button>CONNECT</button><span class="lab" id="warn"></span></form></div>
+<div class="over" id="lost" hidden><div class="box"><h2 id="losth"></h2><span id="lostt"></span></div></div>
+<div class="over" id="ask" hidden><div class="box"><h2 id="askt"></h2><pre id="askx"></pre><div class="row"><button id="yes" style="background:var(--go)">CONFIRM</button><button id="no">CANCEL</button></div></div></div>
+<script>
+"use strict";
+const $=i=>document.getElementById(i), fr=!/^en/i.test(navigator.language);
+const T=(a,b)=>fr?a:b;
+let token=sessionStorage.t||"",S=null,tab="run",step=2,held=0,ok=0,askKey="",sig={};
+$("lt").textContent=T("Code affiché sur le PC (MACHINE › SETTING)","Code shown on the PC (MACHINE › SETTING)");
+$("warn").textContent=T("⚠ Garde l'arrêt d'urgence câblé à portée de main. Écran verrouillé ou page quittée : la machine s'arrête. Désactive la mise en veille automatique du téléphone.","⚠ Keep the wired emergency stop within reach. Screen locked or page left: the machine stops. Turn off the automatic lock of the phone.");
+$("losth").textContent=T("Communication perdue","Communication lost");
+$("lostt").textContent=T("Ce qui a été lancé d'ici est arrêté. En cas de doute : arrêt d'urgence. Reconnexion…","What was started from here is stopped. In doubt: emergency stop. Reconnecting…");
+$("mdih").textContent=T("CYCLE START exécute ce texte. Les commandes $ sont refusées ici.","CYCLE START runs this text. $ commands are refused here.");
+async function post(path,o){
+ const a=new AbortController(),t=setTimeout(()=>a.abort(),1200);
+ try{return await fetch(path,{method:"POST",headers:{"X-Token":token,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(o||{}),signal:a.signal,cache:"no-store"})}
+ finally{clearTimeout(t)}
+}
+async function cmd(c,o){
+ try{const r=await post("/cmd",{c,...o});if(r.status==401)out();else if(!r.ok)flash(T("Refusé : le PC ne répond pas assez vite (fenêtre réduite ?)","Refused: the PC answers too slowly (minimized window?)"))}
+ catch(e){flash(T("Commande pas transmise","Command not sent"))}
+}
+let fl=0;function flash(t){fl=Date.now()+4000;note(t,1)}
+function note(t,bad){$("note").hidden=!t;$("note").textContent=t;$("note").className=bad?"bad":""}
+function out(){token="";delete sessionStorage.t;S=null;stopJog();$("app").hidden=true;$("lost").hidden=true;$("ask").hidden=true;$("login").hidden=false}
+async function beat(){
+ if(token){
+  try{
+   const r=await post("/hb",held?{id:held}:{});
+   if(r.status==401)out();
+   else{const j=await r.json();ok=Date.now();$("lost").hidden=true;if(j.s){S=j.s;S.age=j.age;draw()}}
+  }catch(e){}
+  if(token&&Date.now()-ok>1300){$("lost").hidden=false;stopJog()}
+ }
+ setTimeout(beat,held?100:180);
+}
+$("login").firstChild.onsubmit=async e=>{e.preventDefault();$("err").textContent="";
+ try{const r=await post("/login",{code:$("code").value});const t=await r.text();
+  if(!r.ok){$("err").textContent=t;return}
+  token=sessionStorage.t=t;$("code").value="";$("code").blur();ok=Date.now();$("login").hidden=true;$("app").hidden=false;
+ }catch(e){$("err").textContent=T("Le PC ne répond pas","The PC does not answer")}};
+$("bye").onclick=()=>{post("/bye").catch(()=>{});out()};
+/* rebuilt only when it changes: a key must not vanish under the finger */
+function same(k,v){v=JSON.stringify(v);if(sig[k]===v)return true;sig[k]=v;return false}
+function el(t,x,c){const e=document.createElement(t);e.textContent=x;if(c)e.className=c;return e}
+function draw(){
+ const s=S;
+ $("state").textContent=(s.conn?s.silent?"NO REPLY":s.state:"OFFLINE").toUpperCase();
+ $("state").style.background=!s.conn?"":s.silent||/^Alarm/.test(s.state)?"#c23b3b":/^(Hold|Door)/.test(s.state)?"#b87f12":/^(Run|Jog|Home)/.test(s.state)?"#2c8a4e":"#2f74ab";
+ $("prog").textContent=s.prog||"";
+ if(Date.now()>fl){const old=s.age>1500;note(old?T("Le PC ne rafraîchit plus l'écran (fenêtre réduite ?). FEED HOLD et RESET marchent encore.","The PC no longer refreshes (minimized window?). FEED HOLD and RESET still work."):s.notes.map(n=>n.t).join("\n"),old||s.notes.some(n=>n.e))}
+ if(!same("ax",s.axes.map(a=>a.l))){const p=$("pos");p.replaceChildren();for(const a of s.axes){const z=el("button","ZERO","idle");z.onclick=()=>{if(confirm(T("Zéro pièce ici pour ","Work zero here for ")+a.l+" ?"))cmd("zero",{ax:a.i})};p.append(el("b",a.l),el("span","","w"),el("span","","m"),z)}
+  const d=$("pad"),has=l=>s.axes.find(a=>a.l[0]==l);d.replaceChildren();
+  const k=(l,dir)=>{const a=has(l);if(!a){d.append(el("span",""));return}const b=el("button",l+(dir>0?"+":"−"),"free");jogKey(b,a.i,dir);d.append(b)};
+  const sp=()=>d.append(el("span","")),st=()=>{const b=el("button","■");b.style.background="#5a2828";b.onclick=()=>cmd("jogstop");d.append(b)};
+  if(has("Y")){sp();k("Y",1);sp();k("Z",1);k("X",-1);st();k("X",1);sp();sp();k("Y",-1);sp();k("Z",-1)}
+  else{sp();k("X",1);sp();sp();k("Z",-1);st();k("Z",1);sp();sp();k("X",-1);sp();sp()}
+  for(const l of"ABC")if(has(l)){k(l,-1);k(l,1);sp();sp()}}
+ const w=document.querySelectorAll("#pos .w"),m=document.querySelectorAll("#pos .m");
+ s.axes.forEach((a,i)=>{w[i].textContent=a.w;m[i].textContent=a.m});
+ if(!same("st",[s.steps,step])){$("steps").replaceChildren(...[...s.steps,"CONT"].map((x,i)=>{const b=el("button",x,i==step?"on":"");b.onclick=()=>{step=i;draw()};return b}))}
+ if(!same("wc",s.wcs))$("wcs").replaceChildren(...["G54","G55","G56","G57","G58","G59"].map(g=>{const b=el("button",g,"idle"+(g==s.wcs?" on":""));b.style.padding="2px";b.onclick=()=>cmd("wcs",{g});return b}));
+ if(!same("fi",[s.files,s.prog]))$("files").replaceChildren(...(s.files.length?s.files.map(f=>{const b=el("button",f,"idle"+(f==s.prog?" on":""));b.onclick=()=>cmd("load",{name:f});return b}):[el("span",T("Aucun programme dans LIST PROG","No program in LIST PROG"),"lab")]));
+ $("line").textContent=(s.run?T("Ligne ","Line "):T("Départ ligne ","Start line "))+s.line+" / "+s.total+"  ·  ≈ "+s.left;$("bar").value=s.frac;
+ $("of").textContent=s.ov[0]+" %";$("or").textContent=s.ov[1]+" %";$("os").textContent=s.ov[2]+" %";
+ for(const k of["sb","opt","bd"])$(k).classList.toggle("on",s[k]);
+ for(const i of["feed","rpm"])if(document.activeElement!=$(i))$(i).value=Math.round(s[i]);
+ $("spin").hidden=$("rpmlab").hidden=s.plasma;
+ const idle=s.conn&&!s.run&&s.state=="Idle";
+ document.querySelectorAll(".free").forEach(b=>b.disabled=!s.free);
+ document.querySelectorAll(".idle").forEach(b=>b.disabled=!(idle||b.dataset.c=="rewind"&&!s.run));
+ $("unlock").disabled=!s.conn||s.run;$("go").disabled=!s.conn||s.silent||s.age>700;
+ const a=s.ask;$("ask").hidden=!a;if(a&&a.k!=askKey){askKey=a.k;$("askt").textContent=a.t;$("askx").textContent=a.x;$("yes").hidden=$("no").hidden=!a.ok;if(!a.ok)$("askx").textContent+=T("\n\nRéponds sur le PC.","\n\nAnswer on the PC.")}if(!a)askKey="";
+}
+function jogKey(b,ax,dir){
+ b.addEventListener("pointerdown",e=>{e.preventDefault();if(b.disabled||held)return;
+  if(step<S.steps.length){cmd("jog",{ax,dir,step,feed:$("feed").value});return}
+  try{b.setPointerCapture(e.pointerId)}catch(_){}
+  held=Math.floor(Math.random()*9e15)+1;b.classList.add("on");cmd("jogstart",{ax,dir,id:held,feed:$("feed").value})});
+ for(const v of["pointerup","pointercancel","lostpointercapture"])b.addEventListener(v,stopJog);
+ b.oncontextmenu=e=>e.preventDefault();
+}
+function stopJog(){if(!held)return;held=0;document.querySelectorAll("#pad .on").forEach(b=>b.classList.remove("on"));cmd("jogstop")}
+addEventListener("blur",stopJog);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stopJog()});
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>show(b.dataset.t));
+function show(t){tab=t;stopJog();for(const x of["run","jog","list","mdi"])$(x).hidden=x!=t;document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t==t))}
+document.querySelectorAll("[data-ov]").forEach(b=>b.onclick=()=>cmd("ov",{k:b.dataset.ov}));
+document.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>cmd(b.dataset.c));
+document.querySelectorAll("[data-s]").forEach(b=>b.onclick=()=>cmd("spindle",{m:b.dataset.s,rpm:$("rpm").value}));
+document.querySelectorAll("[data-w]").forEach(b=>b.onclick=()=>cmd("cool",{m:b.dataset.w}));
+$("home").onclick=()=>{if(confirm(T("Zone dégagée ? Lancer le retour machine ($H)","Area clear? Start homing ($H)")))cmd("home")};
+$("go").onclick=()=>cmd("start",tab=="mdi"?{mode:"mdi",text:$("text").value}:{mode:"mem"});
+$("hold").onpointerdown=()=>cmd("hold");$("reset").onpointerdown=()=>cmd("reset");
+$("yes").onclick=()=>{cmd("confirm",{ok:1,k:askKey});$("ask").hidden=true};$("no").onclick=()=>{cmd("confirm",{ok:0,k:askKey});$("ask").hidden=true};
+show("run");if(token){$("login").hidden=true;$("app").hidden=false;ok=Date.now()}beat();
+</script>
+</body>
+</html>
