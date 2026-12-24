@@ -12,7 +12,7 @@ Installers on the [Releases](https://github.com/Remustgx/Vanadium-nc/releases) p
 | **Ubuntu / Debian** (PC) | [`vanadium-nc_amd64.deb`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_amd64.deb) | `sudo apt install ./vanadium-nc_amd64.deb` (or double-click); applications menu |
 | **Raspberry Pi** 4 / 5 (64-bit) | [`vanadium-nc_arm64.deb`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc_arm64.deb) | `sudo apt install ./vanadium-nc_arm64.deb` |
 | **Linux**, any distribution | [`VANADIUM_NC-x86_64.AppImage`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-x86_64.AppImage) / [`aarch64`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/VANADIUM_NC-aarch64.AppImage) | one file: `chmod +x`, then run it |
-| **macOS** 11+ | [`vanadium-nc-macos-universal.dmg`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | drag VANADIUM NC onto Applications; first time: right-click › Open |
+| **macOS** 11 (Big Sur) or newer | [`vanadium-nc-macos-universal.dmg`](https://github.com/Remustgx/Vanadium-nc/releases/latest/download/vanadium-nc-macos-universal.dmg) | drag VANADIUM NC onto Applications; first time: right-click › Open |
 
 The archives without installation (`.tar.gz`, `.zip`) are still there, each with an `INSTALL.txt`. The program is not signed: Windows SmartScreen and macOS ask for a confirmation the first time. **Web preview** (simulators only, no files): [https://remustgx.github.io/Vanadium-nc/](https://remustgx.github.io/Vanadium-nc/). Download and install the program for the current version.
 
