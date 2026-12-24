@@ -461,7 +461,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, Read, Write};
 
     struct Phone {
         port: u16,
@@ -478,10 +478,24 @@ mod tests {
             );
             c.write_all(q.as_bytes()).unwrap();
             c.shutdown(std::net::Shutdown::Write).unwrap();
-            let mut s = String::new();
-            c.read_to_string(&mut s).unwrap();
-            let (h, b) = s.split_once("\r\n\r\n").unwrap();
-            (h[9..12].parse().unwrap(), b.to_string())
+            // like a browser: the length announced, then no more. Windows sometimes resets
+            // the connection after a complete reply.
+            let mut r = std::io::BufReader::new(c);
+            let (mut h, mut len) = (String::new(), 0);
+            loop {
+                let mut l = String::new();
+                assert!(r.read_line(&mut l).unwrap() > 0, "cut in the headers: {h}");
+                if let Some(n) = l.strip_prefix("Content-Length: ") {
+                    len = n.trim().parse().unwrap();
+                }
+                if l == "\r\n" {
+                    break;
+                }
+                h += &l;
+            }
+            let mut b = vec![0; len];
+            r.read_exact(&mut b).unwrap();
+            (h[9..12].parse().unwrap(), String::from_utf8(b).unwrap())
         }
         fn cmd(&self, body: &str) {
             assert_eq!(self.post("/cmd", body).0, 200, "{body}");

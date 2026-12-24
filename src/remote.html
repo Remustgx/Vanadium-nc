@@ -98,9 +98,15 @@ async function post(path,o){
  try{return await fetch(path,{method:"POST",headers:{"X-Token":token,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(o||{}),signal:a.signal,cache:"no-store"})}
  finally{clearTimeout(t)}
 }
+/* a stop lost on the way is sent again, unless another command was given since */
+let seq=0;
 async function cmd(c,o){
- try{const r=await post("/cmd",{c,...o});if(r.status==401)out();else if(!r.ok)flash(T("Refusé : le PC ne répond pas assez vite (fenêtre réduite ?)","Refused: the PC answers too slowly (minimized window?)"))}
- catch(e){flash(T("Commande pas transmise","Command not sent"))}
+ const me=++seq,stop=/^(hold|jogstop|reset)$/.test(c);
+ for(let n=0;n<(stop?5:1);n++){
+  if(n){await new Promise(r=>setTimeout(r,80));if(seq!=me)return}
+  try{const r=await post("/cmd",{c,...o});if(r.status==401)return out();if(!r.ok)flash(T("Refusé : le PC ne répond pas assez vite (fenêtre réduite ?)","Refused: the PC answers too slowly (minimized window?)"));return}
+  catch(e){flash(stop?T("ARRÊT PAS TRANSMIS : utilise l'arrêt d'urgence","STOP NOT SENT: use the emergency stop"):T("Commande pas transmise","Command not sent"))}
+ }
 }
 let fl=0;function flash(t){fl=Date.now()+4000;note(t,1)}
 function note(t,bad){$("note").hidden=!t;$("note").textContent=t;$("note").className=bad?"bad":""}

@@ -308,6 +308,17 @@ Essayé seulement par calcul et simulation. **Premier passage outil levé, sans 
 - [ ] TOOL › DANS LE PORTE-OUTIL : mesurer la sortie, comparer la marge de la simulation avec la vraie, machine arrêtée. *Compare the clearance of the simulation with the real one, machine stopped.*
 - [ ] Filetage à la fraise et chanfrein : essayer d'abord dans une chute, avec la pièce qui va avec. *Thread milling and chamfer: scrap first.*
 
+## 31. Écran à distance (téléphone, tablette) / *Remote screen (phone, tablet)*
+
+Essayé seulement avec le simulateur. **SIMULATION d'abord, puis la machine sans outil, la main sur l'arrêt d'urgence câblé.** *Checked with the simulator only. SIMULATION first, then the machine with no tool and a hand on the wired emergency stop.*
+
+- [ ] MACHINE › SETTING › ÉCRAN À DISTANCE : ON, ouvrir l'adresse sur le téléphone (même Wi-Fi), taper le code. Noter le téléphone et le navigateur. *Turn it ON, open the address on the phone (same Wi-Fi), type the code. Tell the phone and browser.*
+- [ ] JOG par pas, puis CONT : le mouvement s'arrête dès que le doigt se lève. *Step jog, then CONT: it stops when the finger is lifted.*
+- [ ] Wi-Fi du téléphone coupé pendant un JOG CONT : arrêt en 1 seconde environ. *Phone Wi-Fi cut during a CONT jog: stops in about 1 second.*
+- [ ] Wi-Fi coupé pendant un programme lancé du téléphone : FEED HOLD en 2 secondes environ, rien ne repart au retour du Wi-Fi, CYCLE START reprend. *Wi-Fi cut during a program started from the phone: FEED HOLD in about 2 seconds, nothing restarts by itself, CYCLE START resumes.*
+- [ ] Même essai en verrouillant le téléphone. *Same test by locking the phone.*
+- [ ] Programme lancé au PC, puis téléphone coupé : le programme continue. *Program started on the PC, phone cut: it goes on.*
+- [ ] FEED HOLD et RESET du téléphone pendant un mouvement, avec la fenêtre de Vanadium réduite. *FEED HOLD and RESET from the phone during a move, with the Vanadium window minimized.*
 ---
 Merci ! Un essai réussi ou raté, même court, aide : bouton **REPORT** ou une issue sur GitHub.
 *Thanks! Any result helps: REPORT button or a GitHub issue.*
