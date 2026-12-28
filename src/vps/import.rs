@@ -3,7 +3,7 @@
 //! pockets around islands, on-line marking and tabs on the closed contours (count per contour, #46).
 
 use super::*;
-use crate::drawing::{inside, Imported, Role};
+use crate::drawing::{curve, inside, Imported, Role};
 use cavalier_contours::polyline::{PlineOrientation, PlineSource, PlineSourceMut, Polyline};
 use cavalier_contours::shape_algorithms::{Shape, ShapeOffsetOptions};
 
@@ -412,28 +412,65 @@ fn role_word(r: Role) -> &'static str {
     }
 }
 
+/// Contour scaled by kx and ky. Stretched, an arc is no longer an arc: arcs within
+/// `tol` of the true curve are fitted on it.
+fn stretch(p: &Polyline<f64>, [kx, ky]: [f64; 2], tol: f64) -> Polyline<f64> {
+    if kx == ky {
+        let mut p = p.clone();
+        p.scale_mut(kx);
+        return p;
+    }
+    let mut out = Polyline::new();
+    out.set_is_closed(p.is_closed());
+    let segs = segs(p);
+    for g in &segs {
+        let at = |f: f64| {
+            let q = g.at(f);
+            (q.0 * kx, q.1 * ky)
+        };
+        if g.is_arc() {
+            let q = curve(&at, 0.0, 1.0, tol);
+            // its last point starts the next move
+            for v in q.iter_vertexes().take(q.vertex_count() - 1) {
+                out.add(v.x, v.y, v.bulge);
+            }
+        } else {
+            out.add(g.a.0 * kx, g.a.1 * ky, 0.0);
+        }
+    }
+    if let Some(g) = segs.last().filter(|_| !p.is_closed()) {
+        out.add(g.b.0 * kx, g.b.1 * ky, 0.0);
+    }
+    out
+}
+
 /// The contours of the drawing placed in program units (with the roles that machine
 /// something), and the box of the non-IGNORE ones once placed.
 pub fn placed(t: &Template, c: &Common, d: &Imported) -> (Vec<Polyline<f64>>, [f64; 4]) {
     let Template::Import { anchor, x, y, .. } = *t else {
         return (vec![], [0.0; 4]);
     };
-    let k = d.unit.mm() / if c.inch { 25.4 } else { 1.0 };
-    let mut cs: Vec<Polyline<f64>> = d.drawing.contours.clone();
+    let mm = if c.inch { 25.4 } else { 1.0 };
+    let k = d.scale.map(|s| s * d.unit.mm() / mm);
     let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-    for (i, p) in cs.iter_mut().enumerate() {
-        p.scale_mut(k);
+    for (i, p) in d.drawing.contours.iter().enumerate() {
         if d.roles.get(i).is_some_and(|r| *r != Role::Ignore) {
             if let Some(e) = p.extents() {
                 bb = [
-                    bb[0].min(e.min_x),
-                    bb[1].min(e.min_y),
-                    bb[2].max(e.max_x),
-                    bb[3].max(e.max_y),
+                    bb[0].min(e.min_x * k[0]),
+                    bb[1].min(e.min_y * k[1]),
+                    bb[2].max(e.max_x * k[0]),
+                    bb[3].max(e.max_y * k[1]),
                 ];
             }
         }
     }
+    let mut cs: Vec<Polyline<f64>> = d
+        .drawing
+        .contours
+        .iter()
+        .map(|p| stretch(p, k, 0.01 / mm))
+        .collect();
     if bb[0] > bb[2] {
         return (cs, [0.0; 4]);
     }

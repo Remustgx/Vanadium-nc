@@ -4338,6 +4338,68 @@ mod tests {
         }
     }
 
+    /// Overall size typed: the drawing, its toolpath and its place follow; stretched, the
+    /// circle becomes an ellipse still cut in arcs.
+    #[test]
+    fn import_taille_hors_tout() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 0.02, "{a} {b}");
+        let mut d = square_hole();
+        let hole = d.roles.iter().position(|r| *r == Role::Inside).unwrap();
+        // locked: 50 → 80 in X, Y follows
+        d.resize(0, 50.0, 80.0);
+        let b = placed_box(&d);
+        near(b[2] - b[0], 80.0);
+        near(b[3] - b[1], 80.0);
+        let (mn, mx) = feed_box(&gen_path(&import_tpl(), &common(), &d), -3.0);
+        near(mx[0] - mn[0], 80.0 + common().tool_dia);
+        // same size in an inch program
+        let ci = Common {
+            inch: true,
+            ..common().scaled(1.0 / 25.4)
+        };
+        let b = import::placed(&import_tpl(), &ci, &d).1;
+        near((b[2] - b[0]) * 25.4, 80.0);
+        // free: Y alone
+        d.keep_ratio = false;
+        d.resize(1, 80.0, 40.0);
+        let (cs, b) = import::placed(&import_tpl(), &common(), &d);
+        near(b[2] - b[0], 80.0);
+        near(b[3] - b[1], 40.0);
+        // hole Ø 10: ellipse 16 × 8, every point (arc middles too) on it
+        use cavalier_contours::polyline::PlineSource;
+        let e = cs[hole].extents().unwrap();
+        near(e.max_x - e.min_x, 16.0);
+        near(e.max_y - e.min_y, 8.0);
+        let (cx, cy) = ((e.max_x + e.min_x) / 2.0, (e.max_y + e.min_y) / 2.0);
+        assert!(cs[hole].is_closed() && cs[hole].iter_vertexes().all(|v| v.bulge != 0.0));
+        let flat = cs[hole].arcs_to_approx_lines(0.001).unwrap();
+        for v in flat.iter_vertexes() {
+            let r = ((v.x - cx) / 8.0).hypot((v.y - cy) / 4.0);
+            assert!((r - 1.0).abs() < 0.006, "{r}");
+        }
+        let g = gen_imp(
+            &with_tabs(4, TabShape::Trapezoid),
+            &common(),
+            &tabbed(d.clone(), 4),
+        );
+        assert!(g
+            .lines
+            .iter()
+            .any(|l| l.starts_with("G3 ") || l.starts_with("G2 ")));
+        // a size of 0, or a side without length: nothing changes
+        let before = d.scale;
+        d.resize(0, 80.0, 0.0);
+        d.resize(1, 0.0, 5.0);
+        assert_eq!(d.scale, before);
+        // locked again: the stretch is kept
+        d.keep_ratio = true;
+        d.resize(1, 40.0, 20.0);
+        let b = placed_box(&d);
+        near(b[2] - b[0], 40.0);
+        d.scale = [1.0; 2];
+        near(placed_box(&d)[2], 50.0);
+    }
+
     /// #30: square 50 with a hole Ø 10: offset by the tool radius, hole first and in arcs.
     #[test]
     fn import_decalage_et_ordre() {
