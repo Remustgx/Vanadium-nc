@@ -2503,9 +2503,24 @@ impl App {
                             });
                             ui.end_row();
                         }
-                        if let Some((w, h)) = box_size {
-                            ui.label(tr("Taille"));
-                            ui.label(RichText::new(format!("{} × {} {}", vnum(w, inch), vnum(h, inch), ulabel(inch))).color(CYAN));
+                        if let (Some((w, h)), Some(d)) = (box_size, drawing.as_mut()) {
+                            for (axis, size, l) in [(0, w, tr("Hors tout X")), (1, h, tr("Hors tout Y"))] {
+                                let mut v = size;
+                                row_pos(ui, l, &mut v, inch);
+                                if v != size {
+                                    d.resize(axis, size, v);
+                                }
+                            }
+                            row_choice(ui, tr("Proportions"), &mut d.keep_ratio, &[(true, "LOCKED"), (false, "FREE")]);
+                            ui.label(tr("Échelle"));
+                            ui.horizontal(|ui| {
+                                let [x, y] = d.scale.map(|s| vnum((s * 1e4).round() / 100.0, false));
+                                let txt = if x == y { format!("{x} %") } else { format!("X {x} %  Y {y} %") };
+                                if tc::btn(ui, "1:1", vec2(60.0, 40.0), CARD_HI, d.scale != [1.0; 2]).on_hover_text(tr("Reprendre la taille du fichier")).clicked() {
+                                    d.scale = [1.0; 2];
+                                }
+                                ui.label(RichText::new(txt).color(CYAN));
+                            });
                             ui.end_row();
                         }
                         row_anchor(ui, anchor);
@@ -2678,7 +2693,7 @@ impl App {
                     let def_tabs = *def_tabs;
                     ui.add_space(8.0);
                     tc::section(ui, tr("CONTOURS"));
-                    let k = d.unit.mm() / if inch { 25.4 } else { 1.0 };
+                    let k = d.scale.map(|s| s * d.unit.mm() / if inch { 25.4 } else { 1.0 });
                     let n = d.drawing.contours.len();
                     d.tabs.resize(n, 0);
                     let mut regroup = None;
@@ -2721,7 +2736,7 @@ impl App {
                             for &i in &members {
                                 let q = &d.drawing.contours[i];
                                 let closed = q.is_closed();
-                                let (w, h) = q.extents().map_or((0.0, 0.0), |e| ((e.max_x - e.min_x) * k, (e.max_y - e.min_y) * k));
+                                let (w, h) = q.extents().map_or((0.0, 0.0), |e| ((e.max_x - e.min_x) * k[0], (e.max_y - e.min_y) * k[1]));
                                 ui.horizontal(|ui| {
                                     tc::dot(ui, role_color(d.roles[i]));
                                     let kind = if closed { tr("fermé") } else { tr("ouvert") };
@@ -2787,8 +2802,8 @@ impl App {
         if let (Template::Import { .. }, Some(d)) = (&self.vps_tpls[kind], &self.vps_drawing) {
             // the drawing by its load count, not its (long) text
             key += &format!(
-                "|{}|{:?}|{:?}|{:?}",
-                self.vps_drawing_rev, d.unit, d.roles, d.tabs
+                "|{}|{:?}|{:?}|{:?}|{:?}",
+                self.vps_drawing_rev, d.unit, d.roles, d.tabs, d.scale
             );
         }
         if self.vps_cache.as_ref().is_none_or(|(k, _, _)| *k != key) {

@@ -315,6 +315,9 @@ impl Plan {
                     "d.name={}\nd.unit={unit}\n",
                     d.name.replace(['\n', '\r'], " ")
                 );
+                if d.scale != [1.0; 2] {
+                    t += &format!("d.scale={},{}\n", d.scale[0], d.scale[1]);
+                }
                 for (i, p) in d.drawing.contours.iter().enumerate() {
                     let role = ROLES.iter().position(|r| Some(r) == d.roles.get(i));
                     t += &format!(
@@ -479,11 +482,16 @@ fn drawing(vals: &[(usize, String, String)]) -> Result<Option<Imported>, usize> 
         ..Default::default()
     };
     let (mut roles, mut tabs) = (vec![], vec![]);
+    let mut scale = [1.0; 2];
     for (i, k, v) in vals {
         match k.as_str() {
             "d.unit" => {
                 let n = one(v).ok_or(*i)?;
                 d.unit = Some(*Unit::ALL.get(n as usize).ok_or(*i)?);
+            }
+            "d.scale" => {
+                let s = floats(v).and_then(|s| <[f64; 2]>::try_from(s).ok());
+                scale = s.filter(|s| s.iter().all(|k| *k > 0.0)).ok_or(*i)?;
             }
             "d.contour" => {
                 let (head, pts) = v.split_once('|').ok_or(*i)?;
@@ -502,6 +510,7 @@ fn drawing(vals: &[(usize, String, String)]) -> Result<Option<Imported>, usize> 
     }
     let mut im = Imported::new(name.2.clone(), d);
     (im.roles, im.tabs) = (roles, tabs);
+    (im.scale, im.keep_ratio) = (scale, scale[0] == scale[1]);
     Ok(Some(im))
 }
 
@@ -609,6 +618,7 @@ mod tests {
         );
         let mut d = Imported::new("carre.svg".into(), d.unwrap());
         d.roles[0] = Role::Pocket;
+        d.scale = [1.5, 1.2];
         p.ops[9].drawing = Some(Arc::new(d));
         let txt = p.save();
         let q = Plan::load(&txt).unwrap();
@@ -630,6 +640,13 @@ mod tests {
             0,
             "older file"
         );
+        for wrong in ["0,1", "-1,1", "1", "nan,1"] {
+            assert!(
+                Plan::load(&txt.replace("d.scale=1.5,1.2", &format!("d.scale={wrong}"))).is_err()
+            );
+        }
+        let old = Plan::load(&txt.replace("d.scale=1.5,1.2\n", "")).unwrap();
+        assert_eq!(old.ops[9].drawing.as_ref().unwrap().scale, [1.0; 2]);
         for wrong in ["nan", "inf", "abc", ""] {
             assert!(Plan::load(&txt.replace("c.depth=3", &format!("c.depth={wrong}"))).is_err());
         }

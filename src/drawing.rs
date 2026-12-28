@@ -116,9 +116,26 @@ pub struct Imported {
     pub unit: Unit,
     /// Number of tabs per contour (#46), used on the closed OUTSIDE / INSIDE ones.
     pub tabs: Vec<u32>,
+    /// Scale chosen by the operator in X and in Y (1 = size of the file).
+    pub scale: [f64; 2],
+    /// Resizing one side resizes the other.
+    pub keep_ratio: bool,
 }
 
 impl Imported {
+    /// Side `axis` (0 = X, 1 = Y), now `from` long, becomes `to` long. A side without
+    /// length (a straight line) or a size of 0 changes nothing.
+    pub fn resize(&mut self, axis: usize, from: f64, to: f64) {
+        if from <= 0.0 || to <= 0.0 {
+            return;
+        }
+        for (i, s) in self.scale.iter_mut().enumerate() {
+            if self.keep_ratio || i == axis {
+                *s *= to / from;
+            }
+        }
+    }
+
     /// Every contour of role `from` gets role `to` (#60); an open contour only takes
     /// ON LINE or IGNORE (it has no inside) and keeps its role. Going OUTSIDE with no
     /// tabs gives `def_tabs`. Returns how many contours were left as they were.
@@ -166,6 +183,8 @@ impl Imported {
             roles,
             unit,
             tabs,
+            scale: [1.0; 2],
+            keep_ratio: true,
         }
     }
 
@@ -354,8 +373,7 @@ fn pline(pieces: Vec<(P, f64)>, end: P) -> Polyline<f64> {
 }
 
 /// Curve f(t) over [t0, t1] as one open polyline of lines and arcs.
-#[cfg(not(target_arch = "wasm32"))]
-fn curve(f: &dyn Fn(f64) -> P, t0: f64, t1: f64, tol: f64) -> Polyline<f64> {
+pub fn curve(f: &dyn Fn(f64) -> P, t0: f64, t1: f64, tol: f64) -> Polyline<f64> {
     let mut v = Vec::new();
     // at least 4 pieces: the 3-point test cannot see a full loop
     for k in 0..4 {
