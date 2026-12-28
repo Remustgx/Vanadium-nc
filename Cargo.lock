@@ -3695,7 +3695,7 @@ dependencies = [
 
 [[package]]
 name = "vanadium-nc"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "cavalier_contours",
  "chrono",
