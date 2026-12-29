@@ -4400,6 +4400,36 @@ mod tests {
         near(placed_box(&d)[2], 50.0);
     }
 
+    /// #121: the overall size is in the units of the drawing, whatever the program units.
+    #[test]
+    fn import_taille_en_unites_du_dessin() {
+        use crate::drawing::Unit;
+        let ci = Common {
+            inch: true,
+            ..common().scaled(1.0 / 25.4)
+        };
+        for (unit, c) in [
+            (Unit::Inch, common()),
+            (Unit::Mm, ci.clone()),
+            (Unit::Inch, ci),
+            (Unit::Mm, common()),
+        ] {
+            let mut d = square_hole();
+            d.unit = unit;
+            let size = |d: &Imported| {
+                let b = import::placed(&import_tpl(), &c, d).1;
+                d.in_drawing_units((b[2] - b[0], b[3] - b[1]), c.inch)
+            };
+            assert!((size(&d)[0] - 50.0).abs() < 1e-6);
+            // 2 typed: 2 in or 2 mm, and the program has that size
+            d.resize(0, 50.0, 2.0);
+            assert!(size(&d).iter().all(|v| (v - 2.0).abs() < 1e-6));
+            let b = import::placed(&import_tpl(), &c, &d).1;
+            let mm = (b[2] - b[0]) * if c.inch { 25.4 } else { 1.0 };
+            assert!((mm - 2.0 * unit.mm()).abs() < 1e-6);
+        }
+    }
+
     /// #30: square 50 with a hole Ø 10: offset by the tool radius, hole first and in arcs.
     #[test]
     fn import_decalage_et_ordre() {

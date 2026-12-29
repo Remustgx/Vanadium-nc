@@ -104,7 +104,7 @@ Dans une chute, outil à graver, zéro pièce Z sur le dessus :
 Avec un dessin simple (plaque avec 2 trous et une poche), d'abord à vide :
 - [ ] VPS → **IMPORT DXF/SVG** → OPEN FILE… : seuls les .dxf / .svg apparaissent ; le schéma montre les contours numérotés, la taille est juste. *Only drawings listed, right size.*
 - [ ] Unités : un DXF en pouces est présélectionné en **po** ; un fichier sans unité est en **mm** avec un avertissement ; changer l'unité change la taille. *Units preselected or mm with a warning.*
-- [ ] **Hors tout X / Y** : taper une taille, l'autre côté suit (LOCKED) ou non (FREE) ; **1:1** reprend la taille du fichier. Couper dans une chute et **mesurer**. *Overall size: the other side follows (LOCKED) or not (FREE).*
+- [ ] **Hors tout X / Y** : affichés dans l'**unité du dessin** (po ou mm), même si le programme est dans l'autre ; taper une taille, l'autre côté suit (LOCKED) ou non (FREE) ; **1:1** reprend la taille du fichier. Couper dans une chute et **mesurer**. *Overall size, in the units of the drawing: the other side follows (LOCKED) or not (FREE).*
 - [ ] Les rôles proposés sont justes (plaque = OUTSIDE, trous = INSIDE, poche = POCKET) ; on peut les changer contour par contour. *Roles right and editable.*
 - [ ] Dans une chute, **mesurer** : la plaque a la bonne taille (le décalage est **à l'extérieur**), les trous ont le bon diamètre (décalage **à l'intérieur**). *Measure: offsets on the right side.*
 - [ ] Les trous et la poche sont faits **avant** le contour extérieur ; une pièce dessinée dans un trou est coupée **avant** ce trou. *Insides first.*

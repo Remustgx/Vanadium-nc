@@ -99,19 +99,23 @@ fn drawing_sketch(
     }
     if bb[2] > bb[0] || bb[3] > bb[1] {
         let (w, h) = (bb[2] - bb[0], bb[3] - bb[1]);
+        // size in the units of the drawing (#121); X Y stay in program units
+        let [lw, lh] = d
+            .in_drawing_units((w, h), c.inch)
+            .map(|v| format!("{} {}", vnum_dec(v, d.unit.decimals()), d.unit.label()));
         dim(
             p,
             m.p(bb[0], lo[1]),
             m.p(bb[2], lo[1]),
             vec2(0.0, 30.0),
-            &t!("Longueur {}", "Length {}", n(w)),
+            &t!("Longueur {}", "Length {}", lw),
         );
         dim(
             p,
             m.p(lo[0], bb[1]),
             m.p(lo[0], bb[3]),
             vec2(-30.0, 0.0),
-            &t!("Largeur {}", "Width {}", n(h)),
+            &t!("Largeur {}", "Width {}", lh),
         );
         let (fx, fy) = anchor.frac();
         cross(
@@ -124,7 +128,11 @@ fn drawing_sketch(
 
 /// Displayed dimension: decimals depending on the units, useless zeros removed.
 fn vnum(v: f64, inch: bool) -> String {
-    let mut s = format!("{:.*}", if inch { 4 } else { 3 }, v);
+    vnum_dec(v, if inch { 4 } else { 3 })
+}
+
+fn vnum_dec(v: f64, decimals: usize) -> String {
+    let mut s = format!("{v:.decimals$}");
     if s.contains('.') {
         while s.ends_with('0') {
             s.pop();
@@ -2503,10 +2511,14 @@ impl App {
                             });
                             ui.end_row();
                         }
-                        if let (Some((w, h)), Some(d)) = (box_size, drawing.as_mut()) {
+                        if let (Some(size), Some(d)) = (box_size, drawing.as_mut()) {
+                            // shown and typed in the units of the drawing, not of the program (#121)
+                            let [w, h] = d.in_drawing_units(size, inch);
                             for (axis, size, l) in [(0, w, tr("Hors tout X")), (1, h, tr("Hors tout Y"))] {
                                 let mut v = size;
-                                row_pos(ui, l, &mut v, inch);
+                                ui.label(l);
+                                tc::num_field(ui, &mut v, &NumSpec::new(l, d.unit.decimals()).suffix(d.unit.label()).range(0.0, 1e6).width(150.0));
+                                ui.end_row();
                                 if v != size {
                                     d.resize(axis, size, v);
                                 }
@@ -2693,7 +2705,8 @@ impl App {
                     let def_tabs = *def_tabs;
                     ui.add_space(8.0);
                     tc::section(ui, tr("CONTOURS"));
-                    let k = d.scale.map(|s| s * d.unit.mm() / if inch { 25.4 } else { 1.0 });
+                    // sizes in the units of the drawing, like the overall size (#121)
+                    let k = d.scale;
                     let n = d.drawing.contours.len();
                     d.tabs.resize(n, 0);
                     let mut regroup = None;
@@ -2740,7 +2753,7 @@ impl App {
                                 ui.horizontal(|ui| {
                                     tc::dot(ui, role_color(d.roles[i]));
                                     let kind = if closed { tr("fermé") } else { tr("ouvert") };
-                                    ui.label(RichText::new(format!("{}  ·  {kind}  ·  {} × {} {}", i + 1, vnum(w, inch), vnum(h, inch), ulabel(inch))).strong());
+                                    ui.label(RichText::new(format!("{}  ·  {kind}  ·  {} × {} {}", i + 1, vnum_dec(w, d.unit.decimals()), vnum_dec(h, d.unit.decimals()), d.unit.label())).strong());
                                 });
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
