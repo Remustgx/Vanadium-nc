@@ -52,6 +52,16 @@ impl Unit {
         }
     }
 
+    /// Decimals shown: 0.001 mm or finer.
+    pub fn decimals(self) -> usize {
+        match self {
+            Unit::Mm => 3,
+            Unit::Cm | Unit::Inch => 4,
+            Unit::Dm => 5,
+            Unit::M | Unit::Foot | Unit::Yard => 6,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Unit::Mm => "mm",
@@ -123,6 +133,13 @@ pub struct Imported {
 }
 
 impl Imported {
+    /// Width and height `size` of the placed drawing, in program units, given in the
+    /// units of the drawing (#121).
+    pub fn in_drawing_units(&self, (w, h): (f64, f64), inch: bool) -> [f64; 2] {
+        let k = if inch { 25.4 } else { 1.0 } / self.unit.mm();
+        [w * k, h * k]
+    }
+
     /// Side `axis` (0 = X, 1 = Y), now `from` long, becomes `to` long. A side without
     /// length (a straight line) or a size of 0 changes nothing.
     pub fn resize(&mut self, axis: usize, from: f64, to: f64) {
